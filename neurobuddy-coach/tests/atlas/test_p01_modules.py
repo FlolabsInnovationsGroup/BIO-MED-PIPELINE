@@ -186,6 +186,20 @@ def test_hr_artifacts_are_excluded_before_recovery_is_measured(tmp_path):
     assert v['hr.hrr60_bpm'] == pytest.approx(clean['hr.hrr60_bpm'] - (169.6667 - 169.3333), abs=1e-3)   # not 45 bpm lower
 
 
+def test_sustained_strap_dropout_is_rejected():
+    # shape of real treadmill test 506_26 at the end of exercise: HR ~160 falls to 124 for ~12 s, then is back at 170+
+    from backend.atlas.vo2 import hr_artifacts
+    t = list(range(0, 90, 2))
+    hr = [160.0 + 0.2 * i for i in range(len(t))]
+    dip = {40: 146, 42: 139, 44: 129, 46: 124, 48: 124, 50: 127, 52: 139}
+    pts = [(ti, float(dip.get(ti, h))) for ti, h in zip(t, hr)]
+    bad = hr_artifacts(pts)
+    # the deep part (more than 25 bpm under the +-30 s median of ~164) goes; 146 and 139 at the edges stay (22-25 bpm)
+    assert {t[i] for i in bad} == {44, 46, 48, 50}
+    # a smooth real recovery (1 bpm/s fall over 60 s) loses nothing
+    assert hr_artifacts([(ti, 180.0 - ti) for ti in range(0, 120, 2)]) == set()
+
+
 def test_statistics_rules_in_reports_duplicates_and_configurable_threshold(cli):
     ath = _athlete(cli)
     for k in 'ABC':

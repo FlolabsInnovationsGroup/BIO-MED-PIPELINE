@@ -186,12 +186,12 @@ def trailing_means(points: list[tuple[float, float]], w: float, t0: float) -> li
 
 
 ARTIFACT_BPM = 25.0
-ARTIFACT_HALF_WINDOW_S = 10.0
+ARTIFACT_HALF_WINDOW_S = 30.0  # wide enough that a 10-15 s strap dropout stays a minority of the window
 
 
 def hr_artifacts(points: list[tuple[float, float]]) -> set[int]:
-    """Indices of HR samples more than 25 bpm away from the median of all samples within +-10 s (dropouts and
-    spikes from chest-strap or breath-by-breath HR). Needs at least 5 neighbours; otherwise the sample is kept."""
+    """Indices of HR samples more than 25 bpm away from the median of all samples within +-30 s (dropouts and
+    spikes from chest-strap or breath-by-breath HR). Needs at least 5 samples in the window; otherwise the sample is kept."""
     out, lo, hi = set(), 0, 0
     for i, (t, h) in enumerate(points):
         while points[lo][0] < t - ARTIFACT_HALF_WINDOW_S:
@@ -389,7 +389,7 @@ class VO2Adapter(Adapter):
                      ('Plateau criterion', ('met' if p['met'] else 'not met') + f' (Δ last two windows {num(p["delta"])} {p["unit"] or ""}, '
                       f'threshold < {num(p.get("threshold"))})' if p['assessable'] else f'not assessable: {p["reason"]}'),
                      ('Classification', d['label']), ('RER peak (secondary)', num(d.get('rer_peak'))),
-                     ('HR samples excluded as artifacts (>25 bpm from the +-10 s median)', d.get('hr_artifacts', 0)),
+                     ('HR samples excluded as artifacts (>25 bpm from the +-30 s median)', d.get('hr_artifacts', 0)),
                      ('Quality issues', '; '.join(d['issues']) or 'none')]
         return rows
 

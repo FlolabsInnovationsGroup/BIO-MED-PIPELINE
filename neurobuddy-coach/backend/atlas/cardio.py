@@ -9,7 +9,7 @@ recovery.
 
 Methods:
 - Pre-exercise resting HR = mean HR over the last 60 s of the rest phase (needs at least 60 s of rest).
-- HR artifacts: a sample more than 25 bpm away from the median of the samples within +-10 s is excluded
+- HR artifacts: a sample more than 25 bpm away from the median of the samples within +-30 s is excluded
   (strap dropouts, spikes); the count is reported.
 - Exercise peak HR = highest trailing 10 s mean during exercise. End-exercise HR = mean of the last 10 s of
   exercise (not a single sample, which a dropout can corrupt).
@@ -113,7 +113,7 @@ def features(data: dict) -> dict:
     if h_end is not None and (not after or after[0][0] > t_end):
         after = [(t_end, h_end)] + after
     vals = {m.metric_id: None for m in METRICS}
-    notes = [f'{len(bad)} HR sample(s) excluded as artifacts (more than 25 bpm from the median of samples within +-10 s).'] if bad else []
+    notes = [f'{len(bad)} HR sample(s) excluded as artifacts (more than 25 bpm from the median of samples within +-30 s).'] if bad else []
     if rest and rest[-1][0] - rest[0][0] >= 60:
         vals['hr.rest_pre_exercise_bpm'] = statistics.fmean(h for t, h in rest if t > rest[-1][0] - 60)
     else:
