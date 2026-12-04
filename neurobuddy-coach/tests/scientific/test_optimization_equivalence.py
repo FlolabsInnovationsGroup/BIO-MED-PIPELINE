@@ -49,8 +49,10 @@ def test_batched_line_handles_nonfinite_and_unassessable():
     a=np.arange(1024,dtype=float)
     data=np.stack([a,a.copy()]);data[1,0]=np.nan
     assert _line_prominences_batch(data,100,60.)==[None,None]
-    assert _line_prominences_batch(data,256,60.)==[
-        _line_prominence(a,256,60),None]
+    batched=_line_prominences_batch(data,256,60.)
+    # Batched and per-channel FFTs differ only in the last bits (~1e-15).
+    assert batched[1] is None
+    assert batched[0]==pytest.approx(_line_prominence(a,256,60),rel=1e-12)
 
 
 def test_reference_configuration_does_not_change_detection_intervals():
