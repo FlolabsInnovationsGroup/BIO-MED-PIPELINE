@@ -189,7 +189,7 @@ def metric_unit(path: str) -> str:
     if 'frequency' in name or name == 'spectral_edge': return 'Hz'
     if 'power' in name or 'variance' in name or name.endswith('_activity_v2'): return 'V² (or route-defined)'
     if name in {'mean','standard_deviation','rms','peak_to_peak','min','max','median','mad'}: return 'V'
-    if name == 'spectral_entropy': return 'nats'
+    if name == 'spectral_entropy': return 'bits'  # np.log2 of the normalized PSD (Shannon entropy in bits)
     if name == 'zero_crossings': return 'count'
     return 'as reported'
 

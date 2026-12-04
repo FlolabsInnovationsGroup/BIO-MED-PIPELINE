@@ -42,11 +42,48 @@ def _esc(v):
     return html.escape(str(v), quote=True)
 
 
+# Hover help for table columns whose unit or meaning is easy to misread.
+COLUMN_TIPS = {
+    'spectral_entropy': 'Shannon spectral entropy of the normalized PSD, log base 2, in bits.',
+    'spectral_edge': '95% spectral edge frequency, in Hz.',
+}
+
+
 def _table(items, fields=None, limit=200):
     if not items: return '<p class="muted">No results available.</p>'
     fields = fields or list(items[0])
     rows=''.join('<tr>'+''.join(f'<td>{_esc(item.get(k,""))}</td>' for k in fields)+'</tr>' for item in items[:limit])
-    return '<div class="scroll"><table><thead><tr>'+''.join(f'<th>{_esc(k)}</th>' for k in fields)+'</tr></thead><tbody>'+rows+'</tbody></table></div>'
+    head=''.join(f'<th title="{_esc(COLUMN_TIPS[k])}">{_esc(k)}</th>' if k in COLUMN_TIPS else f'<th>{_esc(k)}</th>' for k in fields)
+    return '<div class="scroll"><table><thead><tr>'+head+'</tr></thead><tbody>'+rows+'</tbody></table></div>'
+
+
+def _frequency_settings_markup(clean):
+    """Explain the three frequency settings so a 50 Hz axis is not read as clean signal."""
+    rec=clean.get('recording') or {}
+    prov=clean.get('provenance') or {}
+    pre=(clean.get('shared_metrics') or {}).get('preprocessing') or {}
+    sfreq=rec.get('sample_rate_hz')
+    mains=prov.get('mains_frequency_hz')
+    try:
+        axis=f'0 to {min(50.0, float(sfreq)/2):g} Hz' if sfreq else '0 to min(50, sampling rate / 2) Hz'
+    except (TypeError, ValueError):
+        axis='0 to min(50, sampling rate / 2) Hz'
+    try:
+        mains_txt=f'{float(mains):g} Hz'
+        target=f'{float(mains)-1:g} to {float(mains)+1:g} Hz'
+        flank=f'{float(mains)-5:g} to {float(mains)+5:g} Hz'
+    except (TypeError, ValueError):
+        mains_txt,target,flank='the configured mains frequency','mains ± 1 Hz','mains ± 5 Hz'
+    filt=pre.get('filtered_quality') or '1.0-45.0 Hz'
+    rate=f' This recording: {float(sfreq):g} Hz sampling.' if isinstance(sfreq,(int,float)) else ''
+    return f'''<section id="frequency-settings"><h2>Frequency settings</h2>
+<p class="muted">Three different frequency ranges are used. They are not the same thing.{_esc(rate)}</p>
+<ul>
+<li title="Band-pass applied to the signal-quality and filtered copies. The upper edge is capped at 0.9 × Nyquist (half the sampling rate)."><strong>Band-pass filter: {_esc(filt)}.</strong> The 1.0 to 45.0 Hz band-pass, with the upper edge capped at 0.9 × Nyquist (half the sampling rate). Band powers and statistics in this report use the unfiltered signal unless a section says otherwise.</li>
+<li title="The spectrum chart x-axis. It can extend past the 45 Hz filter edge."><strong>Spectrum chart axis: {_esc(axis)}.</strong> The PSD chart can show up to 50 Hz, past the 45 Hz filter edge. Activity between 45 and 50 Hz on the chart is not filtered clean signal and can include line noise.</li>
+<li title="Line-noise check on the unfiltered PSD: power at mains ± 1 Hz compared with the neighbouring band out to mains ± 5 Hz."><strong>Line-noise (hum) check at {_esc(mains_txt)}:</strong> power in {_esc(target)} (mains ± 1 Hz) is compared with the neighbouring band {_esc(flank)} (mains ± 5 Hz, excluding the ± 1 Hz target). Choose 50 Hz (for example Europe, India) or 60 Hz (for example the US, Canada) to match where the recording was made.</li>
+<li title="YASA automatic sleep staging (Vallat and Walker, 2021, eLife)."><strong>Sleep staging:</strong> YASA scores 30-second epochs and needs a sampling rate of at least 80 Hz and at least 300 seconds (5 minutes) of EEG. Spindle and slow-wave detection needs at least 50 Hz.</li>
+</ul><p class="muted">Spectral entropy is reported in bits (log base 2 of the normalized PSD).</p></section>'''
 
 
 
@@ -363,6 +400,7 @@ def save_report(out: Path, report: dict, player: dict | None, figures: dict[str,
 {artifact_markup}
 {_specialized_markup(out,clean.get('specialized_metrics',{}))}
 <section><h2>Shared EEG spectral statistics</h2><p class="muted">Raw-signal PSD bandpower integrated in V². Spectral estimator: {_esc((clean.get('shared_metrics') or {}).get('preprocessing',{}).get('psd_method','legacy full-record periodogram'))}. Interpret band ratios with preprocessing and montage context.</p>{_table(metric_rows)}</section>
+{_frequency_settings_markup(clean)}
 <section><h2>IONM-style signal-quality screening</h2><p class="muted">Heuristic grading, not validated artifact removal or medical IONM interpretation.</p>{_table(qual_rows)}</section>
 {''.join(images)}
 {GRAPH_PAGING_JS}

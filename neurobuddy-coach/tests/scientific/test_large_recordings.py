@@ -93,7 +93,7 @@ def test_merged_chunks_match_serial_accumulator():
         local.add(chunk, start=start, stride=stride)
         merged.merge_chunk(local)
         start += chunk.shape[1]
-    for name in ('s', 's2', 's3', 's4', 'diff_sq', 'diff2_sq', 'low', 'high', 'abspeak', 'psd_sum'):
+    for name in ('mean', 'm2', 'm3', 'm4', 's2', 'diff_sq', 'diff2_sq', 'low', 'high', 'abspeak', 'psd_sum'):
         assert np.array_equal(getattr(serial, name), getattr(merged, name), equal_nan=True), name
     assert serial.n == merged.n
     assert np.array_equal(serial.zc, merged.zc)
