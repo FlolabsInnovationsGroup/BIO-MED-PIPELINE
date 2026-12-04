@@ -246,6 +246,8 @@ def test_end_of_exercise_dropout_refuses_hr_recovery(tmp_path):
     assert v['hr.end_exercise_bpm'] is None and v['hr.hrr60_bpm'] is None and v['hr.hrr30_bpm'] is None
     assert v['hr.exercise_peak_bpm'] is not None
     assert any('strap dropout' in n for n in r['notes'])
+    html = c.ADAPTER.values_html(r)                    # the report renders without an end-exercise marker
+    assert 'HR recovery is not measured' in html and 'HRR60 =' not in html
 
 
 def test_end_dropout_counts_only_sustained_artifacts_near_the_end():

@@ -74,3 +74,5 @@
 .atlas-license-warning p{color:#ffd6d6;font-size:11px}
 .atlas-license-warning label{display:flex;gap:8px;align-items:flex-start;color:#ffe3e3}
 #ds-record{width:100%;margin-top:6px}
+#ds-info a,.atlas-license-warning a{color:#7fe3d2;text-decoration:underline}
+#ds-pick{width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
