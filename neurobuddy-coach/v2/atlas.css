@@ -43,5 +43,5 @@
 .atlas-chip{display:inline-flex;align-items:center;gap:6px;background:#29284e;color:#d2cfff;border-radius:16px;padding:4px 6px 4px 11px;font-size:11px}
 .atlas-chip button{border:0;background:#3a3870;color:#fff;border-radius:50%;width:20px;height:20px;line-height:1}
 .recording[draggable="true"],summary[draggable="true"]{cursor:grab}
-@media(max-width:670px){.sidebar-player{display:none}.atlas-grid{grid-template-columns:1fr}.atlas-settings-grid{grid-template-columns:1fr}.atlas-inline-field{min-width:0;width:100%}}
+@media(max-width:670px){.atlas-grid{grid-template-columns:1fr}.atlas-settings-grid{grid-template-columns:1fr}.atlas-inline-field{min-width:0;width:100%}}
 .atlas-drop-icon{font-size:34px;color:#adabf8;line-height:1}

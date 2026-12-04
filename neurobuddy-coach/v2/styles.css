@@ -116,20 +116,13 @@
 .shelf-source{font-size:10px;color:#9fd8cc;margin:0}
 @media(max-width:800px){.explorer-layout{grid-template-columns:1fr}}
 @media(min-width:671px){.sidebar{position:sticky;top:0;height:100vh;overflow:auto}}
-.brand .nb-neuron{width:64px;height:50px;flex:0 0 auto;margin:0;padding:2px;position:relative;border-radius:10px;background:linear-gradient(130deg,rgba(180,210,232,.52),rgba(125,144,181,.08) 24%,rgba(250,72,75,.24) 60%,rgba(185,208,225,.36));box-shadow:0 10px 24px rgba(0,0,0,.44),0 0 18px rgba(220,55,67,.08),inset 0 1px 0 rgba(255,255,255,.25);isolation:isolate}
-.brand .nb-neuron__stage{position:relative;overflow:hidden;width:100%;height:100%;border-radius:9px;background:#fffdfa}
-.brand .nb-neuron__image{width:100%;height:100%;object-fit:contain;display:block;user-select:none;-webkit-user-drag:none}
-.brand .nb-neuron__signal{pointer-events:none;position:absolute;left:47%;top:50.5%;width:34%;height:2px;border-radius:999px;background:linear-gradient(90deg,transparent 0%,transparent 16%,rgba(255,57,69,0) 32%,rgba(255,57,69,.45) 42%,rgba(255,220,218,.72) 49%,rgba(255,57,69,.45) 56%,transparent 68%,transparent 100%);background-size:260% 100%;mix-blend-mode:multiply;opacity:.42;animation:nb-neural-pulse 5s linear infinite}
-.brand .nb-neuron__gloss{position:absolute;inset:0;pointer-events:none;background:linear-gradient(135deg,rgba(255,255,255,.16),transparent 25%,transparent 78%,rgba(98,121,147,.06));opacity:.7}
-@keyframes nb-neural-pulse{from{background-position:135% 0}to{background-position:-125% 0}}
-@media(prefers-reduced-motion:reduce){.brand .nb-neuron__signal{animation:none}}
-.nav-button .nb-tab-icon{width:26px;height:20px;flex:0 0 auto;display:inline-grid;padding:1px;border-radius:5px;background:linear-gradient(130deg,rgba(180,210,232,.52),rgba(125,144,181,.08) 24%,rgba(250,72,75,.24) 60%,rgba(185,208,225,.36));box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
-.nav-button .nb-tab-icon img{width:100%;height:100%;object-fit:contain;display:block;border-radius:4px;background:#fffdfa;user-select:none;-webkit-user-drag:none}
-.processing-panel .drop-icon,#advanced-drop .drop-icon{width:84px;height:64px;display:grid;padding:3px;border-radius:12px;background:linear-gradient(130deg,rgba(180,210,232,.52),rgba(125,144,181,.08) 24%,rgba(250,72,75,.24) 60%,rgba(185,208,225,.36));box-shadow:0 10px 24px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.25);font-size:0}
-.processing-panel .drop-icon img,#advanced-drop .drop-icon img{width:100%;height:100%;object-fit:contain;display:block;border-radius:9px;background:#fffdfa;user-select:none;-webkit-user-drag:none}
-.sidebar-player{margin-top:auto;margin-bottom:auto;display:grid;gap:8px;min-width:0}
-.sidebar-player video{width:100%;max-height:168px;border-radius:10px;background:#070b16;border:1px solid #323f59}
-.sidebar-player small{color:#91a0ba;font-size:10px;line-height:1.4;padding:0 4px}
+.brand .nb-neuron{width:52px;height:52px;flex:0 0 auto;margin:0;padding:2px;position:relative;border-radius:10px;background:linear-gradient(130deg,rgba(0,213,239,.55),rgba(0,213,239,.06) 40%,rgba(0,213,239,.32));box-shadow:0 10px 24px rgba(0,0,0,.44),0 0 18px rgba(0,213,239,.14),inset 0 1px 0 rgba(255,255,255,.25);isolation:isolate}
+.brand .nb-neuron__stage{position:relative;overflow:hidden;width:100%;height:100%;border-radius:9px;background:#000}
+.brand .nb-neuron__image{width:100%;height:100%;object-fit:contain;padding:4px;display:block;user-select:none;-webkit-user-drag:none}
+.nav-button .nb-tab-icon{width:22px;height:22px;flex:0 0 auto;display:inline-grid;padding:1px;border-radius:5px;background:linear-gradient(130deg,rgba(0,213,239,.55),rgba(0,213,239,.06) 40%,rgba(0,213,239,.32));box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.nav-button .nb-tab-icon img{width:100%;height:100%;object-fit:contain;padding:2px;display:block;border-radius:4px;background:#000;user-select:none;-webkit-user-drag:none}
+.processing-panel .drop-icon,#advanced-drop .drop-icon{width:68px;height:68px;display:grid;padding:3px;border-radius:12px;background:linear-gradient(130deg,rgba(0,213,239,.55),rgba(0,213,239,.06) 40%,rgba(0,213,239,.32));box-shadow:0 10px 24px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.25);font-size:0}
+.processing-panel .drop-icon img,#advanced-drop .drop-icon img{width:100%;height:100%;object-fit:contain;padding:7px;display:block;border-radius:9px;background:#000;user-select:none;-webkit-user-drag:none}
 .sidebar-bottom{margin-top:0}
 /* AI report analysis (Advanced Analysis) */
 .not-connected.connected{background:#15372e;color:#90ead0;border-color:#2f7c68}

@@ -324,21 +324,6 @@
   }
   document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.tab)));
   window.NeurobuddyShelf.install({api,safe,notify,state,linkTarget,renderTarget});
-  function showWalkthrough(){
-    const player=$('walkthrough-player');
-    const label=$('walkthrough-label');
-    if(!player)return;
-    const next=['v2/videos/all-tests.mp4','Oddball, motor imagery, then sleep'];
-    const playing=!player.paused&&!player.ended;
-    const file=next[0].slice(next[0].lastIndexOf('/')+1);
-    if(!player.currentSrc.endsWith(file)){
-      player.src=next[0];
-      if(playing)player.play().catch(()=>{});
-    }
-    if(label)label.textContent=next[1];
-  }
-  $('test-type').addEventListener('change',showWalkthrough);
-  showWalkthrough();
   $('processing-mode').addEventListener('change',()=>{state.target=null;renderTarget();});
   $('selected-target').addEventListener('click',e=>{if(e.target.id==='clear-target'){state.target=null;renderTarget();}});
   attachDrop($('processing-drop'),'application/x-neurobuddy-source',item=>linkTarget(item.type,item.id,item.name));
