@@ -124,8 +124,9 @@
     {id: 'rr_unit', label: 'RR unit', type: 'select', default: 'auto', options: [{value: 'auto', label: 'Auto-detect'}, {value: 'ms', label: 'Milliseconds'}, {value: 's', label: 'Seconds'}]},
     {id: 'window_start_s', label: 'Window start (s)', type: 'number', default: 0, min: 0, step: 1},
     {id: 'window_s', label: 'Window length (s, 0 = whole record)', type: 'number', default: 300, min: 0, step: 1},
+    {id: 'threshold_sd', label: 'Flag threshold (± SD)', type: 'select', default: 3, options: [2, 2.5, 3, 3.5].map(v => ({value: v, label: `±${v} SD`})), help: 'Configurable working hypothesis, not a validated cut-off'},
   ];
-  const HRV_HELP = "HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals. A comparison needs at least 3 ready baseline shelves with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.";
+  const HRV_HELP = "HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals; LF and HF power (spline + Welch) for 120-600 s windows only. Inputs: beat annotations, RR tables or raw ECG (beats detected with NeuroKit2). A comparison needs at least 3 ready baseline shelves with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.";
   const moduleSettings = () => st.module.id === 'hrv' ? HRV_SETTINGS : (st.module.adapter?.settings || []);
   const settingKey = id => `${st.pipeline.id}/${st.module.id}/${id}`;
   function renderSettings() {
@@ -298,7 +299,7 @@
       <div class="import-source-options">
       ${isHRV ? `<button type="button" class="source-option" id="imp-physionet"><strong>◇ PhysioNet connector</strong><small>Normal Sinus Rhythm RR Interval Database (nsr2db 1.0.0). Files are checked against the published SHA-256.</small></button>` : ''}
       ${(ad.fixtures || []).length ? `<button type="button" class="source-option" id="imp-fixture"><strong>◈ Synthetic fixture (labelled)</strong><small>Known-answer test data, not a real athlete. Reports made from it are marked SYNTHETIC.</small></button>` : ''}
-      <button type="button" class="source-option" id="imp-downloads"><strong>↓ Downloads</strong><small>${esc(isHRV ? 'RR interval CSV/TXT, or a WFDB header (.hea) with its beat annotation file.' : (ad.intake_note || downloads?.name || ''))}</small></button></div>
+      <button type="button" class="source-option" id="imp-downloads"><strong>↓ Downloads</strong><small>${esc(isHRV ? 'RR interval CSV/TXT, raw single-lead ECG CSV (ecg_mv column, "# fs_hz: 250" line), or a WFDB header (.hea) with its beat annotation file.' : (ad.intake_note || downloads?.name || ''))}</small></button></div>
       ${providers.filter(p => p.status === 'planned').map(p => `<p class="helper">Planned: ${esc(p.name)} (not connected; needs ${p.kind === 'app' ? 'provider approval' : 'review'}).</p>`).join('')}
       <div id="imp-panel"></div>`;
     $('imp-physionet')?.addEventListener('click', () => safe(() => physionetPanel(s)));

@@ -6,6 +6,7 @@ or athlete created in any pipeline (including the EEG workspace) is the same UUI
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import csv
 import hashlib
 import json
@@ -395,6 +396,11 @@ def install(app, base):
                     ad.inspect(folder, names)
                 except (adapter_base.AdapterInputError, ValueError, UnicodeDecodeError) as exc:
                     error = str(exc)
+            elif ad is None and shelf['module_id'] == 'hrv' and hrv.describe_inputs(names)['ready']:
+                try:
+                    hrv.load_beats(folder, names, hrv.clean_params({}))   # same validation as a run, before Ready
+                except (ValueError, UnicodeDecodeError) as exc:
+                    error = str(exc)
             if error:
                 for f in stored:
                     (folder / f['name']).unlink(missing_ok=True)
@@ -503,13 +509,26 @@ def install(app, base):
                     'baseline_shelf_ids': []}, reasons
         bases = ready_shelves(db, athlete['id'], module_id, role='baseline', protocol=test['protocol'])
         other = [s for s in ready_shelves(db, athlete['id'], module_id, role='baseline') if s['protocol'] != test['protocol']]
+        # the same file on two shelves is one observation, not two (spec section 12: no false independence)
+        fingerprint = lambda s: tuple(sorted(f['sha256'] for f in shelf_files(db, s['id'])))
+        seen, unique, duplicates = {fingerprint(test): test['label']}, [], []
+        for s in bases:
+            fp = fingerprint(s)
+            if fp in seen:
+                duplicates.append({'shelf_id': s['id'], 'label': s['label'],
+                                   'reason': f'same input files as "{seen[fp]}"; not an independent observation'})
+            else:
+                seen[fp] = s['label']
+                unique.append(s)
+        bases = unique
         ad = adapters.get(test['pipeline_id'], module_id)
         need = ad.min_baseline_shelves if ad else hrv.METRICS[0].min_sessions
         if len(bases) < need:
             reasons.append(f'Needs at least {need} ready baseline shel{"f" if need == 1 else "ves"} with protocol "{test["protocol"]}"; has {len(bases)}.')
         return {'athlete_id': athlete['id'], 'athlete_name': athlete['name'], 'test_shelf_id': test['id'],
                 'test_label': test['label'], 'protocol': test['protocol'], 'baseline_shelf_ids': [s['id'] for s in bases],
-                'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]}, reasons
+                'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]
+                            + duplicates}, reasons
 
     def _validate(db, body: JobBody):
         mod = check_module(body.pipeline_id, body.module_id)
@@ -611,6 +630,7 @@ def install(app, base):
         q = test['features']['quality']
         comparisons, snapshots = [], []
         for cfg in hrv.METRICS:
+            cfg = dataclasses.replace(cfg, threshold_sd=params['threshold_sd'])
             value = test['features']['values'].get(cfg.metric_id)
             if mode == 'single':
                 snap = baseline.fit(cfg, [])
@@ -636,7 +656,9 @@ def install(app, base):
                'measurement_date': test_shelf.get('measurement_date'),
                'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
-               'baseline_history': [(s['label'], r['features']['values'].get('hrv.rmssd_ms')) for s, r in history]}
+               'excluded': plan.get('excluded') or [],
+               'baseline_histories': {m.metric_id: [(s.get('measurement_date') or s['label'], r['features']['values'].get(m.metric_id))
+                                                    for s, r in history] for m in hrv.METRICS}}
         html = hrv_report.render_report(ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P01',
                         'module_id': 'hrv', 'role': 'descriptive' if mode == 'single' else 'comparison',
@@ -699,7 +721,8 @@ def install(app, base):
         hist_sessions = sorted(((s, sess) for s, r in history for sess in r['sessions']),
                                key=lambda x: (x[1].get('date') or '', x[0]['created_at']))
         comparisons, snapshots = [], []
-        for cfg in ad.metrics:
+        metrics = [dataclasses.replace(m, threshold_sd=params['threshold_sd']) for m in ad.metrics_for([test] + [r for _, r in history])]
+        for cfg in metrics:
             snap = None
             if mode == 'comparison':
                 snap = baseline.fit(cfg, [(f'{s["id"]}:{sess["session_id"]}', sess['values'].get(cfg.metric_id), sess['quality'])
@@ -713,7 +736,7 @@ def install(app, base):
                     row['flag'] = 'descriptive' if value is not None else 'not_available'
                 else:
                     row = baseline.compare(cfg, value, sess['quality'], snap)
-                row.update(date=sess.get('date'), session_id=sess['session_id'])
+                row.update(date=sess.get('date'), session_id=sess['session_id'], extra=ad.row_extra(sess, cfg))
                 comparisons.append(row)
             if snap is not None and snap.n:
                 snapshots.append(snap)
@@ -730,12 +753,26 @@ def install(app, base):
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
         title = f'{ad.name} {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
-        hm = next((m.metric_id for m in ad.metrics if any(sess['values'].get(m.metric_id) is not None for _, sess in hist_sessions)), None)
+        with_data = [m for m in metrics if any(sess['values'].get(m.metric_id) is not None for _, sess in hist_sessions)]
+        hm = with_data[0].metric_id if with_data else None
+        trends = []
+        if mode == 'comparison':
+            wanted = set(ad.trend_metrics(with_data))
+            for cfg in with_data:
+                if cfg.metric_id not in wanted:
+                    continue
+                rows = [c for c in comparisons if c['metric_id'] == cfg.metric_id]
+                band = (rows[0]['baseline_low'], rows[0]['baseline_high']) if rows and rows[0].get('baseline_low') is not None else None
+                trends.append({'metric_id': cfg.metric_id, 'label': cfg.label, 'unit': cfg.unit, 'band': band,
+                               'history': [(sess.get('date') or s['label'], sess['values'].get(cfg.metric_id)) for s, sess in hist_sessions],
+                               'tests': [(c.get('date'), c['value']) for c in rows],
+                               'caption': ad.trend_caption(cfg, test) if hasattr(ad, 'trend_caption') else ''})
         ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
                'athlete_id': athlete['id'], 'revision': prev + 1, 'generated_at': base.now(), 'measurement_date': mdate,
                'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
-               'quality': quality, 'synthetic': synthetic, 'history_metric': hm,
+               'quality': quality, 'synthetic': synthetic, 'history_metric': hm, 'metrics': metrics, 'trends': trends,
+               'excluded': plan.get('excluded') or [],
                'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else []}
         html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,

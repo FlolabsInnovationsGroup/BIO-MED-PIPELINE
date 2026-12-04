@@ -181,6 +181,6 @@ def test_invalid_upload_is_rolled_back(cli):
 def test_planned_modules_still_refuse_shelves(cli):
     team = cli.post('/api/v3/teams', json={'name': 'T'}).json()
     ath = cli.post('/api/v3/athletes', json={'team_id': team['id'], 'name': 'A'}).json()
-    for pid, mid in (('P01', 'lactate'), ('P04', 'vo2max_ref')):
+    for pid, mid in (('P03', 'emg'), ('P04', 'vo2max_ref'), ('P10', 'ai_analysis')):
         r = cli.post('/api/v3/shelves', json={'athlete_id': ath['id'], 'pipeline_id': pid, 'module_id': mid})
         assert r.status_code == 422

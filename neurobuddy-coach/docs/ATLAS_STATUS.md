@@ -24,7 +24,7 @@ Each feature is labelled as the specification asks: **implemented/tested**, **fi
 | 14 | P02 EEG = existing Neuro-Buddy engine and workspace, untouched; its completed reports appear under P02 in Reports and AI Analysis (read-only mirror, no copying) | implemented/tested |
 | 10, 11 | AI Analysis: drag report/athlete/team, latest per sub-pipeline, date range, exclusions shown, deterministic evidence package with P01–P11 + P10 sections, preview + download, per-athlete AI runs (never pooled), P10 HTML report, AI reports excluded from AI input by default, numbers in AI text checked against evidence | implemented/tested with a mocked AI provider. Uses the existing `NEUROBUDDY_AI_*` configuration |
 
-## P01 VO2 max (PR 2, stacked on PR 1)
+## P01 Physiological, all elements (PR 2, stacked on PR 1)
 
 | Spec section | Feature | Status |
 |---|---|---|
@@ -34,7 +34,14 @@ Each feature is labelled as the specification asks: **implemented/tested**, **fi
 | 13 | VO2 routed to P04 "VO2 max (from P01)" as a reference view: same report ID in the P04 branch of Reports, `/api/v3/references`, AI evidence counts it once under P01 with a reference note in P04 | implemented/tested |
 | 05 | P05 "HRV / RHR trends" is a reference view of P01 HRV the same way | implemented/tested |
 | 18 | Public CPET source | **blocked on owner decision**: candidate PhysioNet treadmill-exercise-cardioresp 1.0.1 is open access but licensed for scientific research only, no sharing |
-| 13 | Lactate, cardiovascular response, biomarkers | planned |
+| 13 | HRV frequency domain: cubic spline to 4 Hz, linear detrend, Welch PSD (Hann, 256 s segments, 50 % overlap), LF 0.04-0.15 Hz, HF 0.15-0.40 Hz, LF/HF (log model). Only 120-600 s windows with valid quality; PSD chart in the report | implemented/tested (known-answer sine tests) |
+| 13 | HRV from raw ECG (CSV with `ecg_mv`/`ecg_uv`/`ecg` and declared sampling rate 100-2000 Hz, >= 60 s): NeuroKit2 cleaning and R-peak detection, then the same RR pipeline | implemented/tested (synthetic ECG with known RR) |
+| 13 | HRV report visuals: tachogram, quality and beat counts, feature table, PSD, baseline trend charts for RMSSD, resting HR, SDNN, HF | implemented/tested |
+| 13 | Lactate: stage CSV (watts or km/h), 2.0 and 4.0 mmol/L (OBLA) by interpolation, baseline + 1.0 mmol/L, Dmax (cubic fit, >= 4 stages), peak lactate, HR at 4 mmol/L; curve chart with all thresholds marked; "never reached" notes | **fixture-only**: 5 labelled synthetic fixtures (cycling, treadmill) with known answers |
+| 13 | Cardiovascular response / HR recovery: rest, exercise, recovery phases; pre-exercise resting HR, exercise peak (10 s), HRR30/60/120, HR rise; full curve and recovery zoom with HRR markers | **fixture-only**: 4 labelled synthetic fixtures with known answers |
+| 13 | Biomarkers: marker, value, unit, lab method, lab reference range, lab; censored results (`<x`, `>x`) kept but not used as numbers; one metric per marker + unit + method (no conversion or pooling); lab range shown as context, separate from the personal-baseline flag; no diagnosis | **fixture-only**: labelled synthetic panels |
+| 15 | Statistics in every P01 report: sample SD (ddof = 1, df stated), minimum 3 sessions ("building" otherwise), zero variance gives no z, log models for skewed metrics (RMSSD, SDNN, LF, HF, LF/HF), configurable flag threshold (2, 2.5, 3, 3.5 SD), duplicate input files excluded as not independent, tests never in their own reference, trend chart only with >= 2 numeric baseline values | implemented/tested |
+| 18 | Provider HRV/RHR summaries (Garmin, WHOOP, Oura, Polar) | blocked: app connectors need provider approval and credentials |
 
 ## Not in this release
 

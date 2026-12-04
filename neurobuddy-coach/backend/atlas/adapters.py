@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .adapter_base import Adapter
-from . import vo2
+from . import biomarkers, cardio, lactate, vo2
 
 ADAPTERS: dict[tuple[str, str], Adapter] = {}
 
@@ -12,7 +12,8 @@ def register(adapter: Adapter) -> Adapter:
     return adapter
 
 
-register(vo2.ADAPTER)
+for _a in (vo2.ADAPTER, lactate.ADAPTER, cardio.ADAPTER, biomarkers.ADAPTER):
+    register(_a)
 
 
 def get(pipeline_id: str, module_id: str) -> Adapter | None:

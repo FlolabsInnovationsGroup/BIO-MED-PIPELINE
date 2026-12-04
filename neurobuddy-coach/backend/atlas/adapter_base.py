@@ -22,6 +22,11 @@ from .baseline import MetricConfig
 from .render import esc, num
 
 
+THRESHOLD_FIELD = {'id': 'threshold_sd', 'label': 'Flag threshold (± SD)', 'type': 'select', 'default': 3.0,
+                   'options': [{'value': v, 'label': f'±{v:g} SD'} for v in (2.0, 2.5, 3.0, 3.5)],
+                   'help': 'Configurable working hypothesis, not a validated cut-off. Changing it makes a new report revision.'}
+
+
 class AdapterInputError(ValueError):
     """Raised for missing, malformed or incompatible input. The message is shown to the coach."""
 
@@ -45,9 +50,13 @@ class Adapter:
     single_session_per_shelf: bool = True
 
     # ---- contract
+    def all_settings(self) -> list[dict]:
+        return list(self.settings) + [THRESHOLD_FIELD]
+
     def clean_params(self, raw: dict | None) -> dict:
-        p = {**self.default_params, **{k: v for k, v in (raw or {}).items() if k in self.default_params}}
-        for field in self.settings:
+        defaults = {**self.default_params, 'threshold_sd': THRESHOLD_FIELD['default']}
+        p = {**defaults, **{k: v for k, v in (raw or {}).items() if k in defaults}}
+        for field in self.all_settings():
             key = field['id']
             if key not in p:
                 continue
@@ -97,8 +106,20 @@ class Adapter:
     def protocol_label(self, params: dict) -> str:
         return str(params.get('protocol', ''))
 
+    def metrics_for(self, analyses: list[dict]) -> list[MetricConfig]:
+        """Metrics present in these analyses. Fixed for most adapters; biomarkers build them from the data."""
+        return self.metrics
+
+    def row_extra(self, session: dict, cfg: MetricConfig) -> dict:
+        """Extra evidence fields for one (session, metric), for example a lab reference range."""
+        return {}
+
+    def trend_metrics(self, metrics: list[MetricConfig]) -> list[str]:
+        """Metrics that get a baseline trend chart in comparison reports."""
+        return [m.metric_id for m in metrics][:3]
+
     def catalogue(self) -> dict:
-        return {'engine': self.engine_version, 'settings': self.settings, 'accept': ','.join(self.suffixes),
+        return {'engine': self.engine_version, 'settings': self.all_settings(), 'accept': ','.join(self.suffixes),
                 'intake_note': self.intake_note, 'synthetic_only': self.synthetic_only,
                 'min_baseline_shelves': self.min_baseline_shelves, 'min_baseline_sessions': self.min_baseline_sessions,
                 'fixtures': [{'id': f['id'], 'label': f['label'], 'note': f.get('note', '')} for f in self.fixtures],
@@ -140,7 +161,7 @@ def evidence_rows(adapter: Adapter, report_id: str, comparisons: list[dict], met
             'threshold_sd': c.get('threshold_sd'), 'quality': c['quality'], 'protocol': meta.get('protocol'),
             'kind': c.get('kind') or KIND_BY_METRIC.get(c['metric_id'], 'measured-derived'),
             'date': c.get('date') or meta.get('measurement_date'), 'session_id': c.get('session_id'),
-            'source': meta.get('source_label'), 'synthetic': bool(meta.get('synthetic'))})
+            'source': meta.get('source_label'), 'synthetic': bool(meta.get('synthetic')), **(c.get('extra') or {})})
     return rows
 
 
@@ -191,7 +212,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
         building = [c for c in ctx['comparisons'] if c.get('baseline_state') != 'established']
         if building:
             n = max((c.get('baseline_n') or 0) for c in building)
-            need = max(adapter_metric(adapter, c['metric_id']).min_sessions for c in building)
+            need = max(adapter_metric(adapter, c['metric_id'], ctx).min_sessions for c in building)
             body.append(f'<p><strong>Baseline: building</strong> for {len(building)} metric(s). {n} valid compatible session(s) '
                         f'available; at least {need} needed. No deviation is computed for those metrics.</p>')
         body.append(render.table(
@@ -200,17 +221,13 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
               f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
               esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
               f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
-        hist = ctx.get('baseline_history') or []
-        hm = ctx.get('history_metric')
-        if hist and hm:
-            pts = [(i, v) for i, (_, v) in enumerate(hist) if v is not None]
-            tests = [c for c in ctx['comparisons'] if c['metric_id'] == hm and c['value'] is not None]
-            band = (tests[0]['baseline_low'], tests[0]['baseline_high']) if tests and tests[0].get('baseline_low') is not None else None
-            cfg = adapter_metric(adapter, hm)
-            body.append(render.line_svg(pts, title=f'{cfg.label}: baseline sessions and test', x_label='Session',
-                                        y_label=f'{cfg.label} ({cfg.unit})',
-                                        markers=[(len(hist) + i, c['value']) for i, c in enumerate(tests)], band=band))
-            body.append('<p class="note">Blue line: baseline sessions in order. Red dot(s): test session(s). Green band: personal range.</p>')
+        for tr in ctx.get('trends') or []:
+            body.append(render.trend_chart(tr))
+    metrics = ctx.get('metrics') or adapter.metrics
+    body.append(render.stats_block(threshold_sd=(a.get('params') or {}).get('threshold_sd', 3.0),
+                                   min_sessions=max((m.min_sessions for m in metrics), default=3),
+                                   log_metrics=[m.label for m in metrics if m.transform == 'log'],
+                                   excluded=ctx.get('excluded'), mode=ctx['mode']))
     body.append('<h2>5. Elevated, reduced and otherwise abnormal metrics</h2>')
     if not compared:
         body.append('<p>None flagged: no baseline, so no deviation can be stated.</p>')
@@ -241,8 +258,8 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     return render.page(ctx['title'], ''.join(body))
 
 
-def adapter_metric(adapter: Adapter, metric_id: str) -> MetricConfig:
-    return next(m for m in adapter.metrics if m.metric_id == metric_id)
+def adapter_metric(adapter: Adapter, metric_id: str, ctx: dict | None = None) -> MetricConfig:
+    return next(m for m in ((ctx or {}).get('metrics') or adapter.metrics) if m.metric_id == metric_id)
 
 
 def finite(v):
