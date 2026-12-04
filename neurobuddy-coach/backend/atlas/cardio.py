@@ -2,7 +2,8 @@
 heart-rate recovery (HRR).
 
 Input: HR time-series CSV, one row per sample: ``time_s, hr_bpm, phase`` (``rest``, ``exercise``,
-``recovery``) and optional ``workload_w``. Metadata lines ``# key: value`` (test_id, test_date, protocol,
+``recovery``; an optional ``warmup`` between rest and exercise is kept but never counted as rest) and optional
+``workload_w``. Metadata lines ``# key: value`` (test_id, test_date, protocol,
 recovery_posture, synthetic). Phases must appear in that order: optional rest, then exercise, then
 recovery.
 
@@ -31,7 +32,7 @@ from .render import esc, num
 from .vo2 import trailing_means
 
 ENGINE_VERSION = 'atlas-cardio/1.0.0'
-PHASES = ('rest', 'exercise', 'recovery')
+PHASES = ('rest', 'warmup', 'exercise', 'recovery')
 METRICS = [
     MetricConfig('hr.rest_pre_exercise_bpm', 'Pre-exercise resting HR', 'bpm'),
     MetricConfig('hr.exercise_peak_bpm', 'Exercise peak HR (10 s mean)', 'bpm'),
@@ -74,11 +75,11 @@ def parse(text: str) -> dict:
             raise AdapterInputError(f'Row {n}: time_s and hr_bpm must be numbers.') from exc
         ph = r[pi].strip().lower() if pi < len(r) else ''
         if ph not in PHASES:
-            raise AdapterInputError(f'Row {n}: phase must be rest, exercise or recovery.')
+            raise AdapterInputError(f'Row {n}: phase must be rest, warmup, exercise or recovery.')
         if t <= prev_t:
             raise AdapterInputError(f'Row {n}: time must increase strictly.')
         if PHASES.index(ph) < order:
-            raise AdapterInputError(f'Row {n}: phases must run rest -> exercise -> recovery.')
+            raise AdapterInputError(f'Row {n}: phases must run rest -> warmup -> exercise -> recovery.')
         if not 25 <= hr <= 240:
             raise AdapterInputError(f'Row {n}: HR {hr:g} bpm is outside the plausible range 25-240.')
         order, prev_t = PHASES.index(ph), t

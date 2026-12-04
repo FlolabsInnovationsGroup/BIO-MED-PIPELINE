@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, evidence, hrv, hrv_report, inputs, physionet, registry
+from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?$')
@@ -55,6 +55,14 @@ class ImportBody(BaseModel):
     provider: str
     dataset: str = Field(max_length=40)
     record: str = Field(max_length=64)
+    link: str | None = Field(default=None, max_length=300)
+    acknowledge_license: bool = False
+
+
+class ResolveBody(BaseModel):
+    link: str = Field(default='', max_length=300)
+    dataset_id: str | None = Field(default=None, max_length=40)
+    module_id: str | None = Field(default=None, max_length=40)
 
 
 class FixtureBody(BaseModel):
@@ -90,6 +98,7 @@ def install(app, base):
     SHELVES, REPORTS = ROOT / 'shelves', ROOT / 'reports'
     for folder in (ROOT, SHELVES, REPORTS):
         folder.mkdir(parents=True, exist_ok=True)
+    datasets.CACHE_ROOT = ROOT / 'datasets'   # original public-dataset files, fetched on request only
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -475,8 +484,74 @@ def install(app, base):
             with LOCK, database() as db:
                 db.execute("UPDATE atlas_imports SET status='failed', error=?, updated_at=? WHERE id=?", (msg[:500], base.now(), import_id))
 
+    # ------------------------------------------------------------------ public-dataset connectors (link + dataset ID)
+    def _ds(fn, *args):
+        try:
+            return fn(*args)
+        except (datasets.DatasetError, physionet.ConnectorError) as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.get('/datasets')
+    def list_datasets(module_id: str):
+        return {'datasets': datasets.for_part(module_id)}
+
+    @router.post('/datasets/resolve')
+    def resolve_dataset(body: ResolveBody):
+        ds = _ds(datasets.resolve, body.link, body.dataset_id)
+        if body.module_id and body.module_id not in ds.parts:
+            raise HTTPException(422, f'{ds.title} does not feed this part. It feeds: {", ".join(ds.parts)}.')
+        return ds.describe()
+
+    @router.get('/datasets/{dataset_id}/records')
+    def dataset_records(dataset_id: str, module_id: str, acknowledge_license: bool = False):
+        ds = _ds(datasets.resolve, '', dataset_id)
+        if module_id not in ds.parts:
+            raise HTTPException(422, 'This dataset does not feed that part.')
+        if ds.research_only and not acknowledge_license:
+            raise HTTPException(403, f'{ds.license}: acknowledge the licence before the files are fetched. {ds.terms}')
+        return {'dataset': ds.describe(), 'records': _ds(ds.records, module_id)}
+
+    def _run_dataset_import(import_id, shelf_id, ds_id, record):
+        try:
+            with database() as db:
+                shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+            got = datasets.DATASETS[ds_id].convert(shelf['module_id'], record)
+            _accept_files(shelf, got['files'], got['provenance']['provider'], got['provenance'], replace=True)
+            with LOCK, database() as db:
+                if got.get('measurement_date'):
+                    db.execute('UPDATE atlas_shelves SET measurement_date=COALESCE(measurement_date, ?) WHERE id=?',
+                               (got['measurement_date'], shelf_id))
+                db.execute("UPDATE atlas_imports SET status='ready', error=NULL, updated_at=? WHERE id=?", (base.now(), import_id))
+        except Exception as exc:
+            if isinstance(exc, HTTPException):
+                msg = str(exc.detail)
+            elif isinstance(exc, (datasets.DatasetError, physionet.ConnectorError, ValueError)):
+                msg = str(exc)
+            else:
+                msg = f'{type(exc).__name__}: {exc}'
+            with LOCK, database() as db:
+                db.execute("UPDATE atlas_imports SET status='failed', error=?, updated_at=? WHERE id=?", (msg[:500], base.now(), import_id))
+
     @router.post('/imports', status_code=202)
     def start_import(body: ImportBody):
+        if body.provider == 'dataset':
+            ds = _ds(datasets.resolve, body.link or '', body.dataset)
+            if ds.research_only and not body.acknowledge_license:
+                raise HTTPException(403, f'{ds.license}: acknowledge the licence before importing. {ds.terms}')
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body.record):
+                raise HTTPException(422, 'Invalid record ID.')
+            key = str(uuid4())
+            with LOCK, database() as db:
+                shelf = must(db, 'atlas_shelves', body.shelf_id, 'Shelf')
+                if shelf['pipeline_id'] != 'P01' or shelf['module_id'] not in ds.parts:
+                    raise HTTPException(422, f'{ds.title} does not feed this part.')
+                busy = db.execute("SELECT 1 FROM atlas_imports WHERE shelf_id=? AND status='importing'", (body.shelf_id,)).fetchone()
+                if busy:
+                    raise HTTPException(409, 'An import is already running for this shelf.')
+                db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (key, body.shelf_id, 'dataset', ds.id, body.record, 'importing', None, base.now(), base.now()))
+            importers.submit(_run_dataset_import, key, body.shelf_id, ds.id, body.record)
+            return {'id': key, 'status': 'importing'}
         if body.provider != 'physionet_nsr2db' or body.dataset not in physionet.DATASETS:
             raise HTTPException(422, 'This provider is not available yet for this pipeline.')
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body.record):

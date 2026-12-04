@@ -57,14 +57,16 @@ def parse(text: str) -> tuple[dict, list[dict]]:
     out, seen = [], set()
     for n, raw in enumerate(rows, start=2):
         r = {(k or '').strip().lower(): (v or '').strip() for k, v in raw.items()}
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', r['date']):
+        if not r['date'] and meta.get('date_not_released'):
+            r['date'] = None   # the source does not release sampling dates (e.g. NHANES); one undated session
+        elif not re.fullmatch(r'\d{4}-\d{2}-\d{2}', r['date']):
             raise AdapterInputError(f'Row {n}: date must be YYYY-MM-DD.')
         if not r['marker'] or not r['unit']:
             raise AdapterInputError(f'Row {n}: marker and unit are required (a value without a unit cannot be compared).')
         method = r.get('method') or 'unspecified'
-        key = (r['date'], slug(r['marker']), slug(r['unit']), slug(method))
+        key = (r['date'] or 'undated', slug(r['marker']), slug(r['unit']), slug(method))
         if key in seen:
-            raise AdapterInputError(f'Row {n}: {r["marker"]} on {r["date"]} appears twice with the same unit and method.')
+            raise AdapterInputError(f'Row {n}: {r["marker"]} on {r["date"] or "the undated sample"} appears twice with the same unit and method.')
         seen.add(key)
         censored, value = None, None
         m = re.fullmatch(r'([<>])\s*([0-9.]+)', r['value'])
@@ -172,7 +174,7 @@ class BiomarkerAdapter(Adapter):
         for r in rows:
             defs.setdefault(r['metric_id'], {'metric_id': r['metric_id'], 'unit': r['unit'],
                                              'label': f'{r["marker"]} ({r["method"]})'})
-            sess = sessions.setdefault(r['date'], {'session_id': f'{name}#{r["date"]}', 'date': r['date'], 'quality': 'valid',
+            sess = sessions.setdefault(r['date'] or 'undated', {'session_id': f'{name}#{r["date"] or "undated"}', 'date': r['date'], 'quality': 'valid',
                                                    'values': {}, 'detail': {'results': {}}})
             sess['values'][r['metric_id']] = r['value']
             sess['detail']['results'][r['metric_id']] = r

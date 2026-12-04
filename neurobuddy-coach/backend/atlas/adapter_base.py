@@ -186,6 +186,14 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
             f'<strong>{esc(quality)}</strong></p>']
     if ctx.get('synthetic'):
         body.append(SYNTHETIC_BANNER)
+    if prov.get('research_only'):
+        body.append('<div class="card" style="border-color:#a65365;background:#2a1820"><strong>RESEARCH USE ONLY.</strong> '
+                    f'Made from {esc(prov.get("provider_name"))} under the {esc(prov.get("license"))}. '
+                    'Do not share this report or its data outside your research team.</div>')
+    elif prov.get('dataset') and prov.get('provider', '').startswith('dataset:'):
+        body.append(f'<div class="card"><strong>Public dataset.</strong> {esc(prov.get("provider_name"))} '
+                    f'({esc(prov.get("version"))}), record {esc(prov.get("record"))}. Real measurements of a study '
+                    f'participant, not of your athlete. Licence: {esc(prov.get("license"))}.</div>')
     body.append('<h2>1. Identity and source</h2>')
     body.append(render.kv([('Team', ctx['team']), ('Athlete', ctx['athlete']), ('Athlete ID', ctx['athlete_id']),
                            ('Shelf', ctx['shelf']['label']), ('Role', ctx['shelf']['role']),

@@ -128,6 +128,7 @@ def load(text: str, unit_override: str = 'auto') -> dict:
     c_scale = 1000.0 if ci is not None and header[ci] == 'vco2_l_min' else 1.0
     hi_ = _col(header, 'hr_bpm', 'hr')
     wi = _col(header, 'workload_w', 'power_w')
+    si = _col(header, 'speed_kmh') if wi is None else None   # treadmill: speed is the intensity for the plateau rule
     pi = _col(header, 'phase')
     samples, prev_t = [], -math.inf
     for n, r in enumerate(rows, start=2):
@@ -141,7 +142,8 @@ def load(text: str, unit_override: str = 'auto') -> dict:
         samples.append({'t': t, 'phase': phase, 'vo2': _float(r, vi, n, 'VO2'),
                         'vco2': _float(r, ci, n, 'VCO2') * c_scale if ci is not None else None,
                         'hr': _float(r, hi_, n, 'HR') if hi_ is not None else None,
-                        'w': _float(r, wi, n, 'workload') if wi is not None else None})
+                        'w': _float(r, wi, n, 'workload') if wi is not None else None,
+                        'speed': _float(r, si, n, 'speed') if si is not None else None})
     ex = [s for s in samples if s['phase'] == 'exercise']
     if len(ex) < 10:
         raise AdapterInputError('Fewer than 10 exercise samples: not a CPET recording.')
@@ -159,7 +161,7 @@ def load(text: str, unit_override: str = 'auto') -> dict:
         if not 25.0 <= mass <= 250.0:
             raise AdapterInputError('body_mass_kg must be between 25 and 250 kg.')
     return {'form': 'cpet_timeseries', 'meta': meta, 'unit': unit, 'mass_kg': mass, 'samples': samples,
-            'has_vco2': ci is not None, 'has_hr': hi_ is not None, 'has_workload': wi is not None}
+            'has_vco2': ci is not None, 'has_hr': hi_ is not None, 'has_workload': wi is not None, 'has_speed': si is not None}
 
 
 def trailing_means(points: list[tuple[float, float]], w: float, t0: float) -> list[tuple[float, float, int]]:
@@ -216,16 +218,17 @@ def cpet_features(data: dict, w: float) -> dict:
         else:
             delta, thr, du = (last - before) * to_ml_min, PLATEAU_ML_MIN, 'mL/min'
         plateau.update(delta=delta, unit=du, threshold=thr)
-        if data['has_workload']:
-            wl = [(s['t'], s['w']) for s in ex]
+        if data['has_workload'] or data.get('has_speed'):
+            key, what = ('w', 'workload') if data['has_workload'] else ('speed', 'treadmill speed')
+            wl = [(s['t'], s[key]) for s in ex]
             w_last, _ = window_mean(wl, t_end - w, t_end)
             w_before, _ = window_mean(wl, t_end - 2 * w, t_end - w)
             if w_last > w_before:
                 plateau.update(assessable=True, met=delta < thr)
             else:
-                plateau['reason'] = 'workload did not increase over the last two windows'
+                plateau['reason'] = f'{what} did not increase over the last two windows'
         else:
-            plateau['reason'] = 'no workload column'
+            plateau['reason'] = 'no workload or speed column'
     else:
         plateau['reason'] = 'exercise phase shorter than two averaging windows'
     rer_peak = None
