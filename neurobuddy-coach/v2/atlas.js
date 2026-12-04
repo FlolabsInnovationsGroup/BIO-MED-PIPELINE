@@ -116,6 +116,7 @@
     renderSettings();
     clearTarget();
     await loadDirectory();
+    if (st.pending && st.pending.module_id === m.id) { const o = st.pending; st.pending = null; await chooseTarget(o); }
   }
   $('module-select').addEventListener('change', e => { location.hash = `#pipeline/${st.pipeline.id}/${e.target.value}`; });
 
@@ -169,7 +170,7 @@
   }
 
   async function loadDirectory() {
-    st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}&module_id=${st.module.id}`);
+    st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}`);   // every part of the pipeline
     renderTree();
   }
   const dragAttr = obj => `draggable="true" data-drag='${esc(JSON.stringify(obj))}'`;
@@ -187,20 +188,50 @@
         <div class="folder-inner">${athletes.map(a => athleteHTML(a, pid, mid)).join('') || '<p class="helper">No athletes yet.</p>'}</div></details>`;
     }).join('');
   }
-  function athleteHTML(a, pid, mid) {
-    const shelves = a.shelves.filter(s => s.pipeline_id === pid && s.module_id === mid);
-    const group = role => shelves.filter(s => s.role === role).map(s => `
-      <div class="recording" ${dragAttr({kind: 'shelf', id: s.id, pipeline_id: pid, module_id: mid})}>
+  // Parts of the pipeline that take data (built or fixture-only); reference and planned parts have no shelves.
+  const parts = () => st.pipeline.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
+  const modById = id => st.pipeline.modules.find(x => x.id === id);
+  function acceptsHTML(m, compact) {
+    const items = m.inputs || [];
+    if (!items.length) return '';
+    const sup = items.filter(i => i.status === 'supported'), planned = items.filter(i => i.status !== 'supported');
+    const tpl = i => i.template_url ? ` <a class="atlas-template" href="${esc(i.template_url)}" download title="Download a CSV template with the expected columns">template</a>` : '';
+    if (compact) return `<div class="atlas-accepts"><span class="atlas-accepts-label">Upload:</span>${sup.map(i => `<span class="atlas-accept" title="${esc(i.columns)}">${esc(i.label)} <small>${esc(i.formats)}</small>${tpl(i)}</span>`).join('')}${planned.map(i => `<span class="atlas-accept atlas-accept-planned" title="${esc(i.columns)}">${esc(i.label)} <small>planned</small></span>`).join('')}</div>`;
+    return `<table class="atlas-input-table"><thead><tr><th>Data type</th><th>Format</th><th>Expected content</th><th></th></tr></thead><tbody>${items.map(i => `<tr class="${i.status === 'supported' ? '' : 'atlas-accept-planned'}"><td>${esc(i.label)}</td><td>${esc(i.formats)}</td><td>${esc(i.columns)}</td><td>${i.status === 'supported' ? (i.template_url ? `<a href="${esc(i.template_url)}" download>Template</a>` : '') : 'planned'}</td></tr>`).join('')}</tbody></table>`;
+  }
+  function shelfHTML(s) {
+    return `<div class="recording" ${dragAttr({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id})}>
         <div class="recording-top"><strong><span class="atlas-role">${s.role === 'baseline' ? 'B' : 'T'}</span> ${esc(s.label)}</strong>${badge(s.status)}</div>
         <small>Protocol ${esc(s.protocol)}${s.measurement_date ? ' · measured ' + esc(s.measurement_date) : ''}${s.provenance ? ' · ' + esc(s.provenance.provider_name) + ' ' + esc(s.provenance.record) : ''}</small>
         ${s.files.length ? `<div class="file-pills">${s.files.map(f => `<span class="file-pill" title="SHA-256 ${esc(f.sha256)}">${esc(f.name)}</span>`).join('')}</div>` : ''}
         ${s.missing.length ? `<small class="warning-text">Missing: ${esc(s.missing.join('; '))}</small>` : ''}
-        <div class="actions"><button type="button" class="secondary-button small-btn" data-import="${esc(s.id)}">+ Import</button><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'shelf', id: s.id}))}'>Select</button><button type="button" class="danger-icon" data-delete-shelf="${esc(s.id)}" aria-label="Delete shelf ${esc(s.label)}" title="Delete shelf (reports are kept)">×</button></div>
-      </div>`).join('') || '<p class="helper">None yet.</p>';
-    return `<details class="folder athlete-folder" open><summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: pid, module_id: mid})}><span>♙ ${esc(a.name)} <small class="small-count">${shelves.length} shelf(s)</small></span>
+        <div class="actions"><button type="button" class="secondary-button small-btn" data-import="${esc(s.id)}">+ Upload data</button><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id}))}'>Select</button><button type="button" class="danger-icon" data-delete-shelf="${esc(s.id)}" aria-label="Delete shelf ${esc(s.label)}" title="Delete shelf (reports are kept)">×</button></div>
+      </div>`;
+  }
+  function partHTML(a, m) {
+    const shelves = a.shelves.filter(s => s.module_id === m.id);
+    const group = role => shelves.filter(s => s.role === role).map(shelfHTML).join('') || '<p class="helper">None yet.</p>';
+    const current = m.id === st.module.id;
+    const tag = m.status === 'fixture' ? '<span class="atlas-part-tag atlas-fixture">synthetic fixtures only</span>' : '<span class="atlas-part-tag atlas-implemented">real data</span>';
+    return `<details class="folder part-folder${current ? ' part-current' : ''}" data-part="${esc(m.id)}" ${current || shelves.length ? 'open' : ''}>
+      <summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: st.pipeline.id, module_id: m.id})}><span>◇ ${esc(m.name)} ${tag} <small class="small-count">${shelves.length} shelf(s)</small></span>
+        <span class="athlete-actions">${current ? '<span class="atlas-part-processing">processing this part</span>' : `<button type="button" class="secondary-button small-btn" data-process-part="${esc(m.id)}">Process this part</button>`}</span></summary>
+      <div class="folder-inner">${acceptsHTML(m, true)}
+        <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
+        <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button></div></div></details>`;
+  }
+  function athleteHTML(a, pid, mid) {
+    const n = a.shelves.length;
+    return `<details class="folder athlete-folder" open><summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: pid, module_id: mid})}><span>♙ ${esc(a.name)} <small class="small-count">${n} shelf(s) in ${esc(pid)}</small></span>
       <span class="athlete-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'athlete', id: a.id}))}'>Select athlete</button></span></summary>
-      <div class="folder-inner"><div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
-      <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-role="testing">+ Testing shelf</button></div></div></details>`;
+      <div class="folder-inner">${parts().map(m => partHTML(a, m)).join('')}</div></details>`;
+  }
+  function protocolFor(mid) {
+    if (mid === st.module.id) return params().protocol;
+    const saved = (st.last.settings || {})[`${st.pipeline.id}/${mid}/protocol`];
+    if (saved) return saved;
+    if (mid === 'hrv') return st.last.protocol || 'resting';
+    return (modById(mid)?.adapter?.settings || []).find(f => f.id === 'protocol')?.default;
   }
   function askName(title) {
     return new Promise(resolve => {
@@ -221,8 +252,9 @@
     const b = e.target.closest('button'); if (!b) return;
     if (b.closest('summary')) e.preventDefault();
     if (b.dataset.addAthlete) safe(async () => { const name = await askName('Create Athlete'); if (!name) return; await post('/v3/athletes', {team_id: b.dataset.addAthlete, name}); await loadDirectory(); });
-    if (b.dataset.addShelf) safe(async () => { await post('/v3/shelves', {athlete_id: b.dataset.addShelf, pipeline_id: st.pipeline.id, module_id: st.module.id, role: b.dataset.role, protocol: params().protocol}); await loadDirectory(); });
-    if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({...o, pipeline_id: st.pipeline.id, module_id: st.module.id})); }
+    if (b.dataset.addShelf) safe(async () => { const mid = b.dataset.module || st.module.id; await post('/v3/shelves', {athlete_id: b.dataset.addShelf, pipeline_id: st.pipeline.id, module_id: mid, role: b.dataset.role, protocol: protocolFor(mid)}); await loadDirectory(); });
+    if (b.dataset.processPart) location.hash = `#pipeline/${st.pipeline.id}/${b.dataset.processPart}`;
+    if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({pipeline_id: st.pipeline.id, module_id: st.module.id, ...o})); }
     if (b.dataset.import) openImport(b.dataset.import);
     if (b.dataset.deleteShelf) safe(async () => { if (!confirm('Delete this shelf and its files? Reports made from it are kept.')) return; await api('/v3/shelves/' + b.dataset.deleteShelf, {method: 'DELETE'}); await loadDirectory(); });
   });
@@ -239,6 +271,9 @@
   // ------------------------------------------------------------------ processing
   function clearTarget() { st.target = null; st.validation = null; $('atlas-validation').innerHTML = ''; $('atlas-run').disabled = true; $('atlas-drop-title').textContent = 'Drop a shelf, athlete or team here'; }
   async function chooseTarget(obj) {
+    if (obj.pipeline_id === st.pipeline.id && obj.module_id && obj.module_id !== st.module.id && modById(obj.module_id) && RUNNABLE.includes(modById(obj.module_id).status)) {
+      st.pending = obj; location.hash = `#pipeline/${st.pipeline.id}/${obj.module_id}`; return;   // switch to that part, then select it
+    }
     if (obj.pipeline_id && (obj.pipeline_id !== st.pipeline.id || obj.module_id !== st.module.id)) {
       $('atlas-validation').innerHTML = `<p class="error-text">Wrong sub-pipeline: this item belongs to ${esc(obj.pipeline_id)} / ${esc(obj.module_id)}. It is not converted.</p>`; $('atlas-run').disabled = true; return;
     }
@@ -289,13 +324,16 @@
   function openImport(shelfId) {
     const hit = findShelf(shelfId); if (!hit) return;
     const {t, a, s} = hit;
-    const ad = st.module.adapter || {};
-    const providers = st.module.providers || [];
-    const isHRV = st.module.id === 'hrv';
+    const m = modById(s.module_id) || st.module;
+    const ad = m.adapter || {};
+    const providers = m.providers || [];
+    const isHRV = m.id === 'hrv';
     const downloads = providers.find(p => p.kind === 'local_file');
-    $('atlas-import-context').textContent = `${st.pipeline.id} ${st.pipeline.name.toUpperCase()} / ${st.module.name.toUpperCase()}`;
+    $('atlas-import-context').textContent = `${st.pipeline.id} ${st.pipeline.name.toUpperCase()} / ${m.name.toUpperCase()}`;
     $('atlas-import-title').textContent = `Import into ${s.label}`;
     $('atlas-import-body').innerHTML = `<p class="helper">Locked context: team <strong>${esc(t.name)}</strong> · athlete <strong>${esc(a.name)}</strong> · shelf <strong>${esc(s.label)}</strong> (${esc(s.role)}, protocol ${esc(s.protocol)}).</p>
+      <h3 class="atlas-import-h">Data this part accepts</h3>${acceptsHTML(m, false)}
+      <p class="helper">Every upload is checked before the shelf turns Ready. If a file does not match, nothing is added and the reason is shown below.</p>
       <div class="import-source-options">
       ${isHRV ? `<button type="button" class="source-option" id="imp-physionet"><strong>◇ PhysioNet connector</strong><small>Normal Sinus Rhythm RR Interval Database (nsr2db 1.0.0). Files are checked against the published SHA-256.</small></button>` : ''}
       ${(ad.fixtures || []).length ? `<button type="button" class="source-option" id="imp-fixture"><strong>◈ Synthetic fixture (labelled)</strong><small>Known-answer test data, not a real athlete. Reports made from it are marked SYNTHETIC.</small></button>` : ''}
@@ -314,8 +352,8 @@
     $('imp-fixture-go').addEventListener('click', () => safe(async () => {
       try {
         const r = await post(`/v3/shelves/${s.id}/fixture`, {fixture_id: $('imp-fixture-id').value});
-        $('imp-status').textContent = `Loaded and validated. Shelf status: ${r.shelf.status}.`; $('imp-status').className = 'import-status ok-text';
-      } catch (e) { $('imp-status').textContent = e.message; $('imp-status').className = 'import-status error-text'; }
+        $('imp-status').textContent = `Loaded and validated. Shelf status: ${r.shelf.status}.`; $('imp-status').className = 'import-status success';
+      } catch (e) { $('imp-status').textContent = e.message; $('imp-status').className = 'import-status error'; }
       await loadDirectory();
     }));
   }
@@ -332,7 +370,7 @@
     $('imp-go').addEventListener('click', () => safe(async () => {
       $('imp-go').disabled = true; $('imp-status').textContent = 'Importing…';
       const r = await post('/v3/imports', {shelf_id: s.id, provider: 'physionet_nsr2db', dataset: 'nsr2db', record: $('imp-record').value});
-      for (;;) { const i = await api('/v3/imports/' + r.id); if (i.status !== 'importing') { $('imp-status').textContent = i.status === 'ready' ? 'Imported and validated. Shelf is ready.' : 'Import failed: ' + i.error; $('imp-status').className = 'import-status ' + (i.status === 'ready' ? 'ok-text' : 'error-text'); break; } await new Promise(res => setTimeout(res, 700)); }
+      for (;;) { const i = await api('/v3/imports/' + r.id); if (i.status !== 'importing') { $('imp-status').textContent = i.status === 'ready' ? 'Imported and validated. Shelf is ready.' : 'Import failed: ' + i.error; $('imp-status').className = 'import-status ' + (i.status === 'ready' ? 'success' : 'error'); break; } await new Promise(res => setTimeout(res, 700)); }
       $('imp-go').disabled = false; await loadDirectory();
     }));
   }
@@ -340,9 +378,12 @@
     $('imp-panel').innerHTML = `<input type="file" id="imp-files" multiple accept="${esc(accept || '')}"><p id="imp-status" class="import-status" role="status"></p>`;
     $('imp-files').addEventListener('change', () => safe(async () => {
       const fd = new FormData(); for (const f of $('imp-files').files) fd.append('uploads', f);
-      $('imp-status').textContent = 'Uploading…';
-      const r = await api(`/v3/shelves/${s.id}/files`, {method: 'POST', body: fd});
-      $('imp-status').textContent = `Stored ${r.stored.length} file(s). Shelf status: ${r.shelf.status}${r.shelf.missing.length ? ' (missing ' + r.shelf.missing.join('; ') + ')' : ''}.`;
+      $('imp-status').textContent = 'Uploading and checking…'; $('imp-status').className = 'import-status';
+      try {
+        const r = await api(`/v3/shelves/${s.id}/files`, {method: 'POST', body: fd});
+        $('imp-status').textContent = `Stored ${r.stored.length} file(s). Shelf status: ${r.shelf.status}${r.shelf.missing.length ? ' (missing ' + r.shelf.missing.join('; ') + ')' : ''}.`;
+        $('imp-status').className = 'import-status success';
+      } catch (e) { $('imp-status').textContent = e.message; $('imp-status').className = 'import-status error'; $('imp-files').value = ''; }
       await loadDirectory();
     }));
   }

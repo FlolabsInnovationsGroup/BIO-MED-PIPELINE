@@ -33,7 +33,7 @@ import re
 import statistics
 from pathlib import Path
 
-from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, finite
+from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date, finite
 from .baseline import MetricConfig
 from . import render
 from .render import esc, num
@@ -70,6 +70,7 @@ def parse_csv(text: str) -> tuple[dict, list[str], list[list[str]]]:
                 meta[m.group(1).lower()] = m.group(2).strip()
             continue
         body.append(s)
+    check_meta_date(meta)
     if not body:
         raise AdapterInputError('The CSV has no header row.')
     rows = list(csv.reader(io.StringIO('\n'.join(body))))

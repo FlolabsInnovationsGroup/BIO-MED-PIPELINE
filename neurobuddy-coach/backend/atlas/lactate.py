@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from . import render
-from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
+from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
 
@@ -66,6 +66,7 @@ def parse(text: str) -> dict:
                 meta[m.group(1).lower()] = m.group(2).strip()
             continue
         body.append(s)
+    check_meta_date(meta)
     rows = list(csv.reader(io.StringIO('\n'.join(body))))
     if len(rows) < 2:
         raise AdapterInputError('The lactate CSV has no stages.')

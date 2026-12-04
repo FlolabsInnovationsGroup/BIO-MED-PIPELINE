@@ -270,3 +270,15 @@ def worst_quality(qs: list[str]) -> str:
     order = ['valid', 'limited', 'insufficient']
     qs = [q for q in qs if q in order]
     return max(qs, key=order.index) if qs else 'insufficient'
+
+
+def check_meta_date(meta: dict) -> None:
+    """A declared test_date must be a real ISO date; an unedited template placeholder is refused."""
+    import datetime as _dt
+    raw = meta.get('test_date')
+    if raw is None:
+        return
+    try:
+        _dt.date.fromisoformat(raw)
+    except ValueError:
+        raise AdapterInputError(f'test_date must be a date like 2026-12-01; the file says {raw[:20]!r}.') from None

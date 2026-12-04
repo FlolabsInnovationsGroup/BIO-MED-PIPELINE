@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, evidence, hrv, hrv_report, physionet, registry
+from . import adapter_base, adapters, baseline, evidence, hrv, hrv_report, inputs, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?$')
@@ -237,6 +237,7 @@ def install(app, base):
                 if m['id'] == 'hrv':
                     extra = {'adapter': {'engine': hrv.ENGINE_VERSION, 'accept': ','.join(HRV_SUFFIXES), 'fixtures': [],
                                          'min_baseline_shelves': hrv.METRICS[0].min_sessions, 'synthetic_only': False}}
+                extra['inputs'] = inputs.for_module(p['id'], m['id'])
                 mods.append({**m, **extra, 'datasets': datasets, 'reports': reports,
                              'providers': [{'id': x['id'], 'name': x['name'], 'status': x['status'], 'kind': x['kind']}
                                            for x in registry.providers_for(p['id'], m['id'])]})
@@ -251,6 +252,13 @@ def install(app, base):
             items = registry.providers_for(pipeline_id, module_id)
         return {'providers': items}
 
+    @router.get('/templates/{name}')
+    def template(name: str):
+        path = inputs.template_path(name)
+        if path is None:
+            raise HTTPException(404, 'Unknown template.')
+        return FileResponse(path, media_type='text/csv', filename=name)
+
     # ------------------------------------------------------------------ directory
     @router.get('/directory')
     def directory(pipeline_id: str | None = None, module_id: str | None = None):
@@ -260,6 +268,8 @@ def install(app, base):
             q, args = 'SELECT * FROM atlas_shelves', []
             if pipeline_id and module_id:
                 q, args = q + ' WHERE pipeline_id=? AND module_id=?', [pipeline_id, module_id]
+            elif pipeline_id:   # the whole pipeline: every sub-pipeline's shelves under each athlete
+                q, args = q + ' WHERE pipeline_id=?', [pipeline_id]
             shelves = [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]
         by_athlete = {}
         for s in shelves:
