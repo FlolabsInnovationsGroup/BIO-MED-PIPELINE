@@ -148,3 +148,43 @@ def test_coach_ui_offers_50_and_60_hz_and_sends_choice():
     assert 'Frequency settings explained' in page and '80 Hz' in page and '300 seconds' in page
     assert "mains_frequency_hz:Number($('mains-frequency')?.value)===50?50:60" in script
     assert 'mains_frequency_hz:60}' not in script
+
+
+# Spectral entropy does not depend on recording length --------------------------
+
+def _entropy_signal(secs, sf=250, seed=0):
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(secs * sf)) / sf
+    return 5e-6 * np.sin(2 * np.pi * 10 * t) + 2e-6 * rng.standard_normal(t.size)
+
+
+def test_standard_entropy_is_independent_of_recording_length():
+    from neurobuddy_v2.legacy_combined import eeg_statistics
+    from scipy import signal
+    short = eeg_statistics(_entropy_signal(60), 250.0)['spectral_entropy']
+    long = eeg_statistics(_entropy_signal(240), 250.0)['spectral_entropy']
+    assert abs(short - long) < 0.05
+    # Old full-record periodogram method grows with length (the bug fixed here).
+    def periodogram_entropy(x):
+        _, p = signal.periodogram(x, fs=250.0, detrend='constant', scaling='density')
+        p = p / p.sum(); p = p[p > 0]
+        return -np.sum(p * np.log2(p))
+    assert periodogram_entropy(_entropy_signal(240)) - periodogram_entropy(_entropy_signal(60)) > 0.3
+    # Exact value: the 4 s Welch spectrum of the signal.
+    x = _entropy_signal(60)
+    _, p = signal.welch(x, fs=250.0, nperseg=1000, noverlap=500, scaling='density')
+    p = p / p.sum(); p = p[p > 0]
+    assert short == pytest.approx(-np.sum(p * np.log2(p)), rel=1e-12)
+
+
+def test_standard_and_streaming_entropy_agree():
+    with TemporaryDirectory() as tmp:
+        p = Path(tmp)
+        x = _entropy_signal(120)
+        raw = mne.io.RawArray(np.vstack([x, x]), mne.create_info(['C3', 'C4'], 250, ['eeg'] * 2), verbose='ERROR')
+        eeg = p / 'ent_eeg.fif'; raw.save(eeg, verbose='ERROR')
+        std = process(eeg, p / 'std', player_frames=4, large_threshold_mb=10**6)[0][0]
+        big = process(eeg, p / 'big', player_frames=4, large_threshold_mb=0, chunk_seconds=30)[0][0]
+        a = std['shared_metrics']['channel_statistics']['C3']['spectral_entropy']
+        b = big['shared_metrics']['channel_statistics']['C3']['spectral_entropy']
+        assert abs(a - b) < 0.02

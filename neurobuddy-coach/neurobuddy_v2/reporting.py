@@ -44,7 +44,7 @@ def _esc(v):
 
 # Hover help for table columns whose unit or meaning is easy to misread.
 COLUMN_TIPS = {
-    'spectral_entropy': 'Shannon spectral entropy of the normalized PSD, log base 2, in bits.',
+    'spectral_entropy': 'Shannon spectral entropy of the normalized 4-second Welch PSD, log base 2, in bits.',
     'spectral_edge': '95% spectral edge frequency, in Hz.',
 }
 
@@ -83,7 +83,7 @@ def _frequency_settings_markup(clean):
 <li title="The spectrum chart x-axis. It can extend past the 45 Hz filter edge."><strong>Spectrum chart axis: {_esc(axis)}.</strong> The PSD chart can show up to 50 Hz, past the 45 Hz filter edge. Activity between 45 and 50 Hz on the chart is not filtered clean signal and can include line noise.</li>
 <li title="Line-noise check on the unfiltered PSD: power at mains ± 1 Hz compared with the neighbouring band out to mains ± 5 Hz."><strong>Line-noise (hum) check at {_esc(mains_txt)}:</strong> power in {_esc(target)} (mains ± 1 Hz) is compared with the neighbouring band {_esc(flank)} (mains ± 5 Hz, excluding the ± 1 Hz target). Choose 50 Hz (for example Europe, India) or 60 Hz (for example the US, Canada) to match where the recording was made.</li>
 <li title="YASA automatic sleep staging (Vallat and Walker, 2021, eLife)."><strong>Sleep staging:</strong> YASA scores 30-second epochs and needs a sampling rate of at least 80 Hz and at least 300 seconds (5 minutes) of EEG. Spindle and slow-wave detection needs at least 50 Hz.</li>
-</ul><p class="muted">Spectral entropy is reported in bits (log base 2 of the normalized PSD).</p></section>'''
+</ul><p class="muted">Spectral entropy is reported in bits (log base 2), from a 4-second Welch spectrum so it does not depend on recording length.</p></section>'''
 
 
 
