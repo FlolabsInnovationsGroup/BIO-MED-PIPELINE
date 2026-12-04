@@ -227,3 +227,30 @@ def test_statistics_rules_in_reports_duplicates_and_configurable_threshold(cli):
     bad = cli.post('/api/v3/jobs/validate', json={'mode': 'athlete', 'target_id': ath['id'], 'pipeline_id': 'P01',
                                                   'module_id': 'cardio_response', 'params': {'threshold_sd': 1.0}}).json()
     assert not bad['eligible'] and 'Flag threshold' in bad['reasons'][0]
+
+
+def test_end_of_exercise_dropout_refuses_hr_recovery(tmp_path):
+    # real test 506_26 pattern: HR falls 158 -> 124 over the last 12 s of the sprint, then reads 180 in recovery.
+    # The true end-exercise HR is unknown, so HRR must be refused, not reported as a negative number.
+    rows = ['time_s,hr_bpm,phase']
+    hr = {}
+    for t in range(0, 600, 2):
+        hr[t] = (140 + t * 0.13, 'exercise') if t < 300 else (179 - (t - 300) * 0.3, 'recovery')
+    for t, v in {290: 139, 292: 129, 294: 124, 296: 124, 298: 127}.items():
+        hr[t] = (v, 'exercise')
+    rows += [f'{t},{v:.1f},{p}' for t, (v, p) in sorted(hr.items())]
+    (tmp_path / 'a.csv').write_text('# test_date: 2025-01-01\n' + '\n'.join(rows) + '\n')
+    from backend.atlas import cardio as c
+    r = c.ADAPTER.analyze(tmp_path, ['a.csv'], c.ADAPTER.clean_params({}))
+    v = r['sessions'][0]['values']
+    assert v['hr.end_exercise_bpm'] is None and v['hr.hrr60_bpm'] is None and v['hr.hrr30_bpm'] is None
+    assert v['hr.exercise_peak_bpm'] is not None
+    assert any('strap dropout' in n for n in r['notes'])
+
+
+def test_end_dropout_counts_only_sustained_artifacts_near_the_end():
+    from backend.atlas.vo2 import end_dropout
+    pts = [(float(t), 150.0) for t in range(0, 100, 2)]
+    assert end_dropout(pts, {45}, 90.0) == 0                 # one spike at 90 s: removed, HRR still computed
+    assert end_dropout(pts, {44, 45, 46}, 90.0) == 3         # 88-92 s: sustained dropout at the end
+    assert end_dropout(pts, {10, 11, 12}, 90.0) == 0         # early dropout does not touch the end reading

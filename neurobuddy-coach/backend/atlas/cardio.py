@@ -32,9 +32,9 @@ from . import render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
-from .vo2 import end_mean, hr_artifacts, trailing_means
+from .vo2 import end_dropout, end_mean, hr_artifacts, trailing_means
 
-ENGINE_VERSION = 'atlas-cardio/1.1.0'
+ENGINE_VERSION = 'atlas-cardio/1.2.0'
 PHASES = ('rest', 'warmup', 'exercise', 'recovery')
 METRICS = [
     MetricConfig('hr.rest_pre_exercise_bpm', 'Pre-exercise resting HR', 'bpm'),
@@ -108,7 +108,8 @@ def features(data: dict) -> dict:
     ex = [(t, h) for t, h, p in s if p == 'exercise']
     if not ex:
         raise AdapterInputError('Every exercise HR sample was excluded as an artifact.')
-    h_end = end_mean(ex, t_end)
+    dropout = end_dropout([(t, h) for t, h, _ in raw], bad, t_end)
+    h_end = None if dropout else end_mean(ex, t_end)
     after = [(t, h) for t, h, p in s if t >= t_end]
     if h_end is not None and (not after or after[0][0] > t_end):
         after = [(t_end, h_end)] + after
@@ -121,7 +122,10 @@ def features(data: dict) -> dict:
     tm = trailing_means(ex, 10.0, ex[0][0])
     vals['hr.exercise_peak_bpm'] = max(x[1] for x in tm) if tm else None
     vals['hr.end_exercise_bpm'] = h_end
-    if h_end is None:
+    if dropout:
+        notes.append(f'{dropout} HR samples within 15 s of the end of exercise are artifacts (strap dropout): '
+                     'end-exercise HR and HRR not computed rather than guessed.')
+    elif h_end is None:
         notes.append('No artifact-free HR in the last 10 s of exercise: end-exercise HR and HRR not computed.')
     for lag, key in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm')):
         h = _at(after, t_end + lag) if after and after[-1][0] >= t_end + lag else None

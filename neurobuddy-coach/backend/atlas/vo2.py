@@ -38,7 +38,7 @@ from .baseline import MetricConfig
 from . import render
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-vo2/1.1.0'
+ENGINE_VERSION = 'atlas-vo2/1.2.0'
 PLATEAU_ML_MIN = 150.0
 PLATEAU_ML_KG_MIN = 2.1
 PLAUSIBLE = {'L/min': (0.1, 8.0), 'mL/min': (100.0, 8000.0), 'mL/kg/min': (2.0, 95.0)}
@@ -204,6 +204,18 @@ def hr_artifacts(points: list[tuple[float, float]]) -> set[int]:
     return out
 
 
+END_DROPOUT_HALF_WINDOW_S = 15.0
+END_DROPOUT_MIN_SAMPLES = 3
+
+
+def end_dropout(points: list[tuple[float, float]], bad: set[int], t_end: float) -> int:
+    """Number of artifact samples within +-15 s of the end of exercise. From 3 on, the strap was dropping out exactly
+    when end-exercise HR is read (real treadmill test 506_26: 160 -> 124 bpm for 12 s), so the remaining samples
+    there cannot be trusted either and HR recovery is not computed. A single removed spike is fine."""
+    n = sum(1 for i in bad if abs(points[i][0] - t_end) <= END_DROPOUT_HALF_WINDOW_S)
+    return n if n >= END_DROPOUT_MIN_SAMPLES else 0
+
+
 def end_mean(points, t_end, w=10.0):
     """Mean of samples in (t_end - w, t_end]; the last sample alone if none other is in the window."""
     vals = [v for t, v in points if t_end - w < t <= t_end]
@@ -281,7 +293,12 @@ def cpet_features(data: dict, w: float) -> dict:
         vals['power.peak_w'] = max(s['w'] for s in ex)
     hrr = None
     rec = [p for p in clean_hr if p[0] >= t_end]
-    if data['has_hr'] and rec and rec[-1][0] >= t_end + 60.0 and any(s['phase'] == 'recovery' for s in data['samples']):
+    dropout = end_dropout(all_hr, bad, t_end)
+    if dropout:
+        issues_hr = f'{dropout} HR artifact samples within 15 s of the end of exercise: HRR60 not computed'
+    else:
+        issues_hr = None
+    if not dropout and data['has_hr'] and rec and rec[-1][0] >= t_end + 60.0 and any(s['phase'] == 'recovery' for s in data['samples']):
         h_end = end_mean(hr_pts, t_end)
         h60 = interp(rec, t_end + 60.0)
         if h_end is not None and h60 is not None:
@@ -300,7 +317,8 @@ def cpet_features(data: dict, w: float) -> dict:
     label = 'VO2max' if plateau['met'] else 'VO2peak'
     return {'values': vals, 'quality': quality, 'issues': issues, 'label': label, 'plateau': plateau,
             'rer_peak': rer_peak, 't_peak': t_peak, 'n_peak_window': n_peak, 'duration_s': duration,
-            'sample_interval_s': dt, 'window_s': w, 'series': means, 'hr_artifacts': len(bad)}
+            'sample_interval_s': dt, 'window_s': w, 'series': means, 'hr_artifacts': len(bad),
+            'hr_note': issues_hr}
 
 
 class VO2Adapter(Adapter):
@@ -372,7 +390,8 @@ class VO2Adapter(Adapter):
         source.update(unit=data['unit'], mass_kg=data['mass_kg'], n_samples=len(data['samples']))
         return {'engine_version': ENGINE_VERSION, 'params': params, 'source': source, 'sessions': [session],
                 'detail': {'form': 'cpet_timeseries', 'series': f['series'], 'unit': data['unit'], **session['detail']},
-                'notes': [f'Classification: {f["label"]}.'] + [f'Quality issue: {i}.' for i in f['issues']]}
+                'notes': [f'Classification: {f["label"]}.'] + [f'Quality issue: {i}.' for i in f['issues']]
+                + ([f'{f["hr_note"]} (strap dropout at the end of exercise; VO2 is not affected).'] if f['hr_note'] else [])}
 
     def qc_rows(self, a):
         src, d = a['source'], a['detail']
