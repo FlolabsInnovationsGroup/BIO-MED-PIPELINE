@@ -78,7 +78,7 @@ def test_hr_short_recovery_and_phase_order(tmp_path):
     v = r['sessions'][0]['values']
     assert v['hr.hrr30_bpm'] == pytest.approx(18.0) and v['hr.hrr60_bpm'] is None and r['sessions'][0]['quality'] == 'limited'
     (tmp_path / 'o.csv').write_text('time_s,hr_bpm,phase\n0,100,exercise\n5,80,rest\n')
-    with pytest.raises(AdapterInputError, match='rest -> exercise -> recovery'):
+    with pytest.raises(AdapterInputError, match='rest -> warmup -> exercise -> recovery'):
         cardio.ADAPTER.analyze(tmp_path, ['o.csv'], cardio.ADAPTER.clean_params({}))
 
 

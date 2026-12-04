@@ -92,6 +92,13 @@ def _float(row, i, line, name):
     return v
 
 
+def _opt(row, i, line, name):
+    """Optional channel (HR, VCO2): an empty cell is a missing sample, not an error."""
+    if i is None or i >= len(row) or not row[i].strip():
+        return None
+    return _float(row, i, line, name)
+
+
 def load(text: str, unit_override: str = 'auto') -> dict:
     meta, header, rows = parse_csv(text)
     if 'vo2max_ml_kg_min' in header and 'date' in header:
@@ -140,8 +147,8 @@ def load(text: str, unit_override: str = 'auto') -> dict:
         if phase not in ('exercise', 'recovery', 'warmup', 'rest'):
             raise AdapterInputError(f'Row {n}: phase must be exercise, recovery, warmup or rest.')
         samples.append({'t': t, 'phase': phase, 'vo2': _float(r, vi, n, 'VO2'),
-                        'vco2': _float(r, ci, n, 'VCO2') * c_scale if ci is not None else None,
-                        'hr': _float(r, hi_, n, 'HR') if hi_ is not None else None,
+                        'vco2': (lambda v: v * c_scale if v is not None else None)(_opt(r, ci, n, 'VCO2')),
+                        'hr': _opt(r, hi_, n, 'HR'),
                         'w': _float(r, wi, n, 'workload') if wi is not None else None,
                         'speed': _float(r, si, n, 'speed') if si is not None else None})
     ex = [s for s in samples if s['phase'] == 'exercise']

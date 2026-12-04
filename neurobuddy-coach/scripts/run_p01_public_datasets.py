@@ -24,7 +24,7 @@ PLAN = {
                                                         {'athlete': 'Trinity test A45 (running)', 'test': 'A45'},
                                                         {'athlete': 'Trinity test A1042 (running)', 'test': 'A1042'}]},
     'biomarkers': {'dataset': 'cdc-nhanes-2017-2018', 'runs': [{'athlete': 'NHANES SEQN 93706', 'test': '93706'},
-                                                               {'athlete': 'NHANES SEQN 93708', 'test': None}]},
+                                                               {'athlete': 'NHANES SEQN 93705', 'test': '93705'}]},
     'vo2max': {'dataset': 'physionet-treadmill-cpet', 'research_only': True,
                'runs': [{'athlete': 'Treadmill CPET participant 506', 'participant': '506'},
                         {'athlete': 'Treadmill CPET participant 492', 'participant': '492'}]},
