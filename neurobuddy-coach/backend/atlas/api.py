@@ -1,0 +1,939 @@
+"""Pipeline Atlas API (/api/v3). Additive: every /api/v2 Neuro-Buddy route keeps working.
+
+Shared directory: the existing `teams` and `athletes` tables ARE the Atlas directory, so a team
+or athlete created in any pipeline (including the EEG workspace) is the same UUID everywhere.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import csv
+import hashlib
+import json
+import re
+import shutil
+import threading
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
+
+from . import baseline, evidence, hrv, hrv_report, physionet, registry
+
+UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?$')
+ROLES = ('baseline', 'testing')
+HRV_SUFFIXES = ('.hea',) + hrv.ANNOTATION_SUFFIXES + hrv.RR_TABLE_SUFFIXES
+MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+EEG_Z = 3.0
+
+
+class NameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class AthleteBody(BaseModel):
+    team_id: str = Field(min_length=36, max_length=36)
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ShelfBody(BaseModel):
+    athlete_id: str = Field(min_length=36, max_length=36)
+    pipeline_id: str = Field(pattern=r'^P\d{2}$')
+    module_id: str = Field(min_length=1, max_length=40)
+    role: str = 'baseline'
+    protocol: str = Field(default='resting', max_length=40)
+    label: str | None = Field(default=None, max_length=120)
+    measurement_date: str | None = Field(default=None, max_length=40)
+
+
+class ImportBody(BaseModel):
+    shelf_id: str = Field(min_length=36, max_length=36)
+    provider: str
+    dataset: str = Field(max_length=40)
+    record: str = Field(max_length=64)
+
+
+class JobBody(BaseModel):
+    mode: str = Field(pattern='^(single|athlete|team)$')
+    target_id: str = Field(min_length=36, max_length=36)
+    pipeline_id: str = Field(pattern=r'^P\d{2}$')
+    module_id: str = Field(min_length=1, max_length=40)
+    test_shelf_id: str | None = None
+    params: dict = Field(default_factory=dict)
+
+
+class AIItem(BaseModel):
+    kind: str = Field(pattern='^(report|athlete|team|branch)$')
+    id: str = Field(min_length=1, max_length=120)
+    pipeline_id: str | None = None
+    module_id: str | None = None
+
+
+class AIBody(BaseModel):
+    items: list[AIItem] = Field(min_length=1, max_length=200)
+    date_range_days: int | None = Field(default=None, ge=1, le=3650)
+    include_ai_reports: bool = False
+
+
+def install(app, base):
+    router = APIRouter(prefix='/api/v3')
+    database, LOCK = base.database, base.LOCK
+    ROOT = (base.STORAGE / 'atlas').resolve()
+    SHELVES, REPORTS = ROOT / 'shelves', ROOT / 'reports'
+    for folder in (ROOT, SHELVES, REPORTS):
+        folder.mkdir(parents=True, exist_ok=True)
+    workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
+    importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
+    ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
+    app.state.atlas_executors = (workers, importers, ai_workers)
+
+    with LOCK, database() as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS atlas_shelves (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT NOT NULL,
+          module_id TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, label TEXT NOT NULL,
+          measurement_date TEXT, source_id TEXT NOT NULL DEFAULT 'downloads', provenance TEXT,
+          created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_atlas_shelves ON atlas_shelves(athlete_id, pipeline_id, module_id);
+        CREATE TABLE IF NOT EXISTS atlas_files (
+          id TEXT PRIMARY KEY, shelf_id TEXT NOT NULL REFERENCES atlas_shelves(id), name TEXT NOT NULL,
+          sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atlas_imports (
+          id TEXT PRIMARY KEY, shelf_id TEXT NOT NULL, provider TEXT NOT NULL, dataset TEXT NOT NULL,
+          record TEXT NOT NULL, status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atlas_jobs (
+          id TEXT PRIMARY KEY, mode TEXT NOT NULL, target_id TEXT NOT NULL, pipeline_id TEXT NOT NULL,
+          module_id TEXT NOT NULL, test_shelf_id TEXT, params TEXT NOT NULL, status TEXT NOT NULL,
+          stage TEXT, error TEXT, idempotency_key TEXT NOT NULL, result TEXT, team_id TEXT, athlete_id TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atlas_reports (
+          id TEXT PRIMARY KEY, job_id TEXT, team_id TEXT NOT NULL, athlete_id TEXT NOT NULL,
+          pipeline_id TEXT NOT NULL, module_id TEXT NOT NULL, title TEXT NOT NULL, role TEXT NOT NULL,
+          subject_key TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL,
+          measurement_date TEXT, created_at TEXT NOT NULL, engine_version TEXT NOT NULL,
+          quality TEXT, source TEXT, inputs TEXT, kind TEXT NOT NULL DEFAULT 'pipeline');
+        CREATE INDEX IF NOT EXISTS ix_atlas_reports ON atlas_reports(athlete_id, pipeline_id, module_id);
+        CREATE TABLE IF NOT EXISTS atlas_baselines (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, pipeline_id TEXT NOT NULL, module_id TEXT NOT NULL,
+          metric_id TEXT NOT NULL, version TEXT NOT NULL, snapshot TEXT NOT NULL, created_at TEXT NOT NULL,
+          UNIQUE(athlete_id, metric_id, version));
+        CREATE TABLE IF NOT EXISTS atlas_ai_runs (
+          id TEXT PRIMARY KEY, scope TEXT NOT NULL, status TEXT NOT NULL, error TEXT, result TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        UPDATE atlas_jobs SET status='interrupted', error='Server stopped before the job finished. Retry it.'
+          WHERE status IN ('queued','running','generating_report');
+        UPDATE atlas_imports SET status='failed', error='Server stopped during import. Import again.'
+          WHERE status='importing';
+        UPDATE atlas_ai_runs SET status='failed', error='Server stopped during AI processing.'
+          WHERE status IN ('queued','running');
+        ''')
+
+    # ------------------------------------------------------------------ helpers
+    def must(db, table, key, what):
+        row = db.execute(f'SELECT * FROM {table} WHERE id=?', (key,)).fetchone()
+        if row is None:
+            raise HTTPException(404, f'{what} not found.')
+        return dict(row)
+
+    def check_module(pipeline_id, module_id):
+        mod = registry.module(pipeline_id, module_id)
+        if mod is None:
+            raise HTTPException(404, 'Unknown pipeline or sub-pipeline.')
+        return mod
+
+    def shelf_dir(shelf_id):
+        p = (SHELVES / shelf_id).resolve()
+        if not UUID.fullmatch(shelf_id) or not p.is_relative_to(SHELVES):
+            raise HTTPException(422, 'Unknown shelf.')
+        return p
+
+    def report_dir(report_id):
+        p = (REPORTS / report_id).resolve()
+        if not UUID.fullmatch(report_id) or not p.is_relative_to(REPORTS):
+            raise HTTPException(404, 'Report not found.')
+        return p
+
+    def shelf_files(db, shelf_id):
+        return [dict(r) for r in db.execute('SELECT id,name,sha256,size_bytes FROM atlas_files WHERE shelf_id=? ORDER BY name', (shelf_id,))]
+
+    def shelf_status(db, shelf):
+        imp = db.execute('SELECT status,error FROM atlas_imports WHERE shelf_id=? ORDER BY created_at DESC LIMIT 1', (shelf['id'],)).fetchone()
+        files = shelf_files(db, shelf['id'])
+        busy = db.execute("SELECT 1 FROM atlas_jobs WHERE status IN ('queued','running','generating_report') AND "
+                          "(test_shelf_id=? OR target_id=? OR (mode='athlete' AND target_id=?)) LIMIT 1",
+                          (shelf['id'], shelf['id'], shelf['athlete_id'])).fetchone()
+        if imp and imp['status'] == 'importing':
+            return 'Importing', [], files
+        if busy:
+            return 'Processing', [], files
+        if not files:
+            if imp and imp['status'] == 'failed':
+                return 'Failed', [imp['error'] or 'Import failed.'], files
+            return 'No data', [], files
+        if shelf['module_id'] == 'hrv':
+            info = hrv.describe_inputs([f['name'] for f in files])
+            if not info['ready']:
+                return 'Needs files', info['missing'], files
+        done = db.execute("SELECT 1 FROM atlas_reports WHERE active=1 AND inputs LIKE ? LIMIT 1",
+                          (f'%"test_shelf_id": "{shelf["id"]}"%',)).fetchone()   # a report was made FROM this shelf
+        return ('Report ready' if done else 'Ready'), [], files
+
+    def shelf_out(db, shelf):
+        status, missing, files = shelf_status(db, shelf)
+        out = {k: shelf[k] for k in ('id', 'athlete_id', 'pipeline_id', 'module_id', 'role', 'protocol', 'label',
+                                     'measurement_date', 'source_id', 'created_at')}
+        out.update(status=status, missing=missing, files=files,
+                   provenance=json.loads(shelf['provenance']) if shelf.get('provenance') else None)
+        return out
+
+    def ready_shelves(db, athlete_id, module_id, role=None, protocol=None):
+        rows = [dict(r) for r in db.execute('SELECT * FROM atlas_shelves WHERE athlete_id=? AND module_id=? ORDER BY created_at',
+                                            (athlete_id, module_id))]
+        out = []
+        for r in rows:
+            if role and r['role'] != role:
+                continue
+            if protocol and r['protocol'] != protocol:
+                continue
+            status, _, _ = shelf_status(db, r)
+            if status in ('Ready', 'Report ready'):
+                out.append(r)
+        return out
+
+    # ------------------------------------------------------------------ catalogue
+    @router.get('/pipelines')
+    def pipelines():
+        with database() as db:
+            shelf_counts = {(r['pipeline_id'], r['module_id']): r['n'] for r in db.execute(
+                'SELECT pipeline_id,module_id,COUNT(*) n FROM atlas_shelves GROUP BY pipeline_id,module_id')}
+            report_counts = {(r['pipeline_id'], r['module_id']): r['n'] for r in db.execute(
+                'SELECT pipeline_id,module_id,COUNT(*) n FROM atlas_reports WHERE active=1 GROUP BY pipeline_id,module_id')}
+            eeg_recordings = db.execute('SELECT COUNT(*) FROM recordings').fetchone()[0]
+            eeg_reports = db.execute("SELECT COUNT(*) FROM jobs WHERE status='completed'").fetchone()[0]
+        out = []
+        for p in registry.PIPELINES:
+            mods = []
+            for m in p['modules']:
+                key = (p['id'], m['id'])
+                datasets, reports = shelf_counts.get(key, 0), report_counts.get(key, 0)
+                if m['id'] == 'eeg':
+                    datasets, reports = eeg_recordings, eeg_reports
+                mods.append({**m, 'datasets': datasets, 'reports': reports,
+                             'providers': [{'id': x['id'], 'name': x['name'], 'status': x['status'], 'kind': x['kind']}
+                                           for x in registry.providers_for(p['id'], m['id'])]})
+            out.append({**p, 'modules': mods, 'datasets': sum(m['datasets'] for m in mods),
+                        'reports': sum(m['reports'] for m in mods)})
+        return {'pipelines': out, 'status_labels': list(registry.STATUS_LABELS)}
+
+    @router.get('/providers')
+    def providers(pipeline_id: str | None = None, module_id: str | None = None):
+        items = list(registry.PROVIDERS.values())
+        if pipeline_id and module_id:
+            items = registry.providers_for(pipeline_id, module_id)
+        return {'providers': items}
+
+    # ------------------------------------------------------------------ directory
+    @router.get('/directory')
+    def directory(pipeline_id: str | None = None, module_id: str | None = None):
+        with database() as db:
+            teams = [dict(r) for r in db.execute('SELECT id,name,created_at FROM teams ORDER BY name COLLATE NOCASE, created_at')]
+            athletes = [dict(r) for r in db.execute('SELECT id,team_id,name,created_at FROM athletes ORDER BY name COLLATE NOCASE, created_at')]
+            q, args = 'SELECT * FROM atlas_shelves', []
+            if pipeline_id and module_id:
+                q, args = q + ' WHERE pipeline_id=? AND module_id=?', [pipeline_id, module_id]
+            shelves = [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]
+        by_athlete = {}
+        for s in shelves:
+            by_athlete.setdefault(s['athlete_id'], []).append(s)
+        for t in teams:
+            t['athletes'] = [{**a, 'shelves': by_athlete.get(a['id'], [])} for a in athletes if a['team_id'] == t['id']]
+        return {'teams': teams}
+
+    @router.post('/teams', status_code=201)
+    def add_team(body: NameBody):
+        key, name = str(uuid4()), body.name.strip()
+        if not name:
+            raise HTTPException(422, 'Team name is required.')
+        with LOCK, database() as db:
+            db.execute('INSERT INTO teams VALUES(?,?,?)', (key, name, base.now()))
+        return {'id': key, 'name': name}
+
+    @router.post('/athletes', status_code=201)
+    def add_athlete(body: AthleteBody):
+        key, name = str(uuid4()), body.name.strip()
+        if not name:
+            raise HTTPException(422, 'Athlete name is required.')
+        with LOCK, database() as db:
+            must(db, 'teams', body.team_id, 'Team')
+            db.execute('INSERT INTO athletes VALUES(?,?,?,?)', (key, body.team_id, name, base.now()))
+        return {'id': key, 'team_id': body.team_id, 'name': name}
+
+    # ------------------------------------------------------------------ shelves
+    @router.post('/shelves', status_code=201)
+    def add_shelf(body: ShelfBody):
+        mod = check_module(body.pipeline_id, body.module_id)
+        if mod['status'] != registry.IMPLEMENTED or mod['id'] == 'ai_analysis':
+            raise HTTPException(422, f'{mod["name"]} has no Atlas input shelves yet ({mod["status"]}).')
+        if body.role not in ROLES:
+            raise HTTPException(422, 'Role must be baseline or testing.')
+        key = str(uuid4())
+        with LOCK, database() as db:
+            must(db, 'athletes', body.athlete_id, 'Athlete')
+            n = db.execute('SELECT COUNT(*) FROM atlas_shelves WHERE athlete_id=? AND module_id=? AND role=?',
+                           (body.athlete_id, body.module_id, body.role)).fetchone()[0]
+            label = (body.label or '').strip() or f'{body.role.title()} {n + 1}'
+            db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
+                       'VALUES(?,?,?,?,?,?,?,?,?)', (key, body.athlete_id, body.pipeline_id, body.module_id, body.role,
+                                                    body.protocol.strip() or 'resting', label, body.measurement_date, base.now()))
+            shelf_dir(key).mkdir(parents=True, exist_ok=True)
+            return shelf_out(db, must(db, 'atlas_shelves', key, 'Shelf'))
+
+    @router.get('/shelves')
+    def list_shelves(pipeline_id: str | None = None, module_id: str | None = None, athlete_id: str | None = None):
+        q, args = 'SELECT * FROM atlas_shelves WHERE 1=1', []
+        for col, val in (('pipeline_id', pipeline_id), ('module_id', module_id), ('athlete_id', athlete_id)):
+            if val:
+                q += f' AND {col}=?'
+                args.append(val)
+        with database() as db:
+            return {'shelves': [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]}
+
+    @router.delete('/shelves/{shelf_id}')
+    def delete_shelf(shelf_id: str):
+        with LOCK, database() as db:
+            shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+            status, _, _ = shelf_status(db, shelf)
+            if status in ('Processing', 'Importing'):
+                raise HTTPException(409, 'This shelf is in use. Try again when the job or import finishes.')
+            db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (shelf_id,))
+            db.execute('DELETE FROM atlas_imports WHERE shelf_id=?', (shelf_id,))
+            db.execute('DELETE FROM atlas_shelves WHERE id=?', (shelf_id,))
+        shutil.rmtree(shelf_dir(shelf_id), ignore_errors=True)
+        return {'deleted': True, 'id': shelf_id, 'reports_kept': True}
+
+    def _safe_name(name):
+        name = Path(name or '').name
+        if (not name or name.startswith('.') or len(name) > 200 or not re.fullmatch(r'[A-Za-z0-9 _.()+-]+', name)
+                or not name.lower().endswith(HRV_SUFFIXES)):
+            raise HTTPException(400, f'Unsupported file for HRV: {name[:80]!r}. Use RR CSV/TXT, or a WFDB .hea with its beat annotation file.')
+        return name
+
+    def _store_files(db, shelf_id, files):
+        """files: [(name, bytes)]. Replaces same-named files atomically."""
+        folder = shelf_dir(shelf_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        stored = []
+        for name, data in files:
+            tmp = folder / f'.{uuid4().hex}.part'
+            tmp.write_bytes(data)
+            tmp.replace(folder / name)
+            digest = hashlib.sha256(data).hexdigest()
+            db.execute('DELETE FROM atlas_files WHERE shelf_id=? AND name=?', (shelf_id, name))
+            db.execute('INSERT INTO atlas_files VALUES(?,?,?,?,?,?)', (str(uuid4()), shelf_id, name, digest, len(data), base.now()))
+            stored.append({'name': name, 'sha256': digest, 'size_bytes': len(data)})
+        return stored
+
+    @router.post('/shelves/{shelf_id}/files', status_code=201)
+    async def upload_files(shelf_id: str, uploads: list[UploadFile] = File(...)):
+        if not uploads or len(uploads) > 10:
+            raise HTTPException(400, 'Choose 1 to 10 files.')
+        with database() as db:
+            shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+        if shelf['module_id'] != 'hrv':
+            raise HTTPException(422, 'This sub-pipeline does not accept file uploads yet.')
+        payload = []
+        for up in uploads:
+            name = _safe_name(up.filename)
+            data = await up.read(MAX_UPLOAD_BYTES + 1)
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f'{name} is larger than 64 MB.')
+            if not data:
+                raise HTTPException(400, f'{name} is empty.')
+            payload.append((name, data))
+        with LOCK, database() as db:
+            stored = _store_files(db, shelf_id, payload)
+            db.execute("UPDATE atlas_shelves SET source_id='downloads' WHERE id=? AND source_id IS NULL", (shelf_id,))
+            return {'stored': stored, 'shelf': shelf_out(db, must(db, 'atlas_shelves', shelf_id, 'Shelf'))}
+
+    # ------------------------------------------------------------------ PhysioNet connector
+    def _connector(fn, *args):
+        try:
+            return fn(*args)
+        except physionet.ConnectorError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.get('/providers/physionet/{dataset}/records')
+    def physionet_records(dataset: str):
+        return _connector(physionet.records, dataset)
+
+    @router.get('/providers/physionet/{dataset}/records/{record}')
+    def physionet_record(dataset: str, record: str):
+        return _connector(physionet.preview, dataset, record)
+
+    def _run_import(import_id, shelf_id, dataset, record):
+        try:
+            got = physionet.download_record(dataset, record)
+            with LOCK, database() as db:
+                for f in shelf_files(db, shelf_id):
+                    (shelf_dir(shelf_id) / f['name']).unlink(missing_ok=True)
+                db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (shelf_id,))
+                _store_files(db, shelf_id, [(f['name'], f['data']) for f in got['files']])
+                db.execute('UPDATE atlas_shelves SET source_id=?, provenance=?, measurement_date=COALESCE(measurement_date, ?) WHERE id=?',
+                           (got['provenance']['provider'], json.dumps(got['provenance']), got['header'].get('base_date'), shelf_id))
+                db.execute("UPDATE atlas_imports SET status='ready', error=NULL, updated_at=? WHERE id=?", (base.now(), import_id))
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (physionet.ConnectorError, ValueError)) else f'{type(exc).__name__}: {exc}'
+            with LOCK, database() as db:
+                db.execute("UPDATE atlas_imports SET status='failed', error=?, updated_at=? WHERE id=?", (msg[:500], base.now(), import_id))
+
+    @router.post('/imports', status_code=202)
+    def start_import(body: ImportBody):
+        if body.provider != 'physionet_nsr2db' or body.dataset not in physionet.DATASETS:
+            raise HTTPException(422, 'This provider is not available yet for this pipeline.')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body.record):
+            raise HTTPException(422, 'Invalid record name.')
+        key = str(uuid4())
+        with LOCK, database() as db:
+            shelf = must(db, 'atlas_shelves', body.shelf_id, 'Shelf')
+            ds = physionet.DATASETS[body.dataset]
+            if (shelf['pipeline_id'], shelf['module_id']) != (ds['pipeline_id'], ds['module_id']):
+                raise HTTPException(422, 'This dataset does not belong to the selected sub-pipeline.')
+            busy = db.execute("SELECT 1 FROM atlas_imports WHERE shelf_id=? AND status='importing'", (body.shelf_id,)).fetchone()
+            if busy:
+                raise HTTPException(409, 'An import is already running for this shelf.')
+            db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                       (key, body.shelf_id, body.provider, body.dataset, body.record, 'importing', None, base.now(), base.now()))
+        importers.submit(_run_import, key, body.shelf_id, body.dataset, body.record)
+        return {'id': key, 'status': 'importing'}
+
+    @router.get('/imports/{import_id}')
+    def get_import(import_id: str):
+        with database() as db:
+            return must(db, 'atlas_imports', import_id, 'Import')
+
+    # ------------------------------------------------------------------ jobs
+    def _plan_athlete(db, athlete, module_id, test_shelf_id, mode):
+        """Eligibility for one athlete. Returns (plan, reasons)."""
+        reasons = []
+        if mode == 'single':
+            shelf = must(db, 'atlas_shelves', test_shelf_id, 'Shelf')
+            status, missing, _ = shelf_status(db, shelf)
+            if status not in ('Ready', 'Report ready'):
+                reasons.append(f'Shelf "{shelf["label"]}" is {status.lower()}' + (f': {"; ".join(missing)}' if missing else '.'))
+            return {'athlete_id': athlete['id'], 'athlete_name': athlete['name'], 'test_shelf_id': shelf['id'],
+                    'test_label': shelf['label'], 'baseline_shelf_ids': [], 'protocol': shelf['protocol']}, reasons
+        tests = ready_shelves(db, athlete['id'], module_id, role='testing')
+        test = next((s for s in tests if s['id'] == test_shelf_id), None) if test_shelf_id else (tests[-1] if tests else None)
+        if test is None:
+            reasons.append('No ready testing shelf.')
+            return {'athlete_id': athlete['id'], 'athlete_name': athlete['name'], 'test_shelf_id': None,
+                    'baseline_shelf_ids': []}, reasons
+        bases = ready_shelves(db, athlete['id'], module_id, role='baseline', protocol=test['protocol'])
+        other = [s for s in ready_shelves(db, athlete['id'], module_id, role='baseline') if s['protocol'] != test['protocol']]
+        need = hrv.METRICS[0].min_sessions
+        if len(bases) < need:
+            reasons.append(f'Needs at least {need} ready baseline shelves with protocol "{test["protocol"]}"; has {len(bases)}.')
+        return {'athlete_id': athlete['id'], 'athlete_name': athlete['name'], 'test_shelf_id': test['id'],
+                'test_label': test['label'], 'protocol': test['protocol'], 'baseline_shelf_ids': [s['id'] for s in bases],
+                'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]}, reasons
+
+    def _validate(db, body: JobBody):
+        mod = check_module(body.pipeline_id, body.module_id)
+        if mod['id'] == 'eeg':
+            return {'eligible': False, 'reasons': ['EEG runs in the Neuro-Buddy EEG workspace of P02.'], 'plans': []}
+        if mod['status'] != registry.IMPLEMENTED or mod['id'] == 'ai_analysis':
+            return {'eligible': False, 'reasons': [f'{mod["name"]} is {mod["status"]}; no processing yet.'], 'plans': []}
+        try:
+            params = hrv.clean_params(body.params)
+        except hrv.HRVInputError as exc:
+            return {'eligible': False, 'reasons': [str(exc)], 'plans': []}
+        if body.mode == 'single':
+            shelf = must(db, 'atlas_shelves', body.target_id, 'Shelf')
+            if shelf['module_id'] != body.module_id:
+                return {'eligible': False, 'reasons': ['Wrong sub-pipeline: this shelf belongs to ' + shelf['module_id'] + '.'], 'plans': []}
+            athlete = must(db, 'athletes', shelf['athlete_id'], 'Athlete')
+            plan, reasons = _plan_athlete(db, athlete, body.module_id, shelf['id'], 'single')
+            return {'eligible': not reasons, 'reasons': reasons, 'plans': [plan], 'params': params,
+                    'team_id': athlete['team_id'], 'athlete_id': athlete['id']}
+        if body.mode == 'athlete':
+            athlete = must(db, 'athletes', body.target_id, 'Athlete')
+            plan, reasons = _plan_athlete(db, athlete, body.module_id, body.test_shelf_id, 'athlete')
+            return {'eligible': not reasons, 'reasons': reasons, 'plans': [plan], 'params': params,
+                    'team_id': athlete['team_id'], 'athlete_id': athlete['id']}
+        team = must(db, 'teams', body.target_id, 'Team')
+        members = [dict(r) for r in db.execute('SELECT * FROM athletes WHERE team_id=? ORDER BY name', (team['id'],))]
+        plans, blocked = [], []
+        for a in members:
+            plan, reasons = _plan_athlete(db, a, body.module_id, None, 'athlete')
+            (blocked.append({'athlete_id': a['id'], 'athlete_name': a['name'], 'reasons': reasons}) if reasons else plans.append(plan))
+        reasons = [] if plans else ['No athlete in this team is eligible.']
+        return {'eligible': bool(plans), 'reasons': reasons, 'plans': plans, 'blocked': blocked, 'params': params,
+                'team_id': team['id'], 'athlete_id': None}
+
+    @router.post('/jobs/validate')
+    def validate(body: JobBody):
+        with database() as db:
+            return _validate(db, body)
+
+    def _idempotency(db, body, check):
+        ids = []
+        for plan in check['plans']:
+            for sid in [plan['test_shelf_id']] + plan['baseline_shelf_ids']:
+                ids.append([sid, sorted(f['sha256'] for f in shelf_files(db, sid))])
+        raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'], hrv.ENGINE_VERSION], sort_keys=True)
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    @router.post('/jobs', status_code=202)
+    def create_job(body: JobBody, response: Response):
+        with LOCK, database() as db:
+            check = _validate(db, body)
+            if not check['eligible']:
+                raise HTTPException(422, {'message': 'Not eligible for processing.', **check})
+            key = _idempotency(db, body, check)
+            existing = db.execute("SELECT * FROM atlas_jobs WHERE idempotency_key=? AND status IN ('queued','running','generating_report','completed') "
+                                  'ORDER BY created_at DESC LIMIT 1', (key,)).fetchone()
+            if existing:
+                result = json.loads(existing['result']) if existing['result'] else {}
+                ids = [c.get('report_id') for c in result.get('children', []) if c.get('report_id')]
+                alive = all(db.execute('SELECT 1 FROM atlas_reports WHERE id=? AND active=1', (i,)).fetchone() for i in ids)
+                if existing['status'] != 'completed' or alive:
+                    response.status_code = 200
+                    return {'id': existing['id'], 'status': existing['status'], 'reused': True}
+            job_id = str(uuid4())
+            db.execute('INSERT INTO atlas_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (job_id, body.mode, body.target_id, body.pipeline_id, body.module_id, body.test_shelf_id,
+                        json.dumps({'params': check['params'], 'plans': check['plans'], 'blocked': check.get('blocked', [])}),
+                        'queued', 'queued', None, key, None, check['team_id'], check['athlete_id'], base.now(), base.now()))
+        workers.submit(_run_job, job_id)
+        return {'id': job_id, 'status': 'queued', 'reused': False}
+
+    def _set_job(job_id, **cols):
+        cols['updated_at'] = base.now()
+        with LOCK, database() as db:
+            db.execute(f'UPDATE atlas_jobs SET {", ".join(k + "=?" for k in cols)} WHERE id=?', (*cols.values(), job_id))
+
+    def _analyze_shelf(db, shelf_id, params):
+        shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+        files = shelf_files(db, shelf_id)
+        res = hrv.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
+        return shelf, files, res
+
+    def _run_hrv(job, plan, params):
+        mode = 'single' if job['mode'] == 'single' else 'comparison'
+        with database() as db:
+            athlete = must(db, 'athletes', plan['athlete_id'], 'Athlete')
+            team = must(db, 'teams', athlete['team_id'], 'Team')
+            test_shelf, test_files, test = _analyze_shelf(db, plan['test_shelf_id'], params)
+            history = []
+            for sid in plan['baseline_shelf_ids']:
+                if sid == test_shelf['id']:
+                    continue
+                s, _, r = _analyze_shelf(db, sid, params)
+                history.append((s, r))
+        _set_job(job['id'], stage='generating_report', status='generating_report')
+        q = test['features']['quality']
+        comparisons, snapshots = [], []
+        for cfg in hrv.METRICS:
+            value = test['features']['values'].get(cfg.metric_id)
+            if mode == 'single':
+                snap = baseline.fit(cfg, [])
+                row = baseline.compare(cfg, value, q, snap)
+                row['flag'] = 'descriptive'
+            else:
+                snap = baseline.fit(cfg, [(s['id'], r['features']['values'].get(cfg.metric_id), r['features']['quality'])
+                                          for s, r in history], exclude_ids={test_shelf['id']})
+                row = baseline.compare(cfg, value, q, snap)
+                snapshots.append(snap)
+            comparisons.append(row)
+        report_id = str(uuid4())
+        meta = {'protocol': params['protocol'], 'measurement_date': test_shelf.get('measurement_date'),
+                'source_label': test_shelf.get('source_id')}
+        ev = hrv_report.evidence_rows(report_id, comparisons, meta)
+        subject_key = f'{athlete["id"]}|hrv|{mode}|{test_shelf["id"]}'
+        with database() as db:
+            prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
+        title = f'HRV {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}'
+        prov = json.loads(test_shelf['provenance']) if test_shelf.get('provenance') else {}
+        ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
+               'athlete_id': athlete['id'], 'role': mode, 'revision': prev + 1, 'generated_at': base.now(),
+               'measurement_date': test_shelf.get('measurement_date'),
+               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
+               'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
+               'baseline_history': [(s['label'], r['features']['values'].get('hrv.rmssd_ms')) for s, r in history]}
+        html = hrv_report.render_report(ctx)
+        evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P01',
+                        'module_id': 'hrv', 'role': 'descriptive' if mode == 'single' else 'comparison',
+                        'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': hrv.ENGINE_VERSION,
+                        'params': params, 'quality': q, 'features': test['features'], 'source': test['source'],
+                        'provenance': prov, 'baselines': [s.as_dict() for s in snapshots], 'evidence': ev}
+        folder = report_dir(report_id)
+        tmp = REPORTS / f'.{report_id}.part'
+        tmp.mkdir()
+        (tmp / 'report.html').write_text(html, encoding='utf-8')
+        (tmp / 'evidence.json').write_text(json.dumps(evidence_doc, indent=1, default=str), encoding='utf-8')
+        tmp.replace(folder)
+        inputs = {'test_shelf_id': test_shelf['id'], 'baseline_shelf_ids': [s['id'] for s, _ in history],
+                  'file_sha256': [f['sha256'] for f in test_files]}
+        with LOCK, database() as db:
+            for snap in snapshots:
+                db.execute('INSERT OR IGNORE INTO atlas_baselines VALUES(?,?,?,?,?,?,?,?)',
+                           (str(uuid4()), athlete['id'], 'P01', 'hrv', snap.metric_id, snap.version, json.dumps(snap.as_dict()), base.now()))
+            db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (subject_key,))
+            db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (report_id, job['id'], team['id'], athlete['id'], 'P01', 'hrv', title,
+                        'descriptive' if mode == 'single' else 'comparison', subject_key, prev + 1, 1,
+                        test_shelf.get('measurement_date'), base.now(), hrv.ENGINE_VERSION, q,
+                        test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
+        return report_id
+
+    def _run_job(job_id):
+        with database() as db:
+            job = must(db, 'atlas_jobs', job_id, 'Job')
+        spec = json.loads(job['params'])
+        _set_job(job_id, status='running', stage='running', error=None)
+        children = []
+        for plan in spec['plans']:
+            try:
+                rid = _run_hrv(job, plan, spec['params'])
+                children.append({'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
+                                 'status': 'completed', 'report_id': rid})
+            except Exception as exc:
+                children.append({'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
+                                 'status': 'failed', 'error': f'{type(exc).__name__}: {str(exc)[:500]}'})
+        ok = [c for c in children if c['status'] == 'completed']
+        result = {'children': children, 'blocked': spec.get('blocked', []), 'report_ids': [c['report_id'] for c in ok]}
+        if ok:
+            _set_job(job_id, status='completed', stage='completed', result=json.dumps(result),
+                     error=None if len(ok) == len(children) else f'{len(children) - len(ok)} athlete(s) failed.')
+        else:
+            _set_job(job_id, status='failed', stage='failed', result=json.dumps(result),
+                     error='; '.join(c.get('error', '') for c in children)[:2000] or 'No input processed.')
+
+    def job_out(row, full=False):
+        out = {k: row[k] for k in ('id', 'mode', 'target_id', 'pipeline_id', 'module_id', 'test_shelf_id', 'status',
+                                   'stage', 'error', 'team_id', 'athlete_id', 'created_at', 'updated_at')}
+        result = json.loads(row['result']) if row['result'] else {}
+        out['report_ids'] = result.get('report_ids', [])
+        if full:
+            out['result'] = result
+            out['plan'] = json.loads(row['params'])
+        return out
+
+    @router.get('/jobs')
+    def list_jobs(limit: int = Query(30, ge=1, le=200)):
+        with database() as db:
+            return {'jobs': [job_out(r) for r in db.execute('SELECT * FROM atlas_jobs ORDER BY created_at DESC LIMIT ?', (limit,))]}
+
+    @router.get('/jobs/{job_id}')
+    def get_job(job_id: str):
+        with database() as db:
+            return job_out(must(db, 'atlas_jobs', job_id, 'Job'), full=True)
+
+    @router.post('/jobs/{job_id}/retry', status_code=202)
+    def retry_job(job_id: str, response: Response):
+        with database() as db:
+            job = must(db, 'atlas_jobs', job_id, 'Job')
+        if job['status'] not in ('failed', 'interrupted'):
+            raise HTTPException(409, 'Only failed or interrupted jobs can be retried.')
+        params = json.loads(job['params'])['params']
+        return create_job(JobBody(mode=job['mode'], target_id=job['target_id'], pipeline_id=job['pipeline_id'],
+                                  module_id=job['module_id'], test_shelf_id=job['test_shelf_id'], params=params), response)
+
+    # ------------------------------------------------------------------ reports (one shared index)
+    def _eeg_reports(db, athlete_id=None, team_id=None):
+        """Neuro-Buddy EEG analyses, mirrored into the Atlas index under P02 (read-only, never copied)."""
+        names = {r['id']: dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes')}
+        out = []
+        for j in db.execute("SELECT id,mode,athlete_id,team_id,created_at,result FROM jobs WHERE status='completed' ORDER BY created_at DESC"):
+            result = json.loads(j['result']) if j['result'] else {}
+            entries = []
+            if j['mode'] == 'team':
+                for m in result.get('members') or []:
+                    if m.get('athlete_id') and (m.get('status') in (None, 'completed')):
+                        entries.append((m['athlete_id'], f'athletes/{m["athlete_id"]}/athlete_report.html', 'comparison',
+                                        f'athletes/{m["athlete_id"]}', f'eeg-{j["id"]}-{m["athlete_id"]}', result.get('task_type')))
+            elif j['athlete_id']:
+                path = result.get('entrypoint') or ('report.html' if j['mode'] == 'single' else 'athlete_report.html')
+                task = result.get('task_type') or (result.get('comparison') or {}).get('task_type')
+                entries.append((j['athlete_id'], path, 'descriptive' if j['mode'] == 'single' else 'comparison', '',
+                                f'eeg-{j["id"]}', task))
+            for aid, path, role, folder, rid, task in entries:
+                a = names.get(aid)
+                if not a or (athlete_id and aid != athlete_id) or (team_id and a['team_id'] != team_id):
+                    continue
+                out.append({'report_id': rid, 'job_id': j['id'], 'team_id': a['team_id'], 'athlete_id': aid,
+                            'pipeline_id': 'P02', 'module_id': 'eeg', 'submodule': task or None,
+                            'title': f'EEG {"longitudinal comparison" if role == "comparison" else "single recording"}'
+                                     + (f' ({task})' if task else ''),
+                            'role': role, 'revision': 1, 'active': True, 'measurement_date': None,
+                            'created_at': j['created_at'], 'engine_version': 'neurobuddy ' + base.PIPELINE_VERSION,
+                            'quality': None, 'source': 'neurobuddy', 'kind': 'pipeline',
+                            'html_url': f'/api/v2/artifacts/{j["id"]}/{path}', 'evidence_url': f'/api/v3/reports/{rid}/evidence',
+                            '_folder': folder})
+        return out
+
+    def _report_out(row):
+        r = dict(row)
+        return {'report_id': r['id'], 'job_id': r['job_id'], 'team_id': r['team_id'], 'athlete_id': r['athlete_id'],
+                'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'], 'submodule': None, 'title': r['title'],
+                'role': r['role'], 'revision': r['revision'], 'active': bool(r['active']),
+                'measurement_date': r['measurement_date'], 'created_at': r['created_at'],
+                'engine_version': r['engine_version'], 'quality': r['quality'], 'source': r['source'], 'kind': r['kind'],
+                'html_url': f'/api/v3/reports/{r["id"]}/html', 'evidence_url': f'/api/v3/reports/{r["id"]}/evidence'}
+
+    def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False):
+        q, args = 'SELECT * FROM atlas_reports WHERE 1=1', []
+        for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
+            if val:
+                q += f' AND {col}=?'
+                args.append(val)
+        if not include_history:
+            q += ' AND active=1'
+        items = [_report_out(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
+        if pipeline_id in (None, 'P02'):
+            items += _eeg_reports(db, athlete_id, team_id)
+        items.sort(key=lambda r: r['created_at'], reverse=True)
+        return items
+
+    @router.get('/reports')
+    def list_reports(athlete_id: str | None = None, team_id: str | None = None, pipeline_id: str | None = None,
+                     include_history: bool = False):
+        with database() as db:
+            items = all_reports(db, athlete_id, team_id, pipeline_id, include_history)
+            teams = [dict(r) for r in db.execute('SELECT id,name FROM teams ORDER BY name COLLATE NOCASE')]
+            athletes = [dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes ORDER BY name COLLATE NOCASE')]
+            pending = [job_out(r) for r in db.execute("SELECT * FROM atlas_jobs WHERE status IN ('queued','running','generating_report') ORDER BY created_at")]
+        for i in items:
+            i.pop('_folder', None)
+        return {'reports': items, 'teams': teams, 'athletes': athletes, 'pending_jobs': pending,
+                'pipelines': [{'id': p['id'], 'name': p['name'], 'modules': [{'id': m['id'], 'name': m['name']} for m in p['modules']]}
+                              for p in registry.PIPELINES]}
+
+    def _find_report(db, report_id):
+        m = EEG_REPORT_ID.fullmatch(report_id or '')
+        if m:
+            hit = next((r for r in _eeg_reports(db) if r['report_id'] == report_id), None)
+            if not hit:
+                raise HTTPException(404, 'Report not found.')
+            return hit
+        report_dir(report_id)
+        return _report_out(must(db, 'atlas_reports', report_id, 'Report'))
+
+    @router.get('/reports/{report_id}')
+    def get_report(report_id: str):
+        with database() as db:
+            r = _find_report(db, report_id)
+        r.pop('_folder', None)
+        return r
+
+    @router.get('/reports/{report_id}/html')
+    def report_html(report_id: str, download: bool = False):
+        with database() as db:
+            r = _find_report(db, report_id)
+        if r['pipeline_id'] == 'P02' and r['source'] == 'neurobuddy':
+            return RedirectResponse(r['html_url'], status_code=307)
+        path = report_dir(report_id) / 'report.html'
+        if not path.is_file():
+            raise HTTPException(404, 'Report file is missing.')
+        headers = {'Content-Security-Policy': REPORT_CSP, 'X-Content-Type-Options': 'nosniff'}
+        if download:
+            headers['Content-Disposition'] = f'attachment; filename="atlas-{report_id[:8]}.html"'
+        return FileResponse(path, media_type='text/html; charset=utf-8', headers=headers)
+
+    def _eeg_evidence(r):
+        folder = (base.REPORTS / r['job_id'] / r['_folder']).resolve() if r['_folder'] else (base.REPORTS / r['job_id']).resolve()
+        if not folder.is_relative_to(base.REPORTS.resolve()):
+            return []
+        table = folder / 'comparative_analysis.csv'
+        rows = []
+        if not table.is_file():
+            return rows
+        to_f = lambda v: float(v) if v not in (None, '', 'nan', 'NaN') else None
+        with table.open(newline='', encoding='utf-8') as fh:
+            for i, row in enumerate(csv.DictReader(fh), start=1):
+                z, mean, test = to_f(row.get('z_score')), to_f(row.get('baseline_mean')), to_f(row.get('test_value'))
+                flag = ('above_personal_range' if z is not None and z >= EEG_Z else 'below_personal_range' if z is not None and z <= -EEG_Z
+                        else 'within_range_higher' if z and z > 0 else 'within_range_lower' if z and z < 0 else 'within_range' if z == 0 else 'not_available')
+                rows.append({'evidence_id': f'{r["job_id"][:8]}-eeg{i:04d}', 'report_id': r['report_id'], 'pipeline_id': 'P02',
+                             'module_id': 'eeg', 'metric_id': 'eeg.' + (row.get('metric') or ''), 'label': row.get('metric'),
+                             'value': test, 'unit': row.get('unit') or '', 'baseline': mean, 'baseline_sd': to_f(row.get('baseline_sd')),
+                             'baseline_n': to_f(row.get('baseline_n')), 'baseline_version': f'neurobuddy-{r["job_id"][:8]}',
+                             'delta': (test - mean) if test is not None and mean is not None else None,
+                             'delta_pct': None, 'z': z, 'flag': flag, 'threshold_sd': EEG_Z, 'quality': 'valid',
+                             'kind': 'measured-derived', 'date': r['created_at'][:10], 'source': 'neurobuddy'})
+        return rows
+
+    def report_evidence_rows(db, r):
+        if r['source'] == 'neurobuddy' and r['pipeline_id'] == 'P02':
+            return _eeg_evidence(r) if r['role'] == 'comparison' else []
+        path = report_dir(r['report_id']) / 'evidence.json'
+        return json.loads(path.read_text(encoding='utf-8')).get('evidence', []) if path.is_file() else []
+
+    @router.get('/reports/{report_id}/evidence')
+    def report_evidence(report_id: str):
+        with database() as db:
+            r = _find_report(db, report_id)
+            if r['source'] == 'neurobuddy':
+                rows = report_evidence_rows(db, r)
+                return {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P02',
+                        'module_id': 'eeg', 'role': r['role'], 'evidence': rows,
+                        'note': None if rows else 'Single EEG recordings have no baseline comparison; open the HTML report.'}
+        path = report_dir(report_id) / 'evidence.json'
+        if not path.is_file():
+            raise HTTPException(404, 'Evidence file is missing.')
+        return json.loads(path.read_text(encoding='utf-8'))
+
+    # ------------------------------------------------------------------ AI analysis
+    from backend import ai_analysis
+
+    @router.get('/ai/status')
+    def ai_status():
+        return ai_analysis.status()
+
+    def _resolve_scope(db, body: AIBody):
+        """Selected items -> {athlete_id: [reports]} plus exclusions. Athlete/team scope = latest per sub-pipeline."""
+        from datetime import datetime, timedelta, timezone
+        everything = all_reports(db)
+        cutoff = None
+        if body.date_range_days:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=body.date_range_days)).isoformat()
+        excluded, chosen = [], {}
+
+        def eligible(r):
+            if r['pipeline_id'] == 'P10' and not body.include_ai_reports:
+                excluded.append({'report_id': r['report_id'], 'reason': 'AI report (excluded from recursive AI input by default)'})
+                return False
+            if cutoff and r['created_at'] < cutoff:
+                excluded.append({'report_id': r['report_id'], 'reason': 'outside date range'})
+                return False
+            return True
+
+        def latest_per_module(reports):
+            best = {}
+            for r in sorted(reports, key=lambda x: x['created_at'], reverse=True):
+                k = (r['pipeline_id'], r['module_id'], r.get('submodule'), r['role'])
+                if k in best:
+                    excluded.append({'report_id': r['report_id'], 'reason': 'older report of the same sub-pipeline'})
+                else:
+                    best[k] = r
+            return list(best.values())
+
+        for item in body.items:
+            if item.kind == 'report':
+                r = next((x for x in everything if x['report_id'] == item.id), None)
+                if r is None:
+                    raise HTTPException(404, f'Report {item.id} not found.')
+                if eligible(r):
+                    chosen.setdefault(r['athlete_id'], {})[r['report_id']] = r
+                continue
+            if item.kind == 'athlete':
+                pool = [x for x in everything if x['athlete_id'] == item.id]
+            elif item.kind == 'team':
+                must(db, 'teams', item.id, 'Team')
+                pool = [x for x in everything if x['team_id'] == item.id]
+            else:
+                pool = [x for x in everything if x['athlete_id'] == item.id and x['pipeline_id'] == item.pipeline_id
+                        and (not item.module_id or x['module_id'] == item.module_id)]
+            by_athlete = {}
+            for r in pool:
+                if eligible(r):
+                    by_athlete.setdefault(r['athlete_id'], []).append(r)
+            for aid, reps in by_athlete.items():
+                for r in latest_per_module(reps):
+                    chosen.setdefault(aid, {})[r['report_id']] = r
+        return chosen, excluded
+
+    def _packages(db, body: AIBody):
+        chosen, excluded = _resolve_scope(db, body)
+        packages = []
+        scope = {'items': [i.model_dump() for i in body.items], 'date_range_days': body.date_range_days}
+        for aid, reps in chosen.items():
+            athlete = must(db, 'athletes', aid, 'Athlete')
+            team = must(db, 'teams', athlete['team_id'], 'Team')
+            reports = []
+            for r in reps.values():
+                reports.append({**r, 'evidence': report_evidence_rows(db, r)})
+            mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid))]
+            packages.append(evidence.build_athlete_package(athlete, team, reports, mine, scope=scope))
+        return packages, excluded
+
+    @router.post('/ai/preview')
+    def ai_preview(body: AIBody):
+        with database() as db:
+            packages, excluded = _packages(db, body)
+        if not packages:
+            raise HTTPException(422, {'message': 'No eligible reports in this selection.', 'excluded': excluded})
+        return {'packages': packages, 'excluded': excluded, 'ai': ai_analysis.status()}
+
+    def _ai_one(run_id, package):
+        try:
+            payload = evidence.ai_request(package, ai_analysis.settings()['model'])
+            ai = ai_analysis.call_api(payload)
+            warnings = evidence.unmatched_numbers(ai['analysis_markdown'], package)
+            report_id = str(uuid4())
+            html = evidence.render_ai_report(report_id, package, ai, warnings)
+            folder = report_dir(report_id)
+            tmp = REPORTS / f'.{report_id}.part'
+            tmp.mkdir()
+            (tmp / 'report.html').write_text(html, encoding='utf-8')
+            (tmp / 'analysis.md').write_text(ai['analysis_markdown'], encoding='utf-8')
+            (tmp / 'evidence.json').write_text(json.dumps({'schema_version': 'atlas.report-evidence/1', 'report_id': report_id,
+                                                           'pipeline_id': 'P10', 'module_id': 'ai_analysis', 'role': 'ai',
+                                                           'package': package, 'ai': ai, 'numeric_warnings': warnings,
+                                                           'evidence': []}, indent=1, default=str), encoding='utf-8')
+            tmp.replace(folder)
+            a, t = package['athlete'], package['team']
+            with LOCK, database() as db:
+                key = f'{a["id"]}|ai|{package["evidence_hash"]}'
+                prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (key,)).fetchone()[0] or 0
+                db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (key,))
+                db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (report_id, run_id, t['id'], a['id'], 'P10', 'ai_analysis', f'AI analysis: {a["name"]}', 'ai', key,
+                            prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION, 'warnings' if warnings else 'checked',
+                            ai.get('model'), json.dumps({'reports': package['reports'], 'evidence_hash': package['evidence_hash']}), 'ai'))
+            return {'athlete_id': a['id'], 'athlete_name': a['name'], 'status': 'completed', 'report_id': report_id,
+                    'numeric_warnings': warnings, 'model': ai.get('model')}
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            return {'athlete_id': package['athlete']['id'], 'athlete_name': package['athlete']['name'],
+                    'status': 'failed', 'error': msg[:500]}
+
+    def _run_ai(run_id, packages):
+        with LOCK, database() as db:
+            db.execute("UPDATE atlas_ai_runs SET status='running', updated_at=? WHERE id=?", (base.now(), run_id))
+        futures = [ai_workers.submit(_ai_one, run_id, p) for p in packages]   # athletes independently, never pooled
+        children = [f.result() for f in futures]
+        ok = any(c['status'] == 'completed' for c in children)
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_ai_runs SET status=?, result=?, error=?, updated_at=? WHERE id=?',
+                       ('completed' if ok else 'failed', json.dumps({'children': children}),
+                        None if ok else '; '.join(c.get('error', '') for c in children)[:1000], base.now(), run_id))
+
+    @router.post('/ai/jobs', status_code=202)
+    def ai_job(body: AIBody):
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured. Set NEUROBUDDY_AI_API_URL (or NEUROBUDDY_AI_PROVIDER=anthropic '
+                                     'with NEUROBUDDY_AI_API_KEY). You can still preview and download the evidence package.')
+        with database() as db:
+            packages, excluded = _packages(db, body)
+        if not packages:
+            raise HTTPException(422, {'message': 'No eligible reports in this selection.', 'excluded': excluded})
+        run_id = str(uuid4())
+        with LOCK, database() as db:
+            db.execute('INSERT INTO atlas_ai_runs VALUES(?,?,?,?,?,?,?)',
+                       (run_id, json.dumps(body.model_dump()), 'queued', None, None, base.now(), base.now()))
+        threading.Thread(target=_run_ai, args=(run_id, packages), daemon=True, name='atlas-ai-run').start()
+        return {'id': run_id, 'status': 'queued', 'athletes': len(packages)}
+
+    @router.get('/ai/jobs/{run_id}')
+    def ai_job_status(run_id: str):
+        with database() as db:
+            row = must(db, 'atlas_ai_runs', run_id, 'AI run')
+        return {'id': row['id'], 'status': row['status'], 'error': row['error'],
+                'result': json.loads(row['result']) if row['result'] else None, 'created_at': row['created_at']}
+
+    app.include_router(router)
+    return router

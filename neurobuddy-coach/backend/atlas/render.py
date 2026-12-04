@@ -1,0 +1,113 @@
+"""HTML rendering for Atlas reports. Self-contained pages (inline CSS and SVG, no scripts).
+
+Every report carries the eight sections required by the specification (section 09):
+1 identity and source, 2 protocol/parameters/QC, 3 values and charts, 4 baseline,
+5 elevated/reduced metrics, 6 context and limitations, 7 method and provenance, 8 evidence IDs.
+"""
+from __future__ import annotations
+
+import html as _html
+import math
+
+FLAG_TEXT = {
+    'above_personal_range': 'Elevated (above personal range)',
+    'below_personal_range': 'Reduced (below personal range)',
+    'within_range_higher': 'Within range (higher than reference)',
+    'within_range_lower': 'Within range (lower than reference)',
+    'within_range': 'Within range',
+    'not_established': 'Baseline not established',
+    'not_available': 'Metric not available',
+    'not_compared_quality': 'Not compared (quality)',
+    'no_variance': 'No baseline variance (z not computed)',
+    'descriptive': 'Descriptive only',
+}
+
+CSS = """
+body{font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0b1020;color:#e6e9f2}
+main{max-width:1040px;margin:0 auto;padding:28px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 10px;border-bottom:1px solid #2a3350;padding-bottom:6px}
+.eyebrow{font-size:11px;letter-spacing:.12em;color:#8b95b5;text-transform:uppercase}
+table{border-collapse:collapse;width:100%;margin:6px 0}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #222a44;vertical-align:top}
+th{color:#a7b0cf;font-weight:600;font-size:12px}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#1c2440}
+.up{background:#4a1d24;color:#ffb3bd}.down{background:#1d2f4a;color:#b3d4ff}.ok{background:#173a2a;color:#a9f0c8}
+.note{color:#a7b0cf}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.card{background:#121a33;border:1px solid #222a44;border-radius:8px;padding:10px}
+svg{background:#0f1730;border-radius:8px;width:100%;height:auto}
+code{font-size:12px;color:#c8cfe6}
+"""
+
+
+def esc(v) -> str:
+    return _html.escape('' if v is None else str(v), quote=True)
+
+
+def num(v, digits=4) -> str:
+    if v is None:
+        return 'Not available'
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return 'Not available'
+        return f'{v:.{digits}g}' if abs(v) >= 1e-3 or v == 0 else f'{v:.3e}'
+    return str(v)
+
+
+def flag_tag(flag: str) -> str:
+    cls = 'up' if flag == 'above_personal_range' else 'down' if flag == 'below_personal_range' else 'ok' if flag.startswith('within') else ''
+    return f'<span class="tag {cls}">{esc(FLAG_TEXT.get(flag, flag))}</span>'
+
+
+def page(title: str, body: str) -> str:
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)}</title><style>{CSS}</style></head><body><main>{body}</main></body></html>')
+
+
+def table(header: list[str], rows: list[list[str]]) -> str:
+    head = ''.join(f'<th>{esc(h)}</th>' for h in header)
+    body = ''.join('<tr>' + ''.join(f'<td>{c}</td>' for c in r) + '</tr>' for r in rows)
+    return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def kv(pairs: list[tuple[str, object]]) -> str:
+    return table(['Field', 'Value'], [[esc(k), esc(v)] for k, v in pairs])
+
+
+def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_label: str,
+             markers: list[tuple[float, float]] | None = None, band: tuple[float, float] | None = None,
+             max_points: int = 2000) -> str:
+    """Simple line chart. Points are downsampled by stride (never smoothed or invented)."""
+    if not points:
+        return '<p class="note">No data to plot.</p>'
+    if len(points) > max_points:
+        stride = math.ceil(len(points) / max_points)
+        points = points[::stride]
+    w, h, pad = 900, 260, 46
+    xs = [p[0] for p in points] + [m[0] for m in markers or []]
+    ys = [p[1] for p in points] + [m[1] for m in markers or []] + (list(band) if band else [])
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    if x1 == x0:
+        x1 = x0 + 1
+    if y1 == y0:
+        y0, y1 = y0 - 1, y1 + 1
+    sx = lambda x: pad + (x - x0) / (x1 - x0) * (w - 2 * pad)
+    sy = lambda y: h - pad - (y - y0) / (y1 - y0) * (h - 2 * pad)
+    parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}"><title>{esc(title)}</title>']
+    if band:
+        parts.append(f'<rect x="{pad}" y="{sy(band[1]):.1f}" width="{w - 2 * pad}" height="{max(1, sy(band[0]) - sy(band[1])):.1f}" fill="#1f6f4a" opacity=".25"/>')
+    path = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in points)
+    parts.append(f'<polyline fill="none" stroke="#7fb2ff" stroke-width="1.2" points="{path}"/>')
+    for x, y in markers or []:
+        parts.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="5" fill="#ff8a9a"/>')
+    parts.append(f'<text x="{pad}" y="{h - 10}" fill="#8b95b5" font-size="12">{esc(x_label)}: {num(x0)} to {num(x1)}</text>')
+    parts.append(f'<text x="{pad}" y="18" fill="#8b95b5" font-size="12">{esc(y_label)}: {num(y0)} to {num(y1)}</text>')
+    parts.append('</svg>')
+    return ''.join(parts)
+
+
+def evidence_table(rows: list[dict]) -> str:
+    return table(['Evidence ID', 'Metric', 'Value', 'Baseline', 'Delta', 'Delta %', 'z', 'Flag', 'Quality', 'Baseline version'],
+                 [[f'<code>{esc(r["evidence_id"])}</code>', esc(r['label']), f'{num(r["value"])} {esc(r["unit"])}',
+                   num(r.get('baseline')), num(r.get('delta')), num(r.get('delta_pct')), num(r.get('z')),
+                   flag_tag(r['flag']), esc(r['quality']), f'<code>{esc(r.get("baseline_version") or "")}</code>']
+                  for r in rows])

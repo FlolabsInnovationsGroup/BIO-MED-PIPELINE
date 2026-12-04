@@ -670,3 +670,7 @@ def ai_saved_subject(type: str = Query(..., pattern='^(athlete|team)$'), id: str
 # Central Dataset Library is itself the repository. No separate EEG Collection app.
 from . import shelves as _shelves
 _shelves.install(app, __import__(__name__, fromlist=['*']))
+
+# Pipeline Atlas (/api/v3): Neuro-Buddy EEG is pipeline P02; the shared directory is the teams/athletes tables above.
+from .atlas import api as _atlas_api
+_atlas_api.install(app, __import__(__name__, fromlist=['*']))

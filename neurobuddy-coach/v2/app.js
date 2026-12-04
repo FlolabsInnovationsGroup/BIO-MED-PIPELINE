@@ -35,6 +35,7 @@
     if(!['library','analysis','advanced'].includes(tab))return;
     state.tab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);
     for(const id of ['library','analysis','advanced'])$('view-'+id).hidden=tab!==id;
+    window.Atlas?.showEEG(tab); // EEG workspace = Pipeline Atlas P02; hides the other Atlas views
     history.replaceState(null,'','#'+tab);
     if(tab==='library')safe(loadLibrary);
     if(tab==='analysis')safe(loadJobs);
@@ -575,8 +576,9 @@ ${body.innerHTML}
   });
   $('preview-package').addEventListener('click',()=>{if(state.advancedSelection){$('package-json').textContent=JSON.stringify(state.advancedSelection,null,2);$('package-json').hidden=false;}});
   $('download-package').addEventListener('click',()=>{if(state.advancedSelection)downloadJSON(state.advancedSelection,`neurobuddy-${state.advancedSelection.type}-analysis.json`);});
-  window.addEventListener('hashchange',()=>navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library'));
+  const eegHash=()=>['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):null; // other hashes belong to the Atlas (v2/atlas.js)
+  window.addEventListener('hashchange',()=>{if(eegHash())navigate(eegHash());});
   setInterval(()=>safe(async()=>{try{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';}catch{$('online-dot').classList.add('off');$('server-status').textContent='Server disconnected';}}),15000);
   setInterval(()=>{if(state.tab==='analysis'&&state.jobs.some(j=>['queued','running'].includes(j.status)))safe(loadJobs);},2500);
-  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library');});
+  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();if(eegHash())navigate(eegHash());});
 })();
