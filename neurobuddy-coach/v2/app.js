@@ -193,7 +193,7 @@
   async function launchJob(){
     const target=state.target;if(!target)return;
     const body={mode:target.mode,target_id:target.id,task_type:target.mode==='single'?null:$('test-type').value,
-      artifact_mode:'experimental',mains_frequency_hz:60};
+      artifact_mode:'experimental',mains_frequency_hz:Number($('mains-frequency')?.value)===50?50:60};
     state.busy=true;renderTarget();
     try{const job=await api('/v2/shelf-jobs',jsonOpt('POST',body));state.selectedJob=job.id;
       notify('Processing queued with Neurobuddy v0.7.1. Results will appear under Analysis.','success');

@@ -133,7 +133,7 @@ def blobs():
 
 
 def test_graphql_uses_id_scalar_and_invalid_accession(tmp_path, monkeypatch):
-    client, _ = boot(tmp_path, monkeypatch, FakeProvider(blobs()))
+    client, app_module = boot(tmp_path, monkeypatch, FakeProvider(blobs()))
     seen = []
 
     async def mock_gql(query, variables):
@@ -142,8 +142,10 @@ def test_graphql_uses_id_scalar_and_invalid_accession(tmp_path, monkeypatch):
             return {'dataset': {'id': 'ds000224', 'name': 'Test public EEG', 'latestSnapshot': {'tag': '1.0.3'}}}
         return {'snapshot': {'files': [{'id': 'a'*40, 'filename': 'sub-01', 'size': 0, 'directory': True, 'annexed': False}]}}
 
-    import backend.shelves as shelves
-    monkeypatch.setattr(shelves, 'graphql', mock_gql)
+    # Patch the shelves module the app actually routes through. Another test
+    # file re-imports backend.shelves, so `import backend.shelves` can return a
+    # different module object than the one the freshly booted app uses.
+    monkeypatch.setattr(app_module._shelves, 'graphql', mock_gql)
     assert client.get('/api/v2/openneuro/ds000224').json()['tag'] == '1.0.3'
     assert 'ID!' in seen[0]
     assert 'String!' not in seen[0]

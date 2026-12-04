@@ -196,7 +196,14 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
                         ("beta_theta_ratio", "beta", "theta")]:
         divisor = band[b]
         ratios[label] = float(band[a] / divisor) if np.isfinite(divisor) and divisor > 0 else None
-    p = psd / np.sum(psd) if np.sum(psd) > 0 else np.zeros_like(psd)
+    # Spectral entropy uses a fixed 4-second Welch spectrum (50% overlap, Hann),
+    # the same estimator streaming mode uses. A full-record periodogram has one
+    # bin per 1/duration Hz, so its entropy grew with recording length and
+    # baseline and testing recordings of different lengths were not comparable.
+    n_fft = max(8, min(int(4 * sfreq), len(x)))
+    _, entropy_psd = signal.welch(x, fs=sfreq, nperseg=n_fft, noverlap=n_fft // 2, scaling="density")
+    entropy_total = np.sum(entropy_psd)
+    p = entropy_psd / entropy_total if entropy_total > 0 else np.zeros_like(entropy_psd)
     p_nonzero = p[p > 0]
     alpha_mask = (f >= 8) & (f < 13)
     peak_alpha = float(f[alpha_mask][np.argmax(psd[alpha_mask])]) if np.any(alpha_mask) else None

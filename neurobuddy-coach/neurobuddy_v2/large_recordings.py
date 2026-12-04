@@ -80,15 +80,22 @@ class Accumulator:
         self.channels = list(channels)
         self.fs = fs
         self.n = 0
-        self.s = np.zeros(len(channels),dtype=float)   # microvolts, stable moments
-        self.s2 = self.s.copy(); self.s3 = self.s.copy(); self.s4 = self.s.copy()
+        zeros = np.zeros(len(channels),dtype=float)
+        # Centered running moments in microvolts (Welford / Pébay). ``mean`` is
+        # the running mean and m2, m3, m4 are sums of (x - mean)^k. Updating
+        # around the running mean keeps skewness and kurtosis accurate when a
+        # channel has a large DC offset, unlike raw power sums of x^3 and x^4.
+        self.mean = zeros.copy()
+        self.m2 = zeros.copy(); self.m3 = zeros.copy(); self.m4 = zeros.copy()
+        # Uncentered sum of squares, used only for RMS and the SNR proxy.
+        self.s2 = zeros.copy()
         self.low = np.full(len(channels),np.inf)
         self.high = np.full(len(channels),-np.inf)
-        self.abspeak = self.s.copy()
+        self.abspeak = zeros.copy()
         self.zc = np.zeros(len(channels),dtype=np.int64)
-        self.diff_sq = self.s.copy()
+        self.diff_sq = zeros.copy()
         self.diff_n = 0
-        self.diff2_sq = self.s.copy()
+        self.diff2_sq = zeros.copy()
         self.diff2_n = 0
         self.prev = None
         self.prev2 = None
@@ -107,11 +114,13 @@ class Accumulator:
         # Preserve non-finite status for reporting. Replace NaNs only for
         # bounded moment arithmetic, not with scientifically claimed samples.
         valid = np.where(finite,uv,0.0)
-        self.n += valid.shape[1]
-        self.s += np.sum(valid,axis=1)
+        nb = valid.shape[1]
+        mean_b = np.mean(valid,axis=1)
+        centered = valid - mean_b[:,None]
+        sq = centered*centered
+        self._combine_moments(nb, mean_b, np.sum(sq,axis=1),
+                              np.sum(sq*centered,axis=1), np.sum(sq*sq,axis=1))
         self.s2 += np.sum(valid*valid,axis=1)
-        self.s3 += np.sum(valid*valid*valid,axis=1)
-        self.s4 += np.sum((valid*valid)**2,axis=1)
         self.low = np.minimum(self.low,np.min(valid,axis=1))
         self.high = np.maximum(self.high,np.max(valid,axis=1))
         self.abspeak = np.maximum(self.abspeak,np.max(np.abs(valid),axis=1))
@@ -163,12 +172,9 @@ class Accumulator:
             if self.prev2 is not None:
                 self.diff2_sq += np.square(local.first - 2 * self.prev + self.prev2)
                 self.diff2_n += 1
-        self.n += local.n
+        self._combine_moments(local.n, local.mean, local.m2, local.m3, local.m4)
         self.nonfinite += local.nonfinite
-        self.s += local.s
         self.s2 += local.s2
-        self.s3 += local.s3
-        self.s4 += local.s4
         self.low = np.minimum(self.low, local.low)
         self.high = np.maximum(self.high, local.high)
         self.abspeak = np.maximum(self.abspeak, local.abspeak)
@@ -188,13 +194,52 @@ class Accumulator:
         self.psd_sum += local.psd_sum
         self.psd_windows += local.psd_windows
 
+    def _combine_moments(self, nb, mean_b, m2_b, m3_b, m4_b):
+        """Fold a block's centered moments into the running ones (Pébay 2008).
+
+        Pairwise update of count, mean and central moment sums M2..M4 for
+        two disjoint sample sets A (running) and B (new block), with
+        delta = mean_B - mean_A and n = n_A + n_B:
+
+          M2 = M2a + M2b + delta^2 nA nB / n
+          M3 = M3a + M3b + delta^3 nA nB (nA - nB) / n^2
+               + 3 delta (nA M2b - nB M2a) / n
+          M4 = M4a + M4b + delta^4 nA nB (nA^2 - nA nB + nB^2) / n^3
+               + 6 delta^2 (nA^2 M2b + nB^2 M2a) / n^2
+               + 4 delta (nA M3b - nB M3a) / n
+        """
+        if nb == 0:
+            return
+        na = self.n
+        if na == 0:
+            self.n = nb
+            self.mean = np.array(mean_b,dtype=float,copy=True)
+            self.m2 = np.array(m2_b,dtype=float,copy=True)
+            self.m3 = np.array(m3_b,dtype=float,copy=True)
+            self.m4 = np.array(m4_b,dtype=float,copy=True)
+            return
+        n = na + nb
+        na_f, nb_f, n_f = float(na), float(nb), float(n)
+        delta = mean_b - self.mean
+        d2 = delta*delta
+        m2_a, m3_a, m4_a = self.m2, self.m3, self.m4
+        m4 = (m4_a + m4_b + d2*d2*na_f*nb_f*(na_f*na_f - na_f*nb_f + nb_f*nb_f)/n_f**3
+              + 6.0*d2*(na_f*na_f*m2_b + nb_f*nb_f*m2_a)/n_f**2
+              + 4.0*delta*(na_f*m3_b - nb_f*m3_a)/n_f)
+        m3 = (m3_a + m3_b + d2*delta*na_f*nb_f*(na_f - nb_f)/n_f**2
+              + 3.0*delta*(na_f*m2_b - nb_f*m2_a)/n_f)
+        m2 = m2_a + m2_b + d2*na_f*nb_f/n_f
+        self.mean = self.mean + delta*nb_f/n_f
+        self.m2, self.m3, self.m4 = m2, m3, m4
+        self.n = n
+
     def result(self):
         n=max(1,self.n)
-        mean=self.s/n
-        variance=np.maximum(self.s2/n-mean**2,0)
+        mean=self.mean.copy()
+        variance=np.maximum(self.m2/n,0)
         std=np.sqrt(variance)
-        fourth=(self.s4/n-4*mean*self.s3/n+6*mean**2*self.s2/n-3*mean**4)
-        third=(self.s3/n-3*mean*self.s2/n+2*mean**3)
+        third=self.m3/n
+        fourth=self.m4/n
         skew=np.divide(third,std**3,out=np.full(len(mean),np.nan),where=std>0)
         kurt=np.divide(fourth,variance**2,out=np.full(len(mean),np.nan),where=variance>0)-3
         return mean,std,variance,skew,kurt
