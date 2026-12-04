@@ -2,7 +2,7 @@
 
 Coach's **Advanced Analysis** tab can send a generated Neurobuddy HTML report to an external AI analysis API. FloLabs will supply that API. Until then this document is the contract the API should implement, and `tools/mock_ai_api.py` is a local stand-in.
 
-Only the Coach app (`neurobuddy-coach/`) uses this. The marketing demo site (`demo-site/`) is not involved.
+Only the Coach app (`neurobuddy-coach/`) uses this. On the Bio-Med Pipeline Atlas branch there is no separate demo site; the Coach app is the whole product.
 
 ## How it works in Coach
 

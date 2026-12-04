@@ -1,35 +1,38 @@
-# NeuroBuddy Complete — demo + functional Coach
+# Bio-Med Pipeline Atlas
 
-Both original applications are included. The demo is React/Vite; Coach is the actual FastAPI/MNE Python application with its original scientific engine. No simulated analysis has been substituted.
+**This is the Atlas development branch (`Bio-Med-Pipeline-Atlas`).** All future Atlas changes are made here. It started from Neuro-Buddy `main` at `fb0a628` (which includes the V2 math spec) with the marketing demo site removed. `main` and the hosted Neuro-Buddy deploys (Railway Coach, Vercel demo site) are not affected by this branch.
 
-## Mac / VS Code
-Prerequisites: Python 3.11 or 3.12 recommended, Node.js 22.12+ or 24 LTS, npm, internet access for first dependency installation. From this extracted folder run:
+The Atlas is the Neuro-Buddy Coach application: a FastAPI/MNE Python backend with its original scientific EEG engine (pipeline v0.7.1) and a browser UI with three tabs (Dataset Library, Analysis, Advanced Analysis). No simulated analysis has been substituted. Node.js is not needed.
+
+## Mac / Linux / VS Code
+Prerequisites: Python 3.11 or 3.12 recommended (3.10+ works), and internet access for the first dependency install. From the repository root run:
 
 ```sh
 bash start.command
 ```
 
-The script installs dependencies, starts both local services, checks readiness, and opens the demo in your browser. Keep the terminal open. Ctrl+C stops both. If either port is already used, stop the old server first. If you are inside VS Code, use Simple Browser: Show with http://127.0.0.1:5173/ or use a normal browser.
+The script creates `neurobuddy-coach/.venv`, installs the dependencies, starts the backend, waits until it is ready, and opens http://127.0.0.1:8765/#library in your browser. Keep the terminal open. Ctrl+C stops it. If port 8765 is already in use, stop the old server first. Inside VS Code you can use Simple Browser: Show with the same URL.
 
-The Try Neuro-Buddy button opens http://127.0.0.1:8765/#library. Coach persists data in neurobuddy-coach/data/ by default. Back up this directory. Optional sleep dependencies are described in the Coach README.
+Data is kept in `neurobuddy-coach/data/` by default (set `NEUROBUDDY_DATA_DIR` to move it). Back up this directory. Optional sleep dependencies are described in `neurobuddy-coach/README.md`.
 
-## Separate startup (if needed)
-Terminal 1, from the package root:
+## Manual startup
 ```sh
 cd neurobuddy-coach
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765
 ```
-Terminal 2, from the package root:
+
+Windows: `neurobuddy-coach/start.bat`, or the same steps with `py -m venv .venv` and `.venv\Scripts\python`.
+
+## Tests
 ```sh
-cd demo-site
-npm ci
-npm run dev
+cd neurobuddy-coach
+.venv/bin/python -m pytest -q
 ```
 
 ## Distribution
-This is a combined local package, not a Pyodide conversion or a public hosted URL. Recipients must install dependencies and run the launcher on their own computer. Do not expose the unauthenticated Coach backend to the public internet. For a future independently deployed Coach, set VITE_COACH_URL when building the demo.
+This is a local application, not a public hosted URL. Do not expose the unauthenticated backend to the public internet.
 
-## Verification
-The Coach backend was launched in the packaging environment and its root, health and shelf-library endpoints returned HTTP 200. Original demo source and media are included. Full demo build and macOS launch were not verified in the packaging environment; npm dependency installation could not be completed there. Scientific algorithms were not changed or independently revalidated.
+## Dependency note
+`neurobuddy-coach/requirements.txt` pins `opentelemetry-api>=1.44,<1.46`. opentelemetry-api 1.46.0 made `get_logger()` keyword-only, and FastAPI 0.165's built-in telemetry still calls it positionally, so a fresh install answered every request with HTTP 500. Lift the pin once FastAPI ships a fix.
