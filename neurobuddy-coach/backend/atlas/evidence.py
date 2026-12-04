@@ -16,7 +16,7 @@ from . import registry, render
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/1'
+PROMPT_VERSION = 'atlas-ai-prompt/2'
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 
@@ -31,6 +31,9 @@ Rules:
   change may be related to (recovery, fatigue, sleep, stress, attention, training load), plus plausible alternatives such as
   measurement protocol, recent exercise, illness, device or time of day.
 - Rows labelled descriptive have no baseline: describe them, do not call them elevated or reduced.
+- Rows with synthetic: true come from labelled synthetic test fixtures. Say so and do not interpret them as the athlete's physiology.
+- A section's references list observations that belong to another pipeline (for example VO2 max shown in P04 from P01).
+  Mention them, but discuss and count them once, in their source pipeline.
 - No diagnosis, no causal claims from co-occurrence, no definitive inference of mental fatigue from EEG.
 
 Write Markdown with exactly these level-2 headings, in this order:
@@ -55,7 +58,7 @@ def _finite(v):
 
 def section_skeleton() -> dict:
     return {pid: {'pipeline_id': pid, 'name': registry.pipeline(pid)['name'], 'reports': [], 'deviations': [],
-                  'within_range': [], 'descriptive': [], 'other': []} for pid in SECTION_ORDER}
+                  'within_range': [], 'descriptive': [], 'other': [], 'references': []} for pid in SECTION_ORDER}
 
 
 def build_athlete_package(athlete: dict, team: dict, reports: list[dict], excluded: list[dict], *, scope: dict) -> dict:
@@ -68,6 +71,12 @@ def build_athlete_package(athlete: dict, team: dict, reports: list[dict], exclud
             continue
         sec['reports'].append({k: rep.get(k) for k in ('report_id', 'pipeline_id', 'module_id', 'title', 'role',
                                                        'measurement_date', 'created_at', 'quality', 'source', 'revision')})
+        for rp, rm in registry.referencing_modules(rep['pipeline_id'], rep['module_id']):
+            if rp in sections:
+                sections[rp]['references'].append({
+                    'module_id': rm, 'report_id': rep['report_id'], 'source': f'{rep["pipeline_id"]}/{rep["module_id"]}',
+                    'evidence_ids': [r.get('evidence_id') for r in rep.get('evidence') or []],
+                    'note': f'Same observations as {rep["pipeline_id"]}; listed there once, not recalculated or counted again.'})
         for row in rep.get('evidence') or []:
             key = (row.get('metric_id'), row.get('date'), _finite(row.get('value')), row.get('source'))
             if key in seen:
