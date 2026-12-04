@@ -45,3 +45,8 @@
 .recording[draggable="true"],summary[draggable="true"]{cursor:grab}
 @media(max-width:670px){.atlas-grid{grid-template-columns:1fr}.atlas-settings-grid{grid-template-columns:1fr}.atlas-inline-field{min-width:0;width:100%}}
 .atlas-drop-icon{font-size:34px;color:#adabf8;line-height:1}
+.atlas-module.atlas-fixture{background:#2e2a14;color:#f0dc8a;border-color:#5a4f1f}
+.atlas-module.atlas-reference{background:#1b2440;color:#b8c8f0;border-color:#33406a;border-style:dashed}
+.atlas-source.atlas-fixture{border-color:#5a4f1f}
+.atlas-legend{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}.atlas-legend .atlas-module{cursor:default}
+#pipeline-planned a{color:#9de8da}

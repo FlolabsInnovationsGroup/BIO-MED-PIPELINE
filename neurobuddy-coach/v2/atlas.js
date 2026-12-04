@@ -10,6 +10,9 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
   const STORE = 'atlas.last';
+  const LIVE = ['implemented', 'existing', 'fixture', 'reference'];
+  const RUNNABLE = ['implemented', 'fixture'];
+  const STATUS_TEXT = {implemented: '', existing: '', fixture: ' (synthetic fixture data only)', reference: ' (reference view)', planned: ' (planned)', deferred: ' (deferred)'};
   const st = {
     pipelines: [], pipeline: null, module: null, directory: {teams: []}, target: null, validation: null, job: null,
     reports: null, aiItems: [], aiPackages: null, aiStatus: null,
@@ -75,7 +78,7 @@
     const total = st.pipelines.reduce((n, p) => n + p.reports, 0);
     $('atlas-summary').textContent = `${st.pipelines.length} pipelines · ${total} report(s)`;
     $('atlas-grid').innerHTML = st.pipelines.map(p => {
-      const live = p.modules.filter(m => ['implemented', 'existing'].includes(m.status));
+      const live = p.modules.filter(m => LIVE.includes(m.status));
       const runStatus = p.reports ? 'Report ready' : p.datasets ? 'Ready' : 'No data';
       return `<article class="atlas-card${live.length ? '' : ' atlas-card-planned'}">
         <a class="atlas-card-link" href="#pipeline/${p.id}" aria-label="Open ${esc(p.id)} ${esc(p.name)}"></a>
@@ -95,12 +98,13 @@
     $('pipeline-eyebrow').textContent = `PIPELINE ATLAS / ${p.id} ${p.name.toUpperCase()}`;
     $('pipeline-title').textContent = `${p.name} · ${m.name}`;
     $('pipeline-scope').textContent = p.scope;
-    $('module-select').innerHTML = p.modules.map(x => `<option value="${esc(x.id)}" ${x.id === m.id ? 'selected' : ''}>${esc(x.name)}${x.status === 'implemented' || x.status === 'existing' ? '' : ' (' + x.status + ')'}</option>`).join('');
+    $('module-select').innerHTML = p.modules.map(x => `<option value="${esc(x.id)}" ${x.id === m.id ? 'selected' : ''}>${esc(x.name)}${esc(STATUS_TEXT[x.status] ?? ' (' + x.status + ')')}</option>`).join('');
     $('pipeline-sources').innerHTML = (m.providers || []).map(pr => `<div class="atlas-source atlas-${esc(pr.status)}"><strong>${esc(pr.name)}</strong><small>${esc(pr.kind.replace('_', ' '))} · ${esc(pr.status)}</small></div>`).join('')
-      || '<div class="atlas-source atlas-planned"><strong>No data source connected yet</strong><small>Sources appear here when this sub-pipeline is built.</small></div>';
-    const usable = m.status === 'implemented' && m.id !== 'ai_analysis';
+      || (m.references ? `<div class="atlas-source atlas-reference"><strong>Source: ${esc(m.references)}</strong><small>reference view · not recalculated</small></div>` : '<div class="atlas-source atlas-planned"><strong>No data source connected yet</strong><small>Sources appear here when this sub-pipeline is built.</small></div>');
+    const usable = RUNNABLE.includes(m.status) && m.id !== 'ai_analysis';
     $('pipeline-workspace').hidden = !usable;
     $('pipeline-planned').hidden = usable;
+    if (m.status === 'reference') { await renderReference(p, m); return; }
     if (!usable) {
       const all = (await api(`/v3/providers?pipeline_id=${p.id}&module_id=${m.id}`)).providers;
       $('pipeline-planned').innerHTML = m.id === 'ai_analysis'
@@ -115,20 +119,53 @@
   }
   $('module-select').addEventListener('change', e => { location.hash = `#pipeline/${st.pipeline.id}/${e.target.value}`; });
 
+  const HRV_SETTINGS = [
+    {id: 'protocol', label: 'Protocol', type: 'text', default: 'resting', help: 'Only shelves with the same protocol are compared'},
+    {id: 'rr_unit', label: 'RR unit', type: 'select', default: 'auto', options: [{value: 'auto', label: 'Auto-detect'}, {value: 'ms', label: 'Milliseconds'}, {value: 's', label: 'Seconds'}]},
+    {id: 'window_start_s', label: 'Window start (s)', type: 'number', default: 0, min: 0, step: 1},
+    {id: 'window_s', label: 'Window length (s, 0 = whole record)', type: 'number', default: 300, min: 0, step: 1},
+  ];
+  const HRV_HELP = "HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals. A comparison needs at least 3 ready baseline shelves with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.";
+  const moduleSettings = () => st.module.id === 'hrv' ? HRV_SETTINGS : (st.module.adapter?.settings || []);
+  const settingKey = id => `${st.pipeline.id}/${st.module.id}/${id}`;
   function renderSettings() {
-    // HRV is the only implemented Atlas module in this release; other modules add their own controls.
-    $('atlas-settings').innerHTML = `
-      <div class="atlas-settings-grid">
-        <label class="field">Protocol<input id="set-protocol" value="${esc(st.last.protocol || 'resting')}" maxlength="40" title="Only shelves with the same protocol are compared"></label>
-        <label class="field">RR unit<select id="set-unit"><option value="auto">Auto-detect</option><option value="ms">Milliseconds</option><option value="s">Seconds</option></select></label>
-        <label class="field">Window start (s)<input id="set-start" type="number" min="0" step="1" value="${esc(st.last.window_start_s ?? 0)}"></label>
-        <label class="field">Window length (s, 0 = whole record)<input id="set-length" type="number" min="0" step="1" value="${esc(st.last.window_s ?? 300)}"></label>
-      </div>
-      <p class="helper">HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals. A comparison needs at least 3 ready baseline shelves with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.</p>`;
-    for (const id of ['set-protocol', 'set-unit', 'set-start', 'set-length']) $(id).addEventListener('change', () => { remember({protocol: $('set-protocol').value, window_start_s: +$('set-start').value, window_s: +$('set-length').value}); revalidate(); });
+    const ad = st.module.adapter || {};
+    const saved = st.last.settings || {};
+    const fields = moduleSettings().map(f => {
+      const v = saved[settingKey(f.id)] ?? (f.id === 'protocol' && st.module.id === 'hrv' ? st.last.protocol : undefined) ?? f.default;
+      const input = f.type === 'select'
+        ? `<select id="set-${esc(f.id)}" data-setting="${esc(f.id)}">${f.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
+        : `<input id="set-${esc(f.id)}" data-setting="${esc(f.id)}" ${f.type === 'number' ? `type="number" step="${esc(f.step ?? 'any')}" ${f.min !== undefined ? `min="${esc(f.min)}"` : ''}` : 'maxlength="40"'} value="${esc(v)}">`;
+      return `<label class="field" ${f.help ? `title="${esc(f.help)}"` : ''}>${esc(f.label)}${input}</label>`;
+    }).join('');
+    const help = st.module.id === 'hrv' ? HRV_HELP
+      : `${ad.synthetic_only ? 'No verified real dataset exists for this sub-pipeline yet: use the labelled synthetic fixtures to test it, or upload your own export. Reports made from fixtures are marked SYNTHETIC. ' : ''}A comparison needs ${ad.min_baseline_shelves} ready baseline shelf(s) with the same protocol and at least ${ad.metrics?.[0]?.min_sessions ?? 3} valid baseline sessions per metric; otherwise the baseline reads "building" and nothing is flagged. Flags use the athlete's own baseline (±3 SD, a configurable working hypothesis).`;
+    $('atlas-settings').innerHTML = `<div class="atlas-settings-grid">${fields}</div><p class="helper">${esc(help)}</p>`;
+    $('atlas-settings').querySelectorAll('[data-setting]').forEach(el => el.addEventListener('change', () => {
+      const all = {...(st.last.settings || {})};
+      all[settingKey(el.dataset.setting)] = el.value;
+      remember({settings: all, ...(el.dataset.setting === 'protocol' && st.module.id === 'hrv' ? {protocol: el.value} : {})});
+      safe(revalidate);
+    }));
   }
-  const params = () => ({protocol: $('set-protocol')?.value || 'resting', rr_unit: $('set-unit')?.value || 'auto',
-    window_start_s: +($('set-start')?.value || 0), window_s: +($('set-length')?.value || 0)});
+  const params = () => {
+    const out = {};
+    for (const f of moduleSettings()) { const el = $('set-' + f.id); if (el) out[f.id] = f.type === 'number' ? +el.value : el.value; }
+    return out;
+  };
+
+  async function renderReference(p, m) {
+    const d = await api(`/v3/references?pipeline_id=${p.id}&module_id=${m.id}`);
+    const src = st.pipelines.find(x => x.id === d.source.pipeline_id);
+    const srcMod = src?.modules.find(x => x.id === d.source.module_id);
+    const byAthlete = {};
+    for (const r of d.reports) (byAthlete[r.athlete_name || r.athlete_id] ||= []).push(r);
+    $('pipeline-planned').innerHTML = `<div class="eyebrow">REFERENCE VIEW · NOT RECALCULATED</div><h2>${esc(m.name)}</h2>
+      <p>These observations come from <a href="#pipeline/${esc(d.source.pipeline_id)}/${esc(d.source.module_id)}">${esc(d.source.pipeline_id)} ${esc(src?.name || '')} / ${esc(srcMod?.name || d.source.module_id)}</a>. They are shown here, filed under this pipeline in Reports, and counted once in AI evidence (under ${esc(d.source.pipeline_id)}). To add data, import it in the source pipeline.</p>
+      ${Object.entries(byAthlete).map(([name, reps]) => `<h3>${esc(name)}</h3>${reps.map(r => `<div class="report-meta"><p><strong>${esc(r.title)}</strong> · ${esc(r.role)} · measured ${esc(r.measurement_date || 'not recorded')} · quality ${esc(r.quality || '–')}</p>
+        <p>${r.observations.map(o => `${esc(o.label)} ${esc(num(o.value))} ${esc(o.unit)} (${esc(String(o.flag).replaceAll('_', ' '))})`).join(' · ') || 'No numeric observations.'}</p>
+        <a class="secondary-button small-btn" href="${esc(r.html_url)}" target="_blank" rel="noopener">Open source report</a></div>`).join('')}`).join('') || '<p class="helper">No source reports yet.</p>'}`;
+  }
 
   async function loadDirectory() {
     st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}&module_id=${st.module.id}`);
@@ -251,16 +288,35 @@
   function openImport(shelfId) {
     const hit = findShelf(shelfId); if (!hit) return;
     const {t, a, s} = hit;
+    const ad = st.module.adapter || {};
+    const providers = st.module.providers || [];
+    const isHRV = st.module.id === 'hrv';
+    const downloads = providers.find(p => p.kind === 'local_file');
     $('atlas-import-context').textContent = `${st.pipeline.id} ${st.pipeline.name.toUpperCase()} / ${st.module.name.toUpperCase()}`;
     $('atlas-import-title').textContent = `Import into ${s.label}`;
     $('atlas-import-body').innerHTML = `<p class="helper">Locked context: team <strong>${esc(t.name)}</strong> · athlete <strong>${esc(a.name)}</strong> · shelf <strong>${esc(s.label)}</strong> (${esc(s.role)}, protocol ${esc(s.protocol)}).</p>
-      <div class="import-source-options"><button type="button" class="source-option" id="imp-physionet"><strong>◇ PhysioNet connector</strong><small>Normal Sinus Rhythm RR Interval Database (nsr2db 1.0.0). Files are checked against the published SHA-256.</small></button>
-      <button type="button" class="source-option" id="imp-downloads"><strong>↓ Downloads</strong><small>RR interval CSV/TXT, or a WFDB header (.hea) with its beat annotation file.</small></button></div>
-      ${(st.module.providers || []).filter(p => p.status === 'planned').map(p => `<p class="helper">Planned: ${esc(p.name)} (not connected; needs provider approval).</p>`).join('')}
+      <div class="import-source-options">
+      ${isHRV ? `<button type="button" class="source-option" id="imp-physionet"><strong>◇ PhysioNet connector</strong><small>Normal Sinus Rhythm RR Interval Database (nsr2db 1.0.0). Files are checked against the published SHA-256.</small></button>` : ''}
+      ${(ad.fixtures || []).length ? `<button type="button" class="source-option" id="imp-fixture"><strong>◈ Synthetic fixture (labelled)</strong><small>Known-answer test data, not a real athlete. Reports made from it are marked SYNTHETIC.</small></button>` : ''}
+      <button type="button" class="source-option" id="imp-downloads"><strong>↓ Downloads</strong><small>${esc(isHRV ? 'RR interval CSV/TXT, or a WFDB header (.hea) with its beat annotation file.' : (ad.intake_note || downloads?.name || ''))}</small></button></div>
+      ${providers.filter(p => p.status === 'planned').map(p => `<p class="helper">Planned: ${esc(p.name)} (not connected; needs ${p.kind === 'app' ? 'provider approval' : 'review'}).</p>`).join('')}
       <div id="imp-panel"></div>`;
-    $('imp-physionet').addEventListener('click', () => safe(() => physionetPanel(s)));
-    $('imp-downloads').addEventListener('click', () => downloadsPanel(s));
+    $('imp-physionet')?.addEventListener('click', () => safe(() => physionetPanel(s)));
+    $('imp-fixture')?.addEventListener('click', () => fixturePanel(s, ad));
+    $('imp-downloads').addEventListener('click', () => downloadsPanel(s, isHRV ? '.csv,.txt,.tsv,.hea,.ecg,.atr,.qrs,.ann,.ari,.beat' : ad.accept));
     $('atlas-import-dialog').showModal();
+  }
+  function fixturePanel(s, ad) {
+    $('imp-panel').innerHTML = `<label class="field">Fixture <select id="imp-fixture-id">${ad.fixtures.map(f => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('')}</select></label>
+      <p class="helper">Synthetic fixtures replace the files on this shelf. They exist to verify parsing, units and calculations.</p>
+      <div class="dialog-actions"><button type="button" class="primary-button" id="imp-fixture-go">Load fixture</button></div><p id="imp-status" class="import-status" role="status"></p>`;
+    $('imp-fixture-go').addEventListener('click', () => safe(async () => {
+      try {
+        const r = await post(`/v3/shelves/${s.id}/fixture`, {fixture_id: $('imp-fixture-id').value});
+        $('imp-status').textContent = `Loaded and validated. Shelf status: ${r.shelf.status}.`; $('imp-status').className = 'import-status ok-text';
+      } catch (e) { $('imp-status').textContent = e.message; $('imp-status').className = 'import-status error-text'; }
+      await loadDirectory();
+    }));
   }
   $('atlas-import-close').addEventListener('click', () => $('atlas-import-dialog').close());
   async function physionetPanel(s) {
@@ -279,8 +335,8 @@
       $('imp-go').disabled = false; await loadDirectory();
     }));
   }
-  function downloadsPanel(s) {
-    $('imp-panel').innerHTML = `<input type="file" id="imp-files" multiple accept=".csv,.txt,.tsv,.hea,.ecg,.atr,.qrs,.ann,.ari,.beat"><p id="imp-status" class="import-status" role="status"></p>`;
+  function downloadsPanel(s, accept) {
+    $('imp-panel').innerHTML = `<input type="file" id="imp-files" multiple accept="${esc(accept || '')}"><p id="imp-status" class="import-status" role="status"></p>`;
     $('imp-files').addEventListener('change', () => safe(async () => {
       const fd = new FormData(); for (const f of $('imp-files').files) fd.append('uploads', f);
       $('imp-status').textContent = 'Uploading…';
@@ -323,7 +379,7 @@
       <details class="folder athlete-folder" ${n ? 'open' : ''}><summary>♙ ${esc(a.name)} <small class="small-count">${n} report(s)</small></summary><div class="folder-inner">
       ${Object.entries(pipes).sort().map(([pid, mods]) => `<details class="folder" open><summary>${esc(pid)} ${esc(pipelineName(pid))}</summary><div class="folder-inner">
         ${Object.entries(mods).map(([mid, reps]) => `<div class="group-heading">${esc(moduleName(pid, mid))}</div>${reps.map(r => `
-          <button type="button" class="run-item${st.openReport === r.report_id ? ' active' : ''}" data-report="${esc(r.report_id)}"><strong>${esc(r.title)}</strong><small>${esc(r.created_at.slice(0, 16).replace('T', ' '))} · ${esc(r.role)} · rev ${r.revision}${r.active ? '' : ' (earlier)'}${r.quality ? ' · quality ' + esc(r.quality) : ''}</small></button>`).join('')}`).join('')}
+          <button type="button" class="run-item${st.openReport === r.report_id ? ' active' : ''}" data-report="${esc(r.report_id)}"><strong>${esc(r.title)}</strong><small>${esc(r.created_at.slice(0, 16).replace('T', ' '))} · ${esc(r.role)} · rev ${r.revision}${r.active ? '' : ' (earlier)'}${r.quality ? ' · quality ' + esc(r.quality) : ''}${r.reference ? ` · referenced from ${esc(r.reference_of.pipeline_id)}, not recomputed` : ''}${r.source === 'synthetic_fixture' ? ' · SYNTHETIC fixture' : ''}</small></button>`).join('')}`).join('')}
       </div></details>`).join('') || '<p class="helper">No reports for this athlete.</p>'}</div></details>`).join('')}</div></details>`).join('') || '<div class="empty">No teams yet. Create one in any pipeline.</div>';
     if (st.openReport) showReport(st.openReport);
   }
@@ -355,7 +411,7 @@
         <button type="button" class="secondary-button small-btn" data-ai='${esc(JSON.stringify({kind: 'athlete', id: a.id, label: a.name}))}'>Drag all / Select</button></summary><div class="folder-inner">
         ${Object.entries(pipes).sort().map(([pid, mods]) => Object.entries(mods).map(([mid, reps]) => `<div class="group-heading">${esc(pid)} ${esc(moduleName(pid, mid))}</div>` + reps.map(r => `
           <div class="recording" ${dragAttr({kind: 'report', id: r.report_id, pipeline_id: r.pipeline_id, module_id: r.module_id})}><div class="recording-top"><strong>${esc(r.title)}</strong><span class="status">${esc(r.role === 'descriptive' ? 'descriptive' : r.role)}</span></div>
-          <small>${esc(r.created_at.slice(0, 16).replace('T', ' '))}${r.pipeline_id === 'P10' ? ' · AI report, excluded from AI input by default' : ''}</small>
+          <small>${esc(r.created_at.slice(0, 16).replace('T', ' '))}${r.pipeline_id === 'P10' ? ' · AI report, excluded from AI input by default' : ''}${r.reference ? ` · same report as ${esc(r.reference_of.pipeline_id)}, counted once` : ''}${r.source === 'synthetic_fixture' ? ' · SYNTHETIC' : ''}</small>
           <div class="actions"><button type="button" class="secondary-button small-btn" data-ai='${esc(JSON.stringify({kind: 'report', id: r.report_id, label: r.title + ' · ' + a.name}))}'>Select</button></div></div>`).join('')).join('')).join('')}
       </div></details>`).join('') || '<p class="helper">No reports yet.</p>'}</div></details>`).join('') || '<div class="empty">No reports yet.</div>';
     renderAISelection();

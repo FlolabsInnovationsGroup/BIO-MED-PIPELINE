@@ -24,11 +24,23 @@ Each feature is labelled as the specification asks: **implemented/tested**, **fi
 | 14 | P02 EEG = existing Neuro-Buddy engine and workspace, untouched; its completed reports appear under P02 in Reports and AI Analysis (read-only mirror, no copying) | implemented/tested |
 | 10, 11 | AI Analysis: drag report/athlete/team, latest per sub-pipeline, date range, exclusions shown, deterministic evidence package with P01–P11 + P10 sections, preview + download, per-athlete AI runs (never pooled), P10 HTML report, AI reports excluded from AI input by default, numbers in AI text checked against evidence | implemented/tested with a mocked AI provider. Uses the existing `NEUROBUDDY_AI_*` configuration |
 
+## P01 VO2 max (PR 2, stacked on PR 1)
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 08 | Shared adapter contract (`adapter_base.py`): settings schema, intake check, content validation with rollback, sessions, generic runner, 8-section report, evidence rows, synthetic labelling | implemented/tested |
+| 13 | P01 VO2 max: CPET CSV with declared units (L/min, mL/min, mL/kg/min) and plausibility check, body mass, trailing time-based averaging window (10-60 s), peak VO2 absolute and relative, VO2max label only when the plateau criterion is met (else VO2peak), RER peak as secondary criterion, HR peak, peak workload, HRR60 | **fixture-only**: tested with 5 labelled synthetic CPET fixtures and known answers. Real CPET exports in the same CSV layout work through Downloads |
+| 12, 13 | Lab tests and device estimates kept apart (different metric IDs, never one baseline); protocols never mixed | implemented/tested |
+| 13 | VO2 routed to P04 "VO2 max (from P01)" as a reference view: same report ID in the P04 branch of Reports, `/api/v3/references`, AI evidence counts it once under P01 with a reference note in P04 | implemented/tested |
+| 05 | P05 "HRV / RHR trends" is a reference view of P01 HRV the same way | implemented/tested |
+| 18 | Public CPET source | **blocked on owner decision**: candidate PhysioNet treadmill-exercise-cardioresp 1.0.1 is open access but licensed for scientific research only, no sharing |
+| 13 | Lactate, cardiovascular response, biomarkers | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
-| P01 VO2 max (synthetic CPET fixture), P05 Sleep (Sleep-EDF) | next release (spec P1) |
+| P05 Sleep (Sleep-EDF) | next PR (spec P1) |
 | P03, P04, P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |

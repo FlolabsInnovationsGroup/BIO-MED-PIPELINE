@@ -2,6 +2,9 @@
 
 Status values are honest labels shown in the UI:
   implemented  real parser + calculations in this repository, tested
+  fixture      real parser + calculations, but the only data source is a labelled synthetic fixture
+               (the spec says no verified real dataset exists yet); real exports in the same format work
+  reference    shows another pipeline's observations without recalculating them (no double counting)
   existing     Neuro-Buddy's existing engine, reached through its own workspace
   planned      listed so the atlas is complete; no processing yet
   deferred     intentionally postponed by the specification
@@ -9,6 +12,7 @@ Status values are honest labels shown in the UI:
 from __future__ import annotations
 
 IMPLEMENTED, EXISTING, PLANNED, DEFERRED = 'implemented', 'existing', 'planned', 'deferred'
+FIXTURE, REFERENCE = 'fixture', 'reference'
 
 
 def _m(module_id, name, status=PLANNED, **extra):
@@ -20,7 +24,7 @@ PIPELINES = [
      'scope': 'Heart-rate variability, resting heart rate, cardiovascular response, VO2 max, lactate and biomarkers.',
      'modules': [_m('hrv', 'HRV / resting heart rate', IMPLEMENTED, engine='atlas.hrv'),
                  _m('cardio_response', 'Cardiovascular response'),
-                 _m('vo2max', 'VO2 max'),
+                 _m('vo2max', 'VO2 max', FIXTURE, engine='atlas.vo2'),
                  _m('lactate', 'Lactate'),
                  _m('biomarkers', 'Biomarkers')]},
     {'id': 'P02', 'slug': 'neural', 'name': 'Neural & cognitive',
@@ -37,10 +41,10 @@ PIPELINES = [
      'scope': 'Strength, power, sprint, acceleration, endurance, workload, agility and VO2 max.',
      'modules': [_m('strength_power', 'Strength / power'), _m('sprint', 'Sprint / acceleration'),
                  _m('endurance', 'Endurance'), _m('workload', 'Workload'), _m('agility', 'Agility'),
-                 _m('vo2max_ref', 'VO2 max (from P01, not recomputed)')]},
+                 _m('vo2max_ref', 'VO2 max (from P01, not recomputed)', REFERENCE, references='P01/vo2max')]},
     {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery & readiness',
      'scope': 'Sleep, HRV and RHR trends, wellness, recovery and readiness.',
-     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)'), _m('wellness', 'Wellness'),
+     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'), _m('wellness', 'Wellness'),
                  _m('readiness', 'Recovery / readiness')]},
     {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
      'scope': 'Mood, motivation, RPE, stress, consistency and competitive psychology.',
@@ -88,10 +92,29 @@ PROVIDERS = {
     'downloads_eeg': {
         'id': 'downloads_eeg', 'name': 'Downloads: EEG files (Neuro-Buddy)', 'kind': 'local_file',
         'status': EXISTING, 'modules': ['P02/eeg']},
+    'synthetic_cpet': {
+        'id': 'synthetic_cpet', 'name': 'Synthetic CPET fixture (labelled)', 'kind': 'fixture', 'status': FIXTURE,
+        'modules': ['P01/vo2max'],
+        'note': 'No verified public repeated-athlete CPET dataset exists (spec section 13). Known-answer synthetic tests '
+                'verify parsing, units and the VO2 calculations. Reports made from them are marked SYNTHETIC.'},
+    'downloads_cpet': {
+        'id': 'downloads_cpet', 'name': 'Downloads: CPET export or device estimates (CSV)', 'kind': 'local_file',
+        'status': IMPLEMENTED, 'modules': ['P01/vo2max'],
+        'note': 'CPET time series with time_s and a VO2 column that declares its unit (vo2_l_min, vo2_ml_min or '
+                'vo2_ml_kg_min), optional vco2, hr_bpm, workload_w, phase; or device estimates (date, vo2max_ml_kg_min).'},
+    'public_cpet': {'id': 'public_cpet', 'name': 'Public CPET dataset', 'kind': 'public_dataset', 'status': PLANNED,
+                    'modules': ['P01/vo2max'],
+                    'dataset_url': 'https://physionet.org/content/treadmill-exercise-cardioresp/1.0.1/',
+                    'license': 'PhysioNet Contributor Review Health Data License 1.5.0',
+                    'license_url': 'https://physionet.org/content/treadmill-exercise-cardioresp/view-license/1.0.1/',
+                    'requirements': 'Candidate (checked 2026-12-04): PhysioNet treadmill-exercise-cardioresp 1.0.1, 992 maximal '
+                                    'treadmill tests from 857 people, VO2/VCO2 in mL/min, some people tested more than once. '
+                                    'Open access, but its licence limits use to scientific research and forbids sharing access. '
+                                    'Not enabled until the owner confirms the Atlas use counts as research.'},
     'polar': {'id': 'polar', 'name': 'Polar', 'kind': 'app', 'status': PLANNED, 'modules': ['P01/hrv'],
               'requirements': 'Provider terms review and approved credentials; no raw RR assumed until confirmed.'},
     'garmin': {'id': 'garmin', 'name': 'Garmin Health / Activity', 'kind': 'app', 'status': PLANNED,
-               'modules': ['P01/hrv', 'P04/endurance', 'P05/sleep'],
+               'modules': ['P01/hrv', 'P01/vo2max', 'P04/endurance', 'P05/sleep'],
                'requirements': 'Garmin developer program approval, consent flow, push or ping/pull integration.'},
     'whoop': {'id': 'whoop', 'name': 'WHOOP v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
               'requirements': 'Registered app, OAuth grants, webhooks with refresh and revocation.'},
@@ -121,3 +144,9 @@ def module(pipeline_id: str, module_id: str) -> dict | None:
 def providers_for(pipeline_id: str, module_id: str) -> list[dict]:
     key = f'{pipeline_id}/{module_id}'
     return [p for p in PROVIDERS.values() if key in p['modules']]
+
+
+def referencing_modules(pipeline_id: str, module_id: str) -> list[tuple[str, str]]:
+    """Reference modules that show this module's observations (for example P04/vo2max_ref for P01/vo2max)."""
+    key = f'{pipeline_id}/{module_id}'
+    return [(p['id'], m['id']) for p in PIPELINES for m in p['modules'] if m.get('references') == key]
