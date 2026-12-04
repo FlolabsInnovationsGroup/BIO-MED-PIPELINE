@@ -9,7 +9,10 @@ recovery.
 
 Methods:
 - Pre-exercise resting HR = mean HR over the last 60 s of the rest phase (needs at least 60 s of rest).
-- Exercise peak HR = highest trailing 10 s mean during exercise. End-exercise HR = the last exercise sample.
+- HR artifacts: a sample more than 25 bpm away from the median of the samples within +-10 s is excluded
+  (strap dropouts, spikes); the count is reported.
+- Exercise peak HR = highest trailing 10 s mean during exercise. End-exercise HR = mean of the last 10 s of
+  exercise (not a single sample, which a dropout can corrupt).
 - HRR30, HRR60, HRR120 = end-exercise HR minus HR 30, 60 and 120 s later (linear interpolation between
   samples). Each is computed only if the recording covers that time.
 - HR rise = exercise peak HR minus pre-exercise resting HR.
@@ -29,9 +32,9 @@ from . import render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
-from .vo2 import trailing_means
+from .vo2 import end_mean, hr_artifacts, trailing_means
 
-ENGINE_VERSION = 'atlas-cardio/1.0.0'
+ENGINE_VERSION = 'atlas-cardio/1.1.0'
 PHASES = ('rest', 'warmup', 'exercise', 'recovery')
 METRICS = [
     MetricConfig('hr.rest_pre_exercise_bpm', 'Pre-exercise resting HR', 'bpm'),
@@ -97,13 +100,20 @@ def _at(points, t):
 
 
 def features(data: dict) -> dict:
-    s = data['samples']
+    raw = data['samples']
+    t_end = [t for t, _, p in raw if p == 'exercise'][-1]
+    bad = hr_artifacts([(t, h) for t, h, _ in raw])
+    s = [x for i, x in enumerate(raw) if i not in bad]
     rest = [(t, h) for t, h, p in s if p == 'rest']
     ex = [(t, h) for t, h, p in s if p == 'exercise']
-    t_end, h_end = ex[-1]
+    if not ex:
+        raise AdapterInputError('Every exercise HR sample was excluded as an artifact.')
+    h_end = end_mean(ex, t_end)
     after = [(t, h) for t, h, p in s if t >= t_end]
+    if h_end is not None and (not after or after[0][0] > t_end):
+        after = [(t_end, h_end)] + after
     vals = {m.metric_id: None for m in METRICS}
-    notes = []
+    notes = [f'{len(bad)} HR sample(s) excluded as artifacts (more than 25 bpm from the median of samples within +-10 s).'] if bad else []
     if rest and rest[-1][0] - rest[0][0] >= 60:
         vals['hr.rest_pre_exercise_bpm'] = statistics.fmean(h for t, h in rest if t > rest[-1][0] - 60)
     else:
@@ -111,15 +121,17 @@ def features(data: dict) -> dict:
     tm = trailing_means(ex, 10.0, ex[0][0])
     vals['hr.exercise_peak_bpm'] = max(x[1] for x in tm) if tm else None
     vals['hr.end_exercise_bpm'] = h_end
+    if h_end is None:
+        notes.append('No artifact-free HR in the last 10 s of exercise: end-exercise HR and HRR not computed.')
     for lag, key in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm')):
         h = _at(after, t_end + lag) if after and after[-1][0] >= t_end + lag else None
-        vals[key] = h_end - h if h is not None else None
+        vals[key] = h_end - h if h is not None and h_end is not None else None
         if h is None:
             notes.append(f'Recovery recording shorter than {lag} s: HRR{lag} not computed.')
     if vals['hr.exercise_peak_bpm'] is not None and vals['hr.rest_pre_exercise_bpm'] is not None:
         vals['hr.rise_bpm'] = vals['hr.exercise_peak_bpm'] - vals['hr.rest_pre_exercise_bpm']
     quality = 'valid' if vals['hr.hrr60_bpm'] is not None else 'limited'
-    return {'values': vals, 'quality': quality, 'notes': notes, 't_end': t_end}
+    return {'values': vals, 'quality': quality, 'notes': notes, 't_end': t_end, 'artifacts': len(bad)}
 
 
 class CardioAdapter(Adapter):
@@ -131,13 +143,14 @@ class CardioAdapter(Adapter):
     settings = [{'id': 'protocol', 'label': 'Test protocol', 'type': 'text', 'default': 'submax_cycle_seated_recovery',
                  'help': 'Same exercise bout and recovery posture for every compared test.'}]
     default_params = {'protocol': 'submax_cycle_seated_recovery'}
-    synthetic_only = True
+    synthetic_only = False
     fixtures = [{'id': f'hr_{k}', 'label': f'Synthetic HR response test {k} ({d})', 'files': [f'cardio/hr_test_{k}.csv']}
                 for k, d in (('A', '2026-10-01, HRR60 36'), ('B', '2026-10-15, HRR60 34'), ('C', '2026-11-01, HRR60 38'),
                              ('D', '2026-12-01, HRR60 24'))]
     limitations = [
-        'No verified public repeated-athlete HR recovery dataset was available. Synthetic fixtures verify parsing and the '
-        'calculations only; real exports in the same CSV layout work through Downloads.',
+        'Real public data: the PhysioNet treadmill tests (research use only) end with active recovery, walking at 5 km/h, '
+        'and start with a walking warm-up, so their HRR is not comparable with seated or supine recovery, and resting HR '
+        'is computed only when the file has a real rest phase.',
         'HR recovery depends on exercise intensity, recovery posture, hydration, heat, caffeine and time of day.',
         'Values are compared only with the athlete\'s own tests of the same protocol. This is not a cardiac diagnosis.',
     ]
@@ -153,7 +166,7 @@ class CardioAdapter(Adapter):
                               'quality': f['quality'], 'values': f['values'], 'detail': {}}],
                 'source': {'form': 'HR time series', 'file': name, 'meta': meta, 'n_samples': len(data['samples']),
                            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'},
-                'detail': {'samples': data['samples'], 't_end': f['t_end']}, 'notes': f['notes']}
+                'detail': {'samples': data['samples'], 't_end': f['t_end'], 'artifacts': f['artifacts']}, 'notes': f['notes']}
 
     def qc_rows(self, a):
         s, meta = a['source'], a['source'].get('meta', {})
@@ -161,8 +174,9 @@ class CardioAdapter(Adapter):
         return [('File', s['file']), ('Synthetic fixture', 'yes' if s.get('synthetic') else 'no'),
                 ('Protocol (file)', meta.get('protocol', 'not declared')),
                 ('Recovery posture (declared)', meta.get('recovery_posture', 'not declared')),
-                ('Samples rest / exercise / recovery', f'{counts["rest"]} / {counts["exercise"]} / {counts["recovery"]}'),
-                ('End of exercise', f'{num(a["detail"]["t_end"])} s')]
+                ('Samples rest / warm-up / exercise / recovery', f'{counts["rest"]} / {counts["warmup"]} / {counts["exercise"]} / {counts["recovery"]}'),
+                ('End of exercise', f'{num(a["detail"]["t_end"])} s'),
+                ('HR samples excluded as artifacts', a['detail'].get('artifacts', 0))]
 
     def values_html(self, a):
         v = a['sessions'][0]['values']

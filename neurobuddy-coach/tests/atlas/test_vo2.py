@@ -35,7 +35,7 @@ def test_known_vo2_values(name, rel, absl):
     assert s['values']['hr.peak_bpm'] == pytest.approx(188.125)
     assert s['values']['power.peak_w'] == pytest.approx(350.0)
     # HR falls 0.5 bpm/s after exercise: 190 -> 160 at +60 s
-    assert s['values']['hr.recovery_60s_bpm'] == pytest.approx(30.0)
+    assert s['values']['hr.recovery_60s_bpm'] == pytest.approx(30.0 - 0.75 / 2)   # end HR = mean of the last 10 s
     assert s['detail']['label'] == 'VO2max' and s['detail']['plateau']['delta'] == pytest.approx(0.0)
     assert s['detail']['rer_peak'] == pytest.approx(0.8 + 0.4 * 587.5 / 600)
     assert s['quality'] == 'valid'
@@ -96,7 +96,7 @@ def test_vo2_end_to_end_comparison_reference_and_ai(cli):
     team, ath, shelves = _setup(cli)
     cat = cli.get('/api/v3/pipelines').json()['pipelines']
     mod = next(m for m in cat[0]['modules'] if m['id'] == 'vo2max')
-    assert mod['status'] == 'fixture' and mod['adapter']['synthetic_only'] and len(mod['adapter']['fixtures']) == 6
+    assert mod['status'] == 'implemented' and not mod['adapter']['synthetic_only'] and len(mod['adapter']['fixtures']) == 6
 
     check = cli.post('/api/v3/jobs/validate', json={'mode': 'athlete', 'target_id': ath['id'], 'pipeline_id': 'P01',
                                                     'module_id': 'vo2max', 'params': {'protocol': 'ramp_cycle'}}).json()

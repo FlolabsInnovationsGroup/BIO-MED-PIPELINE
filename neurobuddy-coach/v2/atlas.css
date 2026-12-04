@@ -70,3 +70,7 @@
 .atlas-input-table a{color:var(--teal)}
 .atlas-import-h{font-size:13px;margin:14px 0 4px}
 .atlas-input-table tr.atlas-accept-planned{border-style:none;opacity:.6}
+.atlas-license-warning{border:1px solid #a65365;background:#38232f;border-radius:10px;padding:10px 13px;margin:10px 0;font-size:12px}
+.atlas-license-warning p{color:#ffd6d6;font-size:11px}
+.atlas-license-warning label{display:flex;gap:8px;align-items:flex-start;color:#ffe3e3}
+#ds-record{width:100%;margin-top:6px}

@@ -126,7 +126,7 @@ class BiomarkerAdapter(Adapter):
     default_params = {'protocol': 'morning_fasted_rest_day'}
     min_baseline_sessions = MIN_RESULTS
     single_session_per_shelf = False
-    synthetic_only = True
+    synthetic_only = False
     fixtures = [
         {'id': 'panel_baseline', 'label': 'Synthetic lab panel, 3 earlier dates (2026-09 to 2026-11)',
          'files': ['biomarkers/lab_panel_baseline_fixture.csv']},
@@ -137,6 +137,8 @@ class BiomarkerAdapter(Adapter):
         'and athletes often sit outside them for training-related reasons.',
         'Results with a different unit or method are separate metrics. Convert units only at the lab, not here.',
         'Censored results (<x, >x) are shown but never used as numbers.',
+        'NHANES public data is a general-population survey: one undated blood draw per person and no clinical '
+        'reference ranges, so it shows the format and methods, not an athlete trend.',
         'Biomarkers vary with time of day, fasting, hydration, recent exercise, illness and assay. Interpret with a qualified professional.',
     ]
     method_html = '<p class="note">' + esc(__doc__.split('Methods:')[1].strip()).replace('\n', '<br>') + '</p>'

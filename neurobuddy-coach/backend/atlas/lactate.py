@@ -171,7 +171,7 @@ class LactateAdapter(Adapter):
     settings = [{'id': 'protocol', 'label': 'Test protocol', 'type': 'text', 'default': 'cycle_3min_50w',
                  'help': 'Only tests with the same protocol (sport, stage length, increment) are compared.'}]
     default_params = {'protocol': 'cycle_3min_50w'}
-    synthetic_only = True
+    synthetic_only = False
     fixtures = [{'id': f'lac_{k}', 'label': label, 'files': [f'lactate/{name}']} for k, label, name in (
         ('A', 'Synthetic cycling lactate test A (2026-09-01)', 'lactate_cycle_A.csv'),
         ('B', 'Synthetic cycling lactate test B (2026-10-01)', 'lactate_cycle_B.csv'),
@@ -179,8 +179,8 @@ class LactateAdapter(Adapter):
         ('D', 'Synthetic cycling lactate test D, curve shifted left (2026-12-01)', 'lactate_cycle_D.csv'),
         ('T', 'Synthetic treadmill lactate test (km/h)', 'lactate_treadmill.csv'))]
     limitations = [
-        'No verified public repeated-athlete lactate dataset was available. Synthetic fixtures verify parsing and the '
-        'threshold calculations only.',
+        'The public Trinity College Dublin tests are anonymous single tests (no repeated tests per person). Their own '
+        'published "Load @ 2mmol" comes from a graphical method and can differ by a few watts from linear interpolation.',
         'Each threshold method gives a different number. They are separate metrics; none is "the" threshold.',
         'Thresholds depend on protocol (stage length, increment), sampling site and analyser. Compare like with like.',
         'This report does not prescribe training zones and is not a medical assessment.',

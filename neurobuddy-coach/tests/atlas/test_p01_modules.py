@@ -61,12 +61,17 @@ def test_lactate_speed_unit_is_a_separate_metric_and_bad_input_refused(tmp_path)
 
 
 # ------------------------------------------------------------------ HR response
+# End-exercise HR is the mean of the last 10 s of exercise: with HR rising 80 bpm over 600 s in 5 s samples, the
+# two samples in (t_end - 10, t_end] average 80 * 2.5 / 600 bpm below the last sample.
+END_SHIFT = 80 * 2.5 / 600
+
+
 def test_hr_recovery_known_values():
     v = one(cardio.ADAPTER, 'cardio', 'hr_test_A.csv')['sessions'][0]['values']
     assert v['hr.rest_pre_exercise_bpm'] == pytest.approx(60.0)
-    assert v['hr.end_exercise_bpm'] == pytest.approx(170.0)
+    assert v['hr.end_exercise_bpm'] == pytest.approx(170.0 - END_SHIFT)
     assert v['hr.exercise_peak_bpm'] == pytest.approx(90 + 80 * 597.5 / 600)
-    assert (v['hr.hrr30_bpm'], v['hr.hrr60_bpm'], v['hr.hrr120_bpm']) == pytest.approx((18.0, 36.0, 48.0))
+    assert (v['hr.hrr30_bpm'], v['hr.hrr60_bpm'], v['hr.hrr120_bpm']) == pytest.approx((18.0 - END_SHIFT, 36.0 - END_SHIFT, 48.0 - END_SHIFT))
     assert v['hr.rise_bpm'] == pytest.approx(v['hr.exercise_peak_bpm'] - 60)
 
 
@@ -76,7 +81,7 @@ def test_hr_short_recovery_and_phase_order(tmp_path):
     (tmp_path / 's.csv').write_text('\n'.join(keep) + '\n')
     r = cardio.ADAPTER.analyze(tmp_path, ['s.csv'], cardio.ADAPTER.clean_params({}))
     v = r['sessions'][0]['values']
-    assert v['hr.hrr30_bpm'] == pytest.approx(18.0) and v['hr.hrr60_bpm'] is None and r['sessions'][0]['quality'] == 'limited'
+    assert v['hr.hrr30_bpm'] == pytest.approx(18.0 - END_SHIFT) and v['hr.hrr60_bpm'] is None and r['sessions'][0]['quality'] == 'limited'
     (tmp_path / 'o.csv').write_text('time_s,hr_bpm,phase\n0,100,exercise\n5,80,rest\n')
     with pytest.raises(AdapterInputError, match='rest -> warmup -> exercise -> recovery'):
         cardio.ADAPTER.analyze(tmp_path, ['o.csv'], cardio.ADAPTER.clean_params({}))
@@ -155,12 +160,30 @@ def test_lactate_and_hr_end_to_end(cli):
     assert not any(r['metric_id'].endswith('_kmh') for r in ev['evidence'])
     _, ev = _run_athlete(cli, ath, 'cardio_response')
     hrr = next(r for r in ev['evidence'] if r['metric_id'] == 'hr.hrr60_bpm')
-    assert hrr['baseline'] == pytest.approx(36) and hrr['z'] == pytest.approx(-6) and hrr['flag'] == 'below_personal_range'
+    assert hrr['baseline'] == pytest.approx(36 - END_SHIFT) and hrr['z'] == pytest.approx(-6) and hrr['flag'] == 'below_personal_range'
     rest = next(r for r in ev['evidence'] if r['metric_id'] == 'hr.rest_pre_exercise_bpm')
     assert rest['flag'] == 'no_variance'
     cat = cli.get('/api/v3/pipelines').json()['pipelines'][0]
-    assert {m['id']: m['status'] for m in cat['modules']} == {'hrv': 'implemented', 'cardio_response': 'fixture',
-                                                             'vo2max': 'fixture', 'lactate': 'fixture', 'biomarkers': 'fixture'}
+    assert {m['id']: m['status'] for m in cat['modules']} == {'hrv': 'implemented', 'cardio_response': 'implemented',
+                                                             'vo2max': 'implemented', 'lactate': 'implemented', 'biomarkers': 'implemented'}
+
+
+def test_hr_artifacts_are_excluded_before_recovery_is_measured(tmp_path):
+    # a strap dropout at the end of exercise (as in a real treadmill file) must not move HRR
+    text = (FIX / 'cardio' / 'hr_test_A.csv').read_text().splitlines()
+    clean = one(cardio.ADAPTER, 'cardio', 'hr_test_A.csv')['sessions'][0]['values']
+    out = []
+    for ln in text:
+        parts = ln.split(',')
+        if ln[:1].isdigit() and int(parts[0]) == 900:
+            parts[1] = '125'
+        out.append(','.join(parts))
+    (tmp_path / 'a.csv').write_text('\n'.join(out) + '\n')
+    r = cardio.ADAPTER.analyze(tmp_path, ['a.csv'], cardio.ADAPTER.clean_params({}))
+    v = r['sessions'][0]['values']
+    assert r['detail']['artifacts'] == 1 and any('artifact' in n for n in r['notes'])
+    assert v['hr.end_exercise_bpm'] == pytest.approx(169.3333)          # only the 895 s sample is left in (890, 900]
+    assert v['hr.hrr60_bpm'] == pytest.approx(clean['hr.hrr60_bpm'] - (169.6667 - 169.3333), abs=1e-3)   # not 45 bpm lower
 
 
 def test_statistics_rules_in_reports_duplicates_and_configurable_threshold(cli):

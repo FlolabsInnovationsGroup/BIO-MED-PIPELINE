@@ -1,8 +1,8 @@
 """P01 Physiological / VO2 max adapter: CPET time series -> peak oxygen uptake, plus HR peak and recovery.
 
-The specification (section 13) says no verified repeated-athlete CPET dataset exists, so the MVP uses a
-clearly labelled synthetic CPET fixture. Real CPET exports in the same CSV layout are accepted through
-Downloads. Laboratory tests and device estimates are different metrics and are never blended.
+Real CPET data comes from CPET exports through Downloads or from the PhysioNet treadmill connector (research
+use only); labelled synthetic fixtures remain for known-answer tests. Laboratory tests and device estimates are
+different metrics and are never blended.
 
 CSV layout (one row per sample, comma separated). Lines starting with ``#`` carry metadata as
 ``# key: value`` (test_id, test_date, body_mass_kg, protocol, method, termination, synthetic).
@@ -38,7 +38,7 @@ from .baseline import MetricConfig
 from . import render
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-vo2/1.0.0'
+ENGINE_VERSION = 'atlas-vo2/1.1.0'
 PLATEAU_ML_MIN = 150.0
 PLATEAU_ML_KG_MIN = 2.1
 PLAUSIBLE = {'L/min': (0.1, 8.0), 'mL/min': (100.0, 8000.0), 'mL/kg/min': (2.0, 95.0)}
@@ -185,6 +185,31 @@ def trailing_means(points: list[tuple[float, float]], w: float, t0: float) -> li
     return out
 
 
+ARTIFACT_BPM = 25.0
+ARTIFACT_HALF_WINDOW_S = 10.0
+
+
+def hr_artifacts(points: list[tuple[float, float]]) -> set[int]:
+    """Indices of HR samples more than 25 bpm away from the median of all samples within +-10 s (dropouts and
+    spikes from chest-strap or breath-by-breath HR). Needs at least 5 neighbours; otherwise the sample is kept."""
+    out, lo, hi = set(), 0, 0
+    for i, (t, h) in enumerate(points):
+        while points[lo][0] < t - ARTIFACT_HALF_WINDOW_S:
+            lo += 1
+        while hi < len(points) and points[hi][0] <= t + ARTIFACT_HALF_WINDOW_S:
+            hi += 1
+        win = [v for _, v in points[lo:hi]]
+        if len(win) >= 5 and abs(h - statistics.median(win)) > ARTIFACT_BPM:
+            out.add(i)
+    return out
+
+
+def end_mean(points, t_end, w=10.0):
+    """Mean of samples in (t_end - w, t_end]; the last sample alone if none other is in the window."""
+    vals = [v for t, v in points if t_end - w < t <= t_end]
+    return statistics.fmean(vals) if vals else None
+
+
 def window_mean(points, start, end):
     vals = [v for t, v in points if start < t <= end]
     return (statistics.fmean(vals), len(vals)) if vals else (None, 0)
@@ -245,16 +270,19 @@ def cpet_features(data: dict, w: float) -> dict:
             rer = []   # VCO2 is absolute; RER needs absolute VO2
         rm = trailing_means(rer, w, t0) if rer else []
         rer_peak = max(x[1] for x in rm) if rm else None
-    hr_pts = [(s['t'], s['hr']) for s in ex if s['hr'] is not None]
+    all_hr = [(s['t'], s['hr']) for s in data['samples'] if s['hr'] is not None]
+    bad = hr_artifacts(all_hr)
+    clean_hr = [p for i, p in enumerate(all_hr) if i not in bad]
+    hr_pts = [p for p in clean_hr if t0 <= p[0] <= t_end]
     if hr_pts:
         hm = trailing_means(hr_pts, w, t0)
         vals['hr.peak_bpm'] = max(x[1] for x in hm) if hm else None
     if data['has_workload']:
         vals['power.peak_w'] = max(s['w'] for s in ex)
     hrr = None
-    rec = [(s['t'], s['hr']) for s in data['samples'] if s['t'] >= t_end and s['hr'] is not None]
+    rec = [p for p in clean_hr if p[0] >= t_end]
     if data['has_hr'] and rec and rec[-1][0] >= t_end + 60.0 and any(s['phase'] == 'recovery' for s in data['samples']):
-        h_end = ex[-1]['hr']
+        h_end = end_mean(hr_pts, t_end)
         h60 = interp(rec, t_end + 60.0)
         if h_end is not None and h60 is not None:
             hrr = h_end - h60
@@ -272,7 +300,7 @@ def cpet_features(data: dict, w: float) -> dict:
     label = 'VO2max' if plateau['met'] else 'VO2peak'
     return {'values': vals, 'quality': quality, 'issues': issues, 'label': label, 'plateau': plateau,
             'rer_peak': rer_peak, 't_peak': t_peak, 'n_peak_window': n_peak, 'duration_s': duration,
-            'sample_interval_s': dt, 'window_s': w, 'series': means}
+            'sample_interval_s': dt, 'window_s': w, 'series': means, 'hr_artifacts': len(bad)}
 
 
 class VO2Adapter(Adapter):
@@ -294,7 +322,7 @@ class VO2Adapter(Adapter):
     ]
     default_params = {'protocol': 'ramp_cycle', 'vo2_unit': 'auto', 'averaging_s': 30}
     min_baseline_shelves = 1
-    synthetic_only = True
+    synthetic_only = False
     fixtures = [
         {'id': 'cpet_A', 'label': 'Synthetic CPET A (VO2 59.0 mL/kg/min, 2026-10-01)', 'files': ['vo2/cpet_fixture_A.csv']},
         {'id': 'cpet_B', 'label': 'Synthetic CPET B (VO2 60.0 mL/kg/min, 2026-10-15)', 'files': ['vo2/cpet_fixture_B.csv']},
@@ -304,8 +332,8 @@ class VO2Adapter(Adapter):
         {'id': 'device', 'label': 'Synthetic device VO2 max estimates (4 weeks)', 'files': ['vo2/device_vo2_estimates_fixture.csv']},
     ]
     limitations = [
-        'No verified public repeated-athlete CPET dataset was available. Synthetic fixtures verify parsing, units and '
-        'calculations only.',
+        'The public treadmill tests (PhysioNet, research use only) are breath by breath with HR from the same system; '
+        'speed, not power, is the intensity, and test dates are not released, so tests are ordered by test number.',
         'Laboratory CPET values and wearable/device estimates are separate metrics and are never blended into one baseline.',
         'Compare only tests with the same protocol, ergometer and averaging window. Peak workload depends on the protocol.',
         'VO2max is stated only when the plateau criterion is met; otherwise the value is VO2peak. RER is a secondary effort indicator.',
@@ -361,6 +389,7 @@ class VO2Adapter(Adapter):
                      ('Plateau criterion', ('met' if p['met'] else 'not met') + f' (Δ last two windows {num(p["delta"])} {p["unit"] or ""}, '
                       f'threshold < {num(p.get("threshold"))})' if p['assessable'] else f'not assessable: {p["reason"]}'),
                      ('Classification', d['label']), ('RER peak (secondary)', num(d.get('rer_peak'))),
+                     ('HR samples excluded as artifacts (>25 bpm from the +-10 s median)', d.get('hr_artifacts', 0)),
                      ('Quality issues', '; '.join(d['issues']) or 'none')]
         return rows
 

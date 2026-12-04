@@ -335,12 +335,12 @@
       <h3 class="atlas-import-h">Data this part accepts</h3>${acceptsHTML(m, false)}
       <p class="helper">Every upload is checked before the shelf turns Ready. If a file does not match, nothing is added and the reason is shown below.</p>
       <div class="import-source-options">
-      ${isHRV ? `<button type="button" class="source-option" id="imp-physionet"><strong>◇ PhysioNet connector</strong><small>Normal Sinus Rhythm RR Interval Database (nsr2db 1.0.0). Files are checked against the published SHA-256.</small></button>` : ''}
+      <button type="button" class="source-option" id="imp-dataset"><strong>◇ Public dataset (link + dataset ID)</strong><small>Fetch a real record from a connected public dataset. The manifest is read from the source and published checksums are verified.</small></button>
       ${(ad.fixtures || []).length ? `<button type="button" class="source-option" id="imp-fixture"><strong>◈ Synthetic fixture (labelled)</strong><small>Known-answer test data, not a real athlete. Reports made from it are marked SYNTHETIC.</small></button>` : ''}
       <button type="button" class="source-option" id="imp-downloads"><strong>↓ Downloads</strong><small>${esc(isHRV ? 'RR interval CSV/TXT, raw single-lead ECG CSV (ecg_mv column, "# fs_hz: 250" line), or a WFDB header (.hea) with its beat annotation file.' : (ad.intake_note || downloads?.name || ''))}</small></button></div>
       ${providers.filter(p => p.status === 'planned').map(p => `<p class="helper">Planned: ${esc(p.name)} (not connected; needs ${p.kind === 'app' ? 'provider approval' : 'review'}).</p>`).join('')}
       <div id="imp-panel"></div>`;
-    $('imp-physionet')?.addEventListener('click', () => safe(() => physionetPanel(s)));
+    $('imp-dataset').addEventListener('click', () => safe(() => datasetPanel(s, m)));
     $('imp-fixture')?.addEventListener('click', () => fixturePanel(s, ad));
     $('imp-downloads').addEventListener('click', () => downloadsPanel(s, isHRV ? '.csv,.txt,.tsv,.hea,.ecg,.atr,.qrs,.ann,.ari,.beat' : ad.accept));
     $('atlas-import-dialog').showModal();
@@ -358,20 +358,50 @@
     }));
   }
   $('atlas-import-close').addEventListener('click', () => $('atlas-import-dialog').close());
-  async function physionetPanel(s) {
-    $('imp-panel').innerHTML = '<p class="helper">Loading the dataset manifest from PhysioNet…</p>';
-    const d = await api('/v3/providers/physionet/nsr2db/records');
-    $('imp-panel').innerHTML = `<div class="dataset-summary"><strong>${esc(d.title)} · v${esc(d.version)}</strong><small>${esc(d.note)}</small><small>License: <a href="${esc(d.license_url)}" target="_blank" rel="noopener">${esc(d.license)}</a> · <a href="${esc(d.dataset_url)}" target="_blank" rel="noopener">Dataset page</a></small></div>
-      <label class="field">Record (participant) <select id="imp-record">${d.records.map(r => `<option>${esc(r)}</option>`).join('')}</select></label>
-      <div id="imp-preview" class="helper"></div>
-      <div class="dialog-actions"><button type="button" class="primary-button" id="imp-go">Import record</button></div><p id="imp-status" class="import-status" role="status"></p>`;
-    const preview = () => safe(async () => { const p = await api('/v3/providers/physionet/nsr2db/records/' + encodeURIComponent($('imp-record').value)); $('imp-preview').textContent = `Files: ${p.files.join(', ')} · ${p.header.fs} Hz annotation clock · ${p.duration_hours ? p.duration_hours.toFixed(1) + ' h' : 'length unknown'}${p.header.comments.length ? ' · ' + p.header.comments.join(' ') : ''}`; });
-    $('imp-record').addEventListener('change', preview); preview();
-    $('imp-go').addEventListener('click', () => safe(async () => {
-      $('imp-go').disabled = true; $('imp-status').textContent = 'Importing…';
-      const r = await post('/v3/imports', {shelf_id: s.id, provider: 'physionet_nsr2db', dataset: 'nsr2db', record: $('imp-record').value});
-      for (;;) { const i = await api('/v3/imports/' + r.id); if (i.status !== 'importing') { $('imp-status').textContent = i.status === 'ready' ? 'Imported and validated. Shelf is ready.' : 'Import failed: ' + i.error; $('imp-status').className = 'import-status ' + (i.status === 'ready' ? 'success' : 'error'); break; } await new Promise(res => setTimeout(res, 700)); }
-      $('imp-go').disabled = false; await loadDirectory();
+  // Public-dataset connector: a link (landing page, file URL or DOI) and a dataset ID resolve to a connected dataset.
+  async function datasetPanel(s, m) {
+    const list = (await api(`/v3/datasets?module_id=${encodeURIComponent(m.id)}`)).datasets;
+    if (!list.length) { $('imp-panel').innerHTML = '<p class="helper">No public dataset is connected for this part yet.</p>'; return; }
+    $('imp-panel').innerHTML = `<label class="field">Connected dataset <select id="ds-pick">${list.map(d => `<option value="${esc(d.id)}">${esc(d.title)}${d.research_only ? ' (research use only)' : ''}</option>`).join('')}</select></label>
+      <div class="atlas-settings-grid"><label class="field">Dataset link <input id="ds-link" maxlength="300"></label><label class="field">Dataset ID <input id="ds-id" maxlength="40"></label></div>
+      <div class="dialog-actions"><button type="button" class="secondary-button" id="ds-resolve">Resolve link</button></div>
+      <div id="ds-info"></div><p id="imp-status" class="import-status" role="status" hidden></p>`;
+    const fill = () => { const d = list.find(x => x.id === $('ds-pick').value); $('ds-link').value = d.landing_url; $('ds-id').value = d.id; $('ds-info').innerHTML = ''; };
+    $('ds-pick').addEventListener('change', fill); fill();
+    $('ds-resolve').addEventListener('click', () => safe(async () => {
+      const status = $('imp-status');
+      let d;
+      try { d = await post('/v3/datasets/resolve', {link: $('ds-link').value, dataset_id: $('ds-id').value || null, module_id: m.id}); }
+      catch (e) { status.hidden = false; status.textContent = e.message; status.className = 'import-status error'; return; }
+      status.hidden = true;
+      $('ds-info').innerHTML = `<div class="dataset-summary"><strong>${esc(d.title)} · ${esc(d.version)}</strong>
+          <small>${esc(d.record_note)}</small><small>${esc(d.athlete_note)}</small>
+          <small>Files and data types: ${esc(d.inputs[m.id] || '')}</small><small>${esc(d.checksum_note)}</small>
+          <small>Licence: <a href="${esc(d.license_url)}" target="_blank" rel="noopener">${esc(d.license)}</a> · <a href="${esc(d.landing_url)}" target="_blank" rel="noopener">Dataset page</a></small></div>
+        ${d.research_only ? `<div class="atlas-license-warning"><strong>Research use only. Off until you acknowledge it.</strong><p>${esc(d.terms)}</p><label><input type="checkbox" id="ds-ack"> I have read the licence and will use these files for research only, without sharing them.</label></div>` : `<p class="helper">${esc(d.terms)}</p>`}
+        <div class="dialog-actions"><button type="button" class="secondary-button" id="ds-load" ${d.research_only ? 'disabled' : ''}>List records</button></div><div id="ds-records"></div>`;
+      $('ds-ack')?.addEventListener('change', e => { $('ds-load').disabled = !e.target.checked; });
+      $('ds-load').addEventListener('click', () => safe(async () => {
+        const ack = !!$('ds-ack')?.checked;
+        $('ds-records').innerHTML = '<p class="helper">Reading the manifest and fetching the dataset files (first time only, then cached on this server)…</p>';
+        let r;
+        try { r = await api(`/v3/datasets/${encodeURIComponent(d.id)}/records?module_id=${encodeURIComponent(m.id)}&acknowledge_license=${ack}`); }
+        catch (e) { $('ds-records').innerHTML = `<p class="import-status error">${esc(e.message)}</p>`; return; }
+        const opts = recs => recs.slice(0, 400).map(x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
+        $('ds-records').innerHTML = `<label class="field">Record (${r.records.length} in the manifest) <input id="ds-filter" placeholder="Filter records"><select id="ds-record" size="6">${opts(r.records)}</select></label>
+          <div class="dialog-actions"><button type="button" class="primary-button" id="ds-go">Import record</button></div>`;
+        $('ds-record').selectedIndex = 0;
+        $('ds-filter').addEventListener('input', e => { const q = e.target.value.toLowerCase(); $('ds-record').innerHTML = opts(r.records.filter(x => x.label.toLowerCase().includes(q))); $('ds-record').selectedIndex = 0; });
+        $('ds-go').addEventListener('click', () => safe(async () => {
+          const rec = $('ds-record').value; if (!rec) return;
+          $('ds-go').disabled = true; status.hidden = false; status.className = 'import-status'; status.textContent = `Importing ${rec}…`;
+          try {
+            const imp = await post('/v3/imports', {shelf_id: s.id, provider: 'dataset', dataset: d.id, record: rec, link: $('ds-link').value, acknowledge_license: ack});
+            for (;;) { const i = await api('/v3/imports/' + imp.id); if (i.status !== 'importing') { status.textContent = i.status === 'ready' ? `Imported ${rec}, converted and validated. Shelf is ready.` : 'Import failed: ' + i.error; status.className = 'import-status ' + (i.status === 'ready' ? 'success' : 'error'); break; } await new Promise(res => setTimeout(res, 800)); }
+          } catch (e) { status.textContent = e.message; status.className = 'import-status error'; }
+          $('ds-go').disabled = false; await loadDirectory();
+        }));
+      }));
     }));
   }
   function downloadsPanel(s, accept) {
