@@ -51,10 +51,10 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'lab', 'label': 'Lab results', 'formats': 'CSV / TXT', 'status': 'supported',
          'columns': 'date, marker, value, unit, method, reference_low, reference_high, lab, fasting',
          'template': 'biomarkers_lab_results_template.csv'},
-        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer)', 'formats': '.pdf, through "+ Enter baseline/testing session"',
+        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer)', 'formats': '.pdf, through "+ Upload baseline/testing lab report"',
          'status': 'supported',
-         'columns': 'every result line read (marker, value, unit, lab range, draw date); you check and correct each row before it is '
-                    'saved; the PDF is kept with the results. Scans and photos are not read (no OCR)'},
+         'columns': 'read automatically on upload (marker, value, unit, lab range, draw date); results not read for sure are left '
+                    'out of the statistics and listed in the report; the PDF is kept. Scans and photos are not read (no OCR)'},
     ],
     ('P03', 'gait'): [
         {'id': 'video', 'label': 'Side-view running video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
@@ -121,9 +121,10 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
          'columns': 'device connector not built; type the night in P05 Sleep for now'},
     ],
     ('P05', 'recovery_blood'): [
-        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer), checked in the form', 'formats': '.pdf', 'status': 'supported',
+        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer), read automatically', 'formats': '.pdf', 'status': 'supported',
          'columns': 'CK, CRP, urea / BUN, morning cortisol, total testosterone (any subset) read with units, lab ranges and draw '
-                    'date; you confirm or correct the values; the PDF is kept with the session. Scans are not read (no OCR)'},
+                    'date, nothing to type; anything not read for sure is left out and listed in the report; the PDF is kept. '
+                    'Scans are not read (no OCR)'},
     ],
     ('P05', 'soreness'): [
         {'id': 'form', 'label': 'Soreness rating (0-10)', 'formats': 'typed in the app', 'status': 'supported',

@@ -24,7 +24,7 @@ from datetime import date
 
 from .adapter_base import AdapterInputError
 
-PARSER_VERSION = 'atlas-labpdf/1.0.0'
+PARSER_VERSION = 'atlas-labpdf/1.1.0'
 MAX_BYTES = 10 * 1024 * 1024
 UREA_TO_BUN = 2.144   # urea (mg/dL) / 2.144 = urea nitrogen (mg/dL): 60.06 g/mol urea, 2 x 14.007 g/mol nitrogen
 
@@ -199,17 +199,18 @@ def _row(cells: list[str]) -> dict | None:
     out = {'name': name, 'value': None, 'censored': None, 'unit': None, 'ref_low': None, 'ref_high': None,
            'ref_text': '', 'lab_flag': '', 'issues': [], 'ignored': []}
     for c in cells[1:]:
+        got = out['value'] is not None or out['censored'] is not None   # a censored result (<0.5) also has a unit and range
         if DATE_TOKEN.search(c):
             out['ignored'].append(c)            # a previous result with its date, or a date column
             continue
-        if out['value'] is not None and FLAG_RE.match(c):
+        if got and FLAG_RE.match(c):
             out['lab_flag'] = c
             continue
-        if out['value'] is not None and UNIT_RE.match(c) and not out['unit']:
+        if got and UNIT_RE.match(c) and not out['unit']:
             out['unit'] = c
             continue
         rm, lm = RANGE_RE.match(c), LIMIT_RE.match(c)
-        if out['value'] is not None and (rm or lm) and not out['ref_text']:
+        if got and (rm or lm) and not out['ref_text']:
             out['ref_text'] = c
             try:
                 if rm:
@@ -366,6 +367,32 @@ def for_p05(parsed: dict) -> dict:
                   'ref_low': lo if unit else None, 'ref_high': hi if unit else None, 'lab_flag': r['lab_flag'],
                   'assay': r.get('assay', ''), 'row': i, 'report_name': r['name'], 'issues': issues,
                   'status': 'ok' if unit and value is not None and r['status'] == 'ok' else 'check'}
+    return out
+
+
+# ------------------------------------------------------------------ automatic use (owner 2026-12-05: upload the PDF, nothing to fill in)
+def draw_date_iso(parsed: dict) -> str | None:
+    """The draw date only when it is certain; an ambiguous or missing date gives None (the session stays undated)."""
+    d = parsed.get('draw_date')
+    return d['iso'] if d and not d.get('ambiguous') else None
+
+
+def not_used(parsed: dict) -> list[str]:
+    """Plain-language list of what was left out of the statistics, for the report."""
+    out = []
+    d = parsed.get('draw_date')
+    if d is None:
+        out.append('Draw date: no collection date found in the PDF, so the session is undated (the report date is never used).')
+    elif d.get('ambiguous'):
+        out.append(f'Draw date: {(d.get("issue") or d.get("raw")).replace(": check the draw date", "").rstrip(".")}. The session is undated.')
+    for r in parsed.get('results', []):
+        if r['status'] != 'ok' or r['censored'] or r['value'] is None:
+            why = [i for i in r['issues'] if not i.startswith('Not used from this line')] or \
+                  ([f'Result {r["censored"]} is at the assay limit, not a number.'] if r['censored'] else ['the reader was not sure of this line'])
+            why = [w.replace(': the value is not used until a unit is chosen', ', so the value is not used') for w in why]
+            out.append(f'{r["name"]} (page {r["page"]}): "{" ".join(r["text"].split())[:90]}". ' + ' '.join(why))
+    for u in parsed.get('unread', []):
+        out.append(f'Page {u["page"]}, line {u["line"]}: "{" ".join(u["text"].split())[:90]}". {u["reason"]}')
     return out
 
 

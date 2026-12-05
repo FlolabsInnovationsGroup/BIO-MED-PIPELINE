@@ -424,15 +424,15 @@ SAMPLE_TIMES = ('morning_fasted', 'after_training')
 
 class RecoveryBloodAdapter(_TypedAdapter):
     module_id, name, part, noun = 'recovery_blood', 'Recovery blood markers', 'recovery_blood', 'blood test'
-    engine_version = 'atlas-recovery-blood/1.1.0'
+    engine_version = 'atlas-recovery-blood/1.2.0'
     metrics = BLOOD_METRICS
     suffixes = ('.json', '.pdf')
     entry_form = 'recovery_blood'
     entry_options = {'markers': [{'id': f, 'label': lab, 'units': list(units)} for f, _, _, lab, units in BLOOD_MARKERS],
                      'sample_times': list(SAMPLE_TIMES), 'sexes': ['male', 'female', 'not given']}
-    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session" and add the lab report PDF: Atlas reads CK, '
-                   'CRP, urea, cortisol and testosterone with their units and the lab\'s ranges, you check and correct them, '
-                   'and the PDF is kept with the session.')
+    intake_note = ('Upload the lab report PDF ("+ Baseline lab report" or "+ Testing lab report"). Atlas reads CK, CRP, urea, '
+                   'cortisol and testosterone with their units, the lab\'s ranges and the draw date. Anything it cannot read for '
+                   'sure is left out of the statistics and listed in the report.')
     settings = [{'id': 'protocol', 'label': 'Sample timing (compatibility key)', 'type': 'text', 'default': 'morning_fasted',
                  'help': 'Morning fasted samples are compared only with morning fasted samples.'}]
     default_params = {'protocol': 'morning_fasted'}
@@ -494,7 +494,11 @@ class RecoveryBloodAdapter(_TypedAdapter):
                               'parser': str(pdf.get('parser') or '')[:40],
                               'corrections': [{k: str(c.get(k, ''))[:80] for k in ('field', 'read', 'saved')} for c in corr[:20] if isinstance(c, dict)],
                               'unread': [str(x)[:160] for x in (pdf.get('unread') or [])[:20]],
-                              'checked_by_coach': bool(pdf.get('checked_by_coach'))}
+                              'checked_by_coach': bool(pdf.get('checked_by_coach')),
+                              'automatic': bool(pdf.get('automatic')),
+                              'not_used': [str(x)[:300] for x in (pdf.get('not_used') or [])[:40]],
+                              'pdf_fasting': str(pdf.get('pdf_fasting') or '')[:4],
+                              'pdf_collection_time': str(pdf.get('pdf_collection_time') or '')[:5]}
         return out
 
     def values_for(self, e):
@@ -533,16 +537,74 @@ class RecoveryBloodAdapter(_TypedAdapter):
         e['_context'] = ctx
         return v, notes, 'valid'
 
+    def describe_inputs(self, names):
+        ok = [n for n in names if n.lower().endswith(('.json', '.pdf'))]
+        return {'ready': bool(ok), 'missing': [] if ok else ['the lab report PDF']}
+
+    @staticmethod
+    def _p05_key():
+        from . import labpdf
+        return {k: v[0] for k, v in labpdf.P05_FIELDS.items()}
+
+    def entry_from_pdf(self, data: bytes, file_name: str, params: dict) -> dict:
+        """Owner (2026-12-05): the coach only uploads the lab report PDF. Values the reader is sure of are used; the
+        rest is left out of the statistics and listed in the report. Nothing is guessed."""
+        from . import labpdf
+        parsed = labpdf.read_lab_pdf(data, file_name)
+        p05 = parsed['p05']
+        P05_KEY = self._p05_key()
+        proto = str(params.get('protocol') or 'morning_fasted')
+        e = {'date': labpdf.draw_date_iso(parsed), 'sex': parsed.get('sex') or 'not given',
+             'sample_time': proto if proto in SAMPLE_TIMES else 'morning_fasted', 'synthetic': parsed['synthetic']}
+        for f, x in p05.items():
+            if x['status'] != 'ok' or x['value'] is None:
+                continue
+            e.update({f: x['value'], f'{f}_unit': x['unit'], f'{f}_ref_low': x['ref_low'], f'{f}_ref_high': x['ref_high'],
+                      f'{f}_assay': x['assay'], f'{f}_lab_flag': x['lab_flag']})
+        left = labpdf.not_used(parsed)
+        for f, x in p05.items():   # mapping issues (unit not convertible, urea conversion is fine) that the generic list misses
+            if x['status'] != 'ok' and not any(x['report_name'] in t for t in left):
+                left.append(f'{x["report_name"]}: "{x["reported"]}". ' + ' '.join(x['issues']))
+        found = {f for f in p05} | {P05_KEY.get(u['marker_key']) for u in parsed.get('unread', [])}
+        for f, _, _, label, _ in BLOOD_MARKERS:
+            if f not in found:
+                left.append(f'{label}: not found in this PDF.')
+        e['lab_pdf'] = {'file_name': file_name, 'sha256': parsed['sha256'], 'parser': parsed['parser'], 'automatic': True,
+                        'not_used': left, 'unread': [], 'corrections': [], 'pdf_fasting': parsed.get('fasting') or '',
+                        'pdf_collection_time': parsed.get('collection_time') or ''}
+        if not any(k in e for k, *_ in BLOOD_MARKERS):
+            raise AdapterInputError(f'{file_name}: no CK, CRP, urea, cortisol or testosterone result could be read for sure. '
+                                    + ' '.join(left[:6]))
+        return e
+
     def analyze(self, folder, names, params):
         import hashlib
         pdfs = [n for n in names if n.lower().endswith('.pdf')]
+        if len(pdfs) > 1:
+            raise AdapterInputError(f'One lab report PDF per session (found {len(pdfs)}).')
+        if pdfs and not [n for n in names if n.lower().endswith('.json')]:
+            raw = self.entry_from_pdf((folder / pdfs[0]).read_bytes(), pdfs[0], params)
+            e = self.clean(raw)
+            vals, notes, quality = self.values_for(e)
+            rec = e['lab_pdf']
+            if rec['pdf_fasting'] == 'no' or (rec['pdf_collection_time'] and rec['pdf_collection_time'] >= '10:00'):
+                notes.append(f'The PDF shows collection at {rec["pdf_collection_time"] or "an unknown time"}, fasting '
+                             f'{rec["pdf_fasting"] or "not stated"}; it is compared as a {e["sample_time"].replace("_", " ")} sample '
+                             'because that is this shelf\'s sample timing.')
+            if rec['not_used']:
+                notes.append(f'{len(rec["not_used"])} item(s) from the PDF were left out of the statistics; see "Not used from '
+                             'the PDF" in the quality section.')
+            sess = {'session_id': f'{pdfs[0]}#{e["date"] or 1}', 'date': e['date'], 'quality': quality, 'values': vals,
+                    'detail': {'entry': e, 'context': e.pop('_context', {})}}
+            return {'engine_version': self.engine_version, 'params': params, 'sessions': [sess],
+                    'source': {'form': 'lab report PDF, read automatically', 'file': pdfs[0], 'lab_pdf': pdfs[0],
+                               'synthetic': bool(raw.get('synthetic'))},
+                    'detail': {'quality': worst_quality([quality])}, 'notes': notes}
         res = super().analyze(folder, [n for n in names if n not in pdfs], params)
         sess = res['sessions'][0]
         e = sess['detail']['entry']
         sess['detail']['context'] = e.pop('_context', {})
         rec = e.get('lab_pdf')
-        if len(pdfs) > 1:
-            raise AdapterInputError(f'One lab report PDF per session (found {len(pdfs)}).')
         if pdfs and not rec:
             raise AdapterInputError(f'{pdfs[0]}: a lab PDF must go through the review step. Use "+ Enter baseline session" '
                                     'or "+ Enter testing session", read the PDF there and confirm the values.')
@@ -581,12 +643,23 @@ class RecoveryBloodAdapter(_TypedAdapter):
     def qc_rows(self, a):
         e = a['sessions'][0]['detail']['entry']
         rec = e.get('lab_pdf') or {}
-        pdf_rows = ([('Lab report PDF', f'{a["source"].get("lab_pdf")} (SHA-256 {rec["sha256"][:16]}..., read with {rec["parser"]})'),
-                     ('Checked against the PDF by the coach', 'yes' if rec.get('checked_by_coach') else 'no'),
-                     ('Corrected after reading', '; '.join(f'{c["field"]}: {c["read"] or "not read"} -> {c["saved"]}' for c in rec['corrections']) or 'none'),
-                     ('Lines the reader could not read', '; '.join(rec['unread']) or 'none')]
-                    if rec else [('Lab report PDF', 'none (typed values)')])
-        return super().qc_rows(a) + pdf_rows + [('Sample time', e['sample_time']), ('Sex (for ranges)', e['sex']),
+        if rec.get('automatic'):
+            s = a['source']
+            base = [('File', s['file']), ('Input form', s['form']), ('Synthetic', 'yes' if s.get('synthetic') else 'no')]
+        else:
+            base = super().qc_rows(a)
+        if rec.get('automatic'):
+            pdf_rows = [('Lab report PDF', f'{a["source"].get("lab_pdf")} (SHA-256 {rec["sha256"][:16]}..., read automatically with {rec["parser"]})'),
+                        ('Not used from the PDF (left out of the statistics)', ' | '.join(rec['not_used']) or 'nothing: every result was read'),
+                        ('Collection on the PDF', f'{rec["pdf_collection_time"] or "time not stated"}, fasting {rec["pdf_fasting"] or "not stated"}')]
+        elif rec:
+            pdf_rows = [('Lab report PDF', f'{a["source"].get("lab_pdf")} (SHA-256 {rec["sha256"][:16]}..., read with {rec["parser"]})'),
+                        ('Checked against the PDF by the coach', 'yes' if rec.get('checked_by_coach') else 'no'),
+                        ('Corrected after reading', '; '.join(f'{c["field"]}: {c["read"] or "not read"} -> {c["saved"]}' for c in rec['corrections']) or 'none'),
+                        ('Lines the reader could not read', '; '.join(rec['unread']) or 'none')]
+        else:
+            pdf_rows = [('Lab report PDF', 'none (typed values)')]
+        return base + pdf_rows + [('Sample time', e['sample_time']), ('Sex (for ranges)', e['sex']),
                                      ('Hours since last hard session', num(e.get('hours_since_training')) if e.get('hours_since_training') is not None else 'not entered')]
 
 

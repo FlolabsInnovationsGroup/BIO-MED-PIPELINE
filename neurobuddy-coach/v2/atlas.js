@@ -220,7 +220,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form && !m.adapter.entry_keeps_upload ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">${PDF_ONLY.includes(m.adapter.entry_form) ? '+ Upload baseline lab report' : '+ Enter baseline session'}</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">${PDF_ONLY.includes(m.adapter.entry_form) ? '+ Upload testing lab report' : '+ Enter testing session'}</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -273,30 +273,14 @@
     endurance: 'Type the distance and time and add the video of the athlete running.', sleep: 'Type bedtime, wake time and, if known, hours asleep.',
     wellness: 'Five 1-5 ratings each morning.', soreness: 'Overall muscle soreness 0-10, legs and upper body if useful.',
     perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.',
-    recovery_blood: 'Add the lab report PDF: Atlas reads CK, CRP, urea, cortisol and testosterone, you check the values against the PDF.',
-    lab_pdf: 'Add the lab report PDF: Atlas reads every result line, you check each one against the PDF before saving.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
+    recovery_blood: 'Upload the lab report PDF. Atlas reads CK, CRP, urea, cortisol and testosterone itself; anything it cannot read for sure is left out and listed in the report.',
+    lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
-    if (part === 'lab_pdf') return `${pdfPicker()}
-      <div class="atlas-entry-grid">
-        ${fld('date', 'Draw date (from the PDF; check it)', 'type="date" required')}
-        <label class="field">Sampling protocol<select id="ent-protocol">${['morning_fasted_rest_day', 'morning_non_fasted', 'after_training'].map(x => opt(x, x.replaceAll('_', ' '), 'morning_fasted_rest_day')).join('')}</select></label>
-        <label class="field">Sex (picks a standard range when the lab gives none)<select id="ent-sex">${(o.sexes || []).map(x => opt(x, x, 'not given')).join('')}</select></label>
-        ${fld('lab', 'Laboratory (optional)', 'type="text" maxlength="60"')}</div>
-      <div id="ent-pdf-rows"><p class="helper">Read a PDF to list its results here.</p></div>
-      <label class="atlas-check"><input type="checkbox" id="ent-checked"> I checked every value, unit and range above against the PDF.</label>`;
-    if (part === 'recovery_blood') return `${pdfPicker()}<div class="atlas-entry-grid">
-        ${fld('date', 'Draw date (from the PDF; check it)', `type="date" value="${today()}" required`)}
-        <label class="field">Sample time<select id="ent-sample_time">${(o.sample_times || []).map(x => opt(x, x.replace('_', ' '), 'morning_fasted')).join('')}</select></label>
-        <label class="field">Sex (picks the reference range)<select id="ent-sex">${(o.sexes || []).map(x => opt(x, x, 'not given')).join('')}</select></label>
-        ${fld('hst', 'Hours since the last hard session (optional)', 'type="number" step="1" min="0" max="240"')}</div>
-      <h4 class="atlas-pdf-h">Values to save <small class="secondary-text">filled from the PDF; correct anything the PDF says differently</small></h4>
-      <div class="atlas-entry-grid">${(o.markers || []).map(mk => `<div class="field" id="ent-box-${mk.id}">${esc(mk.label)}<div class="atlas-entry-unit"><input id="ent-${mk.id}" type="number" step="any" min="0" aria-label="${esc(mk.label)} value"><select id="ent-${mk.id}_unit" aria-label="${esc(mk.label)} unit">${mk.units.map(u => opt(u, u, mk.units[0])).join('')}</select></div><small class="secondary-text">Lab reference range (low, high)</small><div class="atlas-entry-unit atlas-ref"><input id="ent-${mk.id}_ref_low" type="number" step="any" min="0" placeholder="lab range low" aria-label="${esc(mk.label)} lab range low"><input id="ent-${mk.id}_ref_high" type="number" step="any" min="0" placeholder="high" aria-label="${esc(mk.label)} lab range high"></div><small class="atlas-pdf-note" id="ent-note-${mk.id}"></small></div>`).join('')}</div>
-      <label class="atlas-check"><input type="checkbox" id="ent-checked"> I checked these values, units and ranges against the PDF.</label>
-      <p class="helper">Same lab, same time of day (morning, fasted, rested) every time. Units are converted with the P01 Biomarkers catalogue; standard ranges are context, the athlete's own results are the comparison. Not a diagnosis.</p>`;
+    if (PDF_ONLY.includes(part)) return `${pdfPicker()}<p class="helper">Nothing to type: Atlas reads the values, units, the lab's reference ranges and the draw date from the PDF when it is saved. Results it cannot read for sure are left out of the statistics and listed in the report. Use the same lab and the same time of day (morning, fasted) each time. Not a diagnosis.</p>`;
     if (part === 'soreness') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         ${(o.items || []).map(i => rate10(i.id, i.label + (i.required ? '' : ' (optional)'), '0 not sore at all - 10 severely sore', i.required)).join('')}</div>
@@ -367,63 +351,30 @@
       <p class="helper">True running economy needs oxygen uptake from a gas analyser. Without it the report says "Not measured" and uses labelled proxies (heart rate, video cadence and bounce).</p>`;
   }
 
-  // ---- lab report PDFs (owner 2026-12-05: blood results come from the lab's PDF, the coach checks them)
-  const pdfPicker = () => `<div class="atlas-pdf-pick"><label class="field">Lab report PDF<input id="ent-labpdf" type="file" accept=".pdf,application/pdf" required></label>
-      <p class="import-status" id="ent-pdf-status">Choose the lab's PDF report. Atlas reads the text in it (scans and photos cannot be read).</p><div id="ent-pdf-review"></div></div>`;
-  function issuesHTML(list) { return (list || []).length ? `<ul class="atlas-pdf-issues">${list.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''; }
-  async function readLabPdf(part, m) {
-    const f = $('ent-labpdf').files[0], status = $('ent-pdf-status');
-    st.labpdf = null;
-    if (!f) return;
-    status.textContent = 'Reading the PDF…'; status.className = 'import-status';
-    const fd = new FormData(); fd.append('upload', f);
-    let r;
-    try { r = await api('/v3/labpdf/extract', {method: 'POST', body: fd}); }
-    catch (e) { status.textContent = e.message; status.className = 'import-status error'; $('ent-pdf-review').innerHTML = ''; return; }
-    st.labpdf = {file: f, read: r, prefill: {}};
-    const d = r.draw_date;
-    if (d && $('ent-date')) $('ent-date').value = d.iso;
-    if (r.sex && $('ent-sex')) $('ent-sex').value = r.sex;
-    if (part === 'recovery_blood' && $('ent-sample_time') && r.fasting === 'yes') $('ent-sample_time').value = 'morning_fasted';
-    const notes = [...(r.notes || []), ...(d && d.resolved_by ? [`Draw date ${d.raw} read as ${d.iso} (${d.resolved_by}).`] : []),
-                   ...(d ? [] : ['No collection date found in the PDF: enter the draw date.'])];
-    status.textContent = `Read ${r.file_name}: ${r.results.length} result line(s) on ${r.pages} page(s)${r.synthetic ? ' (SYNTHETIC demo report)' : ''}. Check every value against the PDF before saving.`;
-    status.className = 'import-status ' + (r.results.length ? '' : 'error');
-    const unread = (r.unread || []).map(u => `<li>Page ${u.page}: “${esc(u.text)}” · ${esc(u.reason)}</li>`).join('');
-    $('ent-pdf-review').innerHTML = issuesHTML(notes) + (unread ? `<p class="warning-text">Not read (type these yourself if needed):</p><ul class="atlas-pdf-issues">${unread}</ul>` : '');
-    if (part === 'recovery_blood') {
-      for (const mk of m.adapter.entry_options.markers || []) {
-        const x = r.p05[mk.id], box = $('ent-box-' + mk.id);
-        ['', '_ref_low', '_ref_high'].forEach(k => { $('ent-' + mk.id + k).value = ''; });
-        box.classList.remove('atlas-pdf-check', 'atlas-pdf-ok');
-        if (!x) { $('ent-note-' + mk.id).textContent = 'Not found in the PDF.'; continue; }
-        if (x.value !== null) $('ent-' + mk.id).value = x.value;
-        if (x.unit) $('ent-' + mk.id + '_unit').value = x.unit;
-        if (x.ref_low !== null) $('ent-' + mk.id + '_ref_low').value = x.ref_low;
-        if (x.ref_high !== null) $('ent-' + mk.id + '_ref_high').value = x.ref_high;
-        st.labpdf.prefill[mk.id] = {value: x.value, unit: x.unit, assay: x.assay, lab_flag: x.lab_flag, reported: x.reported};
-        box.classList.add(x.status === 'ok' ? 'atlas-pdf-ok' : 'atlas-pdf-check');
-        $('ent-note-' + mk.id).innerHTML = `PDF: “${esc(x.report_name)}” ${esc(x.reported)}${x.lab_flag ? ' ' + esc(x.lab_flag) : ''}${x.status === 'ok' ? '' : ' · <strong>check</strong>'}${issuesHTML(x.issues)}`;
-      }
-    } else {
-      $('ent-pdf-rows').innerHTML = r.results.length ? `<table class="atlas-pdf-table"><thead><tr><th>Use</th><th>Marker (as on the report)</th><th>Value</th><th>Unit</th><th>Range low</th><th>Range high</th><th>Method</th><th>Read</th></tr></thead><tbody>${r.results.map((x, i) => `<tr class="${x.status === 'ok' ? '' : 'atlas-pdf-check'}" data-pdfrow="${i}">
-          <td><input type="checkbox" data-k="use" ${x.unit ? 'checked' : ''} aria-label="Use this result"></td>
-          <td><input type="text" data-k="marker" value="${esc(x.name)}" aria-label="Marker"></td>
-          <td><input type="text" data-k="value" value="${esc(x.censored || (x.value ?? ''))}" aria-label="Value"></td>
-          <td><input type="text" data-k="unit" value="${esc(x.unit || '')}" aria-label="Unit"></td>
-          <td><input type="text" data-k="reference_low" value="${esc(x.ref_low ?? '')}" aria-label="Reference low"></td>
-          <td><input type="text" data-k="reference_high" value="${esc(x.ref_high ?? '')}" aria-label="Reference high"></td>
-          <td><input type="text" data-k="method" value="${esc(x.assay || '')}" placeholder="unspecified" aria-label="Method"></td>
-          <td>${x.status === 'ok' ? 'read' : '<strong>check</strong>'}${x.lab_flag ? ' · lab flag ' + esc(x.lab_flag) : ''}${issuesHTML(x.issues)}</td></tr>`).join('')}</tbody></table>` : '<p class="error-text">No results were read. Use the CSV upload or ask the lab for an electronic report.</p>';
-      r.results.forEach((x, i) => { st.labpdf.prefill[i] = {marker: x.name, value: String(x.censored || (x.value ?? '')), unit: x.unit || ''}; });
+  // ---- lab report PDFs (owner 2026-12-05 22:14Z: the coach only uploads the PDF; the server reads it)
+  const PDF_ONLY = ['recovery_blood', 'lab_pdf'];
+  const pdfPicker = () => `<label class="field">Lab report PDF<input id="ent-labpdf" type="file" accept=".pdf,application/pdf" required></label>`;
+  async function savePdfEntry(athleteId, m, role) {
+    const status = $('atlas-entry-status'), f = $('ent-labpdf').files[0];
+    if (!f) { status.textContent = 'Choose the lab report PDF.'; status.className = 'import-status error'; return; }
+    $('atlas-entry-save').disabled = true; status.textContent = 'Reading the PDF…'; status.className = 'import-status';
+    let shelf = null;
+    try {
+      const fd0 = new FormData(); fd0.append('upload', f);
+      const r = await api('/v3/labpdf/extract', {method: 'POST', body: fd0});      // only for the shelf's date and name
+      const d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : null;
+      const protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report';
+      const label = `Lab report ${d || '(draw date not read)'}`;
+      shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol, label, measurement_date: d});
+      const fd = new FormData(); fd.append('uploads', f);
+      await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      $('atlas-entry-dialog').close(); notify(`Saved: ${label} (${role}).`, 'success');
+      if (role === 'testing') await autoProcess(athleteId, m, label, protocol).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
+    } catch (e) {
+      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
+      status.textContent = e.message; status.className = 'import-status error'; $('atlas-entry-save').disabled = false;
     }
-  }
-  const csvCell = v => /[",\n]/.test(String(v)) ? `"${String(v).replaceAll('"', '""')}"` : String(v);
-  const metaLine = (k, v) => `# ${k}: ${String(v).replace(/[\r\n]+/g, ' ').slice(0, 190)}`;
-  function pdfRecord(corrections) {
-    const r = st.labpdf.read;
-    return {file_name: r.file_name, sha256: r.sha256, parser: r.parser, corrections, checked_by_coach: true,
-            unread: [...(r.unread || []).map(u => `page ${u.page}: ${u.text}`), ...(r.notes || [])].slice(0, 20)};
+    await loadDirectory();
   }
   const val = id => { const el = $('ent-' + id); return el && el.value !== '' ? el.value : null; };
   const numv = id => val(id) === null ? null : +val(id);
@@ -461,42 +412,6 @@
       const total = Object.values(items).reduce((a, b) => a + b, 0);
       return {entry: {date, ...items}, protocol: 'mclean_5item', label: `Wellness ${date} · ${total}/25`};
     }
-    if (part === 'recovery_blood') {
-      if (!st.labpdf) throw new Error('Add the lab report PDF and let Atlas read it first.');
-      if (!$('ent-checked').checked) throw new Error('Tick the box once you have checked the values against the PDF.');
-      const mk = m.adapter.entry_options.markers || [];
-      const pre = st.labpdf.prefill;
-      const vals = Object.fromEntries(mk.flatMap(x => [[x.id, numv(x.id)], [`${x.id}_unit`, val(`${x.id}_unit`)],
-        [`${x.id}_ref_low`, numv(`${x.id}_ref_low`)], [`${x.id}_ref_high`, numv(`${x.id}_ref_high`)],
-        [`${x.id}_assay`, pre[x.id]?.assay || ''], [`${x.id}_lab_flag`, pre[x.id]?.lab_flag || '']]));
-      if (mk.every(x => vals[x.id] === null)) throw new Error('No lab result to save: none was read from the PDF or typed.');
-      const corrections = mk.filter(x => vals[x.id] !== null || pre[x.id]).flatMap(x => {
-        const p = pre[x.id] || {}, now = vals[x.id] === null ? '' : `${vals[x.id]} ${vals[x.id + '_unit']}`;
-        const was = p.value === null || p.value === undefined ? '' : `${p.value} ${p.unit}`;
-        return now === was ? [] : [{field: x.label, read: p.reported || was, saved: now || '(removed)'}];
-      });
-      const stt = val('sample_time') || 'morning_fasted';
-      return {entry: {date, ...vals, sex: val('sex') || 'not given', sample_time: stt, hours_since_training: numv('hst'), lab_pdf: pdfRecord(corrections)},
-              protocol: stt, pdf: st.labpdf.file, label: `Blood test ${date} (lab PDF)${vals.ck !== null ? ` · CK ${vals.ck} ${vals.ck_unit}` : ''}`};
-    }
-    if (part === 'lab_pdf') {
-      if (!st.labpdf) throw new Error('Add the lab report PDF and let Atlas read it first.');
-      if (!$('ent-checked').checked) throw new Error('Tick the box once you have checked every row against the PDF.');
-      const rows = [...document.querySelectorAll('[data-pdfrow]')].map(tr => ({i: +tr.dataset.pdfrow, ...Object.fromEntries([...tr.querySelectorAll('[data-k]')].map(el => [el.dataset.k, el.type === 'checkbox' ? el.checked : el.value.trim()]))})).filter(x => x.use);
-      if (!rows.length) throw new Error('Tick at least one result to save.');
-      const bad = rows.find(x => !x.marker || !x.value || !x.unit);
-      if (bad) throw new Error(`Row "${bad.marker || '?'}" needs a marker, value and unit (a value without a unit cannot be compared).`);
-      const corrections = rows.flatMap(x => { const p = st.labpdf.prefill[x.i] || {}; const was = `${p.marker} ${p.value} ${p.unit}`, now = `${x.marker} ${x.value} ${x.unit}`; return was === now ? [] : [`${was} -> ${now}`]; });
-      const rec = pdfRecord(corrections), lab = val('lab') || '';
-      const head = ['date', 'marker', 'value', 'unit', 'method', 'reference_low', 'reference_high', 'lab', 'fasting'];
-      const fasting = (val('protocol') || '').includes('non_fasted') ? 'no' : st.labpdf.read.fasting || '';
-      const csv = [metaLine('source', 'lab report PDF, results checked by the coach in the entry form'), metaLine('lab_pdf', rec.file_name),
-        metaLine('source_pdf_sha256', rec.sha256), metaLine('parser', rec.parser), metaLine('checked_by_coach', 'yes'),
-        metaLine('sex', val('sex') || 'not given'), ...(corrections.length ? [metaLine('corrections', corrections.join('; '))] : []),
-        ...(rec.unread.length ? [metaLine('unread', rec.unread.join('; '))] : []), ...(st.labpdf.read.synthetic ? [metaLine('synthetic', 'true')] : []),
-        head.join(','), ...rows.map(x => [date, x.marker, x.value, x.unit, x.method || 'unspecified', x.reference_low, x.reference_high, lab, fasting].map(csvCell).join(','))].join('\n');
-      return {entry: {date}, csv, pdf: st.labpdf.file, protocol: val('protocol') || 'morning_fasted_rest_day', label: `Lab report ${date} (${rows.length} results)`};
-    }
     if (part === 'soreness') {
       const items = Object.fromEntries((m.adapter.entry_options.items || []).map(i => [i.id, numv(i.id)]));
       if (items.overall === null) throw new Error('Rate overall muscle soreness (0-10).');
@@ -527,17 +442,15 @@
   function openEntry(athleteId, mid, role) {
     const m = modById(mid), part = m.adapter.entry_form;
     $('atlas-entry-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()} · ${role.toUpperCase()}`;
-    $('atlas-entry-title').textContent = `Enter ${role} session: ${m.name}`;
+    $('atlas-entry-title').textContent = PDF_ONLY.includes(part) ? `Upload ${role} lab report: ${m.name}` : `Enter ${role} session: ${m.name}`;
     $('atlas-entry-body').innerHTML = entryForm(part, m);
     $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
-    $('atlas-entry-save').disabled = false;
+    $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = PDF_ONLY.includes(part) ? 'Upload and read' : 'Save session';
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
-    st.labpdf = null;
-    $('ent-labpdf')?.addEventListener('change', () => readLabPdf(part, m));
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
-    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); saveEntry(athleteId, m, part, role); };
+    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); PDF_ONLY.includes(part) ? savePdfEntry(athleteId, m, role) : saveEntry(athleteId, m, part, role); };
     dlg.showModal();
   }
   async function saveEntry(athleteId, m, part, role) {
@@ -550,9 +463,7 @@
       shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol: built.protocol.slice(0, 40), label: built.label.slice(0, 120), measurement_date: built.entry.date});
       const fd = new FormData();
       const stamp = (built.entry.date || today()).replaceAll('-', '');
-      if (built.csv) fd.append('uploads', new File([built.csv], `lab_results_${stamp}.csv`, {type: 'text/csv'}));
-      else fd.append('uploads', new File([JSON.stringify({atlas_entry: `${st.pipeline.id.toLowerCase()}.${part}/1`, ...built.entry, synthetic: !!st.labpdf?.read?.synthetic}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
-      if (built.pdf) fd.append('uploads', built.pdf);
+      fd.append('uploads', new File([JSON.stringify({atlas_entry: `${st.pipeline.id.toLowerCase()}.${part}/1`, ...built.entry}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');

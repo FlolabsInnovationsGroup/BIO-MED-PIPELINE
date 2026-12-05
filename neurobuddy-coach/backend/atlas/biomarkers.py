@@ -32,7 +32,7 @@ from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
 from .baseline import MIN_BASELINE_SESSIONS, MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-biomarkers/1.2.0'
+ENGINE_VERSION = 'atlas-biomarkers/1.3.0'
 MIN_RESULTS = MIN_BASELINE_SESSIONS
 
 
@@ -134,7 +134,7 @@ def parse(text: str) -> tuple[dict, list[dict]]:
         if not s:
             continue
         if s.startswith('#'):
-            m = re.match(r'^#\s*([A-Za-z_]\w{0,40})\s*:\s*(.{0,200})$', s)
+            m = re.match(r'^#\s*([A-Za-z_]\w{0,40})\s*:\s*(.{0,2000})$', s)
             if m:
                 meta[m.group(1).lower()] = m.group(2).strip()
             continue
@@ -234,21 +234,19 @@ class BiomarkerAdapter(Adapter):
     engine_version = ENGINE_VERSION
     metrics: list[MetricConfig] = []
     suffixes = ('.csv', '.txt', '.pdf')
-    # Owner 2026-12-05: lab results come from the lab's PDF report. "+ Enter ... session" reads the PDF, the coach
-    # checks every row, and the confirmed rows are saved as this CSV next to the PDF. CSV upload stays for lab exports.
+    # Owner 2026-12-05: the coach just uploads the lab's PDF report. Atlas reads it on the server; results it is not
+    # sure of are left out of the statistics and listed in the report. CSV upload stays for lab exports.
     entry_form = 'lab_pdf'
     entry_keeps_upload = True
     entry_options = {'sexes': ['male', 'female', 'not given']}
-    intake_note = ('A lab report PDF through "+ Enter baseline/testing session" (values read, then checked by you), or a lab '
+    intake_note = ('The lab report PDF (read automatically; anything not read for sure is listed in the report), or a lab '
                    'results CSV: date, marker, value, unit, optional method, reference_low, reference_high, lab, fasting '
                    '(one row per result; "<x" for results below the assay limit).')
 
     def describe_inputs(self, names):
-        ok = [n for n in names if n.lower().endswith(('.csv', '.txt'))]
+        ok = [n for n in names if n.lower().endswith(('.csv', '.txt', '.pdf'))]
         if ok:
             return {'ready': True, 'missing': []}
-        if any(n.lower().endswith('.pdf') for n in names):
-            return {'ready': False, 'missing': ['the checked results: read the PDF with "+ Enter baseline/testing session"']}
         return {'ready': False, 'missing': [self.intake_note]}
     settings = [{'id': 'protocol', 'label': 'Sampling protocol', 'type': 'text', 'default': 'morning_fasted_rest_day',
                  'help': 'Results are compared only with samples taken under the same protocol (time, fasting, rest day).'}]
@@ -305,13 +303,17 @@ class BiomarkerAdapter(Adapter):
     def analyze(self, folder: Path, names: list[str], params: dict) -> dict:
         csvs = [n for n in sorted(names) if n.lower().endswith(('.csv', '.txt'))]
         pdfs = [n for n in sorted(names) if n.lower().endswith('.pdf')]
-        if not csvs:
-            raise AdapterInputError('A lab PDF on its own is not read automatically: use "+ Enter baseline/testing session", '
-                                    'read the PDF there and confirm the values.')
-        name = csvs[0]
-        meta, rows = parse((folder / name).read_text(encoding='utf-8', errors='replace'))
+        auto = not csvs
+        if auto:
+            if len(pdfs) != 1:
+                raise AdapterInputError(f'One lab report PDF per session (found {len(pdfs)}).')
+            name = pdfs[0]
+            meta, rows = parse(pdf_to_csv((folder / name).read_bytes(), name))
+        else:
+            name = csvs[0]
+            meta, rows = parse((folder / name).read_text(encoding='utf-8', errors='replace'))
         want = (meta.get('source_pdf_sha256') or '').strip().lower()
-        if pdfs or want:
+        if not auto and (pdfs or want):
             import hashlib
             if len(pdfs) != 1 or not want:
                 raise AdapterInputError('A lab PDF session needs exactly one PDF and the results CSV saved from its review form.')
@@ -329,7 +331,8 @@ class BiomarkerAdapter(Adapter):
             KIND_BY_METRIC.setdefault(m['metric_id'], 'measured')
         return {'engine_version': ENGINE_VERSION, 'params': params,
                 'sessions': [sessions[d] for d in sorted(sessions)],
-                'source': {'form': 'lab report PDF, results checked in the entry form' if pdfs else 'lab results CSV',
+                'source': {'form': 'lab report PDF, read automatically' if auto else
+                           ('lab report PDF, results checked in the entry form' if pdfs else 'lab results CSV'),
                            'file': name, 'lab_pdf': pdfs[0] if pdfs else None, 'results': len(rows), 'meta': meta,
                            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'},
                 'detail': {'metric_defs': list(defs.values()), 'rows': rows},
@@ -340,6 +343,12 @@ class BiomarkerAdapter(Adapter):
         s = a['source']
         labs = sorted({r['lab'] for r in a['detail']['rows'] if r['lab']})
         meta = s.get('meta') or {}
+        if meta.get('read_automatically'):
+            pdf = [('Lab report PDF', f'{s["lab_pdf"]} (SHA-256 {meta.get("source_pdf_sha256", "")[:16]}..., read automatically '
+                    f'with {meta.get("parser", "")})'),
+                   ('Not used from the PDF (left out of the statistics)', meta.get('not_used') or 'nothing: every result was read')]
+            return pdf + [('Synthetic fixture', 'yes' if s.get('synthetic') else 'no'), ('Results used', s['results']),
+                          ('Laboratories', ', '.join(labs) or 'not given'), ('Markers (unit, method)', len(a['detail']['metric_defs']))]
         pdf = ([('Lab report PDF', f'{s["lab_pdf"]} (SHA-256 {meta.get("source_pdf_sha256", "")[:16]}..., read with '
                  f'{meta.get("parser", "")})'), ('Checked against the PDF by the coach', meta.get('checked_by_coach', 'no')),
                 ('Corrected after reading', meta.get('corrections') or 'none'),
@@ -368,6 +377,45 @@ class BiomarkerAdapter(Adapter):
                   '(standard). It is a population range, shown as context. Personal-baseline flags are in sections 4 '
                   'and 5. Neither is a diagnosis.</p>'
                 + ''.join(f'<p class="note">{esc(x)}</p>' for x in sources))
+
+
+def pdf_to_csv(data: bytes, file_name: str) -> str:
+    """Lab report PDF -> the biomarker CSV, using only results the reader is sure of (owner 2026-12-05: upload only,
+    nothing to fill in). Everything left out is listed in the '# not_used' meta line, shown in the report."""
+    from . import labpdf
+    parsed = labpdf.read_lab_pdf(data, file_name)
+    when = labpdf.draw_date_iso(parsed)
+    left, body, seen = labpdf.not_used(parsed), [], set()
+    for r in parsed['results']:
+        if r['status'] != 'ok' or r['value'] is None or r['censored']:
+            continue
+        method = r.get('assay') or 'unspecified'
+        std = standardise(r['name'], r['unit'])
+        key = (slug(std[1] if std else r['name']), slug(std[2] if std else r['unit']), slug(method))
+        if key in seen:
+            left.append(f'{r["name"]} (page {r["page"]}): a second result for the same marker; only the first is used.')
+            continue
+        seen.add(key)
+        body.append([when or '', r['name'], format(r['value'], 'g'), r['unit'], method,
+                     '' if r['ref_low'] is None else format(r['ref_low'], 'g'),
+                     '' if r['ref_high'] is None else format(r['ref_high'], 'g'), '', parsed.get('fasting') or ''])
+    if not body:
+        raise AdapterInputError(f'{file_name}: no result could be read for sure. ' + ' '.join(left[:6]))
+    clean = lambda v: re.sub(r'[\r\n]+', ' ', str(v))[:1500]
+    meta = {'source': 'lab report PDF, read automatically', 'read_automatically': 'yes', 'lab_pdf': file_name,
+            'source_pdf_sha256': parsed['sha256'], 'parser': parsed['parser'], 'sex': parsed.get('sex') or 'not given',
+            'not_used': ' | '.join(left)}
+    if not when:
+        meta['date_not_released'] = 'draw date not read for sure from the PDF'
+    if parsed['synthetic']:
+        meta['synthetic'] = 'true'
+    out = io.StringIO()
+    for k, v in meta.items():
+        out.write(f'# {k}: {clean(v)}\n')
+    w = csv.writer(out, lineterminator='\n')
+    w.writerow(['date', 'marker', 'value', 'unit', 'method', 'reference_low', 'reference_high', 'lab', 'fasting'])
+    w.writerows(body)
+    return out.getvalue()
 
 
 ADAPTER = BiomarkerAdapter()
