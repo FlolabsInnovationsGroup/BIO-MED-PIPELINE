@@ -538,8 +538,10 @@ def analyze_track(track: dict) -> dict:
     notes = []
     n_str = min(len(legs[s]['strides']) for s in good)
     quality = 'valid'
+    reasons = []   # why quality is limited: 'fps' (contact time missing only), 'few_strides', 'implausible'
     if not contact_ok:
         quality = 'limited'
+        reasons.append('fps')
         notes.append(f'Video at {fps:g} frames/s: ground contact time and duty factor need at least {MIN_FPS_CONTACT:g} '
                      'frames/s and are not reported. Film in 60 or 120 fps (slow-motion) mode for contact time.')
     if not both:
@@ -548,6 +550,7 @@ def analyze_track(track: dict) -> dict:
                      'left/right symmetry is not computed; values come from the visible leg.')
     if n_str < 5:
         quality = 'limited'
+        reasons.append('few_strides')
         notes.append(f'Only {n_str} complete strides per leg: values are less stable. Film 10-20 s of steady running.')
     implausible = []
     if v['gait.vertical_osc_pct_leg.pose2d'] is not None and v['gait.vertical_osc_pct_leg.pose2d'] > 25:
@@ -556,6 +559,7 @@ def analyze_track(track: dict) -> dict:
         implausible.append(f'left and right step times differ by {abs(v["gait.step_time_si_pct.pose2d"]):.0f} %')
     if implausible:
         quality = 'limited'
+        reasons.append('implausible')
         notes.append('Implausible values (' + '; '.join(implausible) + '): tracking may have jumped between people, or '
                      'the camera moved. Use footage with one runner, filmed from the side with a still camera.')
     zc = sum(legs[s]['zeni_contacts'] for s in good)
@@ -577,7 +581,8 @@ def analyze_track(track: dict) -> dict:
                        for s in ('left', 'right')},
               'legs_used': good, 'symmetry': both, 'strike': strike_pattern(foot), 'curves': curves,
               'steps': len(steps), 'pelvis_y': [round(float(y), 1) for y in pel[:, 1][:: max(1, int(fps / 30))]],
-              'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]]}
+              'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]],
+              'quality_reasons': reasons}
     return {'values': v, 'quality': quality, 'notes': notes, 'detail': detail}
 
 

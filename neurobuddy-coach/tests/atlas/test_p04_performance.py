@@ -244,3 +244,22 @@ def test_entry_form_upload_roundtrip(cli):
     bad = {**entry, 'reps': 0}
     r = cli.post(f'/api/v3/shelves/{other["id"]}/files', files=[('uploads', ('strength_entry_x.json', json.dumps(bad), 'application/json'))])
     assert r.status_code == 422 and 'Repetitions' in r.text
+
+
+def test_low_fps_or_failed_video_keeps_typed_values_comparable():
+    """Owner check 2026-12-05 (beach jog at 31 fps): a phone video at 30 fps must not stop distance/time comparison."""
+    e = endurance.clean_entry({'distance_m': 10000, 'duration_s': 2900, 'effort': 'steady', 'surface': 'road'})
+    r = endurance.analyse_entry(e)
+    notes = []
+    video = {'ok': True, 'tracking_ok': True, 'quality': 'limited', 'fps': 31.0, 'meta': {}, 'notes': ['Video at 31 frames/s: ...'],
+             'values': {'gait.cadence_spm.pose2d': 168.0, 'gait.contact_time_ms.pose2d': None}}
+    assert endurance.ADAPTER._video_values(video, e, r, notes) == 'valid'
+    assert r['values']['endurance.cadence_spm'] == 168.0 and r['values']['endurance.contact_time_ms'] is None
+    bad = {'ok': True, 'tracking_ok': False, 'quality': 'limited', 'fps': 30.0, 'meta': {}, 'notes': ['Implausible values'],
+           'values': {'gait.cadence_spm.pose2d': 300.0}}
+    r2 = endurance.analyse_entry(e)
+    assert endurance.ADAPTER._video_values(bad, e, r2, notes) == 'valid' and r2['values']['endurance.cadence_spm'] is None
+    s = sprint.clean_entry({'distance_m': 30, 'time_s': 4.3})
+    rs = sprint.analyse_entry(s)
+    assert sprint.ADAPTER._video_values({'ok': True, 'tracking_ok': True, 'fps': 31.0, 'values': {}, 'notes': []}, s, rs) == 'valid'
+    assert rs['values']['sprint.step_freq_hz'] is None

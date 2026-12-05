@@ -271,12 +271,18 @@ class SprintAdapter(Adapter):
         notes = []
         video['notes_out'] = notes
         if not video['ok']:
-            notes.append(f'Video not analysed: {video["error"]}')
-            return 'limited'
+            notes.append(f'Video not analysed: {video["error"]} The typed times are still compared.')
+            return 'valid'
         if video['fps'] < MIN_FPS_VIDEO:
             notes.append(f'Video at {video["fps"]:g} frames/s: sprint step frequency, step length and contact time need at '
-                         f'least {MIN_FPS_VIDEO:g} frames/s, so no video values are reported. Film in 120 or 240 fps slow-motion mode.')
-            return 'limited'
+                         f'least {MIN_FPS_VIDEO:g} frames/s, so no video values are reported (the typed times are still compared). '
+                         'Film in 120 or 240 fps slow-motion mode.')
+            return 'valid'
+        if not video['tracking_ok']:
+            notes.append('Video values are not used because the tracking is not reliable enough (see the video notes). '
+                         'The typed times are still compared.')
+            notes += [f'Video: {n}' for n in video['notes']]
+            return 'valid'
         v, out = video['values'], r['values']
         cad = v.get('gait.cadence_spm.pose2d')
         ct = v.get('gait.contact_time_ms.pose2d')
@@ -294,7 +300,7 @@ class SprintAdapter(Adapter):
         out['sprint.contact_time_ms'] = ct
         out['sprint.trunk_lean_deg'] = v.get('gait.trunk_lean_deg.pose2d')
         out['sprint.knee_flex_contact_deg'] = v.get('gait.knee_flex_contact_deg.pose2d')
-        q = video['quality']
+        q = 'valid'   # tracking checked above; frame-rate limits are stated in the notes
         if video['fps'] < 100:
             notes.append(f'Video at {video["fps"]:g} frames/s: contact and flight times are coarse (one frame = '
                          f'{1000 / video["fps"]:.0f} ms). 120-240 frames/s is better for sprints.')

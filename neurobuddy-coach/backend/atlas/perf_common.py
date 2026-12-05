@@ -100,8 +100,10 @@ VIDEO_DEFAULTS = {'pose_model': 'full', 'start_s': 0, 'max_seconds': 20}
 
 
 def video_analysis(folder: Path, name: str, params: dict) -> dict:
-    """-> {'ok': bool, 'values', 'quality', 'notes', 'detail', 'video', 'fps', 'form', 'error'}. A video that
-    cannot be analysed never blocks the entry: its error is reported and the video values stay empty."""
+    """-> {'ok': bool, 'tracking_ok': bool, 'values', 'quality', 'notes', 'detail', 'video', 'fps', 'form', 'error'}.
+    A video that cannot be analysed never blocks the entry: its error is reported and the video values stay empty.
+    tracking_ok is False when the pose track is too short or implausible (then P04 reports no video values); a low
+    frame rate alone only removes contact time, it does not stop the typed values from being compared."""
     path = folder / name
     try:
         if name.lower().endswith(gait.VIDEO_SUFFIXES):
@@ -110,9 +112,11 @@ def video_analysis(folder: Path, name: str, params: dict) -> dict:
             track = gait.parse_pose_csv(path.read_text(encoding='utf-8', errors='replace'))
         res = gait.analyze_track(track)
     except (AdapterInputError, ValueError) as exc:
-        return {'ok': False, 'error': str(exc), 'values': {}, 'quality': 'insufficient', 'notes': [], 'detail': {},
+        return {'ok': False, 'error': str(exc), 'values': {}, 'quality': 'insufficient', 'notes': [], 'detail': {}, 'tracking_ok': False,
                 'video': None, 'fps': None, 'form': None, 'meta': {}}
+    reasons = res['detail'].get('quality_reasons') or []
     return {'ok': True, 'error': None, 'values': res['values'], 'quality': res['quality'], 'notes': res['notes'],
+            'tracking_ok': not (set(reasons) - {'fps'}),
             'detail': res['detail'], 'video': track.get('video'), 'fps': float(track['fps']), 'form': track['form'],
             'meta': track.get('meta') or {}}
 

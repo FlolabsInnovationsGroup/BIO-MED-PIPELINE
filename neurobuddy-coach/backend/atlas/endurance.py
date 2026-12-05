@@ -222,8 +222,13 @@ class EnduranceAdapter(Adapter):
     @staticmethod
     def _video_values(video, e, r, notes):
         if not video['ok']:
-            notes.append(f'Video not analysed: {video["error"]}')
-            return 'limited'
+            notes.append(f'Video not analysed: {video["error"]} Distance and time are still compared.')
+            return 'valid'
+        if not video['tracking_ok']:
+            notes.append('Video values are not used because the tracking is not reliable enough (see the video notes). '
+                         'Distance and time are still compared.')
+            notes += [f'Video: {n}' for n in video['notes']]
+            return 'valid'
         out = r['values']
         for mid, gid in VIDEO_MAP.items():
             out[mid] = video['values'].get(gid)
@@ -237,7 +242,7 @@ class EnduranceAdapter(Adapter):
                 notes.append('Step length uses the run\'s average speed (no speed while filmed was entered); enter the speed '
                              'during the clip for a better value.')
         notes += [f'Video: {n}' for n in video['notes']]
-        return video['quality']
+        return 'valid'   # a low frame rate only removes contact time and duty factor (said in the notes)
 
     def qc_rows(self, a):
         s = a['source']
