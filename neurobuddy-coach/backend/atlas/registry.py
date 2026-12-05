@@ -38,8 +38,8 @@ PIPELINES = [
      'modules': [_m('gait', 'Gait / running', IMPLEMENTED, engine='atlas.gait'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
                  _m('emg', 'EMG'), _m('symmetry', 'Symmetry')]},
     {'id': 'P04', 'slug': 'performance', 'name': 'Endurance and performance',
-     'scope': 'Strength (exercise log, estimated 1RM), sprints (split times, acceleration profile, sprint video) and '
-              'endurance (distance and speed, running economy or its heart-rate proxy, running video).',
+     'scope': 'Strength (exercise + weight per session), sprints (distance, time and a video of the athlete sprinting) and '
+              'endurance (distance, time and a running video; running economy only with oxygen uptake, otherwise labelled proxies).',
      'modules': [_m('strength', 'Strength', IMPLEMENTED, engine='atlas.strength'),
                  _m('sprint', 'Sprints', IMPLEMENTED, engine='atlas.sprint'),
                  _m('endurance', 'Endurance', IMPLEMENTED, engine='atlas.endurance'),

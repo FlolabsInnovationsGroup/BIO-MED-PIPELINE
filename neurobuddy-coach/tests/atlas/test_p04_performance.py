@@ -34,32 +34,46 @@ def test_e1rm_known_answers():
 
 def test_strength_rules():
     high = strength.session_from({'exercise': 'bench_press', 'sets': [{'load_kg': 50, 'reps': 15}]})
-    assert high['values']['strength.e1rm_epley_kg'] is None and high['quality'] == 'limited'
+    assert high['values']['strength.e1rm_epley_kg'] is None and high['values']['strength.top_set_kg'] == 50   # weight still compared
     oly = strength.session_from({'exercise': 'power_clean', 'sets': [{'load_kg': 80, 'reps': 3}]})
     assert oly['values']['strength.e1rm_epley_kg'] is None and oly['values']['strength.top_set_kg'] == 80
     pu = strength.session_from({'exercise': 'pull_up', 'bodyweight_kg': 75, 'sets': [{'load_kg': 20, 'reps': 4, 'rpe': 10}]})
-    assert pu['values']['strength.top_set_kg'] == 95                                      # body mass + added load
+    assert pu['values']['strength.top_set_kg'] == 20   # weight lifted = the added weight entered
     assert pu['values']['strength.e1rm_epley_kg'] == pytest.approx(95 * (1 + 4 / 30))
-    with pytest.raises(AdapterInputError, match='body mass is needed'):
-        strength.session_from({'exercise': 'dip', 'sets': [{'load_kg': 10, 'reps': 5}]})
+    dip = strength.session_from({'exercise': 'dip', 'sets': [{'load_kg': 10, 'reps': 5}]})   # no body mass: added load only
+    assert dip['values']['strength.top_set_kg'] == 10 and dip['values']['strength.e1rm_epley_kg'] is None
     with pytest.raises(AdapterInputError, match='Unknown exercise'):
         strength.session_from({'exercise': 'curl of doom', 'sets': [{'load_kg': 10, 'reps': 5}]})
     with pytest.raises(AdapterInputError, match='RPE'):
         strength.session_from({'exercise': 'deadlift', 'sets': [{'load_kg': 100, 'reps': 5, 'rpe': 4}]})
 
 
-def test_strength_csv_log_gives_one_session_per_date(tmp_path):
-    (tmp_path / 'log.csv').write_text('date,exercise,set,load_kg,reps,rpe,bodyweight_kg\n'
-                                      '2026-11-01,back_squat,1,100,5,8,80\n2026-11-01,back_squat,2,105,5,9,80\n'
-                                      '2026-11-08,back_squat,1,110,3,,80\n')
-    a = strength.ADAPTER.analyze(tmp_path, ['log.csv'], strength.ADAPTER.clean_params({}))
-    assert [s['date'] for s in a['sessions']] == ['2026-11-01', '2026-11-08']
-    (tmp_path / 'log.csv').write_text('date,exercise,set,load_kg,reps\n2026-11-01,back_squat,1,100,5\n2026-11-02,deadlift,1,140,5\n')
-    with pytest.raises(AdapterInputError, match='One exercise per file'):
+def test_strength_form_is_exercise_plus_weight():
+    """Owner (2026-12-05 18:48Z): strength = exercise dropdown + weight; no CSV, no extra form."""
+    w = strength.session_from({'exercise': 'back_squat', 'weight_kg': 120})
+    assert w['values']['strength.top_set_kg'] == 120 and w['values']['strength.e1rm_epley_kg'] is None
+    assert w['quality'] == 'valid' and any('Only the weight was entered' in n for n in w['notes'])
+    r = strength.session_from({'exercise': 'back_squat', 'weight_kg': 100, 'reps': 5})   # optional reps -> e1RM
+    assert r['values']['strength.e1rm_epley_kg'] == pytest.approx(116.6667, abs=1e-3)
+    with pytest.raises(AdapterInputError, match='Weight'):
+        strength.session_from({'exercise': 'back_squat', 'weight_kg': None})
+
+
+def test_p04_takes_no_csv_data_files(tmp_path):
+    (tmp_path / 'log.csv').write_text('date,exercise,set,load_kg,reps\n2026-11-01,back_squat,1,100,5\n')
+    with pytest.raises(AdapterInputError, match='no CSV data files'):
         strength.ADAPTER.analyze(tmp_path, ['log.csv'], strength.ADAPTER.clean_params({}))
-    (tmp_path / 'log.csv').write_text('date,exercise,set,load_kg,reps\n')
-    with pytest.raises(AdapterInputError, match='no data rows'):
-        strength.ADAPTER.analyze(tmp_path, ['log.csv'], strength.ADAPTER.clean_params({}))
+
+
+def test_sprint_and_endurance_need_the_video(tmp_path):
+    (tmp_path / 'e.json').write_text(json.dumps({'atlas_entry': 'p04.endurance/1', 'distance_m': 5000, 'duration_s': 1500}))
+    assert endurance.ADAPTER.describe_inputs(['e.json'])['ready'] is False
+    with pytest.raises(AdapterInputError, match='has no video'):
+        endurance.ADAPTER.analyze(tmp_path, ['e.json'], endurance.ADAPTER.clean_params({}))
+    (tmp_path / 's.json').write_text(json.dumps({'atlas_entry': 'p04.sprint/1', 'distance_m': 30, 'time_s': 4.5}))
+    assert 'the video of the athlete running (side view)' in sprint.ADAPTER.describe_inputs(['s.json'])['missing']
+    with pytest.raises(AdapterInputError, match='has no video'):
+        sprint.ADAPTER.analyze(tmp_path, ['s.json'], sprint.ADAPTER.clean_params({}))
 
 
 # ------------------------------------------------------------------ sprint
@@ -119,8 +133,8 @@ def test_endurance_known_answers():
 
 def test_entry_must_match_its_part(tmp_path):
     (tmp_path / 'e.json').write_text(json.dumps({'atlas_entry': 'p04.sprint/1', 'distance_m': 30, 'time_s': 4.5}))
-    with pytest.raises(AdapterInputError, match='not a endurance entry'):
-        endurance.ADAPTER.analyze(tmp_path, ['e.json'], endurance.ADAPTER.clean_params({}))
+    with pytest.raises(AdapterInputError, match='not a strength entry'):
+        strength.ADAPTER.analyze(tmp_path, ['e.json'], strength.ADAPTER.clean_params({}))
 
 
 # ------------------------------------------------------------------ end to end through the API
@@ -154,9 +168,9 @@ def test_p04_registry_and_catalogue(cli):
 
 def test_synthetic_strength_series_flags_heavier_squat(cli):
     _, rid, ev, html = _series(cli, 'strength', 'ST01')
-    e1 = ev['strength.e1rm_epley_kg']
-    assert e1['baseline_n'] == 4 and e1['flag'] == 'above_personal_range'
-    assert 'SYNTHETIC DATA.' in html and 'Epley' in html and 'back_squat (Back squat)' in html
+    w = ev['strength.top_set_kg']
+    assert w['value'] == 135 and w['baseline_n'] == 4 and w['flag'] == 'above_personal_range'
+    assert 'SYNTHETIC DATA.' in html and 'Weight lifted' in html and 'back_squat (Back squat)' in html
 
 
 def test_synthetic_sprint_series_with_video(cli):
@@ -218,15 +232,15 @@ def test_entry_form_upload_roundtrip(cli):
     ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'Form user'}).json()['id']
     shelf = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P04', 'module_id': 'strength', 'role': 'baseline',
                                               'protocol': 'deadlift', 'label': 'Deadlift 2026-12-01', 'measurement_date': '2026-12-01'}).json()
-    entry = {'atlas_entry': 'p04.strength/1', 'date': '2026-12-01', 'exercise': 'deadlift', 'bodyweight_kg': None,
-             'sets': [{'load_kg': 150, 'reps': 3, 'rpe': None}], 'synthetic': False}
+    entry = {'atlas_entry': 'p04.strength/1', 'date': '2026-12-01', 'exercise': 'deadlift', 'weight_kg': 150, 'reps': None,
+             'synthetic': False}
     r = cli.post(f'/api/v3/shelves/{shelf["id"]}/files', files=[('uploads', ('strength_entry_20261201.json', json.dumps(entry), 'application/json'))])
     assert r.status_code == 201, r.text
     assert r.json()['shelf']['status'] == 'Ready'
     r = cli.post(f'/api/v3/shelves/{shelf["id"]}/files', files=[('uploads', ('second.json', json.dumps(entry), 'application/json'))])
-    assert r.status_code == 422 and 'One entry file per shelf' in r.text              # one session per shelf
+    assert r.status_code == 422 and 'One session per shelf' in r.text              # one session per shelf
     other = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P04', 'module_id': 'strength', 'role': 'baseline',
                                               'protocol': 'deadlift'}).json()
-    bad = {**entry, 'sets': [{'load_kg': 150, 'reps': 0}]}
+    bad = {**entry, 'reps': 0}
     r = cli.post(f'/api/v3/shelves/{other["id"]}/files', files=[('uploads', ('strength_entry_x.json', json.dumps(bad), 'application/json'))])
-    assert r.status_code == 422 and 'repetitions' in r.text
+    assert r.status_code == 422 and 'Repetitions' in r.text

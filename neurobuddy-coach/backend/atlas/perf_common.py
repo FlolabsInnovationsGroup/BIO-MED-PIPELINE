@@ -1,25 +1,24 @@
 """Shared intake for P04 Endurance and performance (strength, sprint, endurance).
 
-Every P04 shelf holds one *entry*: a small JSON file that the Atlas entry form writes (or a coach uploads), or a
-CSV log with one row per set / run / sprint. Endurance and sprint shelves may also hold one side-view video (or
-the pose landmark CSV a video produces), analysed with the P03 gait engine (MediaPipe Pose, 2D).
+Every P04 shelf holds one session typed into the Atlas entry form (owner decision 2026-12-05: no CSV logs or
+templates in P04, only direct inputs). The form stores the inputs as a small JSON entry. Endurance and sprint
+sessions also need one side-view video of the athlete running, analysed with the P03 gait engine (MediaPipe Pose,
+2D). The pose landmark CSV a video produces is accepted in place of the video only for SYNTHETIC test athletes and
+data imports; the app never asks a coach for a CSV.
 
 Entry JSON: {"atlas_entry": "p04.<part>/1", "date": "YYYY-MM-DD", ...part fields..., "synthetic": false}
 """
 from __future__ import annotations
 
-import csv
 import datetime as _dt
-import io
 import json
 import math
-import re
 from pathlib import Path
 
 from . import gait
 from .adapter_base import AdapterInputError
 
-ENTRY_SUFFIXES = ('.json', '.csv', '.txt')
+ENTRY_SUFFIXES = ('.json',)
 
 
 def is_pose_csv(text: str) -> bool:
@@ -65,46 +64,34 @@ def split_files(folder: Path, names: list[str]):
         if low.endswith(gait.VIDEO_SUFFIXES):
             videos.append(n)
         elif low.endswith(ENTRY_SUFFIXES):
+            entries.append(n)
+        elif low.endswith(('.csv', '.txt')):
             text = (folder / n).read_text(encoding='utf-8', errors='replace') if (folder / n).is_file() else ''
-            (videos if low.endswith(('.csv', '.txt')) and is_pose_csv(text) else entries).append(n)
+            if not is_pose_csv(text):
+                raise AdapterInputError(f'{n}: P04 takes no CSV data files. Use "+ Enter baseline session" or '
+                                        '"+ Enter testing session" and type the values in.')
+            videos.append(n)
     if len(entries) > 1:
-        raise AdapterInputError(f'One entry file per shelf (found {len(entries)}: {", ".join(entries)}). Use one shelf per session.')
+        raise AdapterInputError(f'One session per shelf (found {len(entries)}: {", ".join(entries)}).')
     if len(videos) > 1:
-        raise AdapterInputError(f'One video (or pose CSV) per shelf (found {len(videos)}).')
+        raise AdapterInputError(f'One video per shelf (found {len(videos)}).')
     return (entries[0] if entries else None), (videos[0] if videos else None)
 
 
-def read_entries(path: Path, part: str) -> tuple[list[dict], dict]:
-    """JSON entry -> [entry]; CSV log -> one dict per row (strength: per set). Returns (rows, file meta)."""
+def read_entry(path: Path, part: str) -> tuple[dict, dict]:
+    """The entry-form JSON -> (entry, file meta)."""
     text = path.read_text(encoding='utf-8', errors='replace')
-    if path.name.lower().endswith('.json'):
-        try:
-            doc = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise AdapterInputError(f'The entry file is not valid JSON ({exc.msg}, line {exc.lineno}).') from None
-        if not isinstance(doc, dict):
-            raise AdapterInputError('The entry JSON must be an object.')
-        want = f'p04.{part}/1'
-        if doc.get('atlas_entry') != want:
-            raise AdapterInputError(f'This is not a {part} entry: "atlas_entry" must be "{want}" '
-                                    f'(the file says {str(doc.get("atlas_entry"))[:30]!r}).')
-        return [doc], {'form': 'entry form (JSON)', 'synthetic': truthy(doc.get('synthetic'))}
-    meta, body = {}, []
-    for line in text.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if s.startswith('#'):
-            m = re.match(r'^#\s*([A-Za-z_]\w{0,40})\s*:\s*(.{0,300})$', s)
-            if m:
-                meta[m.group(1).lower()] = m.group(2).strip()
-            continue
-        body.append(s)
-    rows = list(csv.DictReader(io.StringIO('\n'.join(body))))
-    if not rows:
-        raise AdapterInputError('The CSV has a header but no data rows (an unedited template is never analysed).')
-    rows = [{(k or '').strip().lower(): (v or '').strip() for k, v in r.items()} for r in rows]
-    return rows, {'form': 'CSV log', 'synthetic': truthy(meta.get('synthetic')), 'meta': meta}
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AdapterInputError(f'The entry file is not valid JSON ({exc.msg}, line {exc.lineno}).') from None
+    if not isinstance(doc, dict):
+        raise AdapterInputError('The entry JSON must be an object.')
+    want = f'p04.{part}/1'
+    if doc.get('atlas_entry') != want:
+        raise AdapterInputError(f'This is not a {part} entry: "atlas_entry" must be "{want}" '
+                                f'(the file says {str(doc.get("atlas_entry"))[:30]!r}).')
+    return doc, {'form': 'entry form', 'synthetic': truthy(doc.get('synthetic'))}
 
 
 # ------------------------------------------------------------------ video (P03 gait engine)

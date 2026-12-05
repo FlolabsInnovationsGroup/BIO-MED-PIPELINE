@@ -205,7 +205,7 @@
         <small>Protocol ${esc(s.protocol)}${s.measurement_date ? ' · measured ' + esc(s.measurement_date) : ''}${s.provenance ? ' · ' + esc(s.provenance.provider_name) + ' ' + esc(s.provenance.record) : ''}</small>
         ${s.files.length ? `<div class="file-pills">${s.files.map(f => `<span class="file-pill" title="SHA-256 ${esc(f.sha256)}">${esc(f.name)}</span>`).join('')}</div>` : ''}
         ${s.missing.length ? `<small class="warning-text">Missing: ${esc(s.missing.join('; '))}</small>` : ''}
-        <div class="actions"><button type="button" class="secondary-button small-btn" data-import="${esc(s.id)}">+ Upload data</button><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id}))}'>Select</button><button type="button" class="danger-icon" data-delete-shelf="${esc(s.id)}" aria-label="Delete shelf ${esc(s.label)}" title="Delete shelf (reports are kept)">×</button></div>
+        <div class="actions">${modById(s.module_id)?.adapter?.entry_form ? '' : `<button type="button" class="secondary-button small-btn" data-import="${esc(s.id)}">+ Upload data</button>`}<button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id}))}'>Select</button><button type="button" class="danger-icon" data-delete-shelf="${esc(s.id)}" aria-label="Delete shelf ${esc(s.label)}" title="Delete shelf (reports are kept)">×</button></div>
       </div>`;
   }
   function partHTML(a, m) {
@@ -217,11 +217,11 @@
     return `<details class="folder part-folder${current ? ' part-current' : ''}" data-part="${esc(m.id)}" ${current || shelves.length ? 'open' : ''}>
       <summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: st.pipeline.id, module_id: m.id})}><span>◇ ${esc(m.name)} ${tag} <small class="small-count">${shelves.length} shelf(s)</small></span>
         <span class="athlete-actions">${current ? '<span class="atlas-part-processing">processing this part</span>' : `<button type="button" class="secondary-button small-btn" data-process-part="${esc(m.id)}">Process this part</button>`}</span></summary>
-      <div class="folder-inner">${acceptsHTML(m, true)}
+      <div class="folder-inner">${m.adapter && m.adapter.entry_form ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div>` : ''}
-        <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div></div></details>`;
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session. ${m.adapter.entry_form === 'strength' ? 'Pick the exercise and type the weight.' : 'Type the distance and time and add the video of the athlete running.'}</p>` : `
+        <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
     const n = a.shelves.length;
@@ -267,50 +267,49 @@
   const today = () => new Date().toISOString().slice(0, 10);
   const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
   const fld = (id, label, attrs = '', help = '') => `<label class="field">${esc(label)}<input id="ent-${id}" ${attrs}>${help ? `<small class="secondary-text">${esc(help)}</small>` : ''}</label>`;
-  const setRow = (i, load = '', reps = '', rpe = '') => `<div class="atlas-entry-row" data-row><span>Set ${i}</span><input type="number" step="0.5" min="0" placeholder="load kg" aria-label="Set ${i} load (kg)" value="${esc(load)}" data-k="load_kg"><input type="number" step="1" min="1" placeholder="reps" aria-label="Set ${i} repetitions" value="${esc(reps)}" data-k="reps"><input type="number" step="0.5" min="6" max="10" placeholder="RPE (opt.)" aria-label="Set ${i} RPE" value="${esc(rpe)}" data-k="rpe"></div>`;
   const splitRow = (d = '', t = '') => `<div class="atlas-entry-row" data-row><span>Split</span><input type="number" step="0.5" min="1" placeholder="distance m" aria-label="Split distance (m)" value="${esc(d)}" data-k="distance_m"><input type="number" step="0.01" min="0.1" placeholder="time s" aria-label="Split time (s)" value="${esc(t)}" data-k="time_s"></div>`;
-  const VIDEO_ACCEPT = '.mp4,.mov,.avi,.m4v,.webm,.csv';
+  const VIDEO_ACCEPT = '.mp4,.mov,.avi,.m4v,.webm';
+  const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
     if (part === 'strength') return `<div class="atlas-entry-grid">
         <label class="field">Exercise<select id="ent-exercise">${(o.exercises || []).map(x => opt(x.id, x.label, st.last.p04_exercise || 'back_squat')).join('')}<option value="other">Other…</option></select></label>
         ${fld('other', 'Other exercise name', 'type="text" maxlength="30" placeholder="e.g. landmine press" disabled')}
-        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
-        ${fld('bm', 'Body mass (kg)', 'type="number" step="0.1" min="30" max="250"', 'Needed for relative strength and for pull-ups, chin-ups and dips.')}</div>
-      <div class="group-heading">SETS (load x reps)</div><div id="ent-rows">${[1, 2, 3].map(i => setRow(i)).join('')}</div>
-      <button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add set</button>
-      <p class="helper">Estimated 1RM uses the best set with 10 or fewer reps (Epley and Brzycki). RPE 6-10 = reps in reserve (10 = none left); without RPE a set counts as taken to failure. Pull-ups, chin-ups and dips: enter the ADDED load.</p>`;
+        ${fld('weight', 'Weight (kg)', 'type="number" step="0.5" min="0" max="600" required', 'Pull-ups, chin-ups and dips: the added weight.')}
+        ${fld('reps', 'Reps (optional)', 'type="number" step="1" min="1" max="100"', 'With reps the report also estimates a 1RM.')}
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>`;
     if (part === 'sprint') return `<div class="atlas-entry-grid">
-        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
-        ${fld('distance', 'Sprint distance (m)', 'type="number" step="0.5" min="5" max="400" value="30" required')}
-        ${fld('time', 'Time over that distance (s)', 'type="number" step="0.01" min="0.5" max="60" required')}
+        ${fld('distance', 'Distance (m)', 'type="number" step="0.5" min="5" max="400" value="30" required')}
+        ${fld('time', 'Time (s)', 'type="number" step="0.01" min="0.5" max="60" required')}
+        <label class="field">Video of the athlete sprinting<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}" required><small class="secondary-text">Side view, camera still, 60 frames/s or more (120-240 better).</small></label>
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>
+      ${more(`<div class="atlas-entry-grid">
         <label class="field">Start<select id="ent-start">${(o.starts || []).map(x => opt(x, x, 'standing')).join('')}</select></label>
         <label class="field">Timing<select id="ent-timing">${(o.timings || []).map(x => opt(x, x, 'gates')).join('')}</select></label>
-        ${fld('offset', 'Time offset added (s)', 'type="number" step="0.01" min="0" max="1.5" value="0"', 'If the clock starts after the first movement. Keep it the same every session.')}
+        <label class="field">Clip shows<select id="ent-phase">${opt('max_velocity', 'maximal-velocity phase', 'max_velocity')}${opt('acceleration', 'acceleration phase', '')}</select></label>
+        ${fld('offset', 'Time offset added (s)', 'type="number" step="0.01" min="0" max="1.5" value="0"', 'If the clock starts after the first movement.')}
         ${fld('bm', 'Body mass (kg)', 'type="number" step="0.1" min="30" max="200"')}
         ${fld('height', 'Height (m)', 'type="number" step="0.01" min="1.2" max="2.3"', 'Body mass and height add air resistance to the force values.')}
-        ${fld('temp', 'Air temperature (°C, optional)', 'type="number" step="0.5" min="-20" max="50"')}
+        ${fld('temp', 'Air temperature (°C)', 'type="number" step="0.5" min="-20" max="50"')}
         ${fld('wind', 'Wind (m/s, head wind negative)', 'type="number" step="0.1" min="-10" max="10" value="0"')}</div>
-      <div class="group-heading">SPLIT TIMES (3 or more timed positions incl. the finish give the acceleration profile)</div><div id="ent-rows">${splitRow(5)}${splitRow(10)}${splitRow(20)}</div>
-      <button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add split</button>
-      <div class="group-heading">SPRINT VIDEO (optional, side view, 60 frames/s or more)</div>
-      <div class="atlas-entry-grid"><label class="field">Video<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"></label>
-        <label class="field">Clip shows<select id="ent-phase">${opt('max_velocity', 'maximal-velocity phase', 'max_velocity')}${opt('acceleration', 'acceleration phase', '')}</select></label></div>
-      <p class="helper">Running economy (oxygen cost at a steady speed) does not apply to maximal sprints; the report shows force and step measures instead.</p>`;
+      <div class="group-heading">SPLIT TIMES (2 or more give the acceleration profile)</div><div id="ent-rows">${splitRow()}${splitRow()}</div>
+      <button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add split</button>`)}
+      <p class="helper">Running economy (oxygen cost at a steady speed) does not apply to maximal sprints; the report shows speed, step and contact measures from the video instead.</p>`;
     return `<div class="atlas-entry-grid">
-        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         ${fld('km', 'Distance (km)', 'type="number" step="0.01" min="0.1" max="300" required')}
         ${fld('dur', 'Time (h:mm:ss or mm:ss)', 'type="text" placeholder="45:00" required pattern="[0-9:]+"')}
-        ${fld('hr', 'Mean heart rate (bpm, optional)', 'type="number" step="1" min="60" max="225"')}
+        <label class="field">Video of the athlete running<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}" required><small class="secondary-text">Side view, camera still at hip height; 50 frames/s or more for contact time.</small></label>
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>
+      ${more(`<div class="atlas-entry-grid">
         <label class="field">Effort<select id="ent-effort">${(o.efforts || []).map(x => opt(x, x.replace('_', ' '), 'steady')).join('')}</select></label>
         <label class="field">Surface<select id="ent-surface">${(o.surfaces || []).map(x => opt(x, x, 'road')).join('')}</select></label>
-        ${fld('elev', 'Elevation gain (m, optional)', 'type="number" step="1" min="0" max="10000"')}
-        ${fld('bm', 'Body mass (kg, optional)', 'type="number" step="0.1" min="30" max="200"')}
-        ${fld('vo2', 'Steady-state VO2 (ml/kg/min, gas analyser only)', 'type="number" step="0.1" min="10" max="90"', 'Gives true running economy (oxygen cost). Leave empty without a gas analyser.')}
-        ${fld('rer', 'RER (gas analyser, optional)', 'type="number" step="0.01" min="0.6" max="1.4"')}</div>
-      <div class="group-heading">RUNNING VIDEO (optional, side view, camera still)</div>
-      <div class="atlas-entry-grid"><label class="field">Video<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"></label>
-        ${fld('vspeed', 'Speed while filmed (km/h, optional)', 'type="number" step="0.1" min="3" max="40"', 'Used for step length; without it the run\'s average speed is used.')}</div>`;
+        ${fld('vspeed', 'Speed while filmed (km/h)', 'type="number" step="0.1" min="3" max="40"', 'For step length; otherwise the run\'s average speed is used.')}
+        ${fld('hr', 'Mean heart rate (bpm)', 'type="number" step="1" min="60" max="225"')}
+        ${fld('elev', 'Elevation gain (m)', 'type="number" step="1" min="0" max="10000"')}
+        ${fld('bm', 'Body mass (kg)', 'type="number" step="0.1" min="30" max="200"')}
+        ${fld('vo2', 'Steady-state VO2 (ml/kg/min, gas analyser only)', 'type="number" step="0.1" min="10" max="90"', 'Only this gives true running economy.')}
+        ${fld('rer', 'RER (gas analyser)', 'type="number" step="0.01" min="0.6" max="1.4"')}</div>`)}
+      <p class="helper">True running economy needs oxygen uptake from a gas analyser. Without it the report says "Not measured" and uses labelled proxies (heart rate, video cadence and bounce).</p>`;
   }
   const val = id => { const el = $('ent-' + id); return el && el.value !== '' ? el.value : null; };
   const numv = id => val(id) === null ? null : +val(id);
@@ -331,8 +330,10 @@
       if (ex === 'other') { const name = (val('other') || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''); if (!name) throw new Error('Name the exercise.'); ex = 'other_' + name.slice(0, 33); }
       const label = ex.startsWith('other_') ? ex.slice(6).replaceAll('_', ' ') : (m.adapter.entry_options.exercises.find(x => x.id === ex) || {}).label;
       remember({p04_exercise: ex.startsWith('other_') ? st.last.p04_exercise : ex});
-      return {entry: {date, exercise: ex, bodyweight_kg: numv('bm'), sets: rows()}, protocol: ex, label: `${label} ${date}`};
+      if (numv('weight') === null) throw new Error('Type the weight.');
+      return {entry: {date, exercise: ex, weight_kg: numv('weight'), reps: numv('reps')}, protocol: ex, label: `${label} ${numv('weight')} kg ${date}`};
     }
+    if (!$('ent-video')?.files?.[0]) throw new Error('Add the video of the athlete running.');
     if (part === 'sprint') {
       const d = numv('distance'), start = val('start'), timing = val('timing');
       return {entry: {date, distance_m: d, time_s: numv('time'), start, timing, time_offset_s: numv('offset') || 0, body_mass_kg: numv('bm'),
@@ -353,7 +354,7 @@
     $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
     $('atlas-entry-save').disabled = false;
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
-    $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', part === 'strength' ? setRow(n) : splitRow()); });
+    $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
     $('atlas-entry-form').onsubmit = e => { e.preventDefault(); saveEntry(athleteId, m, part, role); };

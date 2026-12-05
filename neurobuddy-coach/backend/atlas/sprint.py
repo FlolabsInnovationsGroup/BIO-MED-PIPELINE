@@ -2,9 +2,8 @@
 
 Input: one sprint per shelf. The Atlas entry form writes {"atlas_entry": "p04.sprint/1", "date", "distance_m",
 "time_s", "splits": [{"distance_m", "time_s"}], "start", "timing", "time_offset_s", "body_mass_kg", "height_m",
-"temperature_c", "pressure_torr", "wind_m_s", "video_phase"}; a CSV log (date, distance_m, time_s, split_<d>m_s
-columns, start, timing, body_mass_kg, height_m) is also accepted. Optional: one side-view video of the athlete
-sprinting (or its pose landmark CSV). The compatibility key is distance + start + timing (for example
+"temperature_c", "pressure_torr", "wind_m_s", "video_phase"}. Required with it: one side-view video of the
+athlete sprinting (inputs only, no CSV; a pose landmark CSV stands in for the video only for SYNTHETIC athletes). The compatibility key is distance + start + timing (for example
 30m_standing_gates): times from different starts or timing systems are never compared.
 
 Methods:
@@ -40,7 +39,7 @@ import numpy as np
 from . import gait, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, worst_quality
 from .baseline import MetricConfig
-from .perf_common import (VIDEO_DEFAULTS, VIDEO_SETTINGS, date as _date, num as _num, probe, read_entries,
+from .perf_common import (VIDEO_DEFAULTS, VIDEO_SETTINGS, date as _date, num as _num, probe, read_entry,
                           split_files, truthy, video_analysis)
 from .render import esc, num
 
@@ -146,19 +145,6 @@ def clean_entry(e: dict) -> dict:
     return out
 
 
-def entries_from_csv(rows):
-    if not {'distance_m', 'time_s'} <= set(rows[0]):
-        raise AdapterInputError('Sprint CSV columns: date, distance_m, time_s, split_<d>m_s (e.g. split_10m_s), start, timing, '
-                                'body_mass_kg, height_m.')
-    out = []
-    for r in rows:
-        e = dict(r)
-        e['splits'] = [{'distance_m': k[6:-3], 'time_s': v} for k, v in r.items()
-                       if k.startswith('split_') and k.endswith('m_s') and v]
-        out.append(e)
-    return out
-
-
 def analyse_entry(e: dict) -> dict:
     vals = {m.metric_id: None for m in METRICS}
     vals['sprint.time_s'] = e['time_s']
@@ -199,13 +185,13 @@ class SprintAdapter(Adapter):
     pipeline_id, module_id, name = 'P04', 'sprint', 'Sprints'
     engine_version = ENGINE_VERSION
     metrics = METRICS
-    suffixes = ('.json', '.csv', '.txt') + gait.VIDEO_SUFFIXES
+    suffixes = ('.json', '.csv', '.txt') + gait.VIDEO_SUFFIXES   # .csv/.txt only as a pose landmark file (synthetic / import)
     max_upload_mb = 200
     one_test_per_protocol = True   # athlete run: one comparison per exercise / event / session type
     entry_form = 'sprint'
     entry_options = {'starts': list(STARTS), 'timings': list(TIMINGS), 'phases': list(PHASES)}
-    intake_note = ('Use "+ Enter session" (distance, time, split times, start, timing, body mass, height) and attach a '
-                   'side-view sprint video (60 frames/s or more), or upload a sprint CSV log.')
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": type the distance and time and attach a '
+                   'side-view video of the athlete sprinting (60 frames/s or more).')
     settings = [{'id': 'protocol', 'label': 'Sprint protocol (distance_start_timing)', 'type': 'text', 'default': '30m_standing_gates',
                  'help': 'Only sprints with the same distance, start and timing are compared. The entry form builds it.'}] + VIDEO_SETTINGS
     default_params = {'protocol': '30m_standing_gates', **VIDEO_DEFAULTS}
@@ -231,21 +217,26 @@ class SprintAdapter(Adapter):
         return str(params.get('protocol', '')).replace('_', ' ')
 
     def describe_inputs(self, names):
-        ok = [n for n in names if n.lower().endswith(('.json', '.csv', '.txt'))]
-        return {'ready': bool(ok), 'missing': [] if ok else ['the sprint entry (distance and time); a video alone is not enough']}
+        low = [n.lower() for n in names]
+        missing = []
+        if not any(n.endswith('.json') for n in low):
+            missing.append('the sprint entry (distance and time, typed in the form)')
+        if not any(n.endswith(gait.VIDEO_SUFFIXES + ('.csv', '.txt')) for n in low):
+            missing.append('the video of the athlete running (side view)')
+        return {'ready': not missing, 'missing': missing}
 
     def inspect(self, folder, names):
         entry, vid = split_files(folder, names)
         if not entry:
-            raise AdapterInputError('Add the sprint entry (distance and time) first; the video is optional.')
+            raise AdapterInputError('Add the sprint entry (distance and time) first.')
         src = self._entries(folder, entry)[1]
         if vid:
             src['video_check'] = probe(folder, vid)
         return src
 
     def _entries(self, folder, entry):
-        rows, fmeta = read_entries(folder / entry, 'sprint')
-        raw = rows if fmeta['form'].startswith('entry') else entries_from_csv(rows)
+        doc, fmeta = read_entry(folder / entry, 'sprint')
+        raw = [doc]
         es = [clean_entry(r) for r in raw]
         return es, {'form': fmeta['form'], 'file': entry, 'synthetic': fmeta['synthetic'] or any(truthy(r.get('synthetic')) for r in raw)}
 
@@ -253,9 +244,9 @@ class SprintAdapter(Adapter):
         entry, vid = split_files(folder, names)
         if not entry:
             raise AdapterInputError(self.intake_note)
+        if not vid:
+            raise AdapterInputError('This sprint has no video. ' + self.intake_note)
         es, src = self._entries(folder, entry)
-        if vid and len(es) > 1:
-            raise AdapterInputError('A video belongs to one sprint: put a CSV log with several sprints on its own shelf.')
         sessions, notes, video = [], [], None
         for k, e in enumerate(es, start=1):
             r = analyse_entry(e)

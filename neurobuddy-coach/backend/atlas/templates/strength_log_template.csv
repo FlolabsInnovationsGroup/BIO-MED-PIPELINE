@@ -1,6 +1,0 @@
-# Atlas P04 Strength log template. One exercise per file, one row per set. Keep the header; add your rows below it.
-# exercise: back_squat, front_squat, deadlift, trap_bar_deadlift, romanian_deadlift, hip_thrust, bench_press, overhead_press,
-#   push_press, bent_over_row, bulgarian_split_squat, leg_press, pull_up, chin_up, dip, power_clean, hang_clean, clean_and_jerk, snatch
-# load_kg: load on the bar or machine (pull-up/chin-up/dip: ADDED load; body mass is added by Atlas, so bodyweight_kg is required)
-# reps: repetitions done; rpe: optional 6-10 (10 = no reps left in reserve); bodyweight_kg: body mass on that day
-date,exercise,set,load_kg,reps,rpe,bodyweight_kg

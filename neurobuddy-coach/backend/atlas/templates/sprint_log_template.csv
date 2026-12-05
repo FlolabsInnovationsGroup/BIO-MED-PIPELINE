@@ -1,4 +1,0 @@
-# Atlas P04 Sprint log template. One row per sprint. Add one split_<distance>m_s column per timing gate (e.g. split_5m_s).
-# start: standing, crouch, block or flying; timing: gates, radar, laser, video or stopwatch
-# time_offset_s: optional, added to every time when your clock starts after the first movement (keep it the same every session)
-date,distance_m,time_s,split_5m_s,split_10m_s,split_20m_s,start,timing,time_offset_s,body_mass_kg,height_m

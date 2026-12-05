@@ -1,10 +1,10 @@
 """P04 Endurance and performance / Endurance: distance and time (speed) of a run, optional heart rate, optional
-oxygen uptake from a gas analyser, and an optional side-view video of the athlete running.
+oxygen uptake from a gas analyser, and a side-view video of the athlete running.
 
 Input: one run per shelf. The Atlas entry form writes {"atlas_entry": "p04.endurance/1", "date", "distance_m",
 "duration_s", "avg_hr_bpm", "body_mass_kg", "effort", "surface", "elevation_gain_m", "steady_vo2_ml_kg_min",
-"rer", "video_speed_kmh"}; a CSV log (one row per run, same column names) is also accepted. Optional: one
-side-view running video (or its pose landmark CSV). The compatibility key is the session type (for example
+"rer", "video_speed_kmh"}. Required with it: one side-view video of the athlete running (inputs only, no CSV;
+a pose landmark CSV stands in for the video only for SYNTHETIC athletes). The compatibility key is the session type (for example
 steady_run_road or treadmill_12kmh): only like runs are compared.
 
 Methods:
@@ -34,7 +34,7 @@ from pathlib import Path
 from . import gait, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, worst_quality
 from .baseline import MetricConfig
-from .perf_common import (VIDEO_DEFAULTS, VIDEO_SETTINGS, date as _date, num as _num, probe, read_entries,
+from .perf_common import (VIDEO_DEFAULTS, VIDEO_SETTINGS, date as _date, num as _num, probe, read_entry,
                           split_files, truthy, video_analysis)
 from .render import esc, num
 
@@ -137,24 +137,17 @@ def analyse_entry(e: dict) -> dict:
     return {'values': vals, 'quality': quality, 'notes': notes, 'speed_m_s': speed}
 
 
-def entries_from_csv(rows):
-    if not {'distance_m', 'duration_s'} <= set(rows[0]):
-        raise AdapterInputError('Endurance CSV columns: date, distance_m, duration_s, avg_hr_bpm, body_mass_kg, effort, surface, '
-                                'elevation_gain_m, steady_vo2_ml_kg_min, rer.')
-    return rows
-
-
 class EnduranceAdapter(Adapter):
     pipeline_id, module_id, name = 'P04', 'endurance', 'Endurance'
     engine_version = ENGINE_VERSION
     metrics = METRICS
-    suffixes = ('.json', '.csv', '.txt') + gait.VIDEO_SUFFIXES
+    suffixes = ('.json', '.csv', '.txt') + gait.VIDEO_SUFFIXES   # .csv/.txt only as a pose landmark file (synthetic / import)
     max_upload_mb = 200
     one_test_per_protocol = True   # athlete run: one comparison per exercise / event / session type
     entry_form = 'endurance'
     entry_options = {'efforts': list(EFFORTS), 'surfaces': list(SURFACES)}
-    intake_note = ('Use "+ Enter session" (distance, time, mean heart rate, optional oxygen uptake) and attach an optional '
-                   'side-view running video, or upload an endurance CSV log.')
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": type the distance and time and attach a '
+                   'side-view video of the athlete running (heart rate and oxygen uptake optional).')
     settings = [{'id': 'protocol', 'label': 'Session type (compatibility key)', 'type': 'text', 'default': 'steady_run_road',
                  'help': 'Only runs of the same type are compared (effort and surface, e.g. steady_run_road, race_5k).'}] + VIDEO_SETTINGS
     default_params = {'protocol': 'steady_run_road', **VIDEO_DEFAULTS}
@@ -179,19 +172,24 @@ class EnduranceAdapter(Adapter):
         return str(params.get('protocol', '')).replace('_', ' ')
 
     def describe_inputs(self, names):
-        ok = [n for n in names if n.lower().endswith(('.json', '.csv', '.txt'))]
-        return {'ready': bool(ok), 'missing': [] if ok else ['the run entry (distance and time); a video alone is not enough']}
+        low = [n.lower() for n in names]
+        missing = []
+        if not any(n.endswith('.json') for n in low):
+            missing.append('the run entry (distance and time, typed in the form)')
+        if not any(n.endswith(gait.VIDEO_SUFFIXES + ('.csv', '.txt')) for n in low):
+            missing.append('the video of the athlete running (side view)')
+        return {'ready': not missing, 'missing': missing}
 
     def _entries(self, folder, entry):
-        rows, fmeta = read_entries(folder / entry, 'endurance')
-        raw = rows if fmeta['form'].startswith('entry') else entries_from_csv(rows)
+        doc, fmeta = read_entry(folder / entry, 'endurance')
+        raw = [doc]
         return [clean_entry(r) for r in raw], {'form': fmeta['form'], 'file': entry,
                                                'synthetic': fmeta['synthetic'] or any(truthy(r.get('synthetic')) for r in raw)}
 
     def inspect(self, folder, names):
         entry, vid = split_files(folder, names)
         if not entry:
-            raise AdapterInputError('Add the run entry (distance and time) first; the video is optional.')
+            raise AdapterInputError('Add the run entry (distance and time) first.')
         src = self._entries(folder, entry)[1]
         if vid:
             src['video_check'] = probe(folder, vid)
@@ -201,9 +199,9 @@ class EnduranceAdapter(Adapter):
         entry, vid = split_files(folder, names)
         if not entry:
             raise AdapterInputError(self.intake_note)
+        if not vid:
+            raise AdapterInputError('This run has no video. ' + self.intake_note)
         es, src = self._entries(folder, entry)
-        if vid and len(es) > 1:
-            raise AdapterInputError('A video belongs to one run: put a CSV log with several runs on its own shelf.')
         sessions, notes, video = [], [], None
         for k, e in enumerate(es, start=1):
             r = analyse_entry(e)
