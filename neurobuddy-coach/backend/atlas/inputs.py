@@ -135,10 +135,11 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
          'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
     ],
     ('P05', 'morning_hr'): [
-        {'id': 'form', 'label': 'Morning check (resting heart rate, RMSSD)', 'formats': 'typed in the app', 'status': 'supported',
-         'columns': 'resting heart rate on waking, optional RMSSD from the HRV app, position, device'},
-        {'id': 'rr', 'label': 'RR intervals / ECG file', 'formats': 'TXT / CSV / EDF', 'status': 'supported',
-         'columns': 'use P01 Physiological / HRV; its trend is linked in P05'},
+        {'id': 'rr', 'label': 'Morning recording: RR-interval export or raw ECG', 'formats': 'TXT / CSV / TSV, uploaded',
+         'status': 'supported',
+         'columns': 'Polar Sensor Logger, Polar Flow (elapsed s + RR ms), Elite HRV / Kubios (one RR per line), Kubios report, '
+                    'HRV Logger, or raw ECG CSV with "# fs_hz:"; resting HR, RMSSD and ln RMSSD computed by Atlas; lines that are '
+                    'not intervals are listed in the report'},
     ],
 }
 

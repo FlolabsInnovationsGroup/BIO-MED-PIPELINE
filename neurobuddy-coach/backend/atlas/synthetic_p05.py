@@ -99,17 +99,49 @@ def entry(part: str, pid: str, k: int) -> dict:
             'position': 'supine', 'device': 'SYNTHETIC chest strap + app'}
 
 
-def rr_csv(pid: str, k: int) -> bytes:
-    """5 min of SYNTHETIC RR intervals for P01 HRV, built from the same morning's resting HR and RMSSD."""
+def _rr(pid: str, k: int, seconds: float = 300.0) -> list[float]:
     m = entry('morning_hr', pid, k)
     rnd = random.Random(f'{pid}-rr-{k}')
     mean = 60000.0 / m['resting_hr_bpm']
     sd = m['rmssd_ms'] / math.sqrt(2)
     rr, t = [], 0.0
-    while t < 300_000:
+    while t < seconds * 1000:
         x = mean + rnd.gauss(0, sd) + 15 * math.sin(2 * math.pi * t / 60000)
         rr.append(round(x, 1))
         t += x
+    return rr
+
+
+# One app layout per demo athlete, so the morning upload shows the formats Atlas reads (all SYNTHETIC).
+MORNING_LAYOUT = {'RC01': 'polar_sensor_logger', 'RC02': 'elite_hrv', 'RC03': 'polar_flow'}
+
+
+def morning_file(pid: str, k: int) -> tuple[str, bytes]:
+    """The SYNTHETIC morning recording (6 min: 1 min stabilisation + 5 min) in the athlete's demo app layout."""
+    from datetime import datetime, timedelta
+    m = entry('morning_hr', pid, k)
+    rr = _rr(pid, k, 360.0)
+    lay = MORNING_LAYOUT[pid]
+    head = ['# synthetic: true', f'# synthetic_note: {NOTE}', f'# athlete: {pid}', f'# morning: {k} of {SESSIONS}']
+    start = datetime.fromisoformat(m['date'] + 'T06:45:00')
+    if lay == 'polar_sensor_logger':
+        rows, t = ['Phone timestamp,RR-interval [ms]'], start
+        for v in rr:
+            t += timedelta(milliseconds=v)
+            rows.append(f'{t.isoformat(timespec="milliseconds")},{round(v)}')
+        return f'synthetic_{pid}-S{k}_Polar_H10_RR.txt', ('\n'.join(head + rows) + '\n').encode()
+    if lay == 'elite_hrv':
+        return (f'synthetic_{pid} {m["date"]} 06-45-00.txt', ('\n'.join(head + [str(round(v)) for v in rr]) + '\n').encode())
+    rows, t = [], 0.0
+    for v in rr:
+        t += v / 1000.0
+        rows.append(f'{t:.3f}\t{round(v)}')
+    return f'synthetic_{pid}_{m["date"].replace("-", "")}_flow_rr.txt', ('\n'.join(head + rows) + '\n').encode()
+
+
+def rr_csv(pid: str, k: int) -> bytes:
+    """5 min of SYNTHETIC RR intervals for P01 HRV, built from the same morning's resting HR and RMSSD."""
+    rr = _rr(pid, k)
     head = [f'# synthetic: true', f'# synthetic_note: {NOTE}', f'# athlete: {pid}', f'# morning: {k} of {SESSIONS}',
             '# position: supine on waking', 'rr_ms']
     return ('\n'.join(head + [str(v) for v in rr]) + '\n').encode()
@@ -147,6 +179,8 @@ def files(part: str, pid: str, k: int) -> list[tuple[str, bytes]]:
         return synthetic_sleep.night_files(pid, k)
     if part == 'hrv':
         return [(f'synthetic_{pid}-S{k}_rr.csv', rr_csv(pid, k))]
+    if part == 'morning_hr':
+        return [morning_file(pid, k)]          # the coach uploads the recording, nothing typed
     return [(f'synthetic_{pid}-S{k}_{part}.json', json.dumps(entry(part, pid, k), indent=1).encode())]
 
 

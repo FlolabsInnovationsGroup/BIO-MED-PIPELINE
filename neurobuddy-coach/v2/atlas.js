@@ -220,7 +220,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form && !m.adapter.entry_keeps_upload ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">${PDF_ONLY.includes(m.adapter.entry_form) ? '+ Upload baseline lab report' : '+ Enter baseline session'}</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">${PDF_ONLY.includes(m.adapter.entry_form) ? '+ Upload testing lab report' : '+ Enter testing session'}</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">${FILE_ONLY[m.adapter.entry_form] ? `+ Upload baseline ${FILE_ONLY[m.adapter.entry_form].noun}` : '+ Enter baseline session'}</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">${FILE_ONLY[m.adapter.entry_form] ? `+ Upload testing ${FILE_ONLY[m.adapter.entry_form].noun}` : '+ Enter testing session'}</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -274,13 +274,15 @@
     wellness: 'Five 1-5 ratings each morning.', soreness: 'Overall muscle soreness 0-10, legs and upper body if useful.',
     perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.',
     recovery_blood: 'Upload the lab report PDF. Atlas reads CK, CRP, urea, cortisol and testosterone itself; anything it cannot read for sure is left out and listed in the report.',
-    lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
+    lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
-    if (PDF_ONLY.includes(part)) return `${pdfPicker()}<p class="helper">Nothing to type: Atlas reads the values, units, the lab's reference ranges and the draw date from the PDF when it is saved. Results it cannot read for sure are left out of the statistics and listed in the report. Use the same lab and the same time of day (morning, fasted) each time. Not a diagnosis.</p>`;
+    if (part === 'morning_hr') return `${filePicker(part)}<label class="field">Position on waking<select id="ent-position">${(o.positions || []).map(x => opt(x, x, 'supine')).join('')}</select></label>
+      <p class="helper">Nothing to type. Upload the RR-interval export (Polar Sensor Logger, Polar Flow, Elite HRV, Kubios, HRV Logger, or one interval per line) or a raw ECG CSV with a "# fs_hz:" line. Record 2-5 min lying still on waking, same strap and position every morning. Atlas skips the first minute, then computes resting heart rate, RMSSD and ln RMSSD; anything it cannot read is listed in the report. App summary screens and PDFs are not read: Atlas computes the values from the recording.</p>`;
+    if (FILE_ONLY[part]) return `${filePicker(part)}<p class="helper">Nothing to type: Atlas reads the values, units, the lab's reference ranges and the draw date from the PDF when it is saved. Results it cannot read for sure are left out of the statistics and listed in the report. Use the same lab and the same time of day (morning, fasted) each time. Not a diagnosis.</p>`;
     if (part === 'soreness') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         ${(o.items || []).map(i => rate10(i.id, i.label + (i.required ? '' : ' (optional)'), '0 not sore at all - 10 severely sore', i.required)).join('')}</div>
@@ -304,13 +306,6 @@
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         ${(o.items || []).map(i => rate(i.id, i.label, i.anchors)).join('')}</div>
       <p class="helper">Five 1-5 ratings (McLean et al. 2010), higher = better. Ask every morning the same way, before training.</p>`;
-    if (part === 'morning_hr') return `<div class="atlas-entry-grid">
-        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
-        ${fld('rhr', 'Resting heart rate on waking (bpm)', 'type="number" step="1" min="25" max="120" required')}
-        ${fld('rmssd', 'RMSSD from the HRV app (ms, optional)', 'type="number" step="0.1" min="3" max="300"')}
-        <label class="field">Position<select id="ent-position">${(o.positions || []).map(x => opt(x, x, 'supine')).join('')}</select></label>
-        ${fld('device', 'Device / app (optional)', 'type="text" maxlength="60" placeholder="e.g. chest strap + HRV app"')}</div>
-      <p class="helper">Measure on waking, same position and device every morning. Raw RR or ECG files go to P01 Physiological / HRV.</p>`;
     if (part === 'strength') return `<div class="atlas-entry-grid">
         <label class="field">Exercise<select id="ent-exercise">${(o.exercises || []).map(x => opt(x.id, x.label, st.last.p04_exercise || 'back_squat')).join('')}<option value="other">Other…</option></select></label>
         ${fld('other', 'Other exercise name', 'type="text" maxlength="30" placeholder="e.g. landmine press" disabled')}
@@ -352,19 +347,29 @@
   }
 
   // ---- lab report PDFs (owner 2026-12-05 22:14Z: the coach only uploads the PDF; the server reads it)
-  const PDF_ONLY = ['recovery_blood', 'lab_pdf'];
-  const pdfPicker = () => `<label class="field">Lab report PDF<input id="ent-labpdf" type="file" accept=".pdf,application/pdf" required></label>`;
-  async function savePdfEntry(athleteId, m, role) {
-    const status = $('atlas-entry-status'), f = $('ent-labpdf').files[0];
-    if (!f) { status.textContent = 'Choose the lab report PDF.'; status.className = 'import-status error'; return; }
-    $('atlas-entry-save').disabled = true; status.textContent = 'Reading the PDF…'; status.className = 'import-status';
+  // Parts where the coach only uploads a file and Atlas reads it (owner 2026-12-05: lab PDFs, then the morning recording)
+  const FILE_ONLY = {recovery_blood: {noun: 'lab report', label: 'Lab report PDF', accept: '.pdf,application/pdf'},
+    lab_pdf: {noun: 'lab report', label: 'Lab report PDF', accept: '.pdf,application/pdf'},
+    morning_hr: {noun: 'recording', label: 'Morning recording (RR intervals or ECG)', accept: '.csv,.txt,.tsv'}};
+  const filePicker = part => `<label class="field">${FILE_ONLY[part].label}<input id="ent-file" type="file" accept="${FILE_ONLY[part].accept}" required></label>`;
+  const dateInName = n => { const x = n.match(/(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})/); return x ? `${x[1]}-${x[2]}-${x[3]}` : null; };
+  async function saveFileEntry(athleteId, m, part, role) {
+    const status = $('atlas-entry-status'), f = $('ent-file').files[0];
+    if (!f) { status.textContent = `Choose the ${FILE_ONLY[part].label.toLowerCase()}.`; status.className = 'import-status error'; return; }
+    $('atlas-entry-save').disabled = true; status.textContent = 'Reading the file…'; status.className = 'import-status';
     let shelf = null;
     try {
-      const fd0 = new FormData(); fd0.append('upload', f);
-      const r = await api('/v3/labpdf/extract', {method: 'POST', body: fd0});      // only for the shelf's date and name
-      const d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : null;
-      const protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report';
-      const label = `Lab report ${d || '(draw date not read)'}`;
+      let d, protocol, label;
+      if (part === 'morning_hr') {      // the server reads the date from the file; the name gives the shelf a date early
+        d = dateInName(f.name); protocol = `${val('position') || 'supine'}_waking`;
+        label = `Morning recording ${d || '(date not in the file name)'}`;
+      } else {
+        const fd0 = new FormData(); fd0.append('upload', f);
+        const r = await api('/v3/labpdf/extract', {method: 'POST', body: fd0});      // only for the shelf's date and name
+        d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : null;
+        protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report';
+        label = `Lab report ${d || '(draw date not read)'}`;
+      }
       shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol, label, measurement_date: d});
       const fd = new FormData(); fd.append('uploads', f);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
@@ -421,11 +426,6 @@
       if (numv('prs') === null) throw new Error('Rate how recovered the athlete feels (0-10).');
       return {entry: {date, prs: numv('prs')}, protocol: 'prs_0_10', label: `Perceived recovery ${date} · ${numv('prs')}/10`};
     }
-    if (part === 'morning_hr') {
-      const position = val('position') || 'supine';
-      return {entry: {date, resting_hr_bpm: numv('rhr'), rmssd_ms: numv('rmssd'), position, device: val('device')},
-              protocol: `${position}_waking`, label: `Morning check ${date} · ${numv('rhr')} bpm`};
-    }
     if (!$('ent-video')?.files?.[0]) throw new Error('Add the video of the athlete running.');
     if (part === 'sprint') {
       const d = numv('distance'), start = val('start'), timing = val('timing');
@@ -442,15 +442,15 @@
   function openEntry(athleteId, mid, role) {
     const m = modById(mid), part = m.adapter.entry_form;
     $('atlas-entry-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()} · ${role.toUpperCase()}`;
-    $('atlas-entry-title').textContent = PDF_ONLY.includes(part) ? `Upload ${role} lab report: ${m.name}` : `Enter ${role} session: ${m.name}`;
+    $('atlas-entry-title').textContent = FILE_ONLY[part] ? `Upload ${role} ${FILE_ONLY[part].noun}: ${m.name}` : `Enter ${role} session: ${m.name}`;
     $('atlas-entry-body').innerHTML = entryForm(part, m);
     $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
-    $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = PDF_ONLY.includes(part) ? 'Upload and read' : 'Save session';
+    $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = FILE_ONLY[part] ? 'Upload and read' : 'Save session';
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
-    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); PDF_ONLY.includes(part) ? savePdfEntry(athleteId, m, role) : saveEntry(athleteId, m, part, role); };
+    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); FILE_ONLY[part] ? saveFileEntry(athleteId, m, part, role) : saveEntry(athleteId, m, part, role); };
     dlg.showModal();
   }
   async function saveEntry(athleteId, m, part, role) {
