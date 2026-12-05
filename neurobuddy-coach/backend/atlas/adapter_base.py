@@ -185,12 +185,15 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
             f'<p class="note">Report <code>{esc(ctx["report_id"])}</code> · revision {ctx["revision"]} · quality '
             f'<strong>{esc(quality)}</strong></p>']
     if ctx.get('synthetic'):
-        body.append(SYNTHETIC_BANNER)
+        note = prov.get('synthetic_note')
+        body.append(SYNTHETIC_BANNER if not note else
+                    '<div class="card" style="border-color:#b8860b;background:#2a2410"><strong>SYNTHETIC DATA.</strong> '
+                    f'{esc(note)}</div>')
     if prov.get('research_only'):
         body.append('<div class="card" style="border-color:#a65365;background:#2a1820"><strong>RESEARCH USE ONLY.</strong> '
                     f'Made from {esc(prov.get("provider_name"))} under the {esc(prov.get("license"))}. '
                     'Do not share this report or its data outside your research team.</div>')
-    elif prov.get('dataset') and prov.get('provider', '').startswith('dataset:'):
+    elif prov.get('dataset') and prov.get('provider', '').startswith('dataset:') and not prov.get('synthetic'):
         body.append(f'<div class="card"><strong>Public dataset.</strong> {esc(prov.get("provider_name"))} '
                     f'({esc(prov.get("version"))}), record {esc(prov.get("record"))}. Real measurements of a study '
                     f'participant, not of your athlete. Licence: {esc(prov.get("license"))}.</div>')
@@ -225,7 +228,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
                         f'available; at least {need} needed. No deviation is computed for those metrics.</p>')
         body.append(render.table(
             ['Date', 'Metric', 'Test', 'Baseline reference', 'Personal range (±SD threshold)', 'n', 'Model', 'Version'],
-            [[esc(c.get('date') or ''), esc(c['label']), f'{num(c["value"])} {esc(c["unit"])}', num(c.get('baseline')),
+            [[esc(c.get('date') or ''), esc(c['label']), f'{esc((c.get("extra") or {}).get("censored") or num(c["value"]))} {esc(c["unit"])}', num(c.get('baseline')),
               f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
               esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
               f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))

@@ -107,7 +107,7 @@ def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_l
 
 def evidence_table(rows: list[dict]) -> str:
     return table(['Evidence ID', 'Metric', 'Value', 'Baseline', 'Delta', 'Delta %', 'z', 'Flag', 'Quality', 'Baseline version'],
-                 [[f'<code>{esc(r["evidence_id"])}</code>', esc(r['label']), f'{num(r["value"])} {esc(r["unit"])}',
+                 [[f'<code>{esc(r["evidence_id"])}</code>', esc(r['label']), f'{esc(r.get("censored") or num(r["value"]))} {esc(r["unit"])}',
                    num(r.get('baseline')), num(r.get('delta')), num(r.get('delta_pct')), num(r.get('z')),
                    flag_tag(r['flag']), esc(r['quality']), f'<code>{esc(r.get("baseline_version") or "")}</code>']
                   for r in rows])

@@ -28,6 +28,15 @@ PLAN = {
                 'protocol': 'cycle_3min_50w'},
     'biomarkers': {'dataset': 'physionet-mimic-iv-demo', 'runs': [{'athlete': 'MIMIC-IV demo patient 10015860', 'participant': '10015860'},
                                                                   {'athlete': 'MIMIC-IV demo patient 10014354', 'participant': '10014354'}]},
+    # labelled SYNTHETIC athletes with repeated tests (no open data repeats these parts for one person)
+    'lactate_synthetic': {'part': 'lactate', 'dataset': 'atlas-synthetic-p01',
+                          'runs': [{'athlete': 'SYNTHETIC athlete SL01 (cycling)', 'participant': 'SL01'},
+                                   {'athlete': 'SYNTHETIC athlete SL02 (running)', 'participant': 'SL02'},
+                                   {'athlete': 'SYNTHETIC athlete SL03 (cycling)', 'participant': 'SL03'}]},
+    'biomarkers_synthetic': {'part': 'biomarkers', 'dataset': 'atlas-synthetic-p01',
+                             'runs': [{'athlete': 'SYNTHETIC athlete SB01', 'participant': 'SB01'},
+                                      {'athlete': 'SYNTHETIC athlete SB02', 'participant': 'SB02'},
+                                      {'athlete': 'SYNTHETIC athlete SB03', 'participant': 'SB03'}]},
     'vo2max': {'dataset': 'physionet-treadmill-cpet', 'research_only': True,
                'runs': [{'athlete': 'Treadmill CPET participant 506', 'participant': '506'},
                         {'athlete': 'Treadmill CPET participant 492', 'participant': '492'}]},
@@ -41,7 +50,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base-url', default='http://127.0.0.1:8765')
     ap.add_argument('--research-only', action='store_true')
-    ap.add_argument('--parts', default='hrv,lactate,biomarkers,vo2max,cardio_response')
+    ap.add_argument('--parts', default='hrv,lactate,biomarkers,lactate_synthetic,biomarkers_synthetic,vo2max,cardio_response')
     ap.add_argument('--team', default='Public datasets (real data)')
     ap.add_argument('--max-baselines', type=int, default=None,
                     help='keep only the N most recent earlier sessions as baselines (default: all of them)')
@@ -80,8 +89,9 @@ def main():
             raise SystemExit(f'import {ds} {record} failed: {res["error"]}')
         return sid
 
-    for part in [p for p in args.parts.split(',') if p]:
-        spec = PLAN[part]
+    for key in [p for p in args.parts.split(',') if p]:
+        spec = PLAN[key]
+        part = spec.get('part', key)
         if spec.get('research_only') and not args.research_only:
             print(json.dumps({'part': part, 'skipped': 'research-only licence; run with --research-only on a private server'}))
             continue

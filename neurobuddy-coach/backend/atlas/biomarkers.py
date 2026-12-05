@@ -6,12 +6,18 @@ reference_high, lab, fasting``. Metadata lines ``# key: value`` (synthetic). A v
 ``>x`` is censored (below or above the assay's limit): it is shown, never used as a number.
 
 Methods:
-- A metric is one marker measured in one unit with one method (for example ferritin, ng/mL, immunoassay).
-  Different units or methods are different metrics: nothing is converted or pooled silently.
+- Standardised lab values: known markers (ferritin, haemoglobin, creatine kinase, 25-OH vitamin D, CRP) are
+  matched by name and converted to one standard unit with a fixed, published factor (for example vitamin D
+  ng/mL x 2.496 = nmol/L, haemoglobin g/L / 10 = g/dL, IU/L = U/L). The original value and unit stay in the
+  report next to the standardised one. Unknown markers and units are kept as given and never converted.
+- A metric is one marker in its standard unit with one method (for example ferritin, ng/mL, immunoassay).
+  Different methods stay different metrics.
 - Each date is one session. The athlete's personal baseline per metric uses the same shared service as every
   pipeline (mean and sample SD of earlier results, at least 2, test results excluded).
-- The lab reference range is reported as given by the lab, as context ("outside lab range"), separately from
-  the personal-baseline flag. Neither is a diagnosis.
+- Reference range: the lab's own range when the lab gives one (converted with the value). When it gives none,
+  a standard adult range for the athlete's sex (``# sex: male|female``) from a named public source is used
+  and labelled as such. It is context ("outside reference range"), separate from the personal-baseline flag.
+  Neither is a diagnosis.
 """
 from __future__ import annotations
 
@@ -26,13 +32,76 @@ from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
 from .baseline import MIN_BASELINE_SESSIONS, MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-biomarkers/1.0.0'
+ENGINE_VERSION = 'atlas-biomarkers/1.1.0'
 MIN_RESULTS = MIN_BASELINE_SESSIONS
 
 
 def slug(text: str) -> str:
     s = re.sub(r'[^a-z0-9]+', '_', (text or '').strip().lower()).strip('_')
     return s[:40] or 'unspecified'
+
+
+# Standard units, published conversion factors and standard adult reference ranges (checked 2026-12-05).
+MAYO = 'Mayo Clinic Laboratories test catalogue'
+CATALOGUE = {
+    'ferritin': {'name': 'Ferritin', 'aliases': ('ferritin', 'serum ferritin'), 'unit': 'ng/mL',
+                 'factors': {'ng/ml': 1.0, 'ug/l': 1.0},
+                 'ranges': {'male': (31, 409), 'female': (6, 175), 'female_51': (11, 328)},
+                 'source': f'{MAYO}, FERR (https://www.mayocliniclabs.com/test-catalog/overview/619953): males 18+ '
+                           '31-409, females 18-50 6-175, females 51+ 11-328 mcg/L'},
+    'haemoglobin': {'name': 'Haemoglobin', 'aliases': ('haemoglobin', 'hemoglobin', 'hb', 'hgb'), 'unit': 'g/dL',
+                    'factors': {'g/dl': 1.0, 'g/l': 0.1, 'mmol/l': 1.611},
+                    'ranges': {'male': (13.2, 16.6), 'female': (11.6, 15.0)},
+                    'source': f'{MAYO}, HGB (https://www.mayocliniclabs.com/test-catalog/overview/801417): adult males '
+                              '13.2-16.6, females 11.6-15.0 g/dL'},
+    'creatine_kinase': {'name': 'Creatine kinase', 'aliases': ('creatine kinase', 'ck', 'cpk', 'creatine kinase total',
+                                                               'creatine phosphokinase'), 'unit': 'U/L',
+                        'factors': {'u/l': 1.0, 'iu/l': 1.0, 'ukat/l': 60.0},
+                        'ranges': {'male': (39, 308), 'female': (26, 192)},
+                        'source': f'{MAYO}, CK (https://www.mayocliniclabs.com/test-catalog/overview/8336): males 39-308, '
+                                  'females 26-192 U/L; strenuous exercise raises CK for days'},
+    '25_oh_vitamin_d': {'name': '25-OH vitamin D', 'aliases': ('25-oh vitamin d', '25-hydroxyvitamin d', '25(oh)d',
+                                                               'vitamin d 25-oh', '25 oh vitamin d', 'vitamin d'),
+                        'unit': 'nmol/L', 'factors': {'nmol/l': 1.0, 'ng/ml': 2.496, 'ug/l': 2.496},
+                        'ranges': {'any': (50, 125)},
+                        'source': 'NIH Office of Dietary Supplements, vitamin D fact sheet (NASEM): 50 nmol/L (20 ng/mL) and '
+                                  'above adequate, above 125 nmol/L (50 ng/mL) possible adverse effects '
+                                  '(https://ods.od.nih.gov/factsheets/vitaminD-healthprofessional/)'},
+    'c_reactive_protein': {'name': 'C-reactive protein', 'aliases': ('c-reactive protein', 'crp', 'c reactive protein'),
+                           'unit': 'mg/L', 'factors': {'mg/l': 1.0, 'mg/dl': 10.0},
+                           'ranges': {'any': (None, 5.0)},
+                           'source': f'{MAYO}, CRP (https://www.mayocliniclabs.com/test-catalog/overview/9731): <5.0 mg/L, all ages'},
+}
+_ALIAS = {a: k for k, c in CATALOGUE.items() for a in c['aliases']}
+
+
+def _unit_key(unit: str) -> str:
+    u = (unit or '').strip().lower().replace('\u00b5', 'u').replace('\u03bc', 'u').replace('mcg', 'ug').replace(' ', '')
+    return u.replace('/dl', '/dl').replace('iu/l', 'iu/l')
+
+
+def standard_range(key: str, sex: str, age=None):
+    """(low, high, source) of the standard adult range, or None when it needs a sex that is not given."""
+    c = CATALOGUE[key]
+    r = c['ranges']
+    if 'any' in r:
+        return (*r['any'], c['source'])
+    if sex not in ('male', 'female'):
+        return None
+    if sex == 'female' and 'female_51' in r and age is not None and age >= 51:
+        return (*r['female_51'], c['source'])
+    return (*r[sex], c['source'])
+
+
+def standardise(marker: str, unit: str):
+    """(catalogue key, standard name, standard unit, factor) or None for an unknown marker or unit."""
+    key = _ALIAS.get((marker or '').strip().lower())
+    if key is None:
+        return None
+    f = CATALOGUE[key]['factors'].get(_unit_key(unit))
+    if f is None:
+        return None
+    return key, CATALOGUE[key]['name'], CATALOGUE[key]['unit'], f
 
 
 def parse(text: str) -> tuple[dict, list[dict]]:
@@ -66,9 +135,12 @@ def parse(text: str) -> tuple[dict, list[dict]]:
         if not r['marker'] or not r['unit']:
             raise AdapterInputError(f'Row {n}: marker and unit are required (a value without a unit cannot be compared).')
         method = r.get('method') or 'unspecified'
-        key = (r['date'] or 'undated', slug(r['marker']), slug(r['unit']), slug(method))
+        std = standardise(r['marker'], r['unit'])
+        marker, unit, factor = (std[1], std[2], std[3]) if std else (r['marker'], r['unit'], 1.0)
+        key = (r['date'] or 'undated', slug(marker), slug(unit), slug(method))
         if key in seen:
-            raise AdapterInputError(f'Row {n}: {r["marker"]} on {r["date"] or "the undated sample"} appears twice with the same unit and method.')
+            raise AdapterInputError(f'Row {n}: {marker} on {r["date"] or "the undated sample"} appears twice with the same '
+                                    'unit and method (after unit standardisation).')
         seen.add(key)
         censored, value = None, None
         m = re.fullmatch(r'([<>])\s*([0-9.]+)', r['value'])
@@ -92,11 +164,29 @@ def parse(text: str) -> tuple[dict, list[dict]]:
         lo, hi = ref('reference_low'), ref('reference_high')
         if lo is not None and hi is not None and lo > hi:
             raise AdapterInputError(f'Row {n}: reference_low is above reference_high.')
-        out.append({'date': r['date'], 'marker': r['marker'], 'unit': r['unit'], 'method': method, 'value': value,
-                    'censored': censored, 'ref_low': lo, 'ref_high': hi, 'lab': r.get('lab') or '',
-                    'fasting': r.get('fasting') or '',
-                    'metric_id': f'bio.{slug(r["marker"])}.{slug(r["unit"])}.{slug(method)}'})
+        conv = (lambda v: None if v is None else round(v * factor, 6))
+        ref_source = 'lab' if (lo is not None or hi is not None) else ''
+        lo, hi = conv(lo), conv(hi)
+        if not ref_source and std:
+            sr = standard_range(std[0], (meta.get('sex') or '').strip().lower(), _num_or_none(meta.get('age')))
+            if sr:
+                lo, hi, ref_source = sr[0], sr[1], f'Standard adult range: {sr[2]}'
+        if censored and factor != 1.0:
+            m2 = re.fullmatch(r'([<>])\s*([0-9.]+)', censored)
+            censored = f'{m2.group(1)}{float(m2.group(2)) * factor:.4g}'
+        out.append({'date': r['date'], 'marker': marker, 'unit': unit, 'method': method, 'value': conv(value),
+                    'censored': censored, 'ref_low': lo, 'ref_high': hi, 'ref_source': ref_source, 'lab': r.get('lab') or '',
+                    'fasting': r.get('fasting') or '', 'original': f'{r["value"]} {r["unit"]}',
+                    'standardised': bool(std), 'factor': factor,
+                    'metric_id': f'bio.{slug(marker)}.{slug(unit)}.{slug(method)}'})
     return meta, out
+
+
+def _num_or_none(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def lab_range_flag(value, lo, hi):
@@ -111,8 +201,8 @@ def lab_range_flag(value, lo, hi):
     return 'within_lab_range'
 
 
-LAB_TEXT = {'below_lab_range': 'Below lab reference range', 'above_lab_range': 'Above lab reference range',
-            'within_lab_range': 'Within lab reference range', 'no_lab_range': 'No lab range given',
+LAB_TEXT = {'below_lab_range': 'Below reference range', 'above_lab_range': 'Above reference range',
+            'within_lab_range': 'Within reference range', 'no_lab_range': 'No reference range',
             'not_available': 'Censored or missing'}
 
 
@@ -137,9 +227,12 @@ class BiomarkerAdapter(Adapter):
     limitations = [
         'Lab reference ranges are population ranges supplied by the lab. They are shown as context, not as a diagnosis, '
         'and athletes often sit outside them for training-related reasons.',
-        'Results with a different unit or method are separate metrics. Convert units only at the lab, not here.',
+        'Known markers are converted to one standard unit with fixed published factors; the original value is kept. '
+        'Results with a different method stay separate metrics.',
+        'Standard reference ranges are general adult ranges from one named laboratory or agency and are used only when '
+        'the lab gave none. Labs differ, and athletes often sit outside population ranges for training reasons.',
         'Censored results (<x, >x) are shown but never used as numbers.',
-        'NHANES public data is a general-population survey: one undated blood draw per person and no clinical '
+        'Only when the source is NHANES: it is a general-population survey: one undated blood draw per person and no clinical '
         'reference ranges, so it shows the format and methods, not an athlete trend.',
         'Biomarkers vary with time of day, fasting, hydration, recent exercise, illness and assay. Interpret with a qualified professional.',
     ]
@@ -157,7 +250,7 @@ class BiomarkerAdapter(Adapter):
         if not r:
             return {}
         return {'marker': r['marker'], 'method': r['method'], 'lab': r['lab'], 'reference_low': r['ref_low'],
-                'reference_high': r['ref_high'], 'lab_range_flag': lab_range_flag(r['value'], r['ref_low'], r['ref_high']),
+                'reference_high': r['ref_high'], 'reference_source': r.get('ref_source', ''), 'original_value': r.get('original'), 'lab_range_flag': lab_range_flag(r['value'], r['ref_low'], r['ref_high']),
                 'censored': r['censored']}
 
     def trend_metrics(self, metrics):
@@ -167,9 +260,10 @@ class BiomarkerAdapter(Adapter):
         for sess in analysis['sessions']:
             r = sess['detail'].get('results', {}).get(cfg.metric_id)
             if r and (r['ref_low'] is not None or r['ref_high'] is not None):
-                return (f'Lab reference range {num(r["ref_low"])} to {num(r["ref_high"])} {r["unit"]} ({r["lab"] or "lab"}), '
+                src = (r['lab'] or 'lab') if r.get('ref_source') == 'lab' else r.get('ref_source', '')
+                return (f'Reference range {num(r["ref_low"])} to {num(r["ref_high"])} {r["unit"]} ({src}), '
                         'shown for context only.').replace('Not available', 'none')
-        return 'No lab reference range given.'
+        return 'No reference range (the lab gave none and no standard range applies; standard ranges for ferritin, haemoglobin and CK need the athlete\'s sex).'
 
     def analyze(self, folder: Path, names: list[str], params: dict) -> dict:
         name = next(n for n in sorted(names) if n.lower().endswith(self.suffixes))
@@ -204,11 +298,21 @@ class BiomarkerAdapter(Adapter):
         for r in a['detail']['rows']:
             flag = lab_range_flag(r['value'], r['ref_low'], r['ref_high'])
             rng = f'{num(r["ref_low"])} to {num(r["ref_high"])}' if (r['ref_low'] is not None or r['ref_high'] is not None) else '-'
+            src = '' if rng == '-' else ('lab' if r.get('ref_source') == 'lab' else 'standard')
+            orig = r.get('original') or ''
+            conv = '' if not r.get('standardised') else ('as given' if r.get('factor') == 1.0 else f'x {num(r["factor"])}')
             rows.append([esc(r['date']), esc(r['marker']), esc(r['censored'] or num(r['value'])), esc(r['unit']),
-                         esc(r['method']), esc(rng.replace('Not available', '-')), esc(LAB_TEXT[flag]), esc(r['lab'])])
-        return (render.table(['Date', 'Marker', 'Value', 'Unit', 'Method', 'Lab reference range', 'Lab range', 'Lab'], rows)
-                + '<p class="note">The lab range column is the laboratory\'s population range, shown as context. '
-                  'Personal-baseline flags are in sections 4 and 5. Neither is a diagnosis.</p>')
+                         esc(orig), esc(conv or 'not standardised'), esc(r['method']),
+                         esc(rng.replace('Not available', '-')) + (f' <span class="note">({src})</span>' if src else ''),
+                         esc(LAB_TEXT[flag]), esc(r['lab'])])
+        sources = sorted({r['ref_source'] for r in a['detail']['rows'] if r.get('ref_source', '').startswith('Standard')})
+        return (render.table(['Date', 'Marker', 'Value', 'Standard unit', 'As reported', 'Conversion', 'Method',
+                              'Reference range', 'Range check', 'Lab'], rows)
+                + '<p class="note">Values are in one standard unit per marker; "As reported" is the lab\'s original value. '
+                  'The reference range is the lab\'s own (lab) or, when the lab gave none, a standard adult range '
+                  '(standard). It is a population range, shown as context. Personal-baseline flags are in sections 4 '
+                  'and 5. Neither is a diagnosis.</p>'
+                + ''.join(f'<p class="note">{esc(x)}</p>' for x in sources))
 
 
 ADAPTER = BiomarkerAdapter()
