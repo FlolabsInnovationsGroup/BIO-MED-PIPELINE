@@ -88,3 +88,4 @@
 #view-reports .analysis-grid{grid-template-columns:minmax(420px,1fr) minmax(0,1.55fr)}
 #reports-tree .folder .folder-inner{padding:8px 8px 10px;gap:7px}#reports-tree .folder>summary{padding:11px 12px}
 #reports-tree .run-item{padding:9px 11px}#reports-tree .run-item small{margin-top:4px}
+.pipeline-folder>summary{font-size:13px;background:#1d2747}.part-folder-r>summary{font-size:12px}

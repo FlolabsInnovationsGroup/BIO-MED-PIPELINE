@@ -505,7 +505,9 @@
       return `<details class="folder team-folder" open><summary><span>▱ ${esc(t.name)} <small class="small-count">${athletes.length} athlete(s) · ${total} report(s)</small></span>
         <button type="button" class="danger-icon" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</button></summary><div class="folder-inner">${athletes.map(({a, pipes, n}) => `
       <details class="folder athlete-folder" ${n ? 'open' : ''}><summary>♙ ${esc(a.name)} <small class="small-count">${n} report(s)</small></summary><div class="folder-inner">
-      ${Object.entries(pipes).sort().map(([pid, mods]) => Object.entries(mods).map(([mid, reps]) => `<details class="folder pipeline-folder" open><summary>📁 ${esc(pid)} ${esc(pipelineName(pid))} · ${esc(moduleName(pid, mid))} <small class="small-count">${reps.length}</small></summary><div class="folder-inner">${reportFolderBody(reps, kids)}</div></details>`).join('')).join('')
+      ${Object.entries(pipes).sort().map(([pid, mods]) => { const n = Object.values(mods).reduce((k, r) => k + r.length, 0);
+        return `<details class="folder pipeline-folder" open><summary>📁 ${esc(pipelineName(pid))} <small class="small-count">${esc(pid)} · ${n} report(s)</small></summary><div class="folder-inner">${
+        Object.entries(mods).sort(([a], [b]) => moduleName(pid, a).localeCompare(moduleName(pid, b))).map(([mid, reps]) => `<details class="folder part-folder-r" open><summary>📂 ${esc(moduleName(pid, mid))} <small class="small-count">${reps.length}</small></summary><div class="folder-inner">${reportFolderBody(reps, kids)}</div></details>`).join('')}</div></details>`; }).join('')
       || '<p class="helper">No reports for this athlete.</p>'}</div></details>`).join('') || '<p class="helper">No athletes in this team.</p>'}</div></details>`;
     }).join('') || '<div class="empty">No teams yet. Create one in any pipeline.</div>';
     if (st.openReport && data.reports.some(r => r.report_id === st.openReport)) showReport(st.openReport);
