@@ -56,6 +56,8 @@ def parse(text: str) -> tuple[dict, list[dict]]:
                                 '(optional: method, reference_low, reference_high, lab, fasting).')
     out, seen = [], set()
     for n, raw in enumerate(rows, start=2):
+        if None in raw:
+            raise AdapterInputError(f'Row {n} has more columns than the header (an unquoted comma inside a value?).')
         r = {(k or '').strip().lower(): (v or '').strip() for k, v in raw.items()}
         if not r['date'] and meta.get('date_not_released'):
             r['date'] = None   # the source does not release sampling dates (e.g. NHANES); one undated session

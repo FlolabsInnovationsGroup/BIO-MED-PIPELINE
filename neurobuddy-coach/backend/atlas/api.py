@@ -59,6 +59,15 @@ class ImportBody(BaseModel):
     acknowledge_license: bool = False
 
 
+class SeriesBody(BaseModel):
+    athlete_id: str = Field(min_length=36, max_length=36)
+    module_id: str = Field(min_length=1, max_length=40)
+    participant: str = Field(min_length=1, max_length=40)
+    link: str | None = Field(default=None, max_length=300)
+    acknowledge_license: bool = False
+    max_baselines: int | None = Field(default=None, ge=1, le=200)
+
+
 class ResolveBody(BaseModel):
     link: str = Field(default='', max_length=300)
     dataset_id: str | None = Field(default=None, max_length=40)
@@ -510,6 +519,53 @@ def install(app, base):
         if ds.research_only and not acknowledge_license:
             raise HTTPException(403, f'{ds.license}: acknowledge the licence before the files are fetched. {ds.terms}')
         return {'dataset': ds.describe(), 'records': _ds(ds.records, module_id)}
+
+    def _ds_for(dataset_id, module_id, ack, link=''):
+        ds = _ds(datasets.resolve, link or '', dataset_id)
+        if module_id not in ds.parts:
+            raise HTTPException(422, 'This dataset does not feed that part.')
+        if ds.research_only and not ack:
+            raise HTTPException(403, f'{ds.license}: acknowledge the licence before the files are fetched. {ds.terms}')
+        return ds
+
+    @router.get('/datasets/{dataset_id}/participants')
+    def dataset_participants(dataset_id: str, module_id: str, acknowledge_license: bool = False):
+        """People with repeated sessions in this dataset (empty when the source has none)."""
+        ds = _ds_for(dataset_id, module_id, acknowledge_license)
+        return {'dataset': ds.describe(), 'participants': _ds(ds.participants, module_id)}
+
+    @router.post('/datasets/{dataset_id}/series', status_code=202)
+    def import_series(dataset_id: str, body: SeriesBody):
+        """Import every session of one person into one athlete: earlier sessions on Baseline shelves (oldest first),
+        the latest on a Testing shelf. One shelf per session, so each stays one independent observation."""
+        ds = _ds_for(dataset_id, body.module_id, body.acknowledge_license, body.link)
+        recs = _ds(ds.series, body.module_id, body.participant)
+        bases, test = recs[:-1], recs[-1]
+        if body.max_baselines:
+            bases = bases[-body.max_baselines:]     # keep the most recent ones before the test
+        protocol = ds.protocols.get(body.module_id) or 'resting'
+        made = []
+        with LOCK, database() as db:
+            must(db, 'athletes', body.athlete_id, 'Athlete')
+            for role, r in [('baseline', x) for x in bases] + [('testing', test)]:
+                if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', r['id']):
+                    raise HTTPException(422, 'Invalid record ID.')
+                sid, iid = str(uuid4()), str(uuid4())
+                label = f'{r["id"]} ({"session" if ds.id != "physionet-mimic-iv-demo" else "draw"} {r["order"]})'[:120]
+                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, body.athlete_id, 'P01', body.module_id, role, protocol, label, None, base.now()))
+                shelf_dir(sid).mkdir(parents=True, exist_ok=True)
+                db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (iid, sid, 'dataset', ds.id, r['id'], 'importing', None, base.now(), base.now()))
+                made.append({'shelf_id': sid, 'import_id': iid, 'role': role, 'record': r['id']})
+        for m in made:
+            importers.submit(_run_dataset_import, m['import_id'], m['shelf_id'], ds.id, m['record'])
+        ad = adapters.get('P01', body.module_id)
+        need_shelves = ad.min_baseline_shelves if ad else hrv.METRICS[0].min_sessions
+        need_stats = ad.min_baseline_sessions if ad else hrv.METRICS[0].min_sessions
+        return {'dataset': ds.id, 'participant': body.participant, 'protocol': protocol, 'shelves': made,
+                'baselines': len(bases), 'testing_record': test['id'], 'series_note': ds.series_note,
+                'min_baseline_shelves_to_run': need_shelves, 'min_baseline_sessions_for_deviation': need_stats}
 
     def _run_dataset_import(import_id, shelf_id, ds_id, record):
         try:

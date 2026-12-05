@@ -391,6 +391,7 @@
         $('ds-records').innerHTML = `<label class="field">Record (${r.records.length} in the manifest) <input id="ds-filter" placeholder="Filter records"><select id="ds-record" size="6">${opts(r.records)}</select></label>
           <div class="dialog-actions"><button type="button" class="primary-button" id="ds-go">Import record</button></div>`;
         $('ds-record').selectedIndex = 0;
+        seriesPanel(s, m, d, ack);
         $('ds-filter').addEventListener('input', e => { const q = e.target.value.toLowerCase(); $('ds-record').innerHTML = opts(r.records.filter(x => x.label.toLowerCase().includes(q))); $('ds-record').selectedIndex = 0; });
         $('ds-go').addEventListener('click', () => safe(async () => {
           const rec = $('ds-record').value; if (!rec) return;
@@ -402,6 +403,37 @@
           $('ds-go').disabled = false; await loadDirectory();
         }));
       }));
+    }));
+  }
+  // Repeated sessions of one person: earlier sessions go to Baseline shelves, the latest to a Testing shelf.
+  async function seriesPanel(s, m, d, ack) {
+    if (!d.series_note) { $('ds-records').insertAdjacentHTML('beforeend', `<p class="helper">${esc(d.athlete_note)}</p>`); return; }
+    let r;
+    try { r = await api(`/v3/datasets/${encodeURIComponent(d.id)}/participants?module_id=${encodeURIComponent(m.id)}&acknowledge_license=${ack}`); }
+    catch (e) { return; }
+    if (!r.participants.length) return;
+    const box = document.createElement('div');
+    box.className = 'dataset-series';
+    box.innerHTML = `<h3 class="atlas-import-h">Repeated sessions of one person</h3>
+      <p class="helper">Imports every session of the chosen person into this athlete: earlier sessions on Baseline shelves (oldest first), the latest on a Testing shelf, protocol <code>${esc(d.protocols?.[m.id] || 'resting')}</code>. ${esc(d.series_note)}</p>
+      <label class="field">Person (${r.participants.length} with 2 or more sessions) <select id="ds-person">${r.participants.map(p => `<option value="${esc(p.participant)}">${esc(p.label)}</option>`).join('')}</select></label>
+      <div class="dialog-actions"><button type="button" class="primary-button" id="ds-series-go">Import all sessions of this person</button></div><p id="ds-series-status" class="import-status" role="status"></p>`;
+    $('ds-records').appendChild(box);
+    $('ds-series-go').addEventListener('click', () => safe(async () => {
+      const out = $('ds-series-status'); $('ds-series-go').disabled = true; out.className = 'import-status'; out.textContent = 'Creating shelves and importing…';
+      try {
+        const res = await post(`/v3/datasets/${encodeURIComponent(d.id)}/series`, {athlete_id: s.athlete_id, module_id: m.id, participant: $('ds-person').value, link: $('ds-link').value, acknowledge_license: ack});
+        for (;;) {
+          const all = await Promise.all(res.shelves.map(x => api('/v3/imports/' + x.import_id)));
+          const left = all.filter(i => i.status === 'importing').length, failed = all.filter(i => i.status === 'failed');
+          out.textContent = `${res.baselines} baseline + 1 testing session: ${all.length - left} of ${all.length} imported${failed.length ? `, ${failed.length} failed (${failed[0].error})` : ''}.`;
+          if (!left) break; await new Promise(ok => setTimeout(ok, 1000));
+        }
+        const short = res.baselines < res.min_baseline_sessions_for_deviation;
+        out.className = 'import-status ' + (short ? 'error' : 'success');
+        if (short) out.textContent += ` Only ${res.baselines} baseline session(s): the report shows the values, but a deviation (z, flag) needs ${res.min_baseline_sessions_for_deviation}.`;
+      } catch (e) { out.textContent = e.message; out.className = 'import-status error'; }
+      $('ds-series-go').disabled = false; await loadDirectory();
     }));
   }
   function downloadsPanel(s, accept) {

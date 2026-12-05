@@ -87,8 +87,10 @@ def test_links_and_ids_resolve_to_connected_datasets():
     with pytest.raises(datasets.DatasetError, match='does not point'):
         datasets.resolve('https://zenodo.org/records/10841412', 'physionet-nsr2db')
     parts = {p: [d['id'] for d in datasets.for_part(p)] for p in ('hrv', 'vo2max', 'lactate', 'cardio_response', 'biomarkers')}
-    assert parts == {'hrv': ['physionet-nsr2db'], 'vo2max': ['physionet-treadmill-cpet'], 'lactate': ['zenodo-10841412'],
-                     'cardio_response': ['physionet-treadmill-cpet'], 'biomarkers': ['cdc-nhanes-2017-2018']}
+    # datasets with repeated sessions of one person come first (they can fill Baseline shelves)
+    assert parts == {'hrv': ['zenodo-21490601', 'physionet-nsr2db'], 'vo2max': ['physionet-treadmill-cpet'],
+                     'lactate': ['zenodo-10841412'], 'cardio_response': ['physionet-treadmill-cpet'],
+                     'biomarkers': ['physionet-mimic-iv-demo', 'cdc-nhanes-2017-2018']}
 
 
 def test_fetch_refuses_hosts_outside_the_allowlist():

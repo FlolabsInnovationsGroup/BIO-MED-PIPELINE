@@ -29,6 +29,7 @@ TIMEOUT_S = 120.0
 ALLOWED_HOSTS = {'physionet.org', 'physionet-open.s3.amazonaws.com', 'zenodo.org', 'wwwn.cdc.gov'}
 CACHE_ROOT: Path | None = None          # set by api.install()
 _LOCK = threading.Lock()
+_INDEX_LOCK = threading.Lock()    # one index build at a time (series imports run in parallel)
 
 
 class DatasetError(Exception):
@@ -123,19 +124,42 @@ class Dataset:
     checksum_note = ''
     record_note = ''
     athlete_note = ''
+    protocols: dict[str, str] = {}      # shelf protocol a series import uses for each part
+    series_note = ''                    # how repeated sessions of one person are ordered (empty: no repeats)
 
     def describe(self) -> dict:
         return {'id': self.id, 'title': self.title, 'version': self.version, 'host': self.host,
                 'landing_url': self.landing_url, 'files_url': self.files_url, 'license': self.license,
                 'license_url': self.license_url, 'terms': self.terms, 'research_only': self.research_only,
                 'parts': list(self.parts), 'checksum_note': self.checksum_note, 'record_note': self.record_note,
-                'athlete_note': self.athlete_note, 'inputs': self.inputs()}
+                'athlete_note': self.athlete_note, 'inputs': self.inputs(), 'series_note': self.series_note,
+                'protocols': dict(self.protocols)}
 
     def inputs(self) -> dict:
         return {}
 
     def records(self, part: str) -> list[dict]:
         raise NotImplementedError
+
+    def participants(self, part: str) -> list[dict]:
+        """People with more than one session in this part, most sessions first. Needs records with `participant`
+        and `order` (chronological where the source releases it). Empty when the source has no repeats."""
+        if not self.series_note:
+            return []
+        per: dict[str, list[dict]] = {}
+        for r in self.records(part):
+            if r.get('participant') is not None:
+                per.setdefault(str(r['participant']), []).append(r)
+        out = [{'participant': p, 'sessions': len(rs), 'label': f'{p} · {len(rs)} sessions'}
+               for p, rs in per.items() if len(rs) >= 2]
+        return sorted(out, key=lambda x: (-x['sessions'], x['participant']))
+
+    def series(self, part: str, participant: str) -> list[dict]:
+        """One person's sessions in order, earliest first: all but the last go to Baseline, the last to Testing."""
+        rs = [r for r in self.records(part) if str(r.get('participant')) == str(participant)]
+        if not self.series_note or len(rs) < 2:
+            raise DatasetError('This participant has fewer than two sessions in this dataset.', 422)
+        return sorted(rs, key=lambda r: r['order'])
 
     def convert(self, part: str, record: str) -> dict:
         """{'files': [(name, bytes)], 'provenance': {...}, 'measurement_date': str|None, 'summary': {...}}"""
@@ -192,6 +216,9 @@ class TreadmillCpet(Dataset):
                    'Test IDs are participant_test (for example 492_31); 16 participants have 3 or more tests. '
                    'Test dates are not released.')
     athlete_note = 'Repeated tests of one participant share the participant ID: import them into one athlete.'
+    series_note = ('Test dates are not released; tests are ordered by the test number in the test ID (492_1 before '
+                   '492_2), which the dataset describes as the participant\'s first, second, ... test.')
+    protocols = {'vo2max': 'treadmill_graded_to_exhaustion', 'cardio_response': 'treadmill_graded_to_exhaustion'}
     NAME = 'treadmill-exercise-cardioresp'
 
     def inputs(self):
@@ -252,6 +279,7 @@ class TreadmillCpet(Dataset):
             if part == 'vo2max' and t['vo2'] == 0:
                 continue
             out.append({'id': tid, 'participant': t['participant'], 'tests_of_participant': len(per[t['participant']]),
+                        'order': int(tid.split('_')[1]),
                         'label': f'{tid} · participant {t["participant"]} ({len(per[t["participant"]])} test(s)) · '
                                  f'{t["sex"]}, {_g(t["age"])} y, {_g(t["weight_kg"])} kg'})
         return out
@@ -517,7 +545,279 @@ class Nhanes1718(Dataset):
                 'measurement_date': None, 'summary': {'markers': found}}
 
 
-DATASETS: dict[str, Dataset] = {d.id: d for d in (Nsr2db(), TreadmillCpet(), TrinityGxt(), Nhanes1718())}
+class ZenodoMeditationHrv(Dataset):
+    """Kauzlaricova et al., Physiological Signal Dataset on Meditation-Induced Relaxation (Zenodo 21490601).
+
+    14 adults, up to 60 sessions each over about 30 days, Polar H10 chest strap RR intervals. Every session starts
+    with a pre-meditation baseline before the participant (home) or supervisor (lab) marks "Start of the meditation".
+    The connector uses only that pre-meditation part: the last PRE_S seconds of RR intervals before the marker,
+    the same length for every session so sessions are comparable. Sessions with a shorter pre-meditation part
+    are not listed."""
+    id, version, host = 'zenodo-21490601', '1.0.0', 'zenodo.org'
+    title = 'Zenodo: Physiological Signal Dataset on Meditation-Induced Relaxation (Polar H10 RR, repeated sessions)'
+    landing_url = 'https://zenodo.org/records/21490601'
+    files_url = 'https://zenodo.org/api/records/21490601'
+    license = 'Creative Commons Attribution 4.0 International (CC BY 4.0)'
+    license_url = 'https://creativecommons.org/licenses/by/4.0/'
+    terms = ('CC BY 4.0: credit Kauzlaricova et al., Physiological Signal Dataset on Meditation-Induced Relaxation, '
+             'Zenodo, doi:10.5281/zenodo.21490601.')
+    parts = ('hrv',)
+    link_patterns = (r'zenodo\.org/(records|record|api/records)/21490601', r'10\.5281/zenodo\.21490601')
+    checksum_note = 'Measurement_data.zip is checked against the MD5 published in the Zenodo record API.'
+    PRE_S = 240.0
+    record_note = ('14 young adults (20-25 y, not athletes), up to about 60 sessions each over about 30 days, lab and '
+                   'home. Polar H10 chest-strap RR intervals. Only the seated pre-meditation baseline is used: the last '
+                   f'{PRE_S:g} s before the "Start of the meditation" marker. Sessions with a shorter baseline are not listed.')
+    athlete_note = ('Sessions of one participant share the participant ID (S01-S14): import them into one athlete; '
+                    'earlier sessions go to Baseline and the latest to Testing.')
+    series_note = ('Calendar dates are de-identified, but session timestamps keep their order and spacing: sessions are '
+                   'ordered by session timestamp and labelled with the day since the participant\'s first session.')
+    protocols = {'hrv': 'seated_rest_pre_meditation'}
+    RECORD = '21490601'
+
+    def inputs(self):
+        return {'hrv': 'Measurement_data.zip: one JSON per participant; per session a data array of {type: RR, time ms, '
+                       'value RR ms} (Polar H10) and questionnaire entries with the meditation start/end markers'}
+
+    def _zip(self):
+        rec = json.loads(fetch(f'https://zenodo.org/api/records/{self.RECORD}'))
+        f = next((x for x in rec.get('files', []) if x.get('key') == 'Measurement_data.zip'), None)
+        if not f or not str(f.get('checksum', '')).startswith('md5:'):
+            raise DatasetError('The Zenodo record does not list Measurement_data.zip with an MD5 checksum.', 422)
+        path, sha = cached(self.id, self.version, 'Measurement_data.zip', f['links']['self'], 'md5', f['checksum'][4:])
+        return path, sha, f
+
+    @staticmethod
+    def iter_measurements(text: str):
+        """Decode the "measurements" array one session at a time (files are up to about 110 MB of JSON; a full
+        json.loads would need several times that in memory)."""
+        dec = json.JSONDecoder()
+        m = re.search(r'"measurements"\s*:\s*\[', text)
+        if not m:
+            raise DatasetError('A participant file has no "measurements" array (the dataset layout changed?).', 422)
+        i, n = m.end(), len(text)
+        while True:
+            while i < n and text[i] in ' \t\r\n,':
+                i += 1
+            if i >= n:
+                raise DatasetError('A participant file ends inside the "measurements" array.', 422)
+            if text[i] == ']':
+                return
+            obj, i = dec.raw_decode(text, i)
+            yield obj
+
+    @classmethod
+    def sessions_of(cls, subject: str, doc: dict) -> tuple[list[dict], int]:
+        """Usable sessions of one participant file, in timestamp order, and how many were skipped."""
+        out, skipped = [], 0
+        for m in doc.get('measurements', []):
+            marks = [int(q['time']) for q in m.get('questionnaires', []) if str(q.get('answer', '')).strip() == 'Start of the meditation']
+            data = m.get('data') or []
+            rr = [(int(x['time']), _num(x['value'])) for x in data if x.get('type') == 'RR']
+            rr = [(t, v) for t, v in rr if v is not None and v > 0]
+            if not marks or not rr:
+                skipped += 1
+                continue
+            t0 = min(int(x['time']) for x in data)               # first sample of the recording = session start
+            pre_ms = marks[0] - int(m['time'])
+            pre = [v for t, v in rr if t - t0 < pre_ms]
+            keep, total = [], 0.0
+            for v in reversed(pre):                                # last PRE_S seconds before the marker
+                keep.append(v)
+                total += v / 1000.0
+                if total >= cls.PRE_S:
+                    break
+            if total < cls.PRE_S:
+                skipped += 1
+                continue
+            room = m.get('room')
+            out.append({'ts': int(m['time']), 'mid': str(m['id']), 'rr': [round(v) for v in reversed(keep)],
+                        'pre_s': round(pre_ms / 1000.0), 'room': room if isinstance(room, str) and room else 'not recorded'})
+        out.sort(key=lambda x: x['ts'])
+        return out, skipped
+
+    def _index(self):
+        path, sha, f = self._zip()
+        idx_path = _cache_dir(self.id, self.version) / 'index.json'
+        with _INDEX_LOCK:
+            if idx_path.is_file():
+                return path, sha, f, json.loads(idx_path.read_text())
+            index = {}
+            with zipfile.ZipFile(path) as zf:
+                for name in sorted(zf.namelist()):
+                    m = re.fullmatch(r'Measurement_data/subject_(\d{2})_measurements\.json', name)
+                    if not m:
+                        continue
+                    subject = f'S{m.group(1)}'
+                    text = zf.read(name).decode('utf-8')
+                    sess, skipped = self.sessions_of(subject, {'measurements': self.iter_measurements(text)})
+                    del text
+                    first = sess[0]['ts'] if sess else 0
+                    for k, x in enumerate(sess, 1):
+                        index[f'{subject}-{x["mid"]}'] = {'participant': subject, 'order': k, 'of': len(sess), 'member': name,
+                                                          'day': (x['ts'] - first) // 86_400_000, 'room': x['room'],
+                                                          'pre_s': x['pre_s'], 'rr': x['rr'], 'skipped_in_file': skipped}
+            idx_path.write_text(json.dumps(index))
+            return path, sha, f, index
+
+    def records(self, part):
+        *_, index = self._index()
+        return [{'id': rid, 'participant': r['participant'], 'order': r['order'],
+                 'label': f'{rid} · participant {r["participant"]} · session {r["order"]} of {r["of"]} · day {r["day"]} · {r["room"]}'}
+                for rid, r in sorted(index.items(), key=lambda kv: (kv[1]['participant'], kv[1]['order']))]
+
+    def convert(self, part, record):
+        if part != 'hrv':
+            raise DatasetError('This dataset feeds the HRV part.', 422)
+        if not re.fullmatch(r'S\d{2}-\d{1,6}', record or ''):
+            raise DatasetError('Session ID must look like S02-185 (participant-measurement).', 400)
+        path, sha, f, index = self._index()
+        r = index.get(record)
+        if r is None:
+            raise DatasetError('This session is not in the dataset, or its pre-meditation baseline is shorter than '
+                               f'{self.PRE_S:g} s.', 404)
+        lines = [f'# source: {self.title}', f'# dataset: zenodo record {self.RECORD} {self.version} (doi:10.5281/zenodo.{self.RECORD})',
+                 f'# licence: {self.license}', f'# participant_id: {r["participant"]}', f'# session_id: {record}',
+                 f'# session_order: {r["order"]} of {r["of"]} (by session timestamp)',
+                 f'# day_since_first_session: {r["day"]} (calendar dates are de-identified by the dataset)',
+                 f'# location: {r["room"]}', '# device: Polar H10 chest strap',
+                 f'# segment: last {self.PRE_S:g} s of the pre-meditation baseline ({r["pre_s"]} s long), before the '
+                 '"Start of the meditation" marker', 'rr_ms'] + [str(v) for v in r['rr']]
+        prov = self._prov(record, part, [{'name': 'Measurement_data.zip', 'sha256': sha, 'md5': f['checksum'][4:],
+                                          'url': f['links']['self'], 'member': r['member']}],
+                          {'participant': r['participant'], 'session_order': r['order'], 'day_since_first_session': r['day']})
+        return {'files': [(f'meditation_{record}_pre_rr.csv', ('\n'.join(lines) + '\n').encode())], 'provenance': prov,
+                'measurement_date': None, 'summary': {'participant': r['participant'], 'beats': len(r['rr']),
+                                                      'session_order': r['order'], 'day': r['day']}}
+
+
+class MimicIvDemo(Dataset):
+    """MIMIC-IV Clinical Database Demo 2.2 (PhysioNet, ODbL): 100 hospital patients with repeated lab draws."""
+    id, version, host = 'physionet-mimic-iv-demo', '2.2', 'physionet.org'
+    title = 'PhysioNet: MIMIC-IV Clinical Database Demo (hospital lab results, repeated draws)'
+    landing_url = 'https://physionet.org/content/mimic-iv-demo/2.2/'
+    files_url = 'https://physionet.org/files/mimic-iv-demo/2.2/'
+    license = 'Open Data Commons Open Database License v1.0 (ODbL)'
+    license_url = 'https://physionet.org/content/mimic-iv-demo/view-license/2.2/'
+    terms = ('Open access under ODbL 1.0: attribute MIMIC-IV Demo (Johnson et al., PhysioNet, doi:10.13026/dp1f-ex47); '
+             'a database made from it must stay under ODbL. Never try to identify a patient.')
+    parts = ('biomarkers',)
+    link_patterns = (r'physionet\.org/(content|files)/mimic-iv-demo(/2\.2)?',)
+    checksum_note = 'labevents.csv.gz and d_labitems.csv.gz are checked against the dataset\'s SHA256SUMS.txt.'
+    record_note = ('100 hospital (mostly ICU) patients, NOT athletes: lab values reflect illness and treatment. Each record is '
+                   'one patient and one draw date with at least one of ferritin, CRP, creatine kinase or 25-OH vitamin D '
+                   '(haemoglobin of the same day is added). The hospital lab\'s own reference ranges are kept.')
+    athlete_note = ('Draws of one patient share the subject ID: import them into one athlete; earlier dates go to '
+                    'Baseline and the latest to Testing.')
+    series_note = ('Dates are shifted by MIMIC (consistent within a patient, so order and spacing are real, the year is not): '
+                   'draws are ordered by date.')
+    protocols = {'biomarkers': 'hospital_routine_draw'}
+    # itemid, marker, method text (MIMIC gives the analyte and the hospital lab, not the assay)
+    MARKERS = {'50924': ('Ferritin', 'BIDMC hospital lab itemid 50924'),
+               '50889': ('C-reactive protein', 'BIDMC hospital lab itemid 50889 (standard CRP; not hs-CRP)'),
+               '50910': ('Creatine kinase', 'BIDMC hospital lab itemid 50910'),
+               '50853': ('25-OH vitamin D', 'BIDMC hospital lab itemid 50853'),
+               '51222': ('Haemoglobin', 'BIDMC hospital lab haematology itemid 51222')}
+    ANCHORS = {'50924', '50889', '50910', '50853'}
+
+    def inputs(self):
+        return {'biomarkers': 'hosp/labevents.csv.gz (subject_id, itemid, charttime, value, valuenum, valueuom, '
+                              'ref_range_lower, ref_range_upper) + hosp/d_labitems.csv.gz; markers: '
+                              + ', '.join(f'{m} ({i})' for i, (m, _) in self.MARKERS.items())}
+
+    def _url(self, name):
+        return f'{self.files_url}{name}'
+
+    def _index(self):
+        sums = {}
+        for line in fetch(self._url('SHA256SUMS.txt')).decode('utf-8', 'replace').splitlines():
+            parts = line.split()
+            if len(parts) == 2 and re.fullmatch(r'[0-9a-f]{64}', parts[0]):
+                sums[parts[1].lstrip('*')] = parts[0]
+        files = {}
+        for name in ('hosp/labevents.csv.gz', 'hosp/d_labitems.csv.gz'):
+            if name not in sums:
+                raise DatasetError(f'{name} is not listed in SHA256SUMS.txt.', 422)
+            files[name] = cached(self.id, self.version, name.replace('/', '_'), self._url(name), 'sha256', sums[name])
+        idx_path = _cache_dir(self.id, self.version) / 'index.json'
+        with _INDEX_LOCK:
+            if idx_path.is_file():
+                return files, json.loads(idx_path.read_text())
+            import gzip
+            with gzip.open(files['hosp/d_labitems.csv.gz'][0], 'rt', newline='') as fh:
+                names = {r['itemid']: r['label'] for r in csv.DictReader(fh)}
+            for item, (marker, _) in self.MARKERS.items():
+                if item not in names:
+                    raise DatasetError(f'd_labitems no longer lists itemid {item} ({marker}).', 422)
+            draws: dict[str, dict] = {}
+            with gzip.open(files['hosp/labevents.csv.gz'][0], 'rt', newline='') as fh:
+                for r in csv.DictReader(fh):
+                    if r['itemid'] not in self.MARKERS or not re.match(r'\d{4}-\d{2}-\d{2}', r['charttime'] or ''):
+                        continue
+                    key = f'{r["subject_id"]}_{r["charttime"][:10]}'
+                    d = draws.setdefault(key, {'subject': r['subject_id'], 'date': r['charttime'][:10], 'results': {}, 'repeats': 0})
+                    res = {'time': r['charttime'], 'value': (r['value'] or '').strip(), 'valuenum': _num(r['valuenum']),
+                           'unit': (r['valueuom'] or '').strip(), 'lo': _num(r['ref_range_lower']), 'hi': _num(r['ref_range_upper'])}
+                    prev = d['results'].get(r['itemid'])
+                    if prev is None or res['time'] < prev['time']:
+                        if prev is not None:
+                            d['repeats'] += 1
+                        d['results'][r['itemid']] = res        # first draw of the day per marker; later ones counted
+                    else:
+                        d['repeats'] += 1
+            index = {k: v for k, v in draws.items() if self.ANCHORS & set(v['results'])}
+            per: dict[str, list[str]] = {}
+            for k in sorted(index, key=lambda k: index[k]['date']):
+                per.setdefault(index[k]['subject'], []).append(k)
+            for subject, keys in per.items():
+                for n, k in enumerate(keys, 1):
+                    index[k]['order'], index[k]['of'] = n, len(keys)
+            idx_path.write_text(json.dumps(index))
+            return files, index
+
+    def records(self, part):
+        _, index = self._index()
+        out = []
+        for rid, d in sorted(index.items(), key=lambda kv: (int(kv[1]['subject']), kv[1]['date'])):
+            markers = ', '.join(self.MARKERS[i][0] for i in self.MARKERS if i in d['results'])
+            out.append({'id': rid, 'participant': d['subject'], 'order': d['order'],
+                        'label': f'subject {d["subject"]} · draw {d["order"]} of {d["of"]} · {d["date"]} (shifted) · {markers}'})
+        return out
+
+    def convert(self, part, record):
+        if part != 'biomarkers':
+            raise DatasetError('This dataset feeds the biomarkers part.', 422)
+        if not re.fullmatch(r'\d{8}_\d{4}-\d{2}-\d{2}', record or ''):
+            raise DatasetError('Record must look like 10015860_2148-08-16 (subject_date).', 400)
+        files, index = self._index()
+        d = index.get(record)
+        if d is None:
+            raise DatasetError('No draw with a connected marker for this subject and date.', 404)
+        lines = [f'# source: {self.title}', f'# dataset: mimic-iv-demo {self.version} ({self.landing_url})',
+                 f'# licence: {self.license}', f'# participant_subject_id: {d["subject"]}',
+                 f'# draw: {d["order"]} of {d["of"]} for this patient',
+                 '# date_note: dates are shifted by MIMIC per patient; order and spacing are real, the calendar year is not',
+                 '# population_note: hospital patients, not athletes',
+                 f'# same_day_repeats_dropped: {d["repeats"]} (the first result of the day per marker is kept)',
+                 'date,marker,value,unit,method,reference_low,reference_high,lab,fasting']
+        for item, (marker, method) in self.MARKERS.items():
+            r = d['results'].get(item)
+            if r is None:
+                continue
+            text = _g(r['valuenum']) if r['valuenum'] is not None else r['value']
+            if not text:
+                continue
+            text = text.replace(',', ' ')
+            lines.append(f'{d["date"]},{marker},{text},{r["unit"]},{method},{_g(r["lo"]) if r["lo"] is not None else ""},'
+                         f'{_g(r["hi"]) if r["hi"] is not None else ""},BIDMC (MIMIC-IV demo),')
+        sources = [{'name': n, 'sha256': files[n][1], 'url': self._url(n)} for n in files]
+        prov = self._prov(record, part, sources, {'participant': d['subject'], 'draw_order': d['order']})
+        return {'files': [(f'mimic_{record}_labs.csv', ('\n'.join(lines) + '\n').encode())], 'provenance': prov,
+                'measurement_date': d['date'], 'summary': {'participant': d['subject'], 'markers': len(lines) - 9,
+                                                           'draw_order': d['order']}}
+
+
+DATASETS: dict[str, Dataset] = {d.id: d for d in (ZenodoMeditationHrv(), Nsr2db(), TreadmillCpet(), TrinityGxt(), MimicIvDemo(), Nhanes1718())}
 
 
 def for_part(part: str) -> list[dict]:
