@@ -23,7 +23,9 @@ from pydantic import BaseModel, Field
 from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?$')
+EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
+REPORT_COLS = ('id,job_id,team_id,athlete_id,pipeline_id,module_id,title,role,subject_key,revision,active,'
+               'measurement_date,created_at,engine_version,quality,source,inputs,kind')
 ROLES = ('baseline', 'testing')
 HRV_SUFFIXES = ('.hea',) + hrv.ANNOTATION_SUFFIXES + hrv.RR_TABLE_SUFFIXES
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
@@ -153,6 +155,11 @@ def install(app, base):
         UPDATE atlas_ai_runs SET status='failed', error='Server stopped during AI processing.'
           WHERE status IN ('queued','running');
         ''')
+        cols = {r['name'] for r in db.execute('PRAGMA table_info(atlas_reports)')}
+        for col in ('parent_id', 'group_role'):   # report folders: longitudinal report -> its baseline/testing reports
+            if col not in cols:
+                db.execute(f'ALTER TABLE atlas_reports ADD COLUMN {col} TEXT')
+        db.execute('CREATE INDEX IF NOT EXISTS ix_atlas_reports_parent ON atlas_reports(parent_id)')
 
     # ------------------------------------------------------------------ helpers
     def must(db, table, key, what):
@@ -755,7 +762,7 @@ def install(app, base):
         res = hrv.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
         return shelf, files, res
 
-    def _run_hrv(job, plan, params):
+    def _run_hrv(job, plan, params, link=None):
         mode = 'single' if job['mode'] == 'single' else 'comparison'
         with database() as db:
             athlete = must(db, 'athletes', plan['athlete_id'], 'Athlete')
@@ -787,10 +794,12 @@ def install(app, base):
         meta = {'protocol': params['protocol'], 'measurement_date': test_shelf.get('measurement_date'),
                 'source_label': test_shelf.get('source_id')}
         ev = hrv_report.evidence_rows(report_id, comparisons, meta)
-        subject_key = f'{athlete["id"]}|hrv|{mode}|{test_shelf["id"]}'
+        subject_key = link['subject_key'] if link else f'{athlete["id"]}|hrv|{mode}|{test_shelf["id"]}'
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
         title = f'HRV {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}'
+        if link:
+            title = f'{link["title_prefix"]}: {test_shelf["label"]}'
         prov = json.loads(test_shelf['provenance']) if test_shelf.get('provenance') else {}
         ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
                'athlete_id': athlete['id'], 'role': mode, 'revision': prev + 1, 'generated_at': base.now(),
@@ -819,11 +828,12 @@ def install(app, base):
                 db.execute('INSERT OR IGNORE INTO atlas_baselines VALUES(?,?,?,?,?,?,?,?)',
                            (str(uuid4()), athlete['id'], 'P01', 'hrv', snap.metric_id, snap.version, json.dumps(snap.as_dict()), base.now()))
             db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (subject_key,))
-            db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            db.execute(f'INSERT INTO atlas_reports({REPORT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (report_id, job['id'], team['id'], athlete['id'], 'P01', 'hrv', title,
                         'descriptive' if mode == 'single' else 'comparison', subject_key, prev + 1, 1,
                         test_shelf.get('measurement_date'), base.now(), hrv.ENGINE_VERSION, q,
                         test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
+            _link_report(db, report_id, subject_key, mode, link)
         return report_id
 
     def _analyze_generic(db, ad, shelf_id, params):
@@ -844,7 +854,7 @@ def install(app, base):
             (tmp / name).write_text(text, encoding='utf-8')
         tmp.replace(folder)
 
-    def _run_generic(ad, job, plan, params):
+    def _run_generic(ad, job, plan, params, link=None):
         """Shared runner for every adapter: sessions -> per-metric baseline -> comparison -> HTML + evidence."""
         mode = 'single' if job['mode'] == 'single' else 'comparison'
         with database() as db:
@@ -890,10 +900,12 @@ def install(app, base):
         meta = {'protocol': test_shelf['protocol'], 'measurement_date': mdate,
                 'source_label': test_shelf.get('source_id'), 'synthetic': synthetic}
         ev = adapter_base.evidence_rows(ad, report_id, comparisons, meta)
-        subject_key = f'{athlete["id"]}|{ad.pipeline_id}/{ad.module_id}|{mode}|{test_shelf["id"]}'
+        subject_key = link['subject_key'] if link else f'{athlete["id"]}|{ad.pipeline_id}/{ad.module_id}|{mode}|{test_shelf["id"]}'
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
         title = f'{ad.name} {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
+        if link:
+            title = f'{link["title_prefix"]}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
         with_data = [m for m in metrics if any(sess['values'].get(m.metric_id) is not None for _, sess in hist_sessions)]
         hm = with_data[0].metric_id if with_data else None
         trends = []
@@ -931,12 +943,44 @@ def install(app, base):
                            (str(uuid4()), athlete['id'], ad.pipeline_id, ad.module_id, snap.metric_id, snap.version,
                             json.dumps(snap.as_dict()), base.now()))
             db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (subject_key,))
-            db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            db.execute(f'INSERT INTO atlas_reports({REPORT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (report_id, job['id'], team['id'], athlete['id'], ad.pipeline_id, ad.module_id, title,
                         'descriptive' if mode == 'single' else 'comparison', subject_key, prev + 1, 1,
                         mdate, base.now(), ad.engine_version, quality,
                         'synthetic_fixture' if synthetic else test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
+            _link_report(db, report_id, subject_key, mode, link)
         return report_id
+
+    def _link_report(db, report_id, subject_key, mode, link):
+        """Folder structure: a comparison is the longitudinal report; every baseline file and the testing file
+        get their own single report filed under it. A new longitudinal revision retires the old one's files."""
+        if link:
+            db.execute('UPDATE atlas_reports SET parent_id=?, group_role=? WHERE id=?',
+                       (link['parent_id'], link['group_role'], report_id))
+        elif mode == 'comparison':
+            db.execute('UPDATE atlas_reports SET active=0 WHERE parent_id IN '
+                       '(SELECT id FROM atlas_reports WHERE subject_key=? AND id<>?)', (subject_key, report_id))
+            db.execute("UPDATE atlas_reports SET group_role='longitudinal' WHERE id=?", (report_id,))
+
+    def _run_children(ad, job, plan, params, parent_id):
+        """One single (descriptive) report per baseline file, oldest first, then one for the testing file."""
+        with database() as db:
+            shelves = [must(db, 'atlas_shelves', sid, 'Shelf') for sid in plan['baseline_shelf_ids'] if sid != plan['test_shelf_id']]
+        shelves.sort(key=lambda s: (s.get('measurement_date') or '', s['created_at']))
+        todo = [(s['id'], 'baseline', f'Baseline {i} of {len(shelves)}') for i, s in enumerate(shelves, 1)]
+        todo.append((plan['test_shelf_id'], 'testing', 'Testing file'))
+        single_job = {**dict(job), 'mode': 'single'}
+        made, failed = [], []
+        for sid, role, prefix in todo:
+            sub = {'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
+                   'test_shelf_id': sid, 'baseline_shelf_ids': [], 'excluded': []}
+            link = {'parent_id': parent_id, 'group_role': role, 'title_prefix': prefix,
+                    'subject_key': f'{parent_id}|{role}|{sid}'}
+            try:
+                made.append(_run_generic(ad, single_job, sub, params, link) if ad else _run_hrv(single_job, sub, params, link))
+            except Exception as exc:
+                failed.append({'shelf_id': sid, 'error': f'{type(exc).__name__}: {str(exc)[:300]}'})
+        return made, failed
 
     def _run_job(job_id):
         with database() as db:
@@ -948,8 +992,11 @@ def install(app, base):
             try:
                 ad = adapters.get(job['pipeline_id'], job['module_id'])
                 rid = _run_generic(ad, job, plan, spec['params']) if ad else _run_hrv(job, plan, spec['params'])
-                children.append({'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
-                                 'status': 'completed', 'report_id': rid})
+                child = {'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
+                         'status': 'completed', 'report_id': rid}
+                if job['mode'] != 'single':
+                    child['file_report_ids'], child['file_report_errors'] = _run_children(ad, job, plan, spec['params'], rid)
+                children.append(child)
             except Exception as exc:
                 children.append({'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
                                  'status': 'failed', 'error': f'{type(exc).__name__}: {str(exc)[:500]}'})
@@ -1017,7 +1064,27 @@ def install(app, base):
                 'note': f'Shown from {sp} {sm}; not recalculated and counted once (under {sp}) in AI evidence.', 'reports': out}
 
     # ------------------------------------------------------------------ reports (one shared index)
-    def _eeg_reports(db, athlete_id=None, team_id=None):
+    def _eeg_children(result, folder, parent_rid):
+        """The per-file EEG reports (each baseline + the testing recording) of one longitudinal EEG run."""
+        hidden = set(result.get('hidden_file_reports') or [])
+        items = result.get('individual') or []
+        bases = [x for x in items if x.get('classification') == 'baseline']
+        out, nb = [], 0
+        for x in items:
+            if not x.get('entrypoint'):
+                continue
+            if x.get('classification') == 'baseline':
+                nb += 1
+                suffix, role, prefix = f'b{nb}', 'baseline', f'Baseline {nb} of {len(bases)}'
+            else:
+                suffix, role, prefix = 't', 'testing', 'Testing file'
+            rid = f'{parent_rid}~{suffix}'
+            if rid in hidden:
+                continue
+            out.append((rid, role, prefix, (folder + '/' if folder else '') + x['entrypoint']))
+        return out
+
+    def _eeg_reports(db, athlete_id=None, team_id=None, include_children=False):
         """Neuro-Buddy EEG analyses, mirrored into the Atlas index under P02 (read-only, never copied)."""
         names = {r['id']: dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes')}
         out = []
@@ -1028,17 +1095,31 @@ def install(app, base):
                 for m in result.get('members') or []:
                     if m.get('athlete_id') and (m.get('status') in (None, 'completed')):
                         entries.append((m['athlete_id'], f'athletes/{m["athlete_id"]}/athlete_report.html', 'comparison',
-                                        f'athletes/{m["athlete_id"]}', f'eeg-{j["id"]}-{m["athlete_id"]}', result.get('task_type')))
+                                        f'athletes/{m["athlete_id"]}', f'eeg-{j["id"]}-{m["athlete_id"]}', result.get('task_type'),
+                                        m.get('result') or {}))
             elif j['athlete_id']:
                 path = result.get('entrypoint') or ('report.html' if j['mode'] == 'single' else 'athlete_report.html')
                 task = result.get('task_type') or (result.get('comparison') or {}).get('task_type')
                 entries.append((j['athlete_id'], path, 'descriptive' if j['mode'] == 'single' else 'comparison', '',
-                                f'eeg-{j["id"]}', task))
-            for aid, path, role, folder, rid, task in entries:
+                                f'eeg-{j["id"]}', task, result))
+            for aid, path, role, folder, rid, task, res in entries:
                 a = names.get(aid)
                 if not a or (athlete_id and aid != athlete_id) or (team_id and a['team_id'] != team_id):
                     continue
+                if include_children and role == 'comparison':
+                    hidden = set(result.get('hidden_file_reports') or [])
+                    for cid, crole, prefix, cpath in _eeg_children({**res, 'hidden_file_reports': hidden}, folder, rid):
+                        out.append({'report_id': cid, 'job_id': j['id'], 'team_id': a['team_id'], 'athlete_id': aid,
+                                    'pipeline_id': 'P02', 'module_id': 'eeg', 'submodule': task or None,
+                                    'title': f'{prefix}: EEG recording' + (f' ({task})' if task else ''),
+                                    'role': 'descriptive', 'revision': 1, 'active': True, 'measurement_date': None,
+                                    'created_at': j['created_at'], 'engine_version': 'neurobuddy ' + base.PIPELINE_VERSION,
+                                    'quality': None, 'source': 'neurobuddy', 'kind': 'pipeline',
+                                    'parent_id': rid, 'group_role': crole,
+                                    'html_url': f'/api/v2/artifacts/{j["id"]}/{cpath}', 'evidence_url': f'/api/v3/reports/{cid}/evidence',
+                                    '_folder': folder})
                 out.append({'report_id': rid, 'job_id': j['id'], 'team_id': a['team_id'], 'athlete_id': aid,
+                            'parent_id': None, 'group_role': 'longitudinal' if role == 'comparison' else None,
                             'pipeline_id': 'P02', 'module_id': 'eeg', 'submodule': task or None,
                             'title': f'EEG {"longitudinal comparison" if role == "comparison" else "single recording"}'
                                      + (f' ({task})' if task else ''),
@@ -1056,10 +1137,16 @@ def install(app, base):
                 'role': r['role'], 'revision': r['revision'], 'active': bool(r['active']),
                 'measurement_date': r['measurement_date'], 'created_at': r['created_at'],
                 'engine_version': r['engine_version'], 'quality': r['quality'], 'source': r['source'], 'kind': r['kind'],
+                'parent_id': r.get('parent_id'), 'group_role': r.get('group_role'),
                 'html_url': f'/api/v3/reports/{r["id"]}/html', 'evidence_url': f'/api/v3/reports/{r["id"]}/evidence'}
 
-    def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False, include_references=True):
+    def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False, include_references=True,
+                    include_children=False):
+        """Report index. Per-file reports (children of a longitudinal report) are only listed for the report
+        folders; AI evidence and reference views use the main reports so nothing is counted twice."""
         q, args = 'SELECT * FROM atlas_reports WHERE 1=1', []
+        if not include_children:
+            q += ' AND parent_id IS NULL'
         for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
             if val:
                 q += f' AND {col}=?'
@@ -1068,11 +1155,13 @@ def install(app, base):
             q += ' AND active=1'
         items = [_report_out(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
         if pipeline_id in (None, 'P02'):
-            items += _eeg_reports(db, athlete_id, team_id)
+            items += _eeg_reports(db, athlete_id, team_id, include_children)
         if include_references:
             refs = []
             pool = items if pipeline_id is None else all_reports(db, athlete_id, team_id, None, include_history, False)
             for r in pool:
+                if r.get('parent_id'):
+                    continue
                 for rp, rm in registry.referencing_modules(r['pipeline_id'], r['module_id']):
                     if pipeline_id in (None, rp):
                         refs.append({**r, 'pipeline_id': rp, 'module_id': rm, 'reference': True,
@@ -1083,9 +1172,9 @@ def install(app, base):
 
     @router.get('/reports')
     def list_reports(athlete_id: str | None = None, team_id: str | None = None, pipeline_id: str | None = None,
-                     include_history: bool = False):
+                     include_history: bool = False, include_files: bool = False):
         with database() as db:
-            items = all_reports(db, athlete_id, team_id, pipeline_id, include_history)
+            items = all_reports(db, athlete_id, team_id, pipeline_id, include_history, include_children=include_files)
             teams = [dict(r) for r in db.execute('SELECT id,name FROM teams ORDER BY name COLLATE NOCASE')]
             athletes = [dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes ORDER BY name COLLATE NOCASE')]
             pending = [job_out(r) for r in db.execute("SELECT * FROM atlas_jobs WHERE status IN ('queued','running','generating_report') ORDER BY created_at")]
@@ -1098,7 +1187,7 @@ def install(app, base):
     def _find_report(db, report_id):
         m = EEG_REPORT_ID.fullmatch(report_id or '')
         if m:
-            hit = next((r for r in _eeg_reports(db) if r['report_id'] == report_id), None)
+            hit = next((r for r in _eeg_reports(db, include_children=True) if r['report_id'] == report_id), None)
             if not hit:
                 raise HTTPException(404, 'Report not found.')
             return hit
@@ -1111,6 +1200,83 @@ def install(app, base):
             r = _find_report(db, report_id)
         r.pop('_folder', None)
         return r
+
+    @router.delete('/reports/{report_id}')
+    def delete_report(report_id: str):
+        """Delete one report from the report folders. A longitudinal report goes with all its revisions and the
+        baseline/testing file reports filed under it. Uploaded files (shelves) are kept."""
+        m = EEG_REPORT_ID.fullmatch(report_id or '')
+        if m:
+            job_id, member, child = m.groups()
+            if child:   # one EEG file report inside a longitudinal EEG run: removed from the folder
+                with LOCK, database() as db:
+                    job = must(db, 'jobs', job_id, 'Report')
+                    result = json.loads(job['result']) if job['result'] else {}
+                    hidden = set(result.get('hidden_file_reports') or []) | {report_id}
+                    result['hidden_file_reports'] = sorted(hidden)
+                    db.execute('UPDATE jobs SET result=?, updated_at=? WHERE id=?',
+                               (json.dumps(result, allow_nan=False), base.now(), job_id))
+                return {'deleted': True, 'report_id': report_id, 'removed': [report_id]}
+            out = base.delete_job(job_id, athlete_id=member)
+            return {'deleted': True, 'report_id': report_id, 'removed': [report_id], 'eeg': out.get('removed')}
+        report_dir(report_id)
+        with LOCK, database() as db:
+            r = must(db, 'atlas_reports', report_id, 'Report')
+            if r.get('parent_id'):
+                ids = [report_id]
+            else:
+                ids = [x['id'] for x in db.execute('SELECT id FROM atlas_reports WHERE subject_key=?', (r['subject_key'],))]
+                marks = ','.join('?' * len(ids))
+                ids += [x['id'] for x in db.execute(f'SELECT id FROM atlas_reports WHERE parent_id IN ({marks})', ids)]
+            db.executemany('DELETE FROM atlas_reports WHERE id=?', [(i,) for i in ids])
+        for i in ids:
+            shutil.rmtree(report_dir(i), ignore_errors=True)
+        return {'deleted': True, 'report_id': report_id, 'removed': ids}
+
+    @router.delete('/teams/{team_id}')
+    def delete_team(team_id: str):
+        """Delete a team with everything under it: athletes, uploaded files (Atlas and EEG), jobs, reports, baselines."""
+        with LOCK, database() as db:
+            must(db, 'teams', team_id, 'Team')
+            aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (team_id,))]
+            am = ','.join('?' * len(aids)) or "''"
+            shelves = [r['id'] for r in db.execute(f'SELECT id FROM atlas_shelves WHERE athlete_id IN ({am})', aids)]
+            sm = ','.join('?' * len(shelves)) or "''"
+            recs = [dict(r) for r in db.execute(f'SELECT * FROM recordings WHERE athlete_id IN ({am})', aids)]
+            rm = ','.join('?' * len(recs)) or "''"
+            rids = [r['id'] for r in recs]
+            busy = db.execute("SELECT COUNT(*) FROM atlas_jobs WHERE status IN ('queued','running','generating_report') "
+                              f'AND (team_id=? OR athlete_id IN ({am}))', [team_id, *aids]).fetchone()[0]
+            busy += db.execute(f"SELECT COUNT(*) FROM atlas_imports WHERE status='importing' AND shelf_id IN ({sm})", shelves).fetchone()[0]
+            v2_where = f'team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am}) OR target_id IN ({rm})'
+            v2_args = [team_id, *aids, team_id, *aids, *rids]
+            busy += db.execute(f"SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND ({v2_where})", v2_args).fetchone()[0]
+            if busy:
+                raise HTTPException(409, 'Wait until the analyses and imports for this team finish before deleting it.')
+            reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])]
+            v2_jobs = [r['id'] for r in db.execute(f'SELECT id FROM jobs WHERE {v2_where}', v2_args)]
+            db.execute(f'DELETE FROM atlas_files WHERE shelf_id IN ({sm})', shelves)
+            db.execute(f'DELETE FROM atlas_imports WHERE shelf_id IN ({sm})', shelves)
+            db.execute(f'DELETE FROM atlas_shelves WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
+            db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
+            db.execute(f'DELETE FROM recording_files WHERE recording_id IN ({rm})', rids)
+            db.execute(f'DELETE FROM recordings WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM jobs WHERE {v2_where}', v2_args)
+            db.execute('DELETE FROM athletes WHERE team_id=?', (team_id,))
+            db.execute('DELETE FROM teams WHERE id=?', (team_id,))
+        for sid in shelves:
+            shutil.rmtree(shelf_dir(sid), ignore_errors=True)
+        for rid in reports:
+            shutil.rmtree(report_dir(rid), ignore_errors=True)
+        for rec in recs:
+            shutil.rmtree(base.recording_path(rec), ignore_errors=True)
+        for jid in v2_jobs:
+            if UUID.fullmatch(jid):
+                shutil.rmtree(base.REPORTS / jid, ignore_errors=True)
+        return {'deleted': True, 'team_id': team_id, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
+                'atlas_shelves': len(shelves), 'eeg_recordings': len(recs)}
 
     @router.get('/reports/{report_id}/html')
     def report_html(report_id: str, download: bool = False):
@@ -1277,7 +1443,7 @@ def install(app, base):
                 key = f'{a["id"]}|ai|{package["evidence_hash"]}'
                 prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (key,)).fetchone()[0] or 0
                 db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (key,))
-                db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                db.execute(f'INSERT INTO atlas_reports({REPORT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            (report_id, run_id, t['id'], a['id'], 'P10', 'ai_analysis', f'AI analysis: {a["name"]}', 'ai', key,
                             prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION, 'warnings' if warnings else 'checked',
                             ai.get('model'), json.dumps({'reports': package['reports'], 'evidence_hash': package['evidence_hash']}), 'ai'))

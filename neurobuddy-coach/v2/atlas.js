@@ -466,26 +466,50 @@
     }
     return tree;
   }
+  // Report folders: Team -> Athlete -> pipeline type -> longitudinal report, with a folder below it holding
+  // one report per baseline file and one for the testing file. Single and AI reports sit beside them.
+  const when = r => esc((r.created_at || '').slice(0, 16).replace('T', ' '));
+  function reportRow(r, extra = '') {
+    const meta = `${when(r)}${r.group_role === 'longitudinal' ? ' · longitudinal: z scores vs baseline' : r.group_role === 'baseline' ? ' · baseline file' : r.group_role === 'testing' ? ' · testing file' : ' · ' + esc(r.role)}`
+      + `${r.revision > 1 ? ' · rev ' + r.revision : ''}${r.active ? '' : ' (earlier)'}${r.quality ? ' · quality ' + esc(r.quality) : ''}`
+      + `${r.reference ? ` · shown from ${esc(r.reference_of.pipeline_id)}, not recomputed` : ''}${r.source === 'synthetic_fixture' ? ' · SYNTHETIC' : ''}${extra}`;
+    const del = r.reference ? '' : `<button type="button" class="danger-icon" data-del-report="${esc(r.report_id)}" title="Delete this report" aria-label="Delete report ${esc(r.title)}">🗑</button>`;
+    return `<div class="report-row"><button type="button" class="run-item${st.openReport === r.report_id ? ' active' : ''}" data-report="${esc(r.report_id)}"><strong>${esc(r.title)}</strong><small>${meta}</small></button>${del}</div>`;
+  }
+  function reportFolderBody(reps, kids) {
+    const order = r => r.group_role === 'longitudinal' ? 0 : r.role === 'ai' ? 2 : 1;
+    return reps.slice().sort((a, b) => order(a) - order(b)).map(r => {
+      const files = (kids[r.report_id] || []).map((f, i) => [f, i]).sort(([a, i], [b, j]) => (a.group_role === 'testing') - (b.group_role === 'testing') || (a.created_at || '').localeCompare(b.created_at || '') || i - j).map(([f]) => f);
+      if (!files.length) return reportRow(r);
+      const nb = files.filter(f => f.group_role === 'baseline').length, nt = files.length - nb;
+      return `<div class="longitudinal">${reportRow(r)}<details class="folder file-folder"${files.some(f => f.report_id === st.openReport) ? ' open' : ''}><summary>▸ Baseline and testing files <small class="small-count">${nb} baseline · ${nt} testing</small></summary><div class="folder-inner">${files.map(f => reportRow(f)).join('')}</div></details></div>`;
+    }).join('');
+  }
   async function loadReports() {
     if (!st.pipelines.length) await loadPipelines();
     const sel = $('report-filter-pipeline');
     if (sel.options.length === 1) sel.insertAdjacentHTML('beforeend', st.pipelines.map(p => `<option value="${p.id}">${p.id} ${esc(p.name)}</option>`).join(''));
-    const data = await api('/v3/reports' + ($('report-filter-history').checked ? '?include_history=true' : ''));
+    const data = await api('/v3/reports?include_files=true' + ($('report-filter-history').checked ? '&include_history=true' : ''));
     st.reports = data;
     const pf = sel.value, rf = $('report-filter-role').value;
-    const keep = r => (!pf || r.pipeline_id === pf) && (!rf || r.role === rf);
+    const kids = {};
+    for (const r of data.reports) if (r.parent_id && !r.reference) (kids[r.parent_id] ||= []).push(r);
+    const keep = r => !r.parent_id && (!pf || r.pipeline_id === pf) && (!rf || r.role === rf);
     const pending = data.pending_jobs;
     $('atlas-pending').hidden = !pending.length; $('atlas-pending').textContent = pending.length;
     $('atlas-jobs').hidden = !pending.length;
     $('atlas-jobs').innerHTML = pending.map(j => `<span class="status">${esc(j.pipeline_id)} ${esc(j.module_id)} · ${esc(j.status.replaceAll('_', ' '))}</span>`).join(' ');
     const tree = groupReports(data, keep);
-    $('reports-tree').innerHTML = tree.map(({t, athletes}) => `<details class="folder team-folder" open><summary>▱ ${esc(t.name)}</summary><div class="folder-inner">${athletes.map(({a, pipes, n}) => `
+    $('reports-tree').innerHTML = tree.map(({t, athletes}) => {
+      const total = athletes.reduce((n, x) => n + x.n, 0);
+      return `<details class="folder team-folder" open><summary><span>▱ ${esc(t.name)} <small class="small-count">${athletes.length} athlete(s) · ${total} report(s)</small></span>
+        <button type="button" class="danger-icon" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</button></summary><div class="folder-inner">${athletes.map(({a, pipes, n}) => `
       <details class="folder athlete-folder" ${n ? 'open' : ''}><summary>♙ ${esc(a.name)} <small class="small-count">${n} report(s)</small></summary><div class="folder-inner">
-      ${Object.entries(pipes).sort().map(([pid, mods]) => `<details class="folder" open><summary>${esc(pid)} ${esc(pipelineName(pid))}</summary><div class="folder-inner">
-        ${Object.entries(mods).map(([mid, reps]) => `<div class="group-heading">${esc(moduleName(pid, mid))}</div>${reps.map(r => `
-          <button type="button" class="run-item${st.openReport === r.report_id ? ' active' : ''}" data-report="${esc(r.report_id)}"><strong>${esc(r.title)}</strong><small>${esc(r.created_at.slice(0, 16).replace('T', ' '))} · ${esc(r.role)} · rev ${r.revision}${r.active ? '' : ' (earlier)'}${r.quality ? ' · quality ' + esc(r.quality) : ''}${r.reference ? ` · referenced from ${esc(r.reference_of.pipeline_id)}, not recomputed` : ''}${r.source === 'synthetic_fixture' ? ' · SYNTHETIC fixture' : ''}</small></button>`).join('')}`).join('')}
-      </div></details>`).join('') || '<p class="helper">No reports for this athlete.</p>'}</div></details>`).join('')}</div></details>`).join('') || '<div class="empty">No teams yet. Create one in any pipeline.</div>';
-    if (st.openReport) showReport(st.openReport);
+      ${Object.entries(pipes).sort().map(([pid, mods]) => Object.entries(mods).map(([mid, reps]) => `<details class="folder pipeline-folder" open><summary>📁 ${esc(pid)} ${esc(pipelineName(pid))} · ${esc(moduleName(pid, mid))} <small class="small-count">${reps.length}</small></summary><div class="folder-inner">${reportFolderBody(reps, kids)}</div></details>`).join('')).join('')
+      || '<p class="helper">No reports for this athlete.</p>'}</div></details>`).join('') || '<p class="helper">No athletes in this team.</p>'}</div></details>`;
+    }).join('') || '<div class="empty">No teams yet. Create one in any pipeline.</div>';
+    if (st.openReport && data.reports.some(r => r.report_id === st.openReport)) showReport(st.openReport);
+    else if (st.openReport) { st.openReport = null; $('report-preview').innerHTML = '<div class="empty">Select a report to preview the original HTML.</div>'; }
   }
   function showReport(id) {
     const r = st.reports?.reports.find(x => x.report_id === id); if (!r) return;
@@ -494,11 +518,36 @@
     const download = r.source === 'neurobuddy' ? r.html_url : r.html_url + '?download=true';
     $('report-preview').innerHTML = `<div class="report-meta"><p><strong>${esc(r.title)}</strong></p>
       <p>${esc(r.pipeline_id)} ${esc(pipelineName(r.pipeline_id))} / ${esc(moduleName(r.pipeline_id, r.module_id))} · ${esc(r.role)} · revision ${r.revision}${r.active ? ' (active)' : ' (earlier)'}</p>
+      ${r.parent_id ? `<p>Filed under the longitudinal report: <button type="button" class="link-button" data-report="${esc(r.parent_id)}">${esc(st.reports.reports.find(x => x.report_id === r.parent_id)?.title || 'open')}</button></p>` : ''}
       <p>Measured ${esc(r.measurement_date || 'not recorded')} · generated ${esc(r.created_at.slice(0, 19).replace('T', ' '))} · engine ${esc(r.engine_version)} · source ${esc(r.source || '–')} · quality ${esc(r.quality || '–')}</p>
       <div class="actions"><a class="primary-button small-btn" href="${esc(r.html_url)}" target="_blank" rel="noopener">Open original HTML</a><a class="secondary-button small-btn" href="${esc(download)}" download>Download</a><a class="secondary-button small-btn" href="${esc(r.evidence_url)}" target="_blank" rel="noopener">Evidence JSON</a></div></div>
       <iframe class="atlas-frame" title="${esc(r.title)}" sandbox="allow-scripts allow-popups" src="${esc(r.html_url)}"></iframe>`;
   }
-  $('reports-tree').addEventListener('click', e => { const b = e.target.closest('[data-report]'); if (b) showReport(b.dataset.report); });
+  $('report-preview').addEventListener('click', e => { const b = e.target.closest('[data-report]'); if (b) showReport(b.dataset.report); });
+  $('reports-tree').addEventListener('click', e => {
+    const team = e.target.closest('[data-del-team]');
+    if (team) {
+      e.preventDefault(); e.stopPropagation();
+      return safe(async () => {
+        if (!confirm(`Delete team "${team.dataset.name}"?\n\nThis permanently deletes its ${team.dataset.athletes} athlete(s), all their uploaded files in every pipeline (EEG included) and every report. This cannot be undone.`)) return;
+        await api('/v3/teams/' + team.dataset.delTeam, {method: 'DELETE'});
+        await loadReports();
+      });
+    }
+    const del = e.target.closest('[data-del-report]');
+    if (del) {
+      const r = st.reports?.reports.find(x => x.report_id === del.dataset.delReport); if (!r) return;
+      const files = st.reports.reports.filter(x => x.parent_id === r.report_id).length;
+      const msg = r.parent_id ? `Delete "${r.title}"?\n\nOnly this file report is removed. The longitudinal report and the uploaded files stay.`
+        : `Delete "${r.title}"?\n\nThis removes the report${files ? `, the ${files} baseline and testing file report(s) in its folder` : ''} and its earlier revisions. Uploaded files stay, so you can run it again.`;
+      return safe(async () => {
+        if (!confirm(msg)) return;
+        await api('/v3/reports/' + encodeURIComponent(r.report_id), {method: 'DELETE'});
+        await loadReports();
+      });
+    }
+    const b = e.target.closest('[data-report]'); if (b) showReport(b.dataset.report);
+  });
   for (const id of ['report-filter-pipeline', 'report-filter-role', 'report-filter-history']) $(id).addEventListener('change', () => safe(loadReports));
 
   // ------------------------------------------------------------------ AI analysis

@@ -76,3 +76,15 @@
 #ds-record{width:100%;margin-top:6px}
 #ds-info a,.atlas-license-warning a{color:#7fe3d2;text-decoration:underline}
 #ds-pick{width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
+
+/* Report folders: longitudinal report with its baseline/testing file reports in a folder below it */
+.report-row{display:flex;align-items:stretch;gap:6px}.report-row .run-item{flex:1;min-width:0}.report-row .danger-icon{margin-left:0;align-self:center;flex:0 0 auto}
+.team-folder>summary .danger-icon{margin-left:auto}
+.longitudinal{display:grid;gap:6px;border-left:3px solid var(--accent);padding-left:8px}
+.folder.file-folder{margin-left:14px;background:#121a2e!important;border-style:dashed}
+.folder.file-folder>summary{font-size:12px;padding:9px 12px}
+.pipeline-folder>summary{font-size:12px}
+.link-button{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;font-size:inherit}
+#view-reports .analysis-grid{grid-template-columns:minmax(420px,1fr) minmax(0,1.55fr)}
+#reports-tree .folder .folder-inner{padding:8px 8px 10px;gap:7px}#reports-tree .folder>summary{padding:11px 12px}
+#reports-tree .run-item{padding:9px 11px}#reports-tree .run-item small{margin-top:4px}
