@@ -53,6 +53,10 @@ class Adapter:
     def all_settings(self) -> list[dict]:
         return list(self.settings) + [THRESHOLD_FIELD]
 
+    def report_settings(self, analysis: dict) -> list[dict]:
+        """Settings shown in a report's section 2 (an adapter can leave out ones that did not apply)."""
+        return self.settings
+
     def clean_params(self, raw: dict | None) -> dict:
         defaults = {**self.default_params, 'threshold_sd': THRESHOLD_FIELD['default']}
         p = {**defaults, **{k: v for k, v in (raw or {}).items() if k in defaults}}
@@ -209,7 +213,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     body.append('<h2>2. Protocol, parameters and quality control</h2>')
     params = a.get('params') or {}
     pairs = [('Protocol / compatibility key', adapter.protocol_label(params))]
-    pairs += [(f['label'], params.get(f['id'])) for f in adapter.settings if f['id'] in params and f['id'] != 'protocol']
+    pairs += [(f['label'], params.get(f['id'])) for f in adapter.report_settings(a) if f['id'] in params and f['id'] != 'protocol']
     pairs += adapter.qc_rows(a)
     pairs.append(('Sessions in this shelf', len(a.get('sessions') or [])))
     body.append(render.kv(pairs))
@@ -259,7 +263,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     body.append('</ul>')
     body.append('<h2>7. Method and artifact provenance</h2>')
     body.append(adapter.method_html + f'<p class="note">Engine {esc(adapter.engine_version)}. Baseline service '
-                'atlas-baseline/1: sample SD (ddof = 1), test sessions excluded from their own reference, '
+                f'{esc(baseline.METHOD_VERSION)}: sample SD (ddof = 1), test sessions excluded from their own reference, '
                 'flags at ±threshold SD (a configurable working hypothesis).</p>')
     files = ctx['shelf'].get('files') or []
     body.append(render.table(['File', 'Bytes', 'SHA-256'],

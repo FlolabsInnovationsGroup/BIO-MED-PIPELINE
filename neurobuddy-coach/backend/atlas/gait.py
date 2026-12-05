@@ -98,7 +98,6 @@ LAB_METRICS = [
     _m('hip_ext_peak_deg', 'Peak hip extension', 'deg', 'mocap3d', pct=False),
     _m('foot_angle_contact_deg', 'Foot angle at touchdown', 'deg', 'mocap3d', pct=False),
     _m('vertical_osc_mm', 'Vertical oscillation of the pelvis', 'mm', 'mocap3d'),
-    _m('pelvic_drop_deg', 'Peak pelvic drop', 'deg', 'mocap3d', pct=False),
     _m('hip_add_peak_deg', 'Peak hip adduction', 'deg', 'mocap3d', pct=False),
     _m('contact_si_pct', 'Contact time symmetry index (L-R)', '%', 'mocap3d', pct=False),
     _m('knee_flex_si_pct', 'Knee flexion symmetry index (L-R)', '%', 'mocap3d', pct=False),
@@ -580,7 +579,6 @@ def parse_lab_json(text: str) -> dict:
         'gait.hip_ext_peak_deg.mocap3d': _mean([he_l, he_r]),
         'gait.foot_angle_contact_deg.mocap3d': _mean([fa_l, fa_r]),
         'gait.vertical_osc_mm.mocap3d': _mean([vo_l, vo_r]),
-        'gait.pelvic_drop_deg.mocap3d': _mean([pd_l, pd_r]),
         'gait.hip_add_peak_deg.mocap3d': _mean([ha_l, ha_r]),
         'gait.contact_si_pct.mocap3d': si(ct_l, ct_r),
         'gait.knee_flex_si_pct.mocap3d': si(kf_l, kf_r),
@@ -588,7 +586,7 @@ def parse_lab_json(text: str) -> dict:
     lr = {'Stride rate (strides/min)': (sr_l, sr_r), 'Stride length (m)': (sl_l, sl_r), 'Contact time (ms)': (ct_l, ct_r),
           'Swing time (ms)': (sw_l, sw_r), 'Peak knee flexion in stance (deg)': (kf_l, kf_r),
           'Peak hip extension (deg)': (he_l, he_r), 'Foot angle at touchdown (deg)': (fa_l, fa_r),
-          'Vertical oscillation (mm)': (vo_l, vo_r), 'Peak pelvic drop (deg)': (pd_l, pd_r),
+          'Vertical oscillation (mm)': (vo_l, vo_r), 'Peak pelvic drop (deg, as published; not compared)': (pd_l, pd_r),
           'Peak hip adduction (deg)': (ha_l, ha_r)}
     meta = doc.get('atlas_meta') or {}
     return {'values': v, 'left_right': lr, 'meta': meta, 'hz': _f(doc.get('hz_r')),
@@ -629,7 +627,10 @@ class GaitAdapter(Adapter):
         'Running speed changes cadence, contact time and joint angles. Compare sessions run at a similar speed.',
         'Gait metrics describe movement; they do not diagnose an injury or predict one.',
     ]
-    method_html = '<p class="note">' + esc(__doc__.split('2D markerless method (forms 1-2)')[1].strip()).replace('\n', '<br>') + '</p>'
+    method_html = ('<p class="note">2D markerless method (video and pose CSV)'
+                   + esc(__doc__.split('2D markerless method (forms 1-2)')[1].rstrip()).replace('\n', '<br>') + '</p>'
+                   '<p class="note">Lab 3D values (Running Injury Clinic format) are the descriptive variables computed by '
+                   'the dataset\'s own published MATLAB code from marker data; Atlas only converts signs and units.</p>')
 
     # ---- intake
     def inspect(self, folder: Path, names: list[str]) -> dict:
@@ -705,6 +706,11 @@ class GaitAdapter(Adapter):
     # ---- report
     def protocol_label(self, params):
         return str(params.get('protocol', ''))
+
+    def report_settings(self, a):
+        if (a.get('source') or {}).get('video'):
+            return self.settings
+        return [f for f in self.settings if f['id'] not in ('pose_model', 'start_s', 'max_seconds')]
 
     def qc_rows(self, a):
         s, d = a['source'], a['detail']
