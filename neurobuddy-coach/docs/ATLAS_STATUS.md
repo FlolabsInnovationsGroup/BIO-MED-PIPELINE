@@ -49,11 +49,19 @@ Each feature is labelled as the specification asks: **implemented/tested**, **fi
 
 The import dialog's "Public dataset" panel and `/api/v3/datasets` resolve a landing-page link plus a dataset ID to a
 fixed, allowlisted manifest (no guessed file names, no arbitrary URLs), verify checksums, list records and import one
-record into an athlete's Baseline or Testing shelf. Code: `backend/atlas/datasets.py`. Driver script:
+record into an athlete's Baseline or Testing shelf. For datasets with repeated sessions of one person,
+`POST /api/v3/datasets/{id}/series` (import dialog: "Repeated sessions of one person") imports every session into one
+athlete: earlier sessions on Baseline shelves, oldest first, the latest on Testing (`max_baselines` keeps the most recent).
+Open datasets checked 2026-12-05 with NO linkable repeats: Trinity lactate (anonymous tests), NHANES, nsr2db, Zenodo
+6403278 / 24190482 / 5727800 (one test each), race-walker yearly summaries 15180067 (summary values only, no stage or
+breath data, athlete IDs across years not documented). Repeated VO2 max and HR recovery tests exist only in the
+research-only Malaga set (16 people with 3-5 tests, 100 with 2). No open repeated lactate step tests were found. Code: `backend/atlas/datasets.py`. Driver script:
 `scripts/run_p01_public_datasets.py`. Captured manifests are tested offline in `tests/atlas/test_p01_datasets.py`.
 
 | Part | Dataset ID | Link | Files and data types | Licence | Checksums | Ran on real data |
 |---|---|---|---|---|---|---|
+| HRV (repeats) | `zenodo-21490601` 1.0.0 | https://zenodo.org/records/21490601 | `Measurement_data.zip`: JSON per participant, Polar H10 RR (ms) per session, "Start of the meditation" marker; 14 adults (20-25 y, not athletes), 694 usable sessions (28-62 per person); last 240 s of the seated pre-meditation baseline; dates de-identified, order kept | CC BY 4.0 | md5 from the Zenodo record API | yes: S04 (61 baselines + 1 test), S09 (57 + 1), window 0-240 s |
+| Biomarkers (repeats) | `physionet-mimic-iv-demo` 2.2 | https://physionet.org/content/mimic-iv-demo/2.2/ | `hosp/labevents.csv.gz` + `hosp/d_labitems.csv.gz`: ferritin, CRP (standard), CK, 25-OH vit D, Hb with the lab's ranges; 100 **hospital patients, not athletes**; dates shifted per patient, order real; first result of the day per marker | ODbL 1.0 | SHA256SUMS.txt | yes: patients 10015860 (22 + 1), 10014354 (33 + 1) |
 | HRV | `physionet-nsr2db` 1.0.0 | https://physionet.org/content/nsr2db/1.0.0/ | WFDB `.hea` + `.ecg` beat annotations (128 Hz), 54 ~24 h records; one record per person, so single mode | ODC-By 1.0 | SHA256SUMS.txt | yes: nsr001, nsr002 (300 s window from 3600 s) |
 | VO2 max | `physionet-treadmill-cpet` 1.0.1 | https://physionet.org/content/treadmill-exercise-cardioresp/1.0.1/ | `test_measure.csv` (time s, speed km/h, HR bpm, VO2 and VCO2 mL/min, RR, VE) + `subject-info.csv` (age, weight kg, height, sex); 992 tests, 857 participants, 116 with 2-5 repeated tests; no test dates | Contributor Review Health Data License 1.5.0: **research use only, no sharing** | SHA256SUMS.txt | yes, private sandbox only: participants 492 and 506, athlete mode |
 | Cardiovascular response | same as VO2 max | same | same file, HR and phase (warm-up, exercise, recovery walk at 5 km/h) | same | same | yes, private sandbox only |
