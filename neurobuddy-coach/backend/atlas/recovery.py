@@ -117,6 +117,7 @@ KIND_BY_METRIC.update({'sleep.time_in_bed_h': 'measured-derived', 'sleep.efficie
 
 
 class SleepAdapter(_TypedAdapter):
+    cross_reference = True
     module_id, name, part, noun = 'sleep', 'Sleep', 'sleep', 'night of sleep'
     engine_version = 'atlas-sleep-typed/1.0.0'
     metrics = SLEEP_METRICS
@@ -350,6 +351,7 @@ KIND_BY_METRIC.update({'heart.ln_rmssd': 'measured-derived'})
 
 
 class MorningHeartAdapter(_TypedAdapter):
+    cross_reference = True
     module_id, name, part, noun = 'morning_hr', 'Morning heart rate and HRV', 'morning_hr', 'morning heart check'
     engine_version = 'atlas-morning-heart/1.0.0'
     metrics = HEART_METRICS
@@ -398,9 +400,145 @@ class MorningHeartAdapter(_TypedAdapter):
         return super().qc_rows(a) + [('Position', e['position']), ('Device / app', e['device'] or 'not entered')]
 
 
+# ------------------------------------------------------------------ recovery blood markers (typed lab results)
+BLOOD_MARKERS = [   # (field, catalogue key in P01 biomarkers, metric id, label, units offered)
+    ('ck', 'creatine_kinase', 'blood.ck', 'Creatine kinase (CK)', ('U/L', 'IU/L', 'ukat/L')),
+    ('crp', 'c_reactive_protein', 'blood.crp', 'C-reactive protein (CRP)', ('mg/L', 'mg/dL')),
+    ('urea', 'urea_nitrogen', 'blood.bun', 'Urea nitrogen (BUN)', ('mg/dL', 'mmol/L')),
+    ('cortisol', 'cortisol', 'blood.cortisol', 'Cortisol (morning)', ('ug/dL', 'nmol/L')),
+    ('testosterone', 'testosterone', 'blood.testosterone', 'Testosterone (total)', ('ng/dL', 'nmol/L')),
+]
+BLOOD_METRICS = [
+    MetricConfig('blood.ck', 'Creatine kinase (CK)', 'U/L', transform='log'),
+    MetricConfig('blood.crp', 'C-reactive protein (CRP)', 'mg/L', transform='log'),
+    MetricConfig('blood.bun', 'Urea nitrogen (BUN)', 'mg/dL'),
+    MetricConfig('blood.cortisol', 'Cortisol (morning)', 'ug/dL'),
+    MetricConfig('blood.testosterone', 'Testosterone (total)', 'ng/dL'),
+    MetricConfig('blood.t_c_ratio', 'Testosterone : cortisol molar ratio (x1000)', 'ratio x1000'),
+]
+KIND_BY_METRIC.update({m.metric_id: 'measured' for m in BLOOD_METRICS})
+KIND_BY_METRIC.update({'blood.t_c_ratio': 'measured-derived'})
+SAMPLE_TIMES = ('morning_fasted', 'after_training')
+
+
+class RecoveryBloodAdapter(_TypedAdapter):
+    module_id, name, part, noun = 'recovery_blood', 'Recovery blood markers', 'recovery_blood', 'blood test'
+    engine_version = 'atlas-recovery-blood/1.0.0'
+    metrics = BLOOD_METRICS
+    entry_form = 'recovery_blood'
+    entry_options = {'markers': [{'id': f, 'label': lab, 'units': list(units)} for f, _, _, lab, units in BLOOD_MARKERS],
+                     'sample_times': list(SAMPLE_TIMES), 'sexes': ['male', 'female', 'not given']}
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": type the lab results (any of CK, CRP, '
+                   'urea, cortisol, testosterone) with their units, the sample time and the athlete\'s sex for the ranges.')
+    settings = [{'id': 'protocol', 'label': 'Sample timing (compatibility key)', 'type': 'text', 'default': 'morning_fasted',
+                 'help': 'Morning fasted samples are compared only with morning fasted samples.'}]
+    default_params = {'protocol': 'morning_fasted'}
+    limitations = [
+        'Timing matters more than for most markers: CK, urea and CRP rise for 1-3 days after hard or eccentric work, '
+        'cortisol falls through the day. Take samples at the same time (morning, fasted, rested) and note the hours since '
+        'the last hard session (Hecksteden et al., PLoS One 2016;11:e0148810).',
+        'Athletes often sit above general reference ranges for CK (athlete intervals 82-1083 U/L in men and 47-513 U/L '
+        'in women: Mougios, Br J Sports Med 2007;41:674-678), so the personal baseline is the main comparison; the '
+        'standard adult range is context only.',
+        'No single blood marker diagnoses overreaching or overtraining (Meeusen et al., Med Sci Sports Exerc '
+        '2013;45:186-205). The T:C criterion of a 30 % fall was defined for FREE testosterone (Adlercreutz et al. 1986); '
+        'this uses total testosterone, so treat it as context.',
+        'Lab methods differ: keep the same lab for one athlete. Values outside a reference range belong with a doctor.',
+    ]
+    method_html = ('<p class="note">Each typed value is converted to one standard unit with the P01 Biomarkers catalogue '
+                   '(the same factors and Mayo Clinic Laboratories ranges as P01; for example cortisol nmol/L / 27.59 = '
+                   'mcg/dL, testosterone nmol/L / 0.03467 = ng/dL, urea mmol/L x 2.801 = BUN mg/dL). CK and CRP are '
+                   'compared on a log scale (right-skewed). T:C = testosterone (nmol/L) / cortisol (nmol/L) x 1000. '
+                   'Fatigue-dependent markers in simulated training camps were CK (team and strength sports), urea and '
+                   'CRP (endurance), with large differences between athletes, which is why the comparison is with the '
+                   'athlete\'s own results (Hecksteden et al. 2016).</p>')
+    CONTEXT = {}
+
+    def clean(self, e):
+        from . import biomarkers
+        out = {'date': _date(e.get('date')), 'sex': str(e.get('sex') or 'not given').strip().lower(),
+               'sample_time': str(e.get('sample_time') or 'morning_fasted').strip().lower(),
+               'hours_since_training': _num(e.get('hours_since_training'), 'Hours since the last hard session', 0, 240),
+               'markers': {}}
+        if out['sex'] not in ('male', 'female', 'not given'):
+            raise AdapterInputError('Sex must be male, female or not given (used only to pick the reference range).')
+        if out['sample_time'] not in SAMPLE_TIMES:
+            raise AdapterInputError(f'Sample time must be one of {", ".join(SAMPLE_TIMES)}.')
+        for f, key, mid, label, units in BLOOD_MARKERS:
+            v = _num(e.get(f), label, 0, 100000)
+            if v is None:
+                continue
+            unit = str(e.get(f'{f}_unit') or units[0]).strip()
+            st = biomarkers.standardise_key(key, unit)
+            if st is None or unit.lower().replace('\u00b5', 'u').replace('mcg', 'ug') not in [u.lower() for u in units]:
+                raise AdapterInputError(f'{label}: unit {unit!r} is not supported here (use {", ".join(units)}).')
+            out['markers'][f] = {'value': v, 'unit': unit, 'std': v * st[3], 'std_unit': st[2], 'key': key}
+        if not out['markers']:
+            raise AdapterInputError('Type at least one lab result.')
+        return out
+
+    def values_for(self, e):
+        from . import biomarkers
+        v = {m.metric_id: None for m in BLOOD_METRICS}
+        notes, ctx = [], {}
+        for f, key, mid, label, _ in BLOOD_MARKERS:
+            m = e['markers'].get(f)
+            if not m:
+                continue
+            v[mid] = m['std']
+            rng = biomarkers.standard_range(key, e['sex'])
+            if rng is None:
+                ctx[mid] = 'Standard range needs the athlete\'s sex.'
+            else:
+                lo, hi, src = rng
+                flag = biomarkers.lab_range_flag(m['std'], lo, hi)
+                ctx[mid] = (f'{biomarkers.LAB_TEXT[flag]} ({num(lo) if lo is not None else "-"} to {num(hi)} '
+                            f'{m["std_unit"]}, {src.split(" (")[0]}). Typed: {num(m["value"])} {m["unit"]}.')
+                if flag != 'within_lab_range':
+                    side = 'above' if flag == 'above_lab_range' else 'below'
+                    notes.append(f'{label} is {side} the standard adult reference range: context only, not a diagnosis; '
+                                 'a doctor should review values outside lab ranges.')
+        t, c = e['markers'].get('testosterone'), e['markers'].get('cortisol')
+        if t and c and c['std'] > 0:
+            v['blood.t_c_ratio'] = (t['std'] * 0.03467) / (c['std'] * 27.59) * 1000
+        if e['sample_time'] != 'morning_fasted':
+            notes.append('Not a morning fasted sample: compared only with other after-training samples.')
+        e['_context'] = ctx
+        return v, notes, 'valid'
+
+    def analyze(self, folder, names, params):
+        res = super().analyze(folder, names, params)
+        sess = res['sessions'][0]
+        sess['detail']['context'] = sess['detail']['entry'].pop('_context', {})
+        return res
+
+    def values_html(self, a):
+        out = []
+        for sess in a['sessions']:
+            ctx = sess['detail'].get('context') or {}
+            e = sess['detail']['entry']
+            out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {esc(e["sample_time"].replace("_", " "))}'
+                       + (f' · {num(e["hours_since_training"])} h after the last hard session' if e.get('hours_since_training') is not None else '')
+                       + '</h3>')
+            out.append(render.table(['Marker', 'Standardised result', 'Reference range (context, not a diagnosis)'],
+                                    [[esc(m.label), f'{num(sess["values"].get(m.metric_id))} {esc(m.unit)}', esc(ctx.get(m.metric_id, ''))]
+                                     for m in self.metrics if sess['values'].get(m.metric_id) is not None]))
+        out.append('<div class="card"><strong>Recovery reading.</strong> CK, urea and CRP above the athlete\'s own range '
+                   'usually mean muscle damage or load that has not cleared yet; a falling testosterone : cortisol ratio is '
+                   'associated with high training stress. These are associations to read with training, sleep and how the '
+                   'athlete feels, not a diagnosis (Hecksteden et al. 2016; Meeusen et al. 2013).</div>')
+        return ''.join(out)
+
+    def qc_rows(self, a):
+        e = a['sessions'][0]['detail']['entry']
+        return super().qc_rows(a) + [('Sample time', e['sample_time']), ('Sex (for ranges)', e['sex']),
+                                     ('Hours since last hard session', num(e.get('hours_since_training')) if e.get('hours_since_training') is not None else 'not entered')]
+
+
 SLEEP = SleepAdapter()
 WELLNESS = WellnessAdapter()
 SORENESS = SorenessAdapter()
 RECOVERY = RecoveryAdapter()
 MORNING_HEART = MorningHeartAdapter()
-ADAPTERS = (SLEEP, WELLNESS, SORENESS, RECOVERY, MORNING_HEART)
+RECOVERY_BLOOD = RecoveryBloodAdapter()
+ADAPTERS = (SLEEP, WELLNESS, SORENESS, RECOVERY, MORNING_HEART, RECOVERY_BLOOD)

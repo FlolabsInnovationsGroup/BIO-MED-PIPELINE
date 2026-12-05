@@ -134,13 +134,20 @@ baselines (unlimited), 1 testing morning per round; saving a testing session sta
 | 13 | Morning heart check: resting HR on waking, optional RMSSD from an app, ln RMSSD (Plews et al. 2013), position as compatibility key; raw RR/ECG stays in P01 HRV (linked as "HRV / RHR trends") | implemented/tested |
 | 13 | Readiness: no composite score (none validated); each report explains this and every marker is shown against the athlete's own range. The "Recovery / readiness" overview part stays planned | planned (by design) |
 | 18 | `atlas-synthetic-p05`: SYNTHETIC RC01 (short sleep before the test morning), RC02 (stable), RC03 (after a recovery week), 7 mornings x 5 parts (RC01 test also very sore + PRS 2; RC03 less sore + PRS 9) | implemented/tested |
-| 18 | Lab hypnograms (Sleep-EDF, EDF reader drafted and paused) and wearable sleep exports | planned |
+| 13 | Sleep study (owner 2026-12-05 20:07Z): `backend/atlas/sleep_study.py` (`atlas-sleep-study/1.0.0`), PSG EDF + hypnogram (EDF+ annotations or text, one stage per 30 s line). Protocol psg_manual (scored hypnogram) or psg_auto_yasa (YASA estimate, never compared with scored nights). Architecture: TST, SPT, sleep maintenance efficiency, efficiency and latency (only with lights-off/on), WASO, awakenings, REM latency, N1/N2/N3/REM %, N3 and REM minutes, stage shifts/h. Known answers tested | implemented/tested |
+| 13 | Sleep EEG with the Neuro-Buddy (P02) logic: `legacy_combined.band_power` (Welch, 30 s epochs) per stage, artifact rule abs > 500 uV or SD < 0.3 uV, mains audit (`line_noise_audit`, 50/60 Hz setting); delta in NREM and N3, relative delta, early/late SWA ratio, sigma in N2, beta in NREM, theta in REM (log transform for z); spindles and slow waves from `sleep_advanced.microstructure` (YASA) on N2/N3. Hypnogram SVG. Needs `requirements-sleep.txt` (yasa) in production | implemented/tested (2 Hz sine known answer, spike rejection) |
+| 13 | Sleep-EEG measures linked to recovery: cited associations table in every sleep-study report (Fullagar 2015, Walsh 2021, Hausswirth 2014, Murphy 2024 meta-analysis, Lastella 2018, Shapiro 1981, Taylor 1997, Borbely 1982, Park 2021, Nishida & Walker 2007, Perlis 2001) and a "recovery reading" card citing Meeusen 2013: associations, not a diagnosis | implemented |
+| 13 | Recovery blood markers: `recovery_blood` adapter in recovery.py. CK, CRP, urea (as BUN), cortisol, testosterone, T:C ratio (nmol/nmol x 1000). Units converted with the P01 biomarker catalogue (`biomarkers.standardise_key`); standard adult ranges by sex (Mayo Clinic Labs) shown as context only; protocol = sample time (morning_fasted / after_training). Cortisol, testosterone and urea are P05-only catalogue entries so P01 CSV import is unchanged. Limits cite Hecksteden 2016, Mougios 2007, Meeusen 2013, Adlercreutz 1986 | implemented/tested |
+| 13 | P01 cross-reference: sleep, morning heart check and sleep-study reports show resting HRV (RMSSD, SDNN) and resting HR from this athlete's P01 HRV reports (table with z and link, trend charts), so they are not typed twice (`api._p01_cross`) | implemented/tested |
+| 18 | `physionet-sleep-edfx` connector (Sleep-EDF Expanded, ODC-By): sleep-cassette PSG + hypnogram pairs, sha256-checked; only 2 nights per person, so reports are baseline-building, not a full comparison | implemented/tested (mocked fetch) |
+| 18 | `atlas-synthetic-p05` gained recovery_blood (4 weekly tests), sleep_study (3 SYNTHETIC PSG nights per athlete, 100 Hz Fpz-Cz/Pz-Oz with spindles and slow waves, ~12 MB each) and hrv (5 min RR from the morning entries, for the P01 cross-reference). RC01 test night short and broken with less delta, RC03 better | implemented/tested |
+| 18 | Wearable sleep exports (Oura, WHOOP, Garmin) | planned (typed sleep covers wearable numbers) |
 
 ## Not in this release
 
 | Item | Status |
 |---|---|
-| P05 lab hypnograms (Sleep-EDF), wearable sleep exports, readiness overview | planned (typed P05 parts are implemented) |
+| P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
 | P04 workload and agility; P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |

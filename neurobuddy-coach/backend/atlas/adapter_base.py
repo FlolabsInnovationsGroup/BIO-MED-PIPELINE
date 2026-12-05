@@ -240,6 +240,8 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
               f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
         for tr in ctx.get('trends') or []:
             body.append(render.trend_chart(tr))
+    if 'cross_refs' in ctx:
+        body.append(render.cross_reference_block(ctx['cross_refs']))
     metrics = ctx.get('metrics') or adapter.metrics
     body.append(render.stats_block(threshold_sd=(a.get('params') or {}).get('threshold_sd', 3.0),
                                    min_sessions=max((m.min_sessions for m in metrics), default=baseline.MIN_BASELINE_SESSIONS),

@@ -900,6 +900,24 @@ def install(app, base):
             out.append(item)
         return out
 
+    P01_CROSS = ('hrv.rmssd_ms', 'hr.resting_bpm', 'hrv.sdnn_ms')
+
+    def _p01_cross(db, athlete_id):
+        """Resting HRV and RHR of this athlete as P01 Physiological / HRV already reported them (owner 2026-12-05:
+        take them from P01, do not enter them twice). Read from the P01 reports' evidence, never recalculated."""
+        rows = {}
+        for r in all_reports(db, athlete_id=athlete_id, pipeline_id='P01', include_references=False, include_children=True):
+            if r['module_id'] != 'hrv':
+                continue
+            for e in report_evidence_rows(db, r):
+                if e.get('metric_id') not in P01_CROSS or e.get('value') is None:
+                    continue
+                key = (e.get('session_id') or e.get('date') or r['report_id'], e['metric_id'])
+                old = rows.get(key)
+                if old is None or (old.get('z') is None and e.get('z') is not None):
+                    rows[key] = {**e, 'report_title': r['title'], 'report_url': r['html_url'], 'synthetic': e.get('synthetic')}
+        return sorted(rows.values(), key=lambda e: (e.get('date') or '', e['metric_id']))
+
     def publish_report(report_id, html, evidence_doc, extra_files=None):
         folder = report_dir(report_id)
         tmp = REPORTS / f'.{report_id}.part'
@@ -990,6 +1008,9 @@ def install(app, base):
                'excluded': plan.get('excluded') or [], 'history_sessions': [sess for _, sess in hist_sessions],
                'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else [],
                'reference_sessions': references}
+        if getattr(ad, 'cross_reference', False):
+            with database() as db:
+                ctx['cross_refs'] = _p01_cross(db, athlete['id'])
         html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,
                         'module_id': ad.module_id, 'role': 'descriptive' if mode == 'single' else 'comparison',

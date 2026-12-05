@@ -71,8 +71,25 @@ CATALOGUE = {
                            'unit': 'mg/L', 'factors': {'mg/l': 1.0, 'mg/dl': 10.0},
                            'ranges': {'any': (None, 5.0)},
                            'source': f'{MAYO}, CRP (https://www.mayocliniclabs.com/test-catalog/overview/9731): <5.0 mg/L, all ages'},
+    # added 2026-12-05 for P05 recovery blood markers (ranges checked in the Mayo catalogue that day). 'p05_only':
+    # P01 lab CSVs keep these markers as given (unchanged behaviour; the cortisol range is the a.m. one).
+    'cortisol': {'p05_only': True, 'name': 'Cortisol (morning)', 'aliases': ('cortisol', 'serum cortisol', 'cortisol am', 'morning cortisol'),
+                 'unit': 'ug/dL', 'factors': {'ug/dl': 1.0, 'nmol/l': 1 / 27.59},
+                 'ranges': {'any': (7, 25)},
+                 'source': f'{MAYO}, CORT (https://www.mayocliniclabs.com/test-catalog/overview/8545): adults a.m. 7-25 mcg/dL '
+                           '(p.m. 2-14); 1 mcg/dL = 27.59 nmol/L'},
+    'testosterone': {'p05_only': True, 'name': 'Testosterone (total)', 'aliases': ('testosterone', 'total testosterone', 'testosterone total'),
+                     'unit': 'ng/dL', 'factors': {'ng/dl': 1.0, 'nmol/l': 1 / 0.03467},
+                     'ranges': {'male': (240, 950), 'female': (8, 60)},
+                     'source': f'{MAYO}, TTFB (https://www.mayocliniclabs.com/test-catalog/overview/83686): 19 years and older, '
+                               'males 240-950, females 8-60 ng/dL; 1 ng/dL = 0.03467 nmol/L'},
+    'urea_nitrogen': {'p05_only': True, 'name': 'Urea nitrogen (BUN)', 'aliases': ('bun', 'blood urea nitrogen', 'urea nitrogen'),
+                      'unit': 'mg/dL', 'factors': {'mg/dl': 1.0, 'mmol/l': 2.801},
+                      'ranges': {'male': (8, 24), 'female': (6, 21)},
+                      'source': f'{MAYO}, BUN (https://www.mayocliniclabs.com/test-catalog/overview/81793): 18 years and older, '
+                                'males 8-24, females 6-21 mg/dL; urea mmol/L x 2.801 = BUN mg/dL'},
 }
-_ALIAS = {a: k for k, c in CATALOGUE.items() for a in c['aliases']}
+_ALIAS = {a: k for k, c in CATALOGUE.items() if not c.get('p05_only') for a in c['aliases']}
 
 
 def _unit_key(unit: str) -> str:
@@ -91,6 +108,12 @@ def standard_range(key: str, sex: str, age=None):
     if sex == 'female' and 'female_51' in r and age is not None and age >= 51:
         return (*r['female_51'], c['source'])
     return (*r[sex], c['source'])
+
+
+def standardise_key(key: str, unit: str):
+    """Like standardise, by catalogue key (P05 typed lab results)."""
+    f = CATALOGUE[key]['factors'].get(_unit_key(unit))
+    return None if f is None else (key, CATALOGUE[key]['name'], CATALOGUE[key]['unit'], f)
 
 
 def standardise(marker: str, unit: str):

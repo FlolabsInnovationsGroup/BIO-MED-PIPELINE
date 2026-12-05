@@ -109,6 +109,19 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Wellness questionnaire (5 items, 1-5)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'fatigue, sleep quality, muscle soreness, stress, mood (McLean et al. 2010 anchors)'},
     ],
+    ('P05', 'sleep_study'): [
+        {'id': 'psg', 'label': 'Overnight PSG: signal EDF + scored hypnogram', 'formats': '.edf (+ EDF+ or CSV/TXT hypnogram)',
+         'status': 'supported', 'columns': 'EEG channel(s) such as Fpz-Cz or C4-M1; hypnogram in 30 s epochs (W, N1, N2, N3, REM '
+                                           'or R&K 1-4, R); PhysioNet Sleep-EDF layout works as is'},
+        {'id': 'psg_auto', 'label': 'PSG EDF without hypnogram (YASA staging)', 'formats': '.edf', 'status': 'supported',
+         'columns': 'set the shelf staging to psg_auto_yasa; estimated stages are kept apart from scored nights'},
+        {'id': 'wearable_export', 'label': 'Wearable sleep export (Oura, WHOOP, Garmin)', 'formats': 'CSV / API', 'status': 'planned',
+         'columns': 'device connector not built; type the night in P05 Sleep for now'},
+    ],
+    ('P05', 'recovery_blood'): [
+        {'id': 'form', 'label': 'Lab results typed in the form', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'CK, CRP, urea / BUN, morning cortisol, total testosterone (any subset) with units; sample time; sex for ranges'},
+    ],
     ('P05', 'soreness'): [
         {'id': 'form', 'label': 'Soreness rating (0-10)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'overall muscle soreness 0 not sore - 10 severely sore; optional legs and upper body (Sikorski et al. 2013)'},

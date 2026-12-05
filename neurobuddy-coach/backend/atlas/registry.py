@@ -46,14 +46,17 @@ PIPELINES = [
                  _m('workload', 'Workload'), _m('agility', 'Agility'),
                  _m('vo2max_ref', 'VO2 max (from P01, not recomputed)', REFERENCE, references='P01/vo2max')]},
     {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery and readiness',
-     'scope': 'Typed morning check-ins: sleep, a five-item wellness questionnaire, muscle soreness, perceived recovery, '
-              'and resting heart rate with HRV, each '
-              'against the athlete\'s own baseline. No composite readiness score (none is validated).',
+     'scope': 'Typed morning check-ins (sleep, a five-item wellness questionnaire, muscle soreness, perceived recovery, '
+              'resting heart rate with HRV), overnight sleep studies (PSG EDF + hypnogram, sleep EEG with the Neuro-Buddy '
+              'method) and recovery blood markers, each against the athlete\'s own baseline; P01 resting HRV and RHR shown '
+              'alongside. No composite readiness score (none is validated).',
      'modules': [_m('sleep', 'Sleep', IMPLEMENTED, engine='atlas.recovery'),
                  _m('wellness', 'Wellness', IMPLEMENTED, engine='atlas.recovery'),
                  _m('soreness', 'Muscle soreness', IMPLEMENTED, engine='atlas.recovery'),
                  _m('perceived_recovery', 'Perceived recovery', IMPLEMENTED, engine='atlas.recovery'),
                  _m('morning_hr', 'Morning heart rate and HRV', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('sleep_study', 'Sleep study (PSG / EDF, sleep EEG)', IMPLEMENTED, engine='atlas.sleep_study'),
+                 _m('recovery_blood', 'Recovery blood markers', IMPLEMENTED, engine='atlas.recovery'),
                  _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'),
                  _m('readiness', 'Recovery / readiness')]},
     {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
@@ -158,7 +161,7 @@ PROVIDERS = {
     'oura': {'id': 'oura', 'name': 'Oura v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
              'requirements': 'Registered app and OAuth with sleep/readiness scopes.'},
     'sleep_edf': {'id': 'sleep_edf', 'name': 'PhysioNet Sleep-EDF Expanded', 'kind': 'public_dataset',
-                  'status': PLANNED, 'modules': ['P05/sleep'], 'dataset_url': 'https://physionet.org/content/sleep-edfx/1.0.0/'},
+                  'status': IMPLEMENTED, 'modules': ['P05/sleep_study'], 'dataset_url': 'https://physionet.org/content/sleep-edfx/1.0.0/'},
     'soccermon': {'id': 'soccermon', 'name': 'SoccerMon', 'kind': 'public_dataset', 'status': PLANNED,
                   'modules': ['P04/workload', 'P06/checkin', 'P09/load', 'P11/history'],
                   'dataset_url': 'https://datasets.simula.no/soccermon/'},

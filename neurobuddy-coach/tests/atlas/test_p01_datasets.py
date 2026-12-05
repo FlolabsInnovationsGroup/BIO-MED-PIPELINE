@@ -88,7 +88,8 @@ def test_links_and_ids_resolve_to_connected_datasets():
         datasets.resolve('https://zenodo.org/records/10841412', 'physionet-nsr2db')
     parts = {p: [d['id'] for d in datasets.for_part(p)] for p in ('hrv', 'vo2max', 'lactate', 'cardio_response', 'biomarkers')}
     # datasets with repeated sessions of one person come first (they can fill Baseline shelves)
-    assert parts == {'hrv': ['zenodo-21490601', 'physionet-nsr2db'], 'vo2max': ['physionet-treadmill-cpet'],
+    # atlas-synthetic-p05 also feeds P01 HRV: RR mornings of the SYNTHETIC recovery athletes (2026-12-05)
+    assert parts == {'hrv': ['zenodo-21490601', 'physionet-nsr2db', 'atlas-synthetic-p05'], 'vo2max': ['physionet-treadmill-cpet'],
                      'lactate': ['zenodo-10841412', 'atlas-synthetic-p01'], 'cardio_response': ['physionet-treadmill-cpet'],
                      'biomarkers': ['physionet-mimic-iv-demo', 'cdc-nhanes-2017-2018', 'atlas-synthetic-p01']}
 

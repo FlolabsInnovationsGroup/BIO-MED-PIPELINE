@@ -272,12 +272,20 @@
   const ENTRY_HINT = {strength: 'Pick the exercise and type the weight.', sprint: 'Type the distance and time and add the video of the athlete running.',
     endurance: 'Type the distance and time and add the video of the athlete running.', sleep: 'Type bedtime, wake time and, if known, hours asleep.',
     wellness: 'Five 1-5 ratings each morning.', soreness: 'Overall muscle soreness 0-10, legs and upper body if useful.',
-    perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
+    perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.',
+    recovery_blood: 'Type the lab results you have (CK, CRP, urea, cortisol, testosterone) with their units.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'recovery_blood') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Sample date', `type="date" value="${today()}" required`)}
+        <label class="field">Sample time<select id="ent-sample_time">${(o.sample_times || []).map(x => opt(x, x.replace('_', ' '), 'morning_fasted')).join('')}</select></label>
+        <label class="field">Sex (picks the reference range)<select id="ent-sex">${(o.sexes || []).map(x => opt(x, x, 'not given')).join('')}</select></label>
+        ${fld('hst', 'Hours since the last hard session (optional)', 'type="number" step="1" min="0" max="240"')}</div>
+      <div class="atlas-entry-grid">${(o.markers || []).map(mk => `<div class="field">${esc(mk.label)} (optional)<div class="atlas-entry-row"><input id="ent-${mk.id}" type="number" step="any" min="0" aria-label="${esc(mk.label)} value"><select id="ent-${mk.id}_unit" aria-label="${esc(mk.label)} unit">${mk.units.map(u => opt(u, u, mk.units[0])).join('')}</select></div></div>`).join('')}</div>
+      <p class="helper">Same lab, same time of day (morning, fasted, rested) every time. Units are converted with the P01 Biomarkers catalogue; standard ranges are context, the athlete's own results are the comparison. Not a diagnosis.</p>`;
     if (part === 'soreness') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         ${(o.items || []).map(i => rate10(i.id, i.label + (i.required ? '' : ' (optional)'), '0 not sore at all - 10 severely sore', i.required)).join('')}</div>
@@ -382,6 +390,14 @@
       if (Object.values(items).some(x => x === null)) throw new Error('Rate all five items.');
       const total = Object.values(items).reduce((a, b) => a + b, 0);
       return {entry: {date, ...items}, protocol: 'mclean_5item', label: `Wellness ${date} · ${total}/25`};
+    }
+    if (part === 'recovery_blood') {
+      const mk = m.adapter.entry_options.markers || [];
+      const vals = Object.fromEntries(mk.flatMap(x => [[x.id, numv(x.id)], [`${x.id}_unit`, val(`${x.id}_unit`)]]));
+      if (mk.every(x => vals[x.id] === null)) throw new Error('Type at least one lab result.');
+      const st = val('sample_time') || 'morning_fasted';
+      return {entry: {date, ...vals, sex: val('sex') || 'not given', sample_time: st, hours_since_training: numv('hst')},
+              protocol: st, label: `Blood test ${date}${vals.ck !== null ? ` · CK ${vals.ck} ${vals.ck_unit}` : ''}`};
     }
     if (part === 'soreness') {
       const items = Object.fromEntries((m.adapter.entry_options.items || []).map(i => [i.id, numv(i.id)]));

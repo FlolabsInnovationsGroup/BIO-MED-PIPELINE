@@ -197,3 +197,32 @@ def _z_text(tr: dict) -> str:
     if not zs:
         return ''
     return ' Test z score: ' + ', '.join(f'{z:+.2f}' for z in zs) + ' (SD units from the personal mean).'
+
+
+def cross_reference_block(rows: list[dict]) -> str:
+    """Resting HRV and RHR from P01 Physiological / HRV, as P01 reported them (no re-entry, no recalculation)."""
+    head = ('<h3>From P01 Physiological / HRV (resting HRV and resting heart rate)</h3>'
+            '<p class="note">Taken from this athlete\'s P01 HRV reports so nothing is typed twice. Values, personal ranges '
+            'and z scores are P01\'s own (RR intervals, Task Force 1996 methods); P05 does not recalculate them.</p>')
+    if not rows:
+        return head + ('<p class="note">No P01 HRV reports for this athlete yet. Upload RR intervals or ECG in P01 '
+                       'Physiological / HRV and they appear here.</p>')
+    by_metric: dict[str, list] = {}
+    for r in rows:
+        by_metric.setdefault(r['metric_id'], []).append(r)
+    out = [head, table(['Date', 'Value', 'Result', 'P01 personal range', 'z', 'P01 flag', 'P01 report'],
+                       [[esc(r.get('date') or ''), esc(r['label']), f'{num(r["value"])} {esc(r["unit"])}',
+                         f'{num(r.get("baseline_low"))} to {num(r.get("baseline_high"))}' if r.get('baseline_low') is not None else '-',
+                         num(r.get('z')), esc(FLAG_TEXT.get(r.get('flag'), r.get('flag') or '')),
+                         f'<a href="{esc(r["report_url"])}">{esc(r["report_title"])}</a>'
+                         + (' (synthetic)' if r.get('synthetic') and 'synthetic' not in r['report_title'].lower() else '')]
+                        for r in rows])]
+    for mid in ('hrv.rmssd_ms', 'hr.resting_bpm'):
+        pts = by_metric.get(mid) or []
+        if len(pts) >= 2:
+            out.append(line_svg([(i, r['value']) for i, r in enumerate(pts)], title=f'P01 {pts[0]["label"]} by session',
+                                x_label='P01 session (oldest first)', y_label=f'{pts[0]["label"]} ({pts[0]["unit"]})',
+                                markers=[(len(pts) - 1, pts[-1]['value'])]))
+            out.append(f'<p class="note">P01 {esc(pts[0]["label"])}: {len(pts)} session(s) from {esc(pts[0].get("date") or "")} '
+                       f'to {esc(pts[-1].get("date") or "")}; red dot = latest.</p>')
+    return ''.join(out)
