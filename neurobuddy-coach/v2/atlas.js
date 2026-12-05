@@ -284,7 +284,7 @@
         <label class="field">Sample time<select id="ent-sample_time">${(o.sample_times || []).map(x => opt(x, x.replace('_', ' '), 'morning_fasted')).join('')}</select></label>
         <label class="field">Sex (picks the reference range)<select id="ent-sex">${(o.sexes || []).map(x => opt(x, x, 'not given')).join('')}</select></label>
         ${fld('hst', 'Hours since the last hard session (optional)', 'type="number" step="1" min="0" max="240"')}</div>
-      <div class="atlas-entry-grid">${(o.markers || []).map(mk => `<div class="field">${esc(mk.label)} (optional)<div class="atlas-entry-row"><input id="ent-${mk.id}" type="number" step="any" min="0" aria-label="${esc(mk.label)} value"><select id="ent-${mk.id}_unit" aria-label="${esc(mk.label)} unit">${mk.units.map(u => opt(u, u, mk.units[0])).join('')}</select></div></div>`).join('')}</div>
+      <div class="atlas-entry-grid">${(o.markers || []).map(mk => `<div class="field">${esc(mk.label)} (optional)<div class="atlas-entry-unit"><input id="ent-${mk.id}" type="number" step="any" min="0" aria-label="${esc(mk.label)} value"><select id="ent-${mk.id}_unit" aria-label="${esc(mk.label)} unit">${mk.units.map(u => opt(u, u, mk.units[0])).join('')}</select></div></div>`).join('')}</div>
       <p class="helper">Same lab, same time of day (morning, fasted, rested) every time. Units are converted with the P01 Biomarkers catalogue; standard ranges are context, the athlete's own results are the comparison. Not a diagnosis.</p>`;
     if (part === 'soreness') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}

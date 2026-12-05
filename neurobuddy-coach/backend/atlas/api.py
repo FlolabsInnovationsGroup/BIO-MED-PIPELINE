@@ -754,8 +754,15 @@ def install(app, base):
             for sid in [plan['test_shelf_id']] + plan['baseline_shelf_ids']:
                 ids.append([sid, sorted(f['sha256'] for f in shelf_files(db, sid))])
         ad = adapters.get(body.pipeline_id, body.module_id)
+        cross = []
+        if getattr(ad, 'cross_reference', False):
+            # The report also shows P01 HRV/RHR: a new or deleted P01 report must give a new job, not reuse the old one.
+            for aid in sorted({plan.get('athlete_id') for plan in check['plans'] if plan.get('athlete_id')}):
+                cross.append([aid, sorted(f"{r['report_id']}:{r.get('revision')}" for r in all_reports(
+                    db, athlete_id=aid, pipeline_id='P01', include_references=False, include_children=True)
+                    if r['module_id'] == 'hrv')])
         raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'],
-                          ad.engine_version if ad else hrv.ENGINE_VERSION], sort_keys=True)
+                          ad.engine_version if ad else hrv.ENGINE_VERSION] + ([cross] if cross else []), sort_keys=True)
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @router.post('/jobs', status_code=202)

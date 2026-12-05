@@ -117,14 +117,20 @@ def test_synthetic_recovery_blood_rc01(cli):
 def test_p01_hrv_shown_in_p05_morning_report(cli):
     team = cli.post('/api/v3/teams', json={'name': 'P05 cross'}).json()['id']
     ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC RC02'}).json()['id']
-    for part, pipe in (('hrv', 'P01'), ('morning_hr', 'P05')):
-        res = cli.post('/api/v3/datasets/atlas-synthetic-p05/series', json={'athlete_id': ath, 'module_id': part, 'participant': 'RC02'})
-        assert res.status_code == 202, res.text
-        for sh in res.json()['shelves']:
-            assert wait(cli, f'/api/v3/imports/{sh["import_id"]}')['status'] == 'ready'
+    jobs = []
+    # morning check first (no P01 yet), then P01 HRV, then the same morning job again: it must not reuse the old report
+    for part, pipe, load in (('morning_hr', 'P05', True), ('hrv', 'P01', True), ('morning_hr', 'P05', False)):
+        if load:
+            res = cli.post('/api/v3/datasets/atlas-synthetic-p05/series', json={'athlete_id': ath, 'module_id': part, 'participant': 'RC02'})
+            assert res.status_code == 202, res.text
+            for sh in res.json()['shelves']:
+                assert wait(cli, f'/api/v3/imports/{sh["import_id"]}')['status'] == 'ready'
         job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath, 'pipeline_id': pipe, 'module_id': part, 'params': {}}).json()
         j = wait(cli, f'/api/v3/jobs/{job["id"]}', timeout=120)
         assert j['status'] == 'completed', j
+        jobs.append(job)
+    assert jobs[2]['reused'] is False and jobs[2]['id'] != jobs[0]['id']
+    assert 'No P01 HRV reports' in cli.get(f'/api/v3/reports/{wait(cli, f"/api/v3/jobs/{jobs[0]['id']}")["report_ids"][0]}/html').text
     html = cli.get(f'/api/v3/reports/{j["report_ids"][0]}/html').text
     assert 'From P01 Physiological / HRV' in html and 'RMSSD' in html and 'Resting heart rate (mean)' in html
     assert 'No P01 HRV reports' not in html
