@@ -515,8 +515,9 @@ class RecoveryBloodAdapter(_TypedAdapter):
             else:
                 lo, hi, src = rng
                 flag = biomarkers.lab_range_flag(m['std'], lo, hi)
-                ctx[mid] = (f'{biomarkers.LAB_TEXT[flag]} ({num(lo) if lo is not None else "-"} to '
-                            f'{num(hi) if hi is not None else "-"} {m["std_unit"]}, {src.split(" (")[0]}). '
+                span = (f'{num(lo)} to {num(hi)}' if lo is not None and hi is not None
+                        else f'up to {num(hi)}' if hi is not None else f'{num(lo)} or more')
+                ctx[mid] = (f'{biomarkers.LAB_TEXT[flag]} ({span} {m["std_unit"]}, {src.split(" (")[0]}). '
                             f'{"From the lab report" if e.get("lab_pdf") else "Typed"}: {num(m["value"])} {m["unit"]}'
                             + (f', assay {m["assay"]}' if m.get('assay') else '') + '.')
                 if flag != 'within_lab_range':
