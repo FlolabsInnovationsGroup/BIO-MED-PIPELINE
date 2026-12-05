@@ -16,8 +16,10 @@ Three input forms, each with its own metric IDs (never pooled in one baseline):
   most-forward heel position relative to the pelvis; in running this comes slightly before touchdown (the swing
   leg pulls back first), so touchdown is the first frame after it where the lowest foot point (heel or toe) is
   within 2 % of leg length of the ground level, and toe-off is the first frame where it rises above that band.
-  Ground level = 98th percentile of the lowest foot point in the clip, so the camera must be still and the
-  ground level (treadmill, track). Zeni's toe-off (most backward toe) is not used: in running the foot keeps
+  Ground level = 98th percentile of the lowest foot point within +-0.6 s of the frame (about one stride), and
+  leg length is taken locally the same way, so a runner passing a still camera also works. If no foot-height
+  contact follows a Zeni frame (camera panning or tilting fast), Zeni's frame is kept as the contact for cadence
+  and angles, and that stride has no contact time. Zeni's toe-off (most backward toe) is not used: in running the foot keeps
   moving backward after it leaves the ground, so it would be late.
 - Cadence (steps/min) = 60 / mean step time; stride time per leg; ground contact time = toe-off - contact and duty
   factor = contact / stride, only when the video has at least 50 frames/s (at 30 frames/s one frame is 33 ms,
@@ -389,6 +391,21 @@ def _clean(track: dict):
     return tu[a:b], seg, cutoff, vis
 
 
+def _rolling(x, fps, q, half_s=0.6):
+    """Percentile q of x in a window of +-half_s seconds around each frame (ignores NaN)."""
+    h = max(1, int(round(half_s * fps)))
+    xp = np.pad(np.asarray(x, float), h, mode='edge')
+    win = np.lib.stride_tricks.sliding_window_view(xp, 2 * h + 1)
+    return np.nanpercentile(win, q, axis=1)
+
+
+def _local_ground(low_y, fps):
+    """Ground level per frame: 98th percentile of the lowest foot point within +-0.6 s (about one stride), so a
+    runner passing a still camera (ground line changes with depth) or a slowly tilting camera still works; on a
+    treadmill with a still camera it equals the clip-wide level."""
+    return _rolling(low_y, fps, 98)
+
+
 def _ang(v, d):
     """Angle of 2D vectors from straight down, positive towards the direction of travel (degrees)."""
     return np.degrees(np.arctan2(d * v[:, 0], v[:, 1]))
@@ -427,6 +444,9 @@ def analyze_track(track: dict) -> dict:
                         + np.linalg.norm(seg[f'{s}_knee'] - seg[f'{s}_ankle'], axis=1) for s in ('left', 'right')])
     if not np.isfinite(leg) or leg < 20:
         raise AdapterInputError('The runner is too small in the frame (leg shorter than 20 px). Film closer, whole body in view.')
+    leg_t = _rolling(np.nanmean([np.linalg.norm(seg[f'{s}_hip'] - seg[f'{s}_knee'], axis=1)
+                                 + np.linalg.norm(seg[f'{s}_knee'] - seg[f'{s}_ankle'], axis=1) for s in ('left', 'right')], axis=0),
+                     fps, 50)
     J = joint_series(seg, d)
     events, legs = {}, {}
     dist = max(2, int(0.4 * fps))
@@ -439,20 +459,24 @@ def analyze_track(track: dict) -> dict:
         # (heel or toe) is on the ground when it is within 2 % of leg length of the ground level (the 98th
         # percentile of that point over the clip; static camera, level ground or treadmill).
         low_y = np.fmax(seg[f'{s}_heel'][:, 1], seg[f'{s}_foot_index'][:, 1])
-        ground = np.nanpercentile(low_y, 98)
-        on = (ground - low_y) <= 0.02 * leg
-        hs, to = [], []
+        ground = _local_ground(low_y, fps)
+        on = (ground - low_y) <= 0.02 * leg_t
+        hs, to, zeni = [], [], 0
         for c in cand:
             end = min(len(on), c + max(2, int(0.35 * fps)))
             hit = np.where(on[c:end])[0]
             if not len(hit):
+                # no foot-height contact (camera moving, runner changing depth): keep Zeni's frame as the
+                # contact so cadence and angles stay available; contact time is not measured for this stride
+                hs.append(int(c))
+                zeni += 1
                 continue
             h = c + int(hit[0])
             off = np.where(~on[h:])[0]
             hs.append(h)
             if len(off):
                 to.append(h + int(off[0]))
-        hs = np.asarray(hs, int)
+        hs = np.asarray(sorted(set(hs)), int)
         to = np.asarray(to, int)
         strides = []
         for h0, h1 in zip(hs, hs[1:]):
@@ -472,7 +496,7 @@ def analyze_track(track: dict) -> dict:
                             'curve_hip': np.interp(np.linspace(h0, h1, 101), np.arange(len(t)), J[f'hip_{s}']).tolist()})
         events[s] = [int(x) for x in hs]
         lv = float(np.mean([vis[f'{s}_{p}'] for p in ('hip', 'knee', 'ankle', 'heel', 'foot_index')]))
-        legs[s] = {'strides': strides, 'visibility': lv, 'contacts': len(hs), 'toe_offs': len(to)}
+        legs[s] = {'strides': strides, 'visibility': lv, 'contacts': len(hs), 'toe_offs': len(to), 'zeni_contacts': zeni}
     usable = [s for s in ('left', 'right') if len(legs[s]['strides']) >= 3]
     if not usable:
         raise AdapterInputError('Fewer than 3 complete strides were found for either leg. Film at least 6-8 s of steady '
@@ -525,6 +549,20 @@ def analyze_track(track: dict) -> dict:
     if n_str < 5:
         quality = 'limited'
         notes.append(f'Only {n_str} complete strides per leg: values are less stable. Film 10-20 s of steady running.')
+    implausible = []
+    if v['gait.vertical_osc_pct_leg.pose2d'] is not None and v['gait.vertical_osc_pct_leg.pose2d'] > 25:
+        implausible.append(f'pelvis moves {v["gait.vertical_osc_pct_leg.pose2d"]:.0f} % of leg length up and down per step')
+    if v['gait.step_time_si_pct.pose2d'] is not None and abs(v['gait.step_time_si_pct.pose2d']) > 25:
+        implausible.append(f'left and right step times differ by {abs(v["gait.step_time_si_pct.pose2d"]):.0f} %')
+    if implausible:
+        quality = 'limited'
+        notes.append('Implausible values (' + '; '.join(implausible) + '): tracking may have jumped between people, or '
+                     'the camera moved. Use footage with one runner, filmed from the side with a still camera.')
+    zc = sum(legs[s]['zeni_contacts'] for s in good)
+    if zc:
+        notes.append(f'{zc} foot contact(s) could not be confirmed from foot height (moving camera or the runner changing '
+                     'distance); they use the most-forward heel frame, a frame or two before touchdown, and have no '
+                     'contact time.')
     curves = {}
     for s in ('left', 'right'):
         if legs[s]['strides']:
@@ -594,9 +632,66 @@ def parse_lab_json(text: str) -> dict:
 
 
 # ------------------------------------------------------------------ adapter
+# Running-form reference from the literature. There is no single ideal running technique (Moore 2016): these are
+# typical values of trained runners and the direction of the published associations, never a target or a diagnosis.
+REF_SOURCES = {
+    'folland': ('Folland JP, Allen SJ, Black MI, Handsaker JC, Forrester SE. Running technique is an important component '
+                'of running economy and performance. Med Sci Sports Exerc 2017;49(7):1412-1423.',
+                'https://pmc.ncbi.nlm.nih.gov/articles/PMC5473370/'),
+    'moore': ('Moore IS. Is there an economical running technique? A review of modifiable biomechanical factors '
+              'affecting running economy. Sports Med 2016;46(6):793-807.', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4887549/'),
+    'heiderscheit': ('Heiderscheit BC, Chumanov ES, Michalski MP, Wille CM, Ryan MB. Effects of step rate manipulation on '
+                     'joint mechanics during running. Med Sci Sports Exerc 2011;43(2):296-302.',
+                     'https://pmc.ncbi.nlm.nih.gov/articles/PMC3022995/'),
+    'souza': ('Souza RB. An evidence-based videotaped running biomechanics analysis. Phys Med Rehabil Clin N Am '
+              '2016;27(1):217-236.', 'https://pubmed.ncbi.nlm.nih.gov/26616185/'),
+}
+FOLLAND_COHORT = '97 trained runners (distance runners, 10-12 km/h treadmill, 3D motion capture)'
+LITERATURE = {   # metric key -> (mean, SD or None, cohort, what the research says, sources)
+    'cadence_spm': (166.8, 10.7, FOLLAND_COHORT + '; 83.4 +- 5.4 strides/min x 2',
+                    'Higher step rate went with lower energy cost (r = -0.32). Raising step rate 5-10 % above a runner\'s '
+                    'own preferred rate lowered knee and hip loading (preferred 172.6 +- 8.8 steps/min, 45 recreational '
+                    'runners). Trained runners already run within about 3 % of their most economical rate.',
+                    ('folland', 'heiderscheit', 'moore')),
+    'contact_time_ms': (246.0, 22.0, FOLLAND_COHORT,
+                        'Shorter contact went with faster season-best times (r = -0.35) but not with energy cost; across '
+                        'studies the link with economy is equivocal.', ('folland', 'moore')),
+    'duty_factor_pct': (34.0, 3.0, FOLLAND_COHORT, 'A lower duty factor went with faster times (r = -0.28).', ('folland',)),
+    'knee_flex_peak_deg': (40.1, 5.8, FOLLAND_COHORT,
+                           'A more extended knee in contact went with lower energy cost (r = -0.53). Clinical video '
+                           'guidance says peak knee flexion normally approaches about 45 deg and much less may mean less '
+                           'shock absorption. The two pull in opposite directions: there is no single best value.',
+                           ('folland', 'souza')),
+    'trunk_lean_deg': (10.3, 3.7, FOLLAND_COHORT + ' (trunk segment vs vertical)',
+                       'A more upright trunk went with faster times (r = 0.24); other studies disagree, so the evidence '
+                       'is conflicting.', ('folland', 'moore')),
+    'foot_angle_contact_deg': (8.9, 9.4, FOLLAND_COHORT,
+                               'Not related to energy cost; foot strike pattern has a negligible effect on economy, and '
+                               'habitual rearfoot strikers may lose economy by switching.', ('folland', 'moore')),
+    'vertical_osc_pct_leg': (None, None, FOLLAND_COHORT + ': 4.6 +- 0.7 % of body height during contact (a different '
+                             'measure, so no number is compared here)',
+                             'Less vertical oscillation was the strongest technique predictor of lower energy cost '
+                             '(r = 0.53); a review agrees that reducing it should be encouraged.', ('folland', 'moore')),
+    'hip_ext_peak_deg': (None, None, 'no normal range published',
+                         'The optimal amount of hip extension "remains elusive" and may vary by runner.', ('souza',)),
+}
+REF_Z = 2.0   # reference-footage flag: more than 2 SD from the reference clips' mean
+
+
+def lit_position(value, mean, sd):
+    if value is None or mean is None or not sd:
+        return 'not compared'
+    z = (value - mean) / sd
+    if abs(z) <= 1:
+        return 'within 1 SD of the cohort'
+    side = 'above' if z > 0 else 'below'
+    return f'{"1-2" if abs(z) <= 2 else "more than 2"} SD {side} the cohort'
+
+
 class GaitAdapter(Adapter):
     pipeline_id, module_id, name = 'P03', 'gait', 'Gait / running'
     engine_version = ENGINE_VERSION
+    reference_footage = True     # shelves with role 'reference' build a footage reference profile
     metrics = METRICS
     suffixes = VIDEO_SUFFIXES + ('.csv', '.txt', '.json')
     max_upload_mb = 200
@@ -621,7 +716,7 @@ class GaitAdapter(Adapter):
         'the far leg is partly hidden. Film every session the same way (camera at hip height, perpendicular to the '
         'running direction, 3-5 m away, same speed and shoes) so sessions stay comparable.',
         'Foot contact and toe-off come from body landmarks (heel position and toe height), not a force plate; '
-        'they can be off by a frame or two, so contact time is an estimate. The camera must not move.',
+        'they can be off by a frame or two, so contact time is an estimate. Keep the camera still (a runner passing a still camera is fine).',
         'The video is not calibrated, so distances are given relative to leg length (no centimetres). Lab 3D values '
         '(motion capture) are calibrated; they have their own metric IDs and are never pooled with video values.',
         'Running speed changes cadence, contact time and joint angles. Compare sessions run at a similar speed.',
@@ -770,9 +865,109 @@ class GaitAdapter(Adapter):
         out += render.table(['Leg', 'Contact at (s)', 'Stride (s)', 'Contact (ms)', 'Knee at contact', 'Knee peak', 'Hip ext.', 'Foot angle'], rows)
         return out
 
+    # ---- reference: literature ranges and the coach's reference footage
+    def reference_html(self, ctx):
+        test = ctx['analysis']['sessions'][0]
+        method = ctx['analysis']['source'].get('method')
+        vals = test['values']
+        out = ['<h3>Comparison with the running-form reference</h3>',
+               '<p class="note">There is no single ideal running technique: published studies link some technique '
+               'variables to running economy or performance, mostly as weak to moderate correlations, and some '
+               'findings conflict (Moore 2016). This section shows where the session sits next to (a) published values '
+               'of trained runners and (b) the reference footage in this workspace. It is a reference for coaching '
+               'conversations, not a target and not a diagnosis.</p>',
+               '<h4>(a) Published reference</h4>']
+        rows, used = [], set()
+        for m in METRICS:
+            if not m.metric_id.endswith('.' + str(method)):
+                continue
+            key = m.metric_id.split('.')[1]
+            if key not in LITERATURE:
+                continue
+            mean, sd, cohort, says, src = LITERATURE[key]
+            v = vals.get(m.metric_id)
+            used.update(src)
+            ref = f'{num(mean)} +- {num(sd)} {esc(m.unit)}' if mean is not None else '-'
+            rows.append([esc(m.label), f'{num(v)} {esc(m.unit)}' if v is not None else 'not available', ref,
+                         esc(lit_position(v, mean, sd)) if v is not None else '-', esc(cohort), esc(says),
+                         ', '.join(esc(x.title()) for x in src)])
+        out.append(render.table(['Metric', 'This session', 'Published mean +- SD', 'Position', 'Reference group',
+                                 'What the research says', 'Source'], rows))
+        if method == 'pose2d':
+            out.append('<p class="note">The published values were measured in 3D in a lab at 10-12 km/h; values from one '
+                       'side camera are 2D and change with speed, camera angle and definition, so treat the comparison '
+                       'as orientation only.</p>')
+        out.append('<ul>' + ''.join(f'<li>{esc(REF_SOURCES[k][0])} <a href="{esc(REF_SOURCES[k][1])}">{esc(REF_SOURCES[k][1])}</a></li>'
+                                     for k in ('folland', 'moore', 'heiderscheit', 'souza') if k in used) + '</ul>')
+        refs = [r for r in ctx.get('reference_sessions') or [] if not r.get('error')]
+        same = [r for r in refs if r.get('method') == method]
+        failed = [r for r in ctx.get('reference_sessions') or [] if r.get('error')]
+        out.append('<h4>(b) Reference footage in this workspace</h4>')
+        if not same:
+            out.append('<p class="note">No usable reference footage for this input type yet. Add a Reference shelf under '
+                       'any athlete and upload a side-view clip of a runner whose form you consider a model (same camera '
+                       'set-up and a similar speed as your athletes\' videos).</p>')
+        else:
+            protos = sorted({r['protocol'] for r in same})
+            synth = [r for r in same if r.get('synthetic')]
+            out.append(f'<p class="note">{len(same)} reference clip(s): ' + ', '.join(esc(r['label']) for r in same)
+                       + f'. Conditions: {esc(", ".join(protos))}.'
+                       + (f' {len(synth)} of them are SYNTHETIC (generated, not a real runner).' if synth else '')
+                       + (' The test condition differs from the reference: speed and surface alone change these values.'
+                          if (ctx.get('shelf') or {}).get('protocol') not in (None, *protos) else '') + '</p>')
+            rows = []
+            for m in METRICS:
+                if not m.metric_id.endswith('.' + str(method)):
+                    continue
+                xs = [r['values'].get(m.metric_id) for r in same if r['values'].get(m.metric_id) is not None]
+                v = vals.get(m.metric_id)
+                if not xs and v is None:
+                    continue
+                mu = float(np.mean(xs)) if xs else None
+                sd = float(np.std(xs, ddof=1)) if len(xs) >= 2 else None
+                z = (v - mu) / sd if v is not None and mu is not None and sd else None
+                flag = ('outside the reference range' if z is not None and abs(z) > REF_Z else
+                        'within the reference range' if z is not None else
+                        'needs 2 or more reference clips' if v is not None and len(xs) < 2 else 'not available')
+                rows.append([esc(m.label), f'{num(v)} {esc(m.unit)}' if v is not None else 'not available',
+                             f'{num(mu)}' + (f' +- {num(sd)}' if sd else '') + f' {esc(m.unit)}' if mu is not None else '-',
+                             str(len(xs)), num(z) if z is not None else '-', esc(flag)])
+            out.append(render.table(['Metric', 'This session', 'Reference clips mean +- SD', 'Clips', 'z', 'Position'], rows))
+            out.append(f'<p class="note">z = (session - reference mean) / SD between reference clips; "outside" means '
+                       f'more than {REF_Z:g} SD away. With few reference clips the SD is uncertain and the range is wide.</p>')
+            curves = (test.get('detail') or {}).get('curves') or ctx['analysis']['detail'].get('curves') or {}
+            for joint, title in (('knee', 'Knee flexion'), ('hip', 'Hip flexion / extension')):
+                tc = [curves[f'{joint}_{s}'] for s in ('left', 'right') if f'{joint}_{s}' in curves]
+                rc = []
+                for r in same:
+                    c = (r.get('detail') or {}).get('curves') or {}
+                    legs = [c[f'{joint}_{s}'] for s in ('left', 'right') if f'{joint}_{s}' in c]
+                    if legs:
+                        rc.append(np.mean(np.asarray(legs, float), axis=0))
+                if not tc or not rc:
+                    continue
+                t_mean = np.mean(np.asarray(tc, float), axis=0).round(2)
+                arr = np.asarray(rc, float)
+                mu = arr.mean(axis=0).round(2)
+                band = None
+                if len(rc) >= 2:
+                    sd = arr.std(axis=0, ddof=1)
+                    band = (list(enumerate((mu - sd).round(2))), list(enumerate((mu + sd).round(2))))
+                out.append(render.multi_line_svg(
+                    [{'points': list(enumerate(mu)), 'label': f'reference mean ({len(rc)} clip(s))', 'color': '#8fe3b0'},
+                     {'points': list(enumerate(t_mean)), 'label': 'this session', 'color': '#ff8a9a'}],
+                    title=f'{title}: this session vs reference footage (mean of both legs)',
+                    x_label='Gait cycle (% from foot contact)', y_label='deg', band=band))
+        if failed:
+            out.append('<p class="note">Reference clips not used: ' + '; '.join(f'{esc(r["label"])} ({esc(r["error"])})'
+                                                                              for r in failed) + '</p>')
+        return ''.join(out)
+
     def render(self, ctx):
         from .adapter_base import render_generic
         html = render_generic(self, ctx)
+        if ctx['analysis']['source'].get('method') in ('pose2d', 'mocap3d'):
+            html = html.replace('<h2>5. ', self.reference_html(ctx) + '<h2>5. ', 1)
         if ctx['mode'] != 'comparison':
             return html
         test = ctx['analysis']['sessions'][0].get('detail', {}).get('curves') or {}

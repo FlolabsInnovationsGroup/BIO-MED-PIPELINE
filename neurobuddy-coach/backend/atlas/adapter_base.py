@@ -125,6 +125,7 @@ class Adapter:
     def catalogue(self) -> dict:
         return {'engine': self.engine_version, 'settings': self.all_settings(), 'accept': ','.join(self.suffixes),
                 'intake_note': self.intake_note, 'synthetic_only': self.synthetic_only,
+                'reference_footage': bool(getattr(self, 'reference_footage', False)),
                 'min_baseline_shelves': self.min_baseline_shelves, 'min_baseline_sessions': self.min_baseline_sessions,
                 'fixtures': [{'id': f['id'], 'label': f['label'], 'note': f.get('note', '')} for f in self.fixtures],
                 'metrics': [{'id': m.metric_id, 'label': m.label, 'unit': m.unit, 'min_sessions': m.min_sessions,

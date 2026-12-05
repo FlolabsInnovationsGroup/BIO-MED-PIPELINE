@@ -33,6 +33,7 @@
 .atlas-validation p{margin:6px 0;font-size:12px}
 .atlas-progress{margin-top:12px}
 .atlas-progress ul{margin:6px 0;padding-left:18px;font-size:12px}
+.atlas-role-ref{background:#1f4a3a!important;color:#9ff0c8!important}
 .atlas-role{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;background:#29284e;color:#d2cfff;font-size:10px;margin-right:4px}
 .atlas-filters{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
 .atlas-filters .field{margin:0}

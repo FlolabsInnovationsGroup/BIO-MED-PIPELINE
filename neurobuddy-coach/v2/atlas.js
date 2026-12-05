@@ -201,7 +201,7 @@
   }
   function shelfHTML(s) {
     return `<div class="recording" ${dragAttr({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id})}>
-        <div class="recording-top"><strong><span class="atlas-role">${s.role === 'baseline' ? 'B' : 'T'}</span> ${esc(s.label)}</strong>${badge(s.status)}</div>
+        <div class="recording-top"><strong><span class="atlas-role${s.role === 'reference' ? ' atlas-role-ref' : ''}" title="${esc(s.role)}">${s.role === 'baseline' ? 'B' : s.role === 'reference' ? 'R' : 'T'}</span> ${esc(s.label)}</strong>${badge(s.status)}</div>
         <small>Protocol ${esc(s.protocol)}${s.measurement_date ? ' · measured ' + esc(s.measurement_date) : ''}${s.provenance ? ' · ' + esc(s.provenance.provider_name) + ' ' + esc(s.provenance.record) : ''}</small>
         ${s.files.length ? `<div class="file-pills">${s.files.map(f => `<span class="file-pill" title="SHA-256 ${esc(f.sha256)}">${esc(f.name)}</span>`).join('')}</div>` : ''}
         ${s.missing.length ? `<small class="warning-text">Missing: ${esc(s.missing.join('; '))}</small>` : ''}
@@ -212,13 +212,15 @@
     const shelves = a.shelves.filter(s => s.module_id === m.id);
     const group = role => shelves.filter(s => s.role === role).map(shelfHTML).join('') || '<p class="helper">None yet.</p>';
     const current = m.id === st.module.id;
+    const ref = !!(m.adapter && m.adapter.reference_footage);
     const tag = m.status === 'fixture' ? '<span class="atlas-part-tag atlas-fixture">synthetic fixtures only</span>' : '<span class="atlas-part-tag atlas-implemented">real data</span>';
     return `<details class="folder part-folder${current ? ' part-current' : ''}" data-part="${esc(m.id)}" ${current || shelves.length ? 'open' : ''}>
       <summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: st.pipeline.id, module_id: m.id})}><span>◇ ${esc(m.name)} ${tag} <small class="small-count">${shelves.length} shelf(s)</small></span>
         <span class="athlete-actions">${current ? '<span class="atlas-part-processing">processing this part</span>' : `<button type="button" class="secondary-button small-btn" data-process-part="${esc(m.id)}">Process this part</button>`}</span></summary>
       <div class="folder-inner">${acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
-        <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button></div></div></details>`;
+        ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
+        <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div></div></details>`;
   }
   function athleteHTML(a, pid, mid) {
     const n = a.shelves.length;

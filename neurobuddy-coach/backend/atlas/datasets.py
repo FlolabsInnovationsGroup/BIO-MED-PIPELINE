@@ -1141,7 +1141,9 @@ class AtlasSyntheticP03(Dataset):
     parts = ('gait',)
     link_patterns = (r'atlas-synthetic-p03',)
     checksum_note = 'Generated deterministically (fixed seed per runner and session); the SHA-256 of each file is recorded.'
-    record_note = '3 synthetic runners (SR01-SR03) x 5 sessions of 10 s side-view treadmill running at 60 frames/s.'
+    record_note = ('3 synthetic runners (SR01-SR03) x 5 sessions of 10 s side-view treadmill running at 60 frames/s, and '
+                   '3 synthetic reference runners (REF01-REF03, one clip each) built to published typical values of trained '
+                   'runners (Folland et al. 2017) for Reference shelves.')
     athlete_note = 'Sessions of one synthetic runner share the ID (SR01, ...): import them into one athlete.'
     series_note = 'Sessions are dated and ordered by date: earlier sessions go to Baseline, the latest to Testing.'
     protocols = {'gait': 'synthetic_treadmill_easy_run'}
@@ -1157,9 +1159,11 @@ class AtlasSyntheticP03(Dataset):
         from . import synthetic_gait
         if part not in self.parts:
             raise DatasetError('This dataset feeds the gait part of P03.', 422)
-        m = re.fullmatch(r'(SR\d{2})-S(\d)', record or '')
-        if not m or m.group(1) not in synthetic_gait.RUNNERS or not 1 <= int(m.group(2)) <= synthetic_gait.SESSIONS:
-            raise DatasetError('Record must look like SR01-S1.', 400)
+        m = re.fullmatch(r'(SR\d{2}|REF\d{2})-S(\d)', record or '')
+        ok = m and ((m.group(1) in synthetic_gait.RUNNERS and 1 <= int(m.group(2)) <= synthetic_gait.SESSIONS)
+                    or (m.group(1) in synthetic_gait.REFERENCE and m.group(2) == '1'))
+        if not ok:
+            raise DatasetError('Record must look like SR01-S1 or REF01-S1.', 400)
         rec = next(r for r in synthetic_gait.records() if r['id'] == record)
         raw = synthetic_gait.pose_csv(m.group(1), int(m.group(2))).encode()
         prov = self._prov(record, part, [{'name': f'synthetic_{record}.csv', 'sha256': hashlib.sha256(raw).hexdigest(),

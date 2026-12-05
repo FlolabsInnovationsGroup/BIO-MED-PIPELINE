@@ -26,7 +26,7 @@ UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
 REPORT_COLS = ('id,job_id,team_id,athlete_id,pipeline_id,module_id,title,role,subject_key,revision,active,'
                'measurement_date,created_at,engine_version,quality,source,inputs,kind')
-ROLES = ('baseline', 'testing')
+ROLES = ('baseline', 'testing', 'reference')   # reference = footage of a reference runner (P03)
 HRV_SUFFIXES = ('.hea',) + hrv.ANNOTATION_SUFFIXES + hrv.RR_TABLE_SUFFIXES
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
@@ -331,7 +331,9 @@ def install(app, base):
         if not runnable(body.pipeline_id, body.module_id):
             raise HTTPException(422, f'{mod["name"]} has no Atlas input shelves ({mod["status"]}).')
         if body.role not in ROLES:
-            raise HTTPException(422, 'Role must be baseline or testing.')
+            raise HTTPException(422, 'Role must be baseline, testing or reference.')
+        if body.role == 'reference' and not getattr(adapters.get(body.pipeline_id, body.module_id), 'reference_footage', False):
+            raise HTTPException(422, f'{mod["name"]} has no reference footage; use baseline or testing.')
         key = str(uuid4())
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
@@ -809,7 +811,8 @@ def install(app, base):
         ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
                'athlete_id': athlete['id'], 'role': mode, 'revision': prev + 1, 'generated_at': base.now(),
                'measurement_date': test_shelf.get('measurement_date'),
-               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
+               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files,
+                         'protocol': test_shelf['protocol']},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
                'excluded': plan.get('excluded') or [],
                'baseline_histories': {m.metric_id: [(s.get('measurement_date') or s['label'], r['features']['values'].get(m.metric_id))
@@ -849,6 +852,30 @@ def install(app, base):
             sess['date'] = sess.get('date') or shelf.get('measurement_date')
         return shelf, files, res
 
+    def _reference_sessions(db, ad, params, exclude=None):
+        """Every ready reference shelf of this part (any team): footage the coach marked as reference form."""
+        rows = [dict(r) for r in db.execute(
+            'SELECT s.*, a.name AS athlete_name FROM atlas_shelves s JOIN athletes a ON a.id=s.athlete_id '
+            "WHERE s.pipeline_id=? AND s.module_id=? AND s.role='reference' ORDER BY s.created_at", (ad.pipeline_id, ad.module_id))]
+        out = []
+        for r in rows:
+            if r['id'] == exclude or shelf_status(db, r)[0] not in ('Ready', 'Report ready'):
+                continue
+            prov = json.loads(r['provenance']) if r.get('provenance') else {}
+            item = {'shelf_id': r['id'], 'label': f'{r["athlete_name"]}: {r["label"]}', 'protocol': r['protocol'],
+                    'synthetic': bool(prov.get('synthetic')), 'values': {}, 'detail': {}, 'method': None, 'error': None}
+            try:
+                # the reference clip's own defaults (not the test's start/length), same pose model as the test
+                rp = ad.clean_params({'protocol': r['protocol'], 'pose_model': params.get('pose_model', 'full')})
+                _, _, res = _analyze_generic(db, ad, r['id'], rp)
+                sess = res['sessions'][0]
+                item.update(values=sess['values'], detail=sess.get('detail') or {}, method=res['source'].get('method'),
+                            synthetic=item['synthetic'] or bool(res['source'].get('synthetic')), quality=sess['quality'])
+            except (adapter_base.AdapterInputError, ValueError, OSError) as e:
+                item['error'] = str(e)[:300]
+            out.append(item)
+        return out
+
     def publish_report(report_id, html, evidence_doc, extra_files=None):
         folder = report_dir(report_id)
         tmp = REPORTS / f'.{report_id}.part'
@@ -872,6 +899,7 @@ def install(app, base):
                     continue
                 s, _, r = _analyze_generic(db, ad, sid, params)
                 history.append((s, r))
+            references = _reference_sessions(db, ad, params, exclude=test_shelf['id']) if getattr(ad, 'reference_footage', False) else []
         _set_job(job['id'], stage='generating_report', status='generating_report')
         test_ids = {sess['session_id'] for sess in test['sessions']}
         hist_sessions = sorted(((s, sess) for s, r in history for sess in r['sessions']),
@@ -927,21 +955,26 @@ def install(app, base):
                                'caption': ad.trend_caption(cfg, test) if hasattr(ad, 'trend_caption') else ''})
         ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
                'athlete_id': athlete['id'], 'revision': prev + 1, 'generated_at': base.now(), 'measurement_date': mdate,
-               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
+               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files,
+                         'protocol': test_shelf['protocol']},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
                'quality': quality, 'synthetic': synthetic, 'history_metric': hm, 'metrics': metrics, 'trends': trends,
                'excluded': plan.get('excluded') or [], 'history_sessions': [sess for _, sess in hist_sessions],
-               'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else []}
+               'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else [],
+               'reference_sessions': references}
         html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,
                         'module_id': ad.module_id, 'role': 'descriptive' if mode == 'single' else 'comparison',
                         'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': ad.engine_version,
                         'params': params, 'quality': quality, 'synthetic': synthetic, 'source': test['source'],
                         'sessions': [{k: v for k, v in sess.items()} for sess in test['sessions']],
-                        'provenance': prov, 'baselines': [x.as_dict() for x in snapshots], 'evidence': ev}
+                        'provenance': prov, 'baselines': [x.as_dict() for x in snapshots], 'evidence': ev,
+                        'reference_footage': [{k: r[k] for k in ('shelf_id', 'label', 'protocol', 'synthetic', 'values', 'error')}
+                                              for r in references]}
         publish_report(report_id, html, evidence_doc)
         inputs = {'test_shelf_id': test_shelf['id'], 'baseline_shelf_ids': [s['id'] for s, _ in history],
-                  'file_sha256': [f['sha256'] for f in test_files], 'synthetic': synthetic}
+                  'file_sha256': [f['sha256'] for f in test_files], 'synthetic': synthetic,
+                  'reference_shelf_ids': [r['shelf_id'] for r in references if not r['error']]}
         with LOCK, database() as db:
             for snap in snapshots:
                 db.execute('INSERT OR IGNORE INTO atlas_baselines VALUES(?,?,?,?,?,?,?,?)',

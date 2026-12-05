@@ -295,3 +295,64 @@ def test_video_without_a_runner_gives_a_clear_message(tmp_path, monkeypatch):
     assert info['fps'] == pytest.approx(30, abs=0.5) and info["frames"] >= 140
     with pytest.raises(gait.AdapterInputError):
         gait.analyze_track(gait.video_landmarks(p, model='lite', max_seconds=4))
+
+
+# ------------------------------------------------------------------ running-form reference (owner request 2026-12-05)
+def _reference_shelf(cli, ath, record):
+    s = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P03', 'module_id': 'gait', 'role': 'reference',
+                                          'protocol': SYN.protocols['gait'], 'label': record}).json()
+    imp = cli.post('/api/v3/imports', json={'shelf_id': s['id'], 'provider': 'dataset', 'dataset': SYN.id, 'record': record}).json()
+    assert wait(cli, f'/api/v3/imports/{imp["id"]}')['status'] == 'ready'
+    return s['id']
+
+
+def test_reference_role_exists_only_for_parts_with_reference_footage(cli):
+    team = cli.post('/api/v3/teams', json={'name': 'Ref roles'}).json()['id']
+    ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'A'}).json()['id']
+    bad = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P01', 'module_id': 'hrv', 'role': 'reference'})
+    assert bad.status_code == 422
+    ok = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P03', 'module_id': 'gait', 'role': 'reference'})
+    assert ok.status_code == 201 and ok.json()['role'] == 'reference'
+
+
+def test_synthetic_reference_runners_match_the_published_typical_values():
+    for pid, a in synthetic_gait.REFERENCE.items():
+        v = _values(pid, 1)['values']
+        assert abs(v['gait.cadence_spm.pose2d'] - a['cadence'][0]) < 1.5
+        assert abs(v['gait.trunk_lean_deg.pose2d'] - a['lean']) < 1.5
+        mean, sd = gait.LITERATURE['knee_flex_peak_deg'][:2]
+        assert abs(v['gait.knee_flex_peak_deg.pose2d'] - mean) < sd          # within 1 SD of Folland et al.
+
+
+def test_video_session_is_compared_with_the_literature_and_the_reference_footage(cli):
+    team = cli.post('/api/v3/teams', json={'name': 'Reference library'}).json()['id']
+    for rec in ('REF01-S1', 'REF02-S1', 'REF03-S1'):
+        ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': rec[:5]}).json()['id']
+        _reference_shelf(cli, ath, rec)
+    ath, j, res = _series(cli, 'atlas-synthetic-p03', 'SR01', SYN.protocols['gait'])
+    rid = j['report_ids'][0]
+    html = cli.get(f'/api/v3/reports/{rid}/html').text
+    assert 'Comparison with the running-form reference' in html and 'Folland JP' in html and 'Moore IS' in html
+    assert '3 reference clip(s)' in html and 'SYNTHETIC (generated, not a real runner)' in html
+    assert 'Knee flexion: this session vs reference footage' in html
+    assert 'not a target and not a diagnosis' in html
+    doc = cli.get(f'/api/v3/reports/{rid}/evidence')
+    # the reference shelves never count as personal baselines
+    assert res['baselines'] == 4 and doc.status_code == 200
+    ev = {e['metric_id']: e for e in doc.json()['evidence']}
+    assert ev['gait.cadence_spm.pose2d']['baseline_n'] == 4
+    # a single uploaded video (no baseline) still gets the reference comparison
+    test_shelf = next(s for s in res['shelves'] if s['role'] == 'testing')['shelf_id']
+    single = cli.post('/api/v3/jobs', json={'mode': 'single', 'target_id': test_shelf, 'pipeline_id': 'P03', 'module_id': 'gait',
+                                            'params': {'protocol': SYN.protocols['gait']}}).json()
+    js = wait(cli, f'/api/v3/jobs/{single["id"]}', timeout=120)
+    assert js['status'] == 'completed', js
+    page = cli.get(f'/api/v3/reports/{js["report_ids"][0]}/html').text
+    assert 'Reference clips mean' in page and 'outside the reference range' in page   # 178 steps/min vs ~168
+
+
+def test_lab_sessions_get_the_literature_table_but_not_video_reference_clips(cli, cache, monkeypatch):
+    _ric_env(monkeypatch)
+    ath, j, res = _series(cli, 'figshare-ric-running', '100290', 'treadmill_self_selected')
+    html = cli.get(f'/api/v3/reports/{j["report_ids"][0]}/html').text
+    assert 'Published reference' in html and 'Reference clips mean' not in html
