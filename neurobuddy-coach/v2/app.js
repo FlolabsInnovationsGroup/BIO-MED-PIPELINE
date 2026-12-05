@@ -35,6 +35,7 @@
     if(!['library','analysis','advanced'].includes(tab))return;
     state.tab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);
     for(const id of ['library','analysis','advanced'])$('view-'+id).hidden=tab!==id;
+    window.Atlas?.showEEG(tab); // EEG workspace = Pipeline Atlas P02; hides the other Atlas views
     history.replaceState(null,'','#'+tab);
     if(tab==='library')safe(loadLibrary);
     if(tab==='analysis')safe(loadJobs);
@@ -323,21 +324,6 @@
   }
   document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.tab)));
   window.NeurobuddyShelf.install({api,safe,notify,state,linkTarget,renderTarget});
-  function showWalkthrough(){
-    const player=$('walkthrough-player');
-    const label=$('walkthrough-label');
-    if(!player)return;
-    const next=['v2/videos/all-tests.mp4','Oddball, motor imagery, then sleep'];
-    const playing=!player.paused&&!player.ended;
-    const file=next[0].slice(next[0].lastIndexOf('/')+1);
-    if(!player.currentSrc.endsWith(file)){
-      player.src=next[0];
-      if(playing)player.play().catch(()=>{});
-    }
-    if(label)label.textContent=next[1];
-  }
-  $('test-type').addEventListener('change',showWalkthrough);
-  showWalkthrough();
   $('processing-mode').addEventListener('change',()=>{state.target=null;renderTarget();});
   $('selected-target').addEventListener('click',e=>{if(e.target.id==='clear-target'){state.target=null;renderTarget();}});
   attachDrop($('processing-drop'),'application/x-neurobuddy-source',item=>linkTarget(item.type,item.id,item.name));
@@ -575,8 +561,9 @@ ${body.innerHTML}
   });
   $('preview-package').addEventListener('click',()=>{if(state.advancedSelection){$('package-json').textContent=JSON.stringify(state.advancedSelection,null,2);$('package-json').hidden=false;}});
   $('download-package').addEventListener('click',()=>{if(state.advancedSelection)downloadJSON(state.advancedSelection,`neurobuddy-${state.advancedSelection.type}-analysis.json`);});
-  window.addEventListener('hashchange',()=>navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library'));
+  const eegHash=()=>['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):null; // other hashes belong to the Atlas (v2/atlas.js)
+  window.addEventListener('hashchange',()=>{if(eegHash())navigate(eegHash());});
   setInterval(()=>safe(async()=>{try{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';}catch{$('online-dot').classList.add('off');$('server-status').textContent='Server disconnected';}}),15000);
   setInterval(()=>{if(state.tab==='analysis'&&state.jobs.some(j=>['queued','running'].includes(j.status)))safe(loadJobs);},2500);
-  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library');});
+  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();if(eegHash())navigate(eegHash());});
 })();

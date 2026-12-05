@@ -1,0 +1,123 @@
+"""The eleven Atlas pipelines, their sub-pipelines (modules) and data sources.
+
+Status values are honest labels shown in the UI:
+  implemented  real parser + calculations in this repository, tested
+  existing     Neuro-Buddy's existing engine, reached through its own workspace
+  planned      listed so the atlas is complete; no processing yet
+  deferred     intentionally postponed by the specification
+"""
+from __future__ import annotations
+
+IMPLEMENTED, EXISTING, PLANNED, DEFERRED = 'implemented', 'existing', 'planned', 'deferred'
+
+
+def _m(module_id, name, status=PLANNED, **extra):
+    return {'id': module_id, 'name': name, 'status': status, **extra}
+
+
+PIPELINES = [
+    {'id': 'P01', 'slug': 'physiological', 'name': 'Physiological',
+     'scope': 'Heart-rate variability, resting heart rate, cardiovascular response, VO2 max, lactate and biomarkers.',
+     'modules': [_m('hrv', 'HRV / resting heart rate', IMPLEMENTED, engine='atlas.hrv'),
+                 _m('cardio_response', 'Cardiovascular response'),
+                 _m('vo2max', 'VO2 max'),
+                 _m('lactate', 'Lactate'),
+                 _m('biomarkers', 'Biomarkers')]},
+    {'id': 'P02', 'slug': 'neural', 'name': 'Neural & cognitive',
+     'scope': 'EEG (Neuro-Buddy): oddball, motor imagery, sleep and unspecified; reaction time; neurofeedback later.',
+     'modules': [_m('eeg', 'EEG (Neuro-Buddy)', EXISTING, engine='neurobuddy_v2',
+                    tasks=['oddball', 'motor', 'sleep', 'unspecified']),
+                 _m('reaction_time', 'Reaction time'),
+                 _m('neurofeedback', 'Neurofeedback', DEFERRED)]},
+    {'id': 'P03', 'slug': 'biomechanical', 'name': 'Biomechanical',
+     'scope': 'Gait, running, joint kinematics, force, EMG and symmetry.',
+     'modules': [_m('gait', 'Gait / running'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
+                 _m('emg', 'EMG'), _m('symmetry', 'Symmetry')]},
+    {'id': 'P04', 'slug': 'performance', 'name': 'Performance & endurance',
+     'scope': 'Strength, power, sprint, acceleration, endurance, workload, agility and VO2 max.',
+     'modules': [_m('strength_power', 'Strength / power'), _m('sprint', 'Sprint / acceleration'),
+                 _m('endurance', 'Endurance'), _m('workload', 'Workload'), _m('agility', 'Agility'),
+                 _m('vo2max_ref', 'VO2 max (from P01, not recomputed)')]},
+    {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery & readiness',
+     'scope': 'Sleep, HRV and RHR trends, wellness, recovery and readiness.',
+     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)'), _m('wellness', 'Wellness'),
+                 _m('readiness', 'Recovery / readiness')]},
+    {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
+     'scope': 'Mood, motivation, RPE, stress, consistency and competitive psychology.',
+     'modules': [_m('checkin', 'Mood / motivation / stress check-in'), _m('rpe', 'RPE'),
+                 _m('consistency', 'Consistency')]},
+    {'id': 'P07', 'slug': 'nutrition', 'name': 'Nutrition & metabolic',
+     'scope': 'Food, hydration, energy balance and metabolic markers.',
+     'modules': [_m('intake', 'Food intake'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
+                 _m('metabolic', 'Metabolic markers')]},
+    {'id': 'P08', 'slug': 'environment', 'name': 'Environment & context',
+     'scope': 'Weather, altitude, travel, surface and routine.',
+     'modules': [_m('weather', 'Weather / altitude'), _m('travel', 'Travel'), _m('surface', 'Surface / routine')]},
+    {'id': 'P09', 'slug': 'injury', 'name': 'Injury prevention',
+     'scope': 'Workload, movement deviations, asymmetry and return to performance.',
+     'modules': [_m('load', 'Acute / chronic load'), _m('asymmetry', 'Asymmetry'),
+                 _m('return', 'Return to performance')]},
+    {'id': 'P10', 'slug': 'intelligence', 'name': 'Personalized intelligence',
+     'scope': 'Cross-pipeline evidence selection, correlations, anomaly flags and AI interpretation. Uses reports, not raw data.',
+     'modules': [_m('ai_analysis', 'AI evidence analysis', IMPLEMENTED, engine='atlas.ai')]},
+    {'id': 'P11', 'slug': 'competition', 'name': 'Competition',
+     'scope': 'Pre-event, in-event, post-event and historical comparison.',
+     'modules': [_m('pre_event', 'Pre-event'), _m('in_event', 'In-event'), _m('post_event', 'Post-event'),
+                 _m('history', 'Historical comparison')]},
+]
+
+# Data sources per module. Only `implemented` sources can be used; the rest show their requirements.
+PROVIDERS = {
+    'physionet_nsr2db': {
+        'id': 'physionet_nsr2db', 'name': 'PhysioNet: Normal Sinus Rhythm RR Interval Database',
+        'kind': 'public_dataset', 'status': IMPLEMENTED, 'modules': ['P01/hrv'],
+        'dataset_url': 'https://physionet.org/content/nsr2db/1.0.0/',
+        'license': 'Open Data Commons Attribution License v1.0',
+        'license_url': 'https://physionet.org/content/nsr2db/view-license/1.0.0/',
+        'note': 'Long-term (about 24 h) beat annotations from 54 adults in normal sinus rhythm. '
+                'These are not athlete morning recordings: use comparable segments to test the software, '
+                'not to judge an athlete.'},
+    'downloads_rr': {
+        'id': 'downloads_rr', 'name': 'Downloads: RR interval or WFDB files', 'kind': 'local_file',
+        'status': IMPLEMENTED, 'modules': ['P01/hrv'],
+        'note': 'RR interval CSV/TXT (one interval per row, ms or s), or a WFDB header (.hea) with its beat '
+                'annotation file.'},
+    'openneuro': {
+        'id': 'openneuro', 'name': 'OpenNeuro (Neuro-Buddy EEG connector)', 'kind': 'public_dataset',
+        'status': EXISTING, 'modules': ['P02/eeg'], 'dataset_url': 'https://openneuro.org/'},
+    'downloads_eeg': {
+        'id': 'downloads_eeg', 'name': 'Downloads: EEG files (Neuro-Buddy)', 'kind': 'local_file',
+        'status': EXISTING, 'modules': ['P02/eeg']},
+    'polar': {'id': 'polar', 'name': 'Polar', 'kind': 'app', 'status': PLANNED, 'modules': ['P01/hrv'],
+              'requirements': 'Provider terms review and approved credentials; no raw RR assumed until confirmed.'},
+    'garmin': {'id': 'garmin', 'name': 'Garmin Health / Activity', 'kind': 'app', 'status': PLANNED,
+               'modules': ['P01/hrv', 'P04/endurance', 'P05/sleep'],
+               'requirements': 'Garmin developer program approval, consent flow, push or ping/pull integration.'},
+    'whoop': {'id': 'whoop', 'name': 'WHOOP v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
+              'requirements': 'Registered app, OAuth grants, webhooks with refresh and revocation.'},
+    'oura': {'id': 'oura', 'name': 'Oura v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
+             'requirements': 'Registered app and OAuth with sleep/readiness scopes.'},
+    'sleep_edf': {'id': 'sleep_edf', 'name': 'PhysioNet Sleep-EDF Expanded', 'kind': 'public_dataset',
+                  'status': PLANNED, 'modules': ['P05/sleep'], 'dataset_url': 'https://physionet.org/content/sleep-edfx/1.0.0/'},
+    'soccermon': {'id': 'soccermon', 'name': 'SoccerMon', 'kind': 'public_dataset', 'status': PLANNED,
+                  'modules': ['P04/workload', 'P06/checkin', 'P09/load', 'P11/history'],
+                  'dataset_url': 'https://datasets.simula.no/soccermon/'},
+    'strava': {'id': 'strava', 'name': 'Strava', 'kind': 'app', 'status': PLANNED, 'modules': ['P04/endurance'],
+               'requirements': 'Registered app, OAuth, activity scope; verify processing and AI-use permissions.'},
+}
+
+STATUS_LABELS = ('No data', 'Importing', 'Needs files', 'Ready', 'Processing', 'Report ready', 'Failed')
+
+
+def pipeline(pipeline_id: str) -> dict | None:
+    return next((p for p in PIPELINES if p['id'] == pipeline_id), None)
+
+
+def module(pipeline_id: str, module_id: str) -> dict | None:
+    p = pipeline(pipeline_id)
+    return next((m for m in p['modules'] if m['id'] == module_id), None) if p else None
+
+
+def providers_for(pipeline_id: str, module_id: str) -> list[dict]:
+    key = f'{pipeline_id}/{module_id}'
+    return [p for p in PROVIDERS.values() if key in p['modules']]

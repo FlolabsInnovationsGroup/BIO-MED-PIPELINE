@@ -324,7 +324,7 @@ def _table(rows: list[dict], keys: list[str]) -> str:
 
 _COMPARATIVE_CSS = '''
 :root{font:14px/1.5 system-ui,-apple-system,sans-serif;color:#e8f2f7;background:#081c2a}
-body{margin:0;min-height:100vh;background:#081c2a url("/v2/assets/cyber-neuron.png") center/cover no-repeat fixed}
+body{margin:0;min-height:100vh;background:#081c2a url("/v2/assets/atlas-hand-logo.png") center/min(70vmin,640px) no-repeat fixed}
 body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:rgba(8,28,42,.66)}
 main{position:relative;z-index:1;max-width:1350px;margin:auto;padding:30px 20px}h1{font-size:28px}h2{font-size:19px}
 details{background:rgba(16,44,62,.9);border:1px solid #24465a;border-radius:12px;padding:18px;margin:18px 0}

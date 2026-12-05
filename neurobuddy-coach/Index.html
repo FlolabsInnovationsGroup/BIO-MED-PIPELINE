@@ -4,33 +4,92 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1020">
-  <title>Neurobuddy | Coach EEG Atlas Shelf Workspace v0.3.1</title>
-  <link rel="icon" href="v2/assets/cyber-neuron.png" type="image/png">
+  <title>Athletic Performance Intelligence | Pipeline Atlas</title>
+  <link rel="icon" href="v2/assets/atlas-hand-logo.png" type="image/png">
   <link rel="stylesheet" href="v2/styles.css">
+  <link rel="stylesheet" href="v2/atlas.css">
   <script defer src="v2/shelf-ui.js"></script>
   <script defer src="v2/app.js"></script>
+  <script defer src="v2/atlas.js"></script>
 </head>
 <body>
   <div class="app">
     <aside class="sidebar" aria-label="Application navigation">
-      <div class="brand"><figure class="nb-neuron" aria-label="Biomechanical neuron illustration"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/cyber-neuron.png" alt="A detailed neuron fused with chrome robotic armor, glowing red conduits, myelinated axon, and dendritic branches" width="1448" height="1086"><span class="nb-neuron__signal" aria-hidden="true"></span><span class="nb-neuron__gloss" aria-hidden="true"></span></div></figure><div><strong>Neuro-buddy</strong><small>COACH EEG ATLAS · 0.7.1</small></div></div>
+      <div class="brand"><figure class="nb-neuron" aria-label="Pipeline Atlas logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Pipeline Atlas</strong><small>ATHLETIC PERFORMANCE INTELLIGENCE</small></div></div>
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
-        <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Dataset Library</button>
-        <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
-        <button type="button" data-tab="advanced" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Advanced Analysis</button>
+        <button type="button" data-view="atlas" class="nav-button active"><span aria-hidden="true">▦</span> Pipeline Atlas</button>
+        <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
+        <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
-      <div class="sidebar-player">
-        <div class="nav-label">WALKTHROUGH</div>
-        <video id="walkthrough-player" controls preload="metadata" playsinline src="v2/videos/all-tests.mp4"></video>
-        <small id="walkthrough-label">Oddball, motor imagery, then sleep</small>
-      </div>
       <div class="sidebar-bottom"><div class="online-dot" id="online-dot"></div><div><strong id="server-status">Checking server</strong><small>Local research workspace</small></div></div>
     </aside>
 
     <main class="main">
       <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
-      <section id="view-library" class="view">
+      <div id="eeg-subnav" class="atlas-crumbbar" hidden>
+        <nav class="atlas-crumbs" aria-label="Breadcrumb"><a href="#atlas">Pipeline Atlas</a><span aria-hidden="true">/</span><a href="#pipeline/P02">P02 Neural &amp; cognitive</a><span aria-hidden="true">/</span><strong>EEG (Neuro-Buddy)</strong></nav>
+        <div class="atlas-subtabs" role="group" aria-label="EEG workspace">
+          <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Dataset Library</button>
+          <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
+          <button type="button" data-tab="advanced" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Advanced Analysis</button>
+        </div>
+      </div>
+
+      <section id="view-atlas" class="view atlas-view">
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></header>
+        <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
+      </section>
+
+      <section id="view-pipeline" class="view atlas-view" hidden>
+        <div class="atlas-crumbbar"><nav class="atlas-crumbs" aria-label="Breadcrumb" id="pipeline-crumbs"></nav></div>
+        <header class="page-header"><div><div class="eyebrow" id="pipeline-eyebrow">PIPELINE</div><h1 id="pipeline-title">Pipeline</h1><p id="pipeline-scope"></p></div>
+          <label class="field atlas-inline-field">Sub-pipeline<select id="module-select"></select></label></header>
+        <div id="pipeline-sources" class="atlas-sources" aria-label="Data sources for this sub-pipeline"></div>
+        <div id="pipeline-planned" class="panel" hidden></div>
+        <div id="pipeline-workspace" class="workspace-grid">
+          <section class="panel library-panel" aria-labelledby="atlas-dir-title">
+            <div class="panel-title"><div><div class="eyebrow">SHARED DIRECTORY · THIS PIPELINE'S SHELVES</div><h2 id="atlas-dir-title">Teams &amp; Athletes</h2></div>
+              <div class="library-panel-actions"><button type="button" id="atlas-add-team" class="primary-button small-btn">+ Team</button><input id="atlas-search" class="search-field" type="search" placeholder="Search teams, athletes, shelves" aria-label="Search directory"></div></div>
+            <div id="atlas-tree" class="tree" aria-live="polite"></div>
+          </section>
+          <section class="panel processing-panel" aria-labelledby="atlas-proc-title">
+            <div class="eyebrow">PROCESSING WORKSPACE</div>
+            <h2 id="atlas-proc-title">Processing</h2>
+            <label class="field">Processing mode<select id="atlas-mode"><option value="single">Process Single Dataset</option><option value="athlete">Test Athlete (testing vs own baseline)</option><option value="team">Test Team (each athlete independently)</option></select></label>
+            <div id="atlas-settings" class="atlas-settings"></div>
+            <div id="atlas-drop" class="drop-zone" tabindex="0" role="group" aria-label="Processing selection. Use Select on a shelf, athlete or team as a keyboard alternative."><span class="atlas-drop-icon" aria-hidden="true">⇩</span><strong id="atlas-drop-title">Drop a shelf, athlete or team here</strong><p id="atlas-drop-details">Or use Select in the directory. Compatibility is checked by the server before Run is enabled.</p></div>
+            <div id="atlas-validation" class="atlas-validation" aria-live="polite"></div>
+            <button type="button" class="primary-button wide" id="atlas-run" disabled>Run pipeline</button>
+            <div id="atlas-progress" class="atlas-progress" aria-live="polite"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-reports" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / REPORTS</div><h1>Reports</h1><p>Every completed HTML report, filed automatically under its team, athlete, pipeline and sub-pipeline.</p></div>
+          <div class="atlas-filters"><label class="field">Pipeline<select id="report-filter-pipeline"><option value="">All pipelines</option></select></label><label class="field">Type<select id="report-filter-role"><option value="">All</option><option value="comparison">Comparison</option><option value="descriptive">Single / descriptive</option><option value="ai">AI analysis</option></select></label><label class="field atlas-check"><input type="checkbox" id="report-filter-history"> Show earlier revisions</label></div></header>
+        <div id="atlas-jobs" class="atlas-jobs" hidden></div>
+        <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">REPORT DIRECTORY</div><h2>Team → Athlete → Pipeline</h2><div id="reports-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
+          <section class="panel report-panel"><div id="report-preview" class="report"><div class="empty">Select a report to preview the original HTML.</div></div></section></div>
+      </section>
+
+      <section id="view-ai" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. The evidence package is built deterministically from the reports; the AI explains it and cannot change the numbers.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
+        <div class="workspace-grid"><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
+          <section class="panel"><div class="eyebrow">AI REPORT PROCESSING</div><h2>Evidence selection</h2>
+            <label class="field">Date range<select id="ai-range"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
+            <div id="ai-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop reports, an athlete or a team here"><span class="atlas-drop-icon" aria-hidden="true">✦</span><strong>Drop an athlete, team or reports here</strong><p>Athlete and team use the latest report of each sub-pipeline. Teams are analyzed athlete by athlete, never pooled.</p></div>
+            <div id="ai-selection" class="atlas-chips"></div>
+            <div class="actions"><button type="button" class="secondary-button" id="ai-preview" disabled>Preview evidence JSON</button><button type="button" class="secondary-button" id="ai-download" disabled>Download evidence package</button><button type="button" class="secondary-button" id="ai-clear" disabled>Clear</button></div>
+            <div id="ai-summary" class="atlas-validation"></div>
+            <button class="primary-button wide" type="button" id="ai-process" disabled>Process with AI</button>
+            <div id="ai-progress" class="atlas-progress" aria-live="polite"></div>
+            <pre class="json-preview" id="ai-json" hidden tabindex="0"></pre>
+          </section></div>
+      </section>
+
+      <section id="view-library" class="view" hidden>
         <header class="page-header">
           <div>
             <div class="eyebrow">WORKSPACE / DATASET LIBRARY</div>
@@ -65,7 +124,7 @@
             <p>Select or drag a recording, athlete or team from the library to analyze. Files stay organized in shelves.</p>
             <label class="field">Processing mode<select id="processing-mode"><option value="single">Process Single EEG</option><option value="athlete">Test Athlete (oddball 2 baselines, otherwise 3)</option><option value="team">Test Team (eligible athletes)</option></select></label>
             <label class="field" title="Electrical power-line frequency where the EEG was recorded. Used for the line-noise (hum) check in every module, including large recordings.">Mains (power-line) frequency<select id="mains-frequency"><option value="60" selected>60 Hz (for example US, Canada)</option><option value="50">50 Hz (for example Europe, India)</option></select></label>
-            <div id="processing-drop" class="drop-zone" tabindex="0" role="group" aria-label="EEG processing selection. Use Select on any actual library row as a keyboard alternative."><span class="drop-icon"><img src="v2/assets/cyber-neuron.png" alt=""></span><strong id="drop-title">Drop a recording shelf here</strong><p id="drop-details">Or use Select on a recording in the library.</p></div>
+            <div id="processing-drop" class="drop-zone" tabindex="0" role="group" aria-label="EEG processing selection. Use Select on any actual library row as a keyboard alternative."><span class="drop-icon"><img src="v2/assets/atlas-hand-logo.png" alt=""></span><strong id="drop-title">Drop a recording shelf here</strong><p id="drop-details">Or use Select on a recording in the library.</p></div>
             <div id="selected-target" class="selected-target" hidden></div>
             <button type="button" class="primary-button wide" id="run-processing" disabled>Run EEG Pipeline</button>
             <div class="helper">Oddball comparison needs 2 compatible baseline shelves and 1 testing shelf of the oddball test type. Sleep, motor, and unspecified stay at 3 baselines and 1 testing recording of that same test type. Team processing evaluates eligible athletes independently. The experimental artifact detector never alters original data.</div>
@@ -86,7 +145,7 @@
 
       <section id="view-advanced" class="view" hidden>
         <header class="page-header"><div><div class="eyebrow">WORKSPACE / ADVANCED ANALYSIS</div><h1>Advanced Athlete Analysis</h1><p>Versioned scientific results, athlete report packages, JSON exports, and AI interpretation of generated HTML reports.</p></div><span class="not-connected" id="ai-status-chip">AI backend: checking…</span></header>
-        <div class="workspace-grid"><section class="panel"><div class="eyebrow">ANALYSIS PACKAGES</div><h2>Teams & Athletes</h2><p class="panel-intro">Drag a Team into the processing area to send the latest longitudinal report of every athlete in it, or drag one athlete's longitudinal report. A longitudinal report compares the testing session with that athlete's baselines. The same selection can be exported as a JSON package. Delete athlete removes that athlete and their EEG shelves. Delete team removes that team, its athletes, and their shelves. Analysis reports stay.</p><div id="advanced-tree" class="tree"><div class="empty">Run EEG analyses to create packages.</div></div></section><section class="panel"><div class="eyebrow">AI PROCESSING</div><h2>Report Analysis</h2><div id="advanced-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop a team or a longitudinal report here"><span class="drop-icon"><img src="v2/assets/cyber-neuron.png" alt=""></span><strong>Drop a team or a longitudinal report here</strong><p>A team sends every athlete's longitudinal report. You can also drag one athlete's longitudinal report.</p></div><div id="advanced-selection" class="helper"></div><div class="actions"><button type="button" class="secondary-button" id="preview-package" disabled>Preview JSON</button><button type="button" class="secondary-button" id="download-package" disabled>Download package</button></div><button class="primary-button wide" type="button" id="process-ai" disabled title="Drop a team or a longitudinal report first">Process with AI</button><p class="helper" id="ai-help">The HTML report is sent to the AI analysis API, which looks for EEG patterns associated with overtraining, stress, fatigue and sleep loss. Results are exploratory, not a diagnosis.</p><pre class="json-preview" id="package-json" hidden tabindex="0"></pre></section></div><section class="panel ai-result-panel" id="ai-result-panel" hidden><div class="panel-title"><div><div class="eyebrow">AI INTERPRETATION · EXPLORATORY</div><h2 id="ai-result-title">AI report analysis</h2><p id="ai-result-meta"></p></div><div class="actions"><button type="button" class="primary-button small-btn" id="download-ai-html">Download HTML report</button><button type="button" class="secondary-button small-btn" id="download-ai-result">Download (.md)</button></div></div><div class="ai-result" id="ai-result" tabindex="0"></div><p class="helper">Generated by an AI model from the report above. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</p></section>
+        <div class="workspace-grid"><section class="panel"><div class="eyebrow">ANALYSIS PACKAGES</div><h2>Teams & Athletes</h2><p class="panel-intro">Drag a Team into the processing area to send the latest longitudinal report of every athlete in it, or drag one athlete's longitudinal report. A longitudinal report compares the testing session with that athlete's baselines. The same selection can be exported as a JSON package. Delete athlete removes that athlete and their EEG shelves. Delete team removes that team, its athletes, and their shelves. Analysis reports stay.</p><div id="advanced-tree" class="tree"><div class="empty">Run EEG analyses to create packages.</div></div></section><section class="panel"><div class="eyebrow">AI PROCESSING</div><h2>Report Analysis</h2><div id="advanced-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop a team or a longitudinal report here"><span class="drop-icon"><img src="v2/assets/atlas-hand-logo.png" alt=""></span><strong>Drop a team or a longitudinal report here</strong><p>A team sends every athlete's longitudinal report. You can also drag one athlete's longitudinal report.</p></div><div id="advanced-selection" class="helper"></div><div class="actions"><button type="button" class="secondary-button" id="preview-package" disabled>Preview JSON</button><button type="button" class="secondary-button" id="download-package" disabled>Download package</button></div><button class="primary-button wide" type="button" id="process-ai" disabled title="Drop a team or a longitudinal report first">Process with AI</button><p class="helper" id="ai-help">The HTML report is sent to the AI analysis API, which looks for EEG patterns associated with overtraining, stress, fatigue and sleep loss. Results are exploratory, not a diagnosis.</p><pre class="json-preview" id="package-json" hidden tabindex="0"></pre></section></div><section class="panel ai-result-panel" id="ai-result-panel" hidden><div class="panel-title"><div><div class="eyebrow">AI INTERPRETATION · EXPLORATORY</div><h2 id="ai-result-title">AI report analysis</h2><p id="ai-result-meta"></p></div><div class="actions"><button type="button" class="primary-button small-btn" id="download-ai-html">Download HTML report</button><button type="button" class="secondary-button small-btn" id="download-ai-result">Download (.md)</button></div></div><div class="ai-result" id="ai-result" tabindex="0"></div><p class="helper">Generated by an AI model from the report above. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</p></section>
       </section>
     </main>
   </div>
@@ -125,6 +184,18 @@
         <div id="import-progress" class="import-progress" hidden></div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="atlas-name-dialog" class="coach-dialog" aria-labelledby="atlas-name-title">
+    <form id="atlas-name-form" method="dialog"><div class="dialog-title"><h2 id="atlas-name-title">Create</h2></div>
+      <label class="field">Name<input id="atlas-name-value" type="text" maxlength="120" required autocomplete="off"></label>
+      <p class="helper">Teams and athletes are shared by every pipeline. Two athletes may have the same name; they stay separate.</p>
+      <div class="dialog-actions"><button type="button" id="atlas-name-cancel" class="secondary-button">Cancel</button><button class="primary-button" type="submit">Create</button></div>
+    </form>
+  </dialog>
+  <dialog id="atlas-import-dialog" class="coach-dialog import-dialog" aria-labelledby="atlas-import-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="atlas-import-context">IMPORT</div><h2 id="atlas-import-title">Import into shelf</h2></div><button type="button" class="icon-button" id="atlas-import-close" aria-label="Close">×</button></div>
+    <div id="atlas-import-body"></div>
   </dialog>
 </body>
 </html>

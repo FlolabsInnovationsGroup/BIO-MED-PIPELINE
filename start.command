@@ -19,7 +19,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 & BACKEND_PID=$!
-URL=http://127.0.0.1:8765/#library
+URL=http://127.0.0.1:8765/#atlas
 ready=0
 for i in $(seq 1 120); do
   if ! kill -0 "$BACKEND_PID" 2>/dev/null; then echo 'The backend stopped. See the errors above.'; exit 1; fi
