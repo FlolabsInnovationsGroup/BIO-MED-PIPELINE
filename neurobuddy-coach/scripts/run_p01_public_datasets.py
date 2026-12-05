@@ -43,6 +43,8 @@ def main():
     ap.add_argument('--research-only', action='store_true')
     ap.add_argument('--parts', default='hrv,lactate,biomarkers,vo2max,cardio_response')
     ap.add_argument('--team', default='Public datasets (real data)')
+    ap.add_argument('--max-baselines', type=int, default=None,
+                    help='keep only the N most recent earlier sessions as baselines (default: all of them)')
     args = ap.parse_args()
     c = httpx.Client(base_url=args.base_url.rstrip('/') + '/api/v3', timeout=600)
 
@@ -92,7 +94,8 @@ def main():
             aid = athlete(run['athlete'])
             if 'participant' in run:
                 res = ok(c.post(f'/datasets/{ds}/series', json={'athlete_id': aid, 'module_id': part, 'participant': run['participant'],
-                                                               'acknowledge_license': ack}))
+                                                               'acknowledge_license': ack,
+                                                               **({'max_baselines': args.max_baselines} if args.max_baselines else {})}))
                 for sh in res['shelves']:
                     got = wait(f'/imports/{sh["import_id"]}', ('ready', 'failed'))
                     if got['status'] != 'ready':
