@@ -97,12 +97,30 @@ session is compared with it. Engine `atlas-gait/1.0.0` (`backend/atlas/gait.py`)
 | 13 | Overground footage: ground level and leg length are taken within +-0.6 s, so a runner passing a still camera works; contacts not confirmed by foot height fall back to the Zeni frame (no contact time for that stride). Implausible tracking (pelvis oscillation > 25 % of leg length or step-time asymmetry > 25 %) sets quality to limited with a note | implemented/tested |
 | 18 | Planned, shown but refused: C3D/TRC motion capture, foot/pelvis IMU (Stryd, RunScribe, Garmin running dynamics), force plate / instrumented treadmill | planned |
 
+## P04 Endurance and performance: strength, sprints, endurance (owner request 2026-12-05)
+
+Goal: three sections, each with a personal baseline (at least 2 earlier sessions, no upper limit) and one testing
+session per round. One adapter per part: `atlas-strength/1.0.0`, `atlas-sprint/1.0.0`, `atlas-endurance/1.0.0`
+(`backend/atlas/strength.py`, `sprint.py`, `endurance.py`; shared intake `perf_common.py`). P03 stays the general
+gait measurement; P04 is about performance.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 13 | Entry form in the athlete folder ("+ Enter baseline / testing session"): writes one JSON entry (`p04.<part>/1`) on a new shelf, plus an optional video for sprints and endurance; a failed check deletes the new shelf. CSV logs (templates `strength_log_template.csv`, `sprint_log_template.csv`, `endurance_log_template.csv`) give one session per date or row | implemented/tested |
+| 13 | Strength: exercise dropdown (19 lifts + "other"), sets of load x reps with optional RPE. e1RM Epley and Brzycki from the best set with <= 10 reps possible (reps + reps in reserve, Zourdos 2016 RPE scale; Mayhew 2008 on accuracy), relative strength, top set, volume load, total reps. Olympic lifts: no e1RM. Pull-up, chin-up, dip: body mass + added load. The exercise is the compatibility key | implemented/tested (known answers) |
+| 13 | Sprints: time, average speed; acceleration profile from >= 3 timed positions (Samozino et al. 2016 simple method: vmax, tau, F0, V0, Pmax, RFmax, DRF; air drag with height and body mass, else left out and stated; optional time offset); flying start, hand timing and < 30 m are handled with notes or limited quality. Sprint video (P03 engine) only at >= 60 frames/s: step frequency, contact and flight time, step length (vmax / step frequency, only for the maximal-velocity phase), trunk lean, knee at contact. Protocol = distance_start_timing | implemented/tested (model recovers known vmax/tau; F0 = vmax/tau without drag) |
+| 13 | Endurance: speed and pace; running economy as oxygen cost (ml O2/kg/km) only when a gas analyser's steady-state VO2 is entered at a submaximal effort with RER < 1 (Barnes & Kilding 2015); otherwise a labelled heart-rate PROXY (metres per heartbeat, kind `proxy`; Vesterinen et al. 2014 context); Riegel 10 km equivalent for races/time trials of 1.5-42.2 km; optional running video: cadence, step length, contact time, duty factor, vertical oscillation, trunk lean, peak knee flexion, each with what Folland 2017 / Moore 2016 say about economy. Protocol = effort_run_surface | implemented/tested |
+| 12 | Athlete run: one comparison per protocol (latest testing shelf of each exercise / event / session type, each against its own baselines); the report shows the compared key in the title and section 2 | implemented/tested |
+| 18 | `atlas-synthetic-p04`: labelled SYNTHETIC athletes, 5 sessions each: ST01-ST03 (back squat, bench press, weighted pull-up), SP01-SP03 (30 m with 5/10/20 m gates from the Samozino model, 120 fps pose CSV), EN01-EN03 (road runs with HR; EN03 treadmill with gas analyser). No open dataset has repeated strength, sprint and run sessions of the same athletes | implemented/tested |
+| 13 | Running economy for sprints: stated as not applicable (no steady state, largely anaerobic); force-orientation and step measures shown instead (Morin et al. 2011) | implemented/tested |
+| 18 | Planned, shown but refused: velocity-based training devices, radar/laser speed traces, watch FIT/GPX files; P04 workload and agility parts | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 Sleep (Sleep-EDF) | next PR (spec P1) |
-| P04, P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
+| P04 workload and agility; P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

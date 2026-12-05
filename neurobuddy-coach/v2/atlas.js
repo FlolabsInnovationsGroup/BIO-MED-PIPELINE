@@ -220,6 +220,7 @@
       <div class="folder-inner">${acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div>` : ''}
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div></div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -255,11 +256,130 @@
     if (b.closest('summary')) e.preventDefault();
     if (b.dataset.addAthlete) safe(async () => { const name = await askName('Create Athlete'); if (!name) return; await post('/v3/athletes', {team_id: b.dataset.addAthlete, name}); await loadDirectory(); });
     if (b.dataset.addShelf) safe(async () => { const mid = b.dataset.module || st.module.id; await post('/v3/shelves', {athlete_id: b.dataset.addShelf, pipeline_id: st.pipeline.id, module_id: mid, role: b.dataset.role, protocol: protocolFor(mid)}); await loadDirectory(); });
+    if (b.dataset.enter) openEntry(b.dataset.enter, b.dataset.module, b.dataset.role);
     if (b.dataset.processPart) location.hash = `#pipeline/${st.pipeline.id}/${b.dataset.processPart}`;
     if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({pipeline_id: st.pipeline.id, module_id: st.module.id, ...o})); }
     if (b.dataset.import) openImport(b.dataset.import);
     if (b.dataset.deleteShelf) safe(async () => { if (!confirm('Delete this shelf and its files? Reports made from it are kept.')) return; await api('/v3/shelves/' + b.dataset.deleteShelf, {method: 'DELETE'}); await loadDirectory(); });
   });
+  // ------------------------------------------------------------------ P04 entry form (strength, sprint, endurance)
+  // Writes the session as a JSON entry file on a new shelf (one session per shelf), plus an optional video.
+  const today = () => new Date().toISOString().slice(0, 10);
+  const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
+  const fld = (id, label, attrs = '', help = '') => `<label class="field">${esc(label)}<input id="ent-${id}" ${attrs}>${help ? `<small class="secondary-text">${esc(help)}</small>` : ''}</label>`;
+  const setRow = (i, load = '', reps = '', rpe = '') => `<div class="atlas-entry-row" data-row><span>Set ${i}</span><input type="number" step="0.5" min="0" placeholder="load kg" aria-label="Set ${i} load (kg)" value="${esc(load)}" data-k="load_kg"><input type="number" step="1" min="1" placeholder="reps" aria-label="Set ${i} repetitions" value="${esc(reps)}" data-k="reps"><input type="number" step="0.5" min="6" max="10" placeholder="RPE (opt.)" aria-label="Set ${i} RPE" value="${esc(rpe)}" data-k="rpe"></div>`;
+  const splitRow = (d = '', t = '') => `<div class="atlas-entry-row" data-row><span>Split</span><input type="number" step="0.5" min="1" placeholder="distance m" aria-label="Split distance (m)" value="${esc(d)}" data-k="distance_m"><input type="number" step="0.01" min="0.1" placeholder="time s" aria-label="Split time (s)" value="${esc(t)}" data-k="time_s"></div>`;
+  const VIDEO_ACCEPT = '.mp4,.mov,.avi,.m4v,.webm,.csv';
+  function entryForm(part, m) {
+    const o = m.adapter.entry_options || {};
+    if (part === 'strength') return `<div class="atlas-entry-grid">
+        <label class="field">Exercise<select id="ent-exercise">${(o.exercises || []).map(x => opt(x.id, x.label, st.last.p04_exercise || 'back_squat')).join('')}<option value="other">Other…</option></select></label>
+        ${fld('other', 'Other exercise name', 'type="text" maxlength="30" placeholder="e.g. landmine press" disabled')}
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${fld('bm', 'Body mass (kg)', 'type="number" step="0.1" min="30" max="250"', 'Needed for relative strength and for pull-ups, chin-ups and dips.')}</div>
+      <div class="group-heading">SETS (load x reps)</div><div id="ent-rows">${[1, 2, 3].map(i => setRow(i)).join('')}</div>
+      <button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add set</button>
+      <p class="helper">Estimated 1RM uses the best set with 10 or fewer reps (Epley and Brzycki). RPE 6-10 = reps in reserve (10 = none left); without RPE a set counts as taken to failure. Pull-ups, chin-ups and dips: enter the ADDED load.</p>`;
+    if (part === 'sprint') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${fld('distance', 'Sprint distance (m)', 'type="number" step="0.5" min="5" max="400" value="30" required')}
+        ${fld('time', 'Time over that distance (s)', 'type="number" step="0.01" min="0.5" max="60" required')}
+        <label class="field">Start<select id="ent-start">${(o.starts || []).map(x => opt(x, x, 'standing')).join('')}</select></label>
+        <label class="field">Timing<select id="ent-timing">${(o.timings || []).map(x => opt(x, x, 'gates')).join('')}</select></label>
+        ${fld('offset', 'Time offset added (s)', 'type="number" step="0.01" min="0" max="1.5" value="0"', 'If the clock starts after the first movement. Keep it the same every session.')}
+        ${fld('bm', 'Body mass (kg)', 'type="number" step="0.1" min="30" max="200"')}
+        ${fld('height', 'Height (m)', 'type="number" step="0.01" min="1.2" max="2.3"', 'Body mass and height add air resistance to the force values.')}
+        ${fld('temp', 'Air temperature (°C, optional)', 'type="number" step="0.5" min="-20" max="50"')}
+        ${fld('wind', 'Wind (m/s, head wind negative)', 'type="number" step="0.1" min="-10" max="10" value="0"')}</div>
+      <div class="group-heading">SPLIT TIMES (3 or more timed positions incl. the finish give the acceleration profile)</div><div id="ent-rows">${splitRow(5)}${splitRow(10)}${splitRow(20)}</div>
+      <button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add split</button>
+      <div class="group-heading">SPRINT VIDEO (optional, side view, 60 frames/s or more)</div>
+      <div class="atlas-entry-grid"><label class="field">Video<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"></label>
+        <label class="field">Clip shows<select id="ent-phase">${opt('max_velocity', 'maximal-velocity phase', 'max_velocity')}${opt('acceleration', 'acceleration phase', '')}</select></label></div>
+      <p class="helper">Running economy (oxygen cost at a steady speed) does not apply to maximal sprints; the report shows force and step measures instead.</p>`;
+    return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${fld('km', 'Distance (km)', 'type="number" step="0.01" min="0.1" max="300" required')}
+        ${fld('dur', 'Time (h:mm:ss or mm:ss)', 'type="text" placeholder="45:00" required pattern="[0-9:]+"')}
+        ${fld('hr', 'Mean heart rate (bpm, optional)', 'type="number" step="1" min="60" max="225"')}
+        <label class="field">Effort<select id="ent-effort">${(o.efforts || []).map(x => opt(x, x.replace('_', ' '), 'steady')).join('')}</select></label>
+        <label class="field">Surface<select id="ent-surface">${(o.surfaces || []).map(x => opt(x, x, 'road')).join('')}</select></label>
+        ${fld('elev', 'Elevation gain (m, optional)', 'type="number" step="1" min="0" max="10000"')}
+        ${fld('bm', 'Body mass (kg, optional)', 'type="number" step="0.1" min="30" max="200"')}
+        ${fld('vo2', 'Steady-state VO2 (ml/kg/min, gas analyser only)', 'type="number" step="0.1" min="10" max="90"', 'Gives true running economy (oxygen cost). Leave empty without a gas analyser.')}
+        ${fld('rer', 'RER (gas analyser, optional)', 'type="number" step="0.01" min="0.6" max="1.4"')}</div>
+      <div class="group-heading">RUNNING VIDEO (optional, side view, camera still)</div>
+      <div class="atlas-entry-grid"><label class="field">Video<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"></label>
+        ${fld('vspeed', 'Speed while filmed (km/h, optional)', 'type="number" step="0.1" min="3" max="40"', 'Used for step length; without it the run\'s average speed is used.')}</div>`;
+  }
+  const val = id => { const el = $('ent-' + id); return el && el.value !== '' ? el.value : null; };
+  const numv = id => val(id) === null ? null : +val(id);
+  function seconds(s) {
+    if (!s) return null;
+    const p = s.split(':').map(Number);
+    if (p.some(x => !Number.isFinite(x))) return null;
+    return p.reduce((acc, x) => acc * 60 + x, 0);
+  }
+  function rows() {
+    return [...document.querySelectorAll('#ent-rows [data-row]')].map(r => Object.fromEntries([...r.querySelectorAll('input')].map(i => [i.dataset.k, i.value === '' ? null : +i.value])))
+      .filter(r => Object.values(r).some(v => v !== null));
+  }
+  function buildEntry(part, m) {
+    const date = val('date');
+    if (part === 'strength') {
+      let ex = val('exercise');
+      if (ex === 'other') { const name = (val('other') || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''); if (!name) throw new Error('Name the exercise.'); ex = 'other_' + name.slice(0, 33); }
+      const label = ex.startsWith('other_') ? ex.slice(6).replaceAll('_', ' ') : (m.adapter.entry_options.exercises.find(x => x.id === ex) || {}).label;
+      remember({p04_exercise: ex.startsWith('other_') ? st.last.p04_exercise : ex});
+      return {entry: {date, exercise: ex, bodyweight_kg: numv('bm'), sets: rows()}, protocol: ex, label: `${label} ${date}`};
+    }
+    if (part === 'sprint') {
+      const d = numv('distance'), start = val('start'), timing = val('timing');
+      return {entry: {date, distance_m: d, time_s: numv('time'), start, timing, time_offset_s: numv('offset') || 0, body_mass_kg: numv('bm'),
+                      height_m: numv('height'), temperature_c: numv('temp'), wind_m_s: numv('wind') || 0, video_phase: val('phase'), splits: rows()},
+              protocol: `${d}m_${start}_${timing}`, label: `${d} m sprint ${date}`};
+    }
+    const km = numv('km'), dur = seconds(val('dur')), effort = val('effort'), surface = val('surface');
+    if (!dur) throw new Error('Enter the time as h:mm:ss or mm:ss.');
+    return {entry: {date, distance_m: km === null ? null : Math.round(km * 1000), duration_s: dur, avg_hr_bpm: numv('hr'), effort, surface,
+                    elevation_gain_m: numv('elev'), body_mass_kg: numv('bm'), steady_vo2_ml_kg_min: numv('vo2'), rer: numv('rer'), video_speed_kmh: numv('vspeed')},
+            protocol: `${effort}_run_${surface}`, label: `${km} km ${effort.replace('_', ' ')} run ${date}`};
+  }
+  function openEntry(athleteId, mid, role) {
+    const m = modById(mid), part = m.adapter.entry_form;
+    $('atlas-entry-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()} · ${role.toUpperCase()}`;
+    $('atlas-entry-title').textContent = `Enter ${role} session: ${m.name}`;
+    $('atlas-entry-body').innerHTML = entryForm(part, m);
+    $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
+    $('atlas-entry-save').disabled = false;
+    const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
+    $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', part === 'strength' ? setRow(n) : splitRow()); });
+    const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
+    $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
+    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); saveEntry(athleteId, m, part, role); };
+    dlg.showModal();
+  }
+  async function saveEntry(athleteId, m, part, role) {
+    const status = $('atlas-entry-status');
+    let built;
+    try { built = buildEntry(part, m); } catch (e) { status.textContent = e.message; status.className = 'import-status error'; return; }
+    $('atlas-entry-save').disabled = true; status.textContent = 'Saving and checking…'; status.className = 'import-status';
+    let shelf = null;
+    try {
+      shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol: built.protocol.slice(0, 40), label: built.label.slice(0, 120), measurement_date: built.entry.date});
+      const fd = new FormData();
+      const stamp = (built.entry.date || today()).replaceAll('-', '');
+      fd.append('uploads', new File([JSON.stringify({atlas_entry: `p04.${part}/1`, ...built.entry, synthetic: false}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
+      const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
+      await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
+    } catch (e) {
+      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);   // no empty shelf left behind
+      status.textContent = e.message; status.className = 'import-status error'; $('atlas-entry-save').disabled = false;
+    }
+    await loadDirectory();
+  }
+
   document.addEventListener('dragstart', e => {
     const el = e.target.closest?.('[data-drag]'); if (!el) return;
     e.dataTransfer.setData(MIME, el.dataset.drag); e.dataTransfer.effectAllowed = 'copy';

@@ -567,7 +567,8 @@ def install(app, base):
                 sid, iid = str(uuid4()), str(uuid4())
                 label = f'{r["id"]} ({"session" if ds.id != "physionet-mimic-iv-demo" else "draw"} {r["order"]})'[:120]
                 db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
-                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, body.athlete_id, pipeline_id, body.module_id, role, protocol, label, None, base.now()))
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, body.athlete_id, pipeline_id, body.module_id, role,
+                                                        r.get('protocol') or protocol, label, None, base.now()))
                 shelf_dir(sid).mkdir(parents=True, exist_ok=True)
                 db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
                            (iid, sid, 'dataset', ds.id, r['id'], 'importing', None, base.now(), base.now()))
@@ -577,6 +578,7 @@ def install(app, base):
         ad = adapters.get(pipeline_id, body.module_id)
         need_shelves = ad.min_baseline_shelves if ad else hrv.METRICS[0].min_sessions
         need_stats = ad.min_baseline_sessions if ad else hrv.METRICS[0].min_sessions
+        protocol = test.get('protocol') or protocol   # a record can carry its own key (P04 strength: the exercise)
         return {'dataset': ds.id, 'participant': body.participant, 'protocol': protocol, 'shelves': made,
                 'baselines': len(bases), 'testing_record': test['id'], 'series_note': ds.series_note,
                 'min_baseline_shelves_to_run': need_shelves, 'min_baseline_sessions_for_deviation': need_stats}
@@ -685,6 +687,28 @@ def install(app, base):
                 'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]
                             + duplicates}, reasons
 
+    def _plans_for(db, athlete, module_id, test_shelf_id):
+        """Athlete-level plans. Most parts compare the latest testing shelf. Parts whose compatibility key is a
+        different exercise or event (P04: back squat vs bench press, 30 m vs 60 m) get one comparison per key:
+        the latest testing shelf of each protocol, each against its own baselines."""
+        ad = adapters.get(registry.pipeline_of(module_id) or '', module_id)
+        if test_shelf_id or not getattr(ad, 'one_test_per_protocol', False):
+            plan, reasons = _plan_athlete(db, athlete, module_id, test_shelf_id, 'athlete')
+            return [plan] if not reasons else [], reasons, [plan]
+        latest = {}
+        for t in ready_shelves(db, athlete['id'], module_id, role='testing'):
+            latest[t['protocol']] = t                       # ordered by creation: the last one wins
+        if not latest:
+            plan, reasons = _plan_athlete(db, athlete, module_id, None, 'athlete')
+            return [], reasons, [plan]
+        ok, reasons, every = [], [], []
+        for proto, t in latest.items():
+            plan, why = _plan_athlete(db, athlete, module_id, t['id'], 'athlete')
+            plan['excluded'] = [x for x in plan.get('excluded', []) if 'protocol' not in x['reason']]
+            every.append(plan)
+            (ok.append(plan) if not why else reasons.extend(f'{proto}: {w}' for w in why))
+        return ok, ([] if ok else reasons), every
+
     def _validate(db, body: JobBody):
         mod = check_module(body.pipeline_id, body.module_id)
         if mod['id'] == 'eeg':
@@ -706,15 +730,15 @@ def install(app, base):
                     'team_id': athlete['team_id'], 'athlete_id': athlete['id']}
         if body.mode == 'athlete':
             athlete = must(db, 'athletes', body.target_id, 'Athlete')
-            plan, reasons = _plan_athlete(db, athlete, body.module_id, body.test_shelf_id, 'athlete')
-            return {'eligible': not reasons, 'reasons': reasons, 'plans': [plan], 'params': params,
+            plans, reasons, every = _plans_for(db, athlete, body.module_id, body.test_shelf_id)
+            return {'eligible': bool(plans) and not reasons, 'reasons': reasons, 'plans': plans or every, 'params': params,
                     'team_id': athlete['team_id'], 'athlete_id': athlete['id']}
         team = must(db, 'teams', body.target_id, 'Team')
         members = [dict(r) for r in db.execute('SELECT * FROM athletes WHERE team_id=? ORDER BY name', (team['id'],))]
         plans, blocked = [], []
         for a in members:
-            plan, reasons = _plan_athlete(db, a, body.module_id, None, 'athlete')
-            (blocked.append({'athlete_id': a['id'], 'athlete_name': a['name'], 'reasons': reasons}) if reasons else plans.append(plan))
+            ok, reasons, _ = _plans_for(db, a, body.module_id, None)
+            (blocked.append({'athlete_id': a['id'], 'athlete_name': a['name'], 'reasons': reasons}) if not ok else plans.extend(ok))
         reasons = [] if plans else ['No athlete in this team is eligible.']
         return {'eligible': bool(plans), 'reasons': reasons, 'plans': plans, 'blocked': blocked, 'params': params,
                 'team_id': team['id'], 'athlete_id': None}
@@ -889,6 +913,8 @@ def install(app, base):
     def _run_generic(ad, job, plan, params, link=None):
         """Shared runner for every adapter: sessions -> per-metric baseline -> comparison -> HTML + evidence."""
         mode = 'single' if job['mode'] == 'single' else 'comparison'
+        if getattr(ad, 'one_test_per_protocol', False) and plan.get('protocol'):
+            params = {**params, 'protocol': plan['protocol']}   # the key that was compared, not the panel default
         with database() as db:
             athlete = must(db, 'athletes', plan['athlete_id'], 'Athlete')
             team = must(db, 'teams', athlete['team_id'], 'Team')
@@ -936,7 +962,8 @@ def install(app, base):
         subject_key = link['subject_key'] if link else f'{athlete["id"]}|{ad.pipeline_id}/{ad.module_id}|{mode}|{test_shelf["id"]}'
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
-        title = f'{ad.name} {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
+        tag = f' · {ad.title_tag(params)}' if hasattr(ad, 'title_tag') else ''
+        title = f'{ad.name}{tag} {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
         if link:
             title = f'{link["title_prefix"]}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
         with_data = [m for m in metrics if any(sess['values'].get(m.metric_id) is not None for _, sess in hist_sessions)]

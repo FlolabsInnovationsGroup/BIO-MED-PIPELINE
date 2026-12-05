@@ -1,0 +1,4 @@
+# Atlas P04 Endurance (run) log template. One row per run. Distance in metres, duration in seconds.
+# effort: easy, steady, tempo, intervals, time_trial or race; surface: road, track, treadmill, trail or grass
+# steady_vo2_ml_kg_min and rer: only from a gas analyser at a constant submaximal speed (gives true running economy)
+date,distance_m,duration_s,avg_hr_bpm,body_mass_kg,effort,surface,elevation_gain_m,steady_vo2_ml_kg_min,rer
