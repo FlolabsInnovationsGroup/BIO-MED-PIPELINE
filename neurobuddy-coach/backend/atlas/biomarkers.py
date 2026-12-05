@@ -32,7 +32,7 @@ from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
 from .baseline import MIN_BASELINE_SESSIONS, MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-biomarkers/1.1.0'
+ENGINE_VERSION = 'atlas-biomarkers/1.2.0'
 MIN_RESULTS = MIN_BASELINE_SESSIONS
 
 
@@ -233,9 +233,23 @@ class BiomarkerAdapter(Adapter):
     pipeline_id, module_id, name = 'P01', 'biomarkers', 'Biomarkers'
     engine_version = ENGINE_VERSION
     metrics: list[MetricConfig] = []
-    suffixes = ('.csv', '.txt')
-    intake_note = ('Lab results CSV: date, marker, value, unit, optional method, reference_low, reference_high, lab, fasting '
+    suffixes = ('.csv', '.txt', '.pdf')
+    # Owner 2026-12-05: lab results come from the lab's PDF report. "+ Enter ... session" reads the PDF, the coach
+    # checks every row, and the confirmed rows are saved as this CSV next to the PDF. CSV upload stays for lab exports.
+    entry_form = 'lab_pdf'
+    entry_keeps_upload = True
+    entry_options = {'sexes': ['male', 'female', 'not given']}
+    intake_note = ('A lab report PDF through "+ Enter baseline/testing session" (values read, then checked by you), or a lab '
+                   'results CSV: date, marker, value, unit, optional method, reference_low, reference_high, lab, fasting '
                    '(one row per result; "<x" for results below the assay limit).')
+
+    def describe_inputs(self, names):
+        ok = [n for n in names if n.lower().endswith(('.csv', '.txt'))]
+        if ok:
+            return {'ready': True, 'missing': []}
+        if any(n.lower().endswith('.pdf') for n in names):
+            return {'ready': False, 'missing': ['the checked results: read the PDF with "+ Enter baseline/testing session"']}
+        return {'ready': False, 'missing': [self.intake_note]}
     settings = [{'id': 'protocol', 'label': 'Sampling protocol', 'type': 'text', 'default': 'morning_fasted_rest_day',
                  'help': 'Results are compared only with samples taken under the same protocol (time, fasting, rest day).'}]
     default_params = {'protocol': 'morning_fasted_rest_day'}
@@ -289,8 +303,20 @@ class BiomarkerAdapter(Adapter):
         return 'No reference range (the lab gave none and no standard range applies; standard ranges for ferritin, haemoglobin and CK need the athlete\'s sex).'
 
     def analyze(self, folder: Path, names: list[str], params: dict) -> dict:
-        name = next(n for n in sorted(names) if n.lower().endswith(self.suffixes))
+        csvs = [n for n in sorted(names) if n.lower().endswith(('.csv', '.txt'))]
+        pdfs = [n for n in sorted(names) if n.lower().endswith('.pdf')]
+        if not csvs:
+            raise AdapterInputError('A lab PDF on its own is not read automatically: use "+ Enter baseline/testing session", '
+                                    'read the PDF there and confirm the values.')
+        name = csvs[0]
         meta, rows = parse((folder / name).read_text(encoding='utf-8', errors='replace'))
+        want = (meta.get('source_pdf_sha256') or '').strip().lower()
+        if pdfs or want:
+            import hashlib
+            if len(pdfs) != 1 or not want:
+                raise AdapterInputError('A lab PDF session needs exactly one PDF and the results CSV saved from its review form.')
+            if hashlib.sha256((folder / pdfs[0]).read_bytes()).hexdigest() != want:
+                raise AdapterInputError(f'{pdfs[0]} is not the PDF these results were read from (SHA-256 differs).')
         defs, sessions = {}, {}
         for r in rows:
             defs.setdefault(r['metric_id'], {'metric_id': r['metric_id'], 'unit': r['unit'],
@@ -303,7 +329,8 @@ class BiomarkerAdapter(Adapter):
             KIND_BY_METRIC.setdefault(m['metric_id'], 'measured')
         return {'engine_version': ENGINE_VERSION, 'params': params,
                 'sessions': [sessions[d] for d in sorted(sessions)],
-                'source': {'form': 'lab results CSV', 'file': name, 'results': len(rows), 'meta': meta,
+                'source': {'form': 'lab report PDF, results checked in the entry form' if pdfs else 'lab results CSV',
+                           'file': name, 'lab_pdf': pdfs[0] if pdfs else None, 'results': len(rows), 'meta': meta,
                            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'},
                 'detail': {'metric_defs': list(defs.values()), 'rows': rows},
                 'notes': [f'{sum(1 for r in rows if r["censored"])} censored result(s) shown but not used as numbers.']
@@ -312,7 +339,12 @@ class BiomarkerAdapter(Adapter):
     def qc_rows(self, a):
         s = a['source']
         labs = sorted({r['lab'] for r in a['detail']['rows'] if r['lab']})
-        return [('File', s['file']), ('Synthetic fixture', 'yes' if s.get('synthetic') else 'no'),
+        meta = s.get('meta') or {}
+        pdf = ([('Lab report PDF', f'{s["lab_pdf"]} (SHA-256 {meta.get("source_pdf_sha256", "")[:16]}..., read with '
+                 f'{meta.get("parser", "")})'), ('Checked against the PDF by the coach', meta.get('checked_by_coach', 'no')),
+                ('Corrected after reading', meta.get('corrections') or 'none'),
+                ('Lines the reader could not read', meta.get('unread') or 'none')] if s.get('lab_pdf') else [])
+        return pdf + [('File', s['file']), ('Synthetic fixture', 'yes' if s.get('synthetic') else 'no'),
                 ('Results', s['results']), ('Dates', len(a['sessions'])), ('Laboratories', ', '.join(labs) or 'not given'),
                 ('Markers (unit, method)', len(a['detail']['metric_defs']))]
 

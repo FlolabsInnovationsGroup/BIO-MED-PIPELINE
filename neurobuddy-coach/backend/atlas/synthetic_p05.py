@@ -115,7 +115,54 @@ def rr_csv(pid: str, k: int) -> bytes:
     return ('\n'.join(head + [str(v) for v in rr]) + '\n').encode()
 
 
+LAB_LAYOUT = {'RC01': 'us_table', 'RC02': 'us_inrange', 'RC03': 'eu_si'}
+_KEYS = {'ck': 'creatine_kinase', 'crp': 'c_reactive_protein', 'urea': 'urea_nitrogen', 'cortisol': 'cortisol',
+         'testosterone': 'testosterone'}
+
+
+def lab_pdf(pid: str, k: int) -> bytes:
+    """The SYNTHETIC lab report PDF of blood test k (US or SI units, depending on the athlete's demo lab)."""
+    from datetime import date as _d
+    from . import labpdf
+    e = entry('recovery_blood', pid, k)
+    lay = LAB_LAYOUT[pid]
+    if lay == 'eu_si':
+        vals = {'creatine_kinase': round(e['ck']), 'c_reactive_protein': round(e['crp'], 1),
+                'urea_nitrogen': round(e['urea'] / 2.801, 1), 'cortisol': round(e['cortisol'] * 27.59),
+                'testosterone': round(e['testosterone'] * 0.03467, 1)}
+    else:
+        vals = {'creatine_kinase': round(e['ck']), 'c_reactive_protein': round(e['crp'], 1), 'urea_nitrogen': round(e['urea']),
+                'cortisol': round(e['cortisol'], 1), 'testosterone': round(e['testosterone'])}
+    prev = None
+    if k > 1 and lay == 'us_table':
+        p = entry('recovery_blood', pid, k - 1)
+        prev = {'creatine_kinase': round(p['ck']), '_date': _d.fromisoformat(p['date']).strftime('%m/%d/%Y')}
+    return labpdf.synthetic_lab_pdf(lay, _d.fromisoformat(e['date']), e['sex'], vals, patient=f'SYNTHETIC ATHLETE {pid}',
+                                    previous=prev)
+
+
+def blood_entry_from_pdf(pid: str, k: int, pdf: bytes) -> dict:
+    """What the review form saves after reading the SYNTHETIC PDF, with no correction (round trip of the reader)."""
+    from . import labpdf
+    r = labpdf.read_lab_pdf(pdf, f'synthetic_{pid}-S{k}_lab_report.pdf')
+    e = entry('recovery_blood', pid, k)
+    out = {kk: v for kk, v in e.items() if kk in ('atlas_entry', 'date', 'synthetic', 'synthetic_note', 'athlete', 'session',
+                                                  'story', 'sex', 'sample_time', 'hours_since_training')}
+    for f in _KEYS:
+        x = r['p05'].get(f)
+        if x and x['value'] is not None:
+            out.update({f: x['value'], f'{f}_unit': x['unit'], f'{f}_ref_low': x['ref_low'], f'{f}_ref_high': x['ref_high'],
+                        f'{f}_assay': x['assay'], f'{f}_lab_flag': x['lab_flag']})
+    out['lab_pdf'] = {'file_name': r['file_name'], 'sha256': r['sha256'], 'parser': r['parser'], 'corrections': [],
+                      'unread': [u['text'] for u in r['unread']] + r['notes'], 'checked_by_coach': True}
+    return out
+
+
 def files(part: str, pid: str, k: int) -> list[tuple[str, bytes]]:
+    if part == 'recovery_blood':
+        pdf = lab_pdf(pid, k)
+        return [(f'synthetic_{pid}-S{k}_recovery_blood.json', json.dumps(blood_entry_from_pdf(pid, k, pdf), indent=1).encode()),
+                (f'synthetic_{pid}-S{k}_lab_report.pdf', pdf)]
     if part == 'sleep_study':
         from . import synthetic_sleep
         return synthetic_sleep.night_files(pid, k)

@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, physionet, registry
+from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -394,6 +394,19 @@ def install(app, base):
             db.execute('INSERT INTO atlas_files VALUES(?,?,?,?,?,?)', (str(uuid4()), shelf_id, name, digest, len(data), base.now()))
             stored.append({'name': name, 'sha256': digest, 'size_bytes': len(data)})
         return stored
+
+    @router.post('/labpdf/extract')
+    async def labpdf_extract(upload: UploadFile = File(...)):
+        """Read a lab report PDF for the review form. Nothing is stored: the coach checks the values, then the PDF is
+        saved with the session together with the confirmed values."""
+        data = await upload.read(labpdf.MAX_BYTES + 1)
+        try:
+            return labpdf.read_lab_pdf(data, _safe_upload_name(upload.filename))
+        except labpdf.LabPdfError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def _safe_upload_name(name):
+        return re.sub(r'[^A-Za-z0-9._ -]+', '_', (name or 'lab.pdf'))[:120]
 
     @router.post('/shelves/{shelf_id}/files', status_code=201)
     async def upload_files(shelf_id: str, uploads: list[UploadFile] = File(...)):

@@ -12,6 +12,7 @@ Each part stores one entry per shelf: {"atlas_entry": "p05.<part>/1", "date", ..
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 from . import render
@@ -423,13 +424,15 @@ SAMPLE_TIMES = ('morning_fasted', 'after_training')
 
 class RecoveryBloodAdapter(_TypedAdapter):
     module_id, name, part, noun = 'recovery_blood', 'Recovery blood markers', 'recovery_blood', 'blood test'
-    engine_version = 'atlas-recovery-blood/1.0.0'
+    engine_version = 'atlas-recovery-blood/1.1.0'
     metrics = BLOOD_METRICS
+    suffixes = ('.json', '.pdf')
     entry_form = 'recovery_blood'
     entry_options = {'markers': [{'id': f, 'label': lab, 'units': list(units)} for f, _, _, lab, units in BLOOD_MARKERS],
                      'sample_times': list(SAMPLE_TIMES), 'sexes': ['male', 'female', 'not given']}
-    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": type the lab results (any of CK, CRP, '
-                   'urea, cortisol, testosterone) with their units, the sample time and the athlete\'s sex for the ranges.')
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session" and add the lab report PDF: Atlas reads CK, '
+                   'CRP, urea, cortisol and testosterone with their units and the lab\'s ranges, you check and correct them, '
+                   'and the PDF is kept with the session.')
     settings = [{'id': 'protocol', 'label': 'Sample timing (compatibility key)', 'type': 'text', 'default': 'morning_fasted',
                  'help': 'Morning fasted samples are compared only with morning fasted samples.'}]
     default_params = {'protocol': 'morning_fasted'}
@@ -472,9 +475,26 @@ class RecoveryBloodAdapter(_TypedAdapter):
             st = biomarkers.standardise_key(key, unit)
             if st is None or unit.lower().replace('\u00b5', 'u').replace('mcg', 'ug') not in [u.lower() for u in units]:
                 raise AdapterInputError(f'{label}: unit {unit!r} is not supported here (use {", ".join(units)}).')
-            out['markers'][f] = {'value': v, 'unit': unit, 'std': v * st[3], 'std_unit': st[2], 'key': key}
+            lo = _num(e.get(f'{f}_ref_low'), f'{label} reference low', 0, 1e6)
+            hi = _num(e.get(f'{f}_ref_high'), f'{label} reference high', 0, 1e6)
+            if lo is not None and hi is not None and lo > hi:
+                raise AdapterInputError(f'{label}: the reference range low value is above the high value.')
+            out['markers'][f] = {'value': v, 'unit': unit, 'std': v * st[3], 'std_unit': st[2], 'key': key,
+                                 'ref_low': None if lo is None else lo * st[3], 'ref_high': None if hi is None else hi * st[3],
+                                 'assay': str(e.get(f'{f}_assay') or '').strip()[:40],
+                                 'lab_flag': str(e.get(f'{f}_lab_flag') or '').strip()[:12]}
         if not out['markers']:
             raise AdapterInputError('Type at least one lab result.')
+        pdf = e.get('lab_pdf')
+        if pdf is not None:
+            if not isinstance(pdf, dict) or not re.fullmatch(r'[0-9a-f]{64}', str(pdf.get('sha256') or '')):
+                raise AdapterInputError('The lab PDF record in this entry is incomplete (sha256 missing).')
+            corr = pdf.get('corrections') or []
+            out['lab_pdf'] = {'file_name': str(pdf.get('file_name') or '')[:120], 'sha256': pdf['sha256'],
+                              'parser': str(pdf.get('parser') or '')[:40],
+                              'corrections': [{k: str(c.get(k, ''))[:80] for k in ('field', 'read', 'saved')} for c in corr[:20] if isinstance(c, dict)],
+                              'unread': [str(x)[:160] for x in (pdf.get('unread') or [])[:20]],
+                              'checked_by_coach': bool(pdf.get('checked_by_coach'))}
         return out
 
     def values_for(self, e):
@@ -487,16 +507,22 @@ class RecoveryBloodAdapter(_TypedAdapter):
                 continue
             v[mid] = m['std']
             rng = biomarkers.standard_range(key, e['sex'])
+            from_lab = m.get('ref_low') is not None or m.get('ref_high') is not None
+            if from_lab:
+                rng = (m.get('ref_low'), m.get('ref_high'), "the lab's own reference range from the report")
             if rng is None:
                 ctx[mid] = 'Standard range needs the athlete\'s sex.'
             else:
                 lo, hi, src = rng
                 flag = biomarkers.lab_range_flag(m['std'], lo, hi)
-                ctx[mid] = (f'{biomarkers.LAB_TEXT[flag]} ({num(lo) if lo is not None else "-"} to {num(hi)} '
-                            f'{m["std_unit"]}, {src.split(" (")[0]}). Typed: {num(m["value"])} {m["unit"]}.')
+                ctx[mid] = (f'{biomarkers.LAB_TEXT[flag]} ({num(lo) if lo is not None else "-"} to '
+                            f'{num(hi) if hi is not None else "-"} {m["std_unit"]}, {src.split(" (")[0]}). '
+                            f'{"From the lab report" if e.get("lab_pdf") else "Typed"}: {num(m["value"])} {m["unit"]}'
+                            + (f', assay {m["assay"]}' if m.get('assay') else '') + '.')
                 if flag != 'within_lab_range':
                     side = 'above' if flag == 'above_lab_range' else 'below'
-                    notes.append(f'{label} is {side} the standard adult reference range: context only, not a diagnosis; '
+                    which = "the lab's reference range" if from_lab else 'the standard adult reference range'
+                    notes.append(f'{label} is {side} {which}: context only, not a diagnosis; '
                                  'a doctor should review values outside lab ranges.')
         t, c = e['markers'].get('testosterone'), e['markers'].get('cortisol')
         if t and c and c['std'] > 0:
@@ -507,9 +533,31 @@ class RecoveryBloodAdapter(_TypedAdapter):
         return v, notes, 'valid'
 
     def analyze(self, folder, names, params):
-        res = super().analyze(folder, names, params)
+        import hashlib
+        pdfs = [n for n in names if n.lower().endswith('.pdf')]
+        res = super().analyze(folder, [n for n in names if n not in pdfs], params)
         sess = res['sessions'][0]
-        sess['detail']['context'] = sess['detail']['entry'].pop('_context', {})
+        e = sess['detail']['entry']
+        sess['detail']['context'] = e.pop('_context', {})
+        rec = e.get('lab_pdf')
+        if len(pdfs) > 1:
+            raise AdapterInputError(f'One lab report PDF per session (found {len(pdfs)}).')
+        if pdfs and not rec:
+            raise AdapterInputError(f'{pdfs[0]}: a lab PDF must go through the review step. Use "+ Enter baseline session" '
+                                    'or "+ Enter testing session", read the PDF there and confirm the values.')
+        if rec:
+            if not pdfs:
+                raise AdapterInputError(f'The entry was read from {rec["file_name"] or "a lab PDF"}, but that PDF is not on '
+                                        'this shelf.')
+            digest = hashlib.sha256((folder / pdfs[0]).read_bytes()).hexdigest()
+            if digest != rec['sha256']:
+                raise AdapterInputError(f'{pdfs[0]} is not the PDF the values were read from (SHA-256 differs).')
+            res['source'].update({'form': 'lab report PDF, values checked in the entry form', 'lab_pdf': pdfs[0]})
+            if rec['corrections']:
+                res['notes'].append(f'{len(rec["corrections"])} value(s) were corrected by the coach after reading the PDF: '
+                                    + '; '.join(f'{c["field"]} {c["read"] or "(not read)"} -> {c["saved"]}' for c in rec['corrections']) + '.')
+        else:
+            res['notes'].append('Values were typed without a lab report PDF.')
         return res
 
     def values_html(self, a):
@@ -531,7 +579,13 @@ class RecoveryBloodAdapter(_TypedAdapter):
 
     def qc_rows(self, a):
         e = a['sessions'][0]['detail']['entry']
-        return super().qc_rows(a) + [('Sample time', e['sample_time']), ('Sex (for ranges)', e['sex']),
+        rec = e.get('lab_pdf') or {}
+        pdf_rows = ([('Lab report PDF', f'{a["source"].get("lab_pdf")} (SHA-256 {rec["sha256"][:16]}..., read with {rec["parser"]})'),
+                     ('Checked against the PDF by the coach', 'yes' if rec.get('checked_by_coach') else 'no'),
+                     ('Corrected after reading', '; '.join(f'{c["field"]}: {c["read"] or "not read"} -> {c["saved"]}' for c in rec['corrections']) or 'none'),
+                     ('Lines the reader could not read', '; '.join(rec['unread']) or 'none')]
+                    if rec else [('Lab report PDF', 'none (typed values)')])
+        return super().qc_rows(a) + pdf_rows + [('Sample time', e['sample_time']), ('Sex (for ranges)', e['sex']),
                                      ('Hours since last hard session', num(e.get('hours_since_training')) if e.get('hours_since_training') is not None else 'not entered')]
 
 

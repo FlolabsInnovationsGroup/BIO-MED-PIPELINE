@@ -51,8 +51,10 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'lab', 'label': 'Lab results', 'formats': 'CSV / TXT', 'status': 'supported',
          'columns': 'date, marker, value, unit, method, reference_low, reference_high, lab, fasting',
          'template': 'biomarkers_lab_results_template.csv'},
-        {'id': 'lab_pdf', 'label': 'Lab report PDF', 'formats': '.pdf', 'status': 'planned',
-         'columns': 'not read automatically (values would be guessed); copy them into the CSV template'},
+        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer)', 'formats': '.pdf, through "+ Enter baseline/testing session"',
+         'status': 'supported',
+         'columns': 'every result line read (marker, value, unit, lab range, draw date); you check and correct each row before it is '
+                    'saved; the PDF is kept with the results. Scans and photos are not read (no OCR)'},
     ],
     ('P03', 'gait'): [
         {'id': 'video', 'label': 'Side-view running video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
@@ -119,8 +121,9 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
          'columns': 'device connector not built; type the night in P05 Sleep for now'},
     ],
     ('P05', 'recovery_blood'): [
-        {'id': 'form', 'label': 'Lab results typed in the form', 'formats': 'typed in the app', 'status': 'supported',
-         'columns': 'CK, CRP, urea / BUN, morning cortisol, total testosterone (any subset) with units; sample time; sex for ranges'},
+        {'id': 'lab_pdf', 'label': 'Lab report PDF (with a text layer), checked in the form', 'formats': '.pdf', 'status': 'supported',
+         'columns': 'CK, CRP, urea / BUN, morning cortisol, total testosterone (any subset) read with units, lab ranges and draw '
+                    'date; you confirm or correct the values; the PDF is kept with the session. Scans are not read (no OCR)'},
     ],
     ('P05', 'soreness'): [
         {'id': 'form', 'label': 'Soreness rating (0-10)', 'formats': 'typed in the app', 'status': 'supported',
