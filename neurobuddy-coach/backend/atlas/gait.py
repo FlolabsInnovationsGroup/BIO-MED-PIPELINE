@@ -59,7 +59,7 @@ CORE = ('left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee',
         'right_ankle', 'left_heel', 'right_heel', 'left_foot_index', 'right_foot_index')
 MODELS = {   # MediaPipe Pose Landmarker task files (Apache-2.0), pinned by SHA-256
     'full': ('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
-             '4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad'),
+             '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1'),
     'lite': ('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
              '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
 }
@@ -238,8 +238,9 @@ def probe_video(path: Path) -> dict:
     return {'fps': fps, 'frames': frames, 'width': w, 'height': h, 'duration_s': dur}
 
 
-def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.0, max_width: int = 960) -> dict:
-    """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip. Pixel coordinates of the
+def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.0, max_width: int = 960,
+                    start_s: float = 0.0) -> dict:
+    """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip from ``start_s``. Pixel coordinates of the
     resized frame; time from the decoder's frame timestamps."""
     try:
         import cv2
@@ -258,6 +259,11 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         raise AdapterInputError('Video pose tracking could not start on this server (a system library such as libEGL '
                                 'is missing). Upload a pose landmark CSV instead.') from exc
     cap = cv2.VideoCapture(str(path))
+    if start_s > 0:
+        if info.get('duration_s') and start_s >= info['duration_s'] - 3:
+            cap.release()
+            raise AdapterInputError(f'The clip is {info["duration_s"]:.1f} s long; start the analysis earlier than {start_s:g} s.')
+        cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
     xs, ts, vs = [], [], []
     scale = min(1.0, max_width / max(1, info['width']))
     detected = 0
@@ -274,11 +280,13 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
                 if not ok:
                     break
                 t_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                t_ms = int(round(t_ms)) if t_ms and t_ms > last_ms else int(round(i * 1000.0 / info['fps']))
+                t_ms = int(round(t_ms)) if t_ms and t_ms > last_ms else int(round(start_s * 1000.0 + i * 1000.0 / info['fps']))
                 if t_ms <= last_ms:
                     t_ms = last_ms + 1
                 last_ms = t_ms
-                if t_ms / 1000.0 > max_seconds:
+                if t_ms / 1000.0 < start_s:
+                    continue
+                if t_ms / 1000.0 > start_s + max_seconds:
                     break
                 if scale < 1.0:
                     frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -603,10 +611,13 @@ class GaitAdapter(Adapter):
          'options': [{'value': 'full', 'label': 'MediaPipe Pose full (more accurate)'},
                      {'value': 'lite', 'label': 'MediaPipe Pose lite (faster)'}],
          'help': 'Only used for video. Changing it makes a new report revision.'},
+        {'id': 'start_s', 'label': 'Start of the analysed part (s)', 'type': 'number', 'default': 0, 'min': 0, 'max': 3600,
+         'step': 1, 'help': 'Skip a lead-in (getting on the treadmill, speeding up). Use the same rule for every session.'},
         {'id': 'max_seconds', 'label': 'Video seconds analysed', 'type': 'number', 'default': 20, 'min': 4, 'max': 60, 'step': 1,
-         'help': 'From the start of the clip. Longer clips take longer to process (about 1-3 s of compute per video second).'},
+         'help': 'From the start above. Longer parts take longer: about 0.5-1 s of compute per video second on the '
+                 'preview server (full model, frames scaled to 960 px).'},
     ]
-    default_params = {'protocol': 'treadmill_easy_run', 'pose_model': 'full', 'max_seconds': 20}
+    default_params = {'protocol': 'treadmill_easy_run', 'pose_model': 'full', 'max_seconds': 20, 'start_s': 0}
     limitations = [
         'Video values are 2D projections from one side camera: joint angles change with camera height and angle, and '
         'the far leg is partly hidden. Film every session the same way (camera at hip height, perpendicular to the '
@@ -675,13 +686,15 @@ class GaitAdapter(Adapter):
     def _video_track(self, path: Path, params: dict) -> dict:
         """Pose tracking is the slow step: cache the landmarks next to the video, keyed by file hash + settings."""
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        key = hashlib.sha256(f'{digest}|{params["pose_model"]}|{float(params["max_seconds"]):g}|{ENGINE_VERSION}'.encode()).hexdigest()[:16]
+        key = hashlib.sha256(f'{digest}|{params["pose_model"]}|{float(params["max_seconds"]):g}|{float(params.get("start_s") or 0):g}|'
+                             f'{ENGINE_VERSION}'.encode()).hexdigest()[:16]
         cache = path.with_name(f'.pose-{key}.json')
         if cache.is_file():
             c = json.loads(cache.read_text())
             return {'fps': c['fps'], 't': np.asarray(c['t']), 'xy': {k: np.asarray(v, float) for k, v in c['xy'].items()},
                     'vis': {k: np.asarray(v, float) for k, v in c['vis'].items()}, 'meta': {}, 'form': c['form'], 'video': c['video']}
-        tr = video_landmarks(path, model=params['pose_model'], max_seconds=float(params['max_seconds']))
+        tr = video_landmarks(path, model=params['pose_model'], max_seconds=float(params['max_seconds']),
+                             start_s=float(params.get('start_s') or 0))
         enc = {'fps': tr['fps'], 't': tr['t'].tolist(), 'xy': {k: np.where(np.isfinite(v), v, None).tolist() for k, v in tr['xy'].items()},
                'vis': {k: v.tolist() for k, v in tr['vis'].items()}, 'form': tr['form'], 'video': tr['video']}
         tmp = cache.with_suffix('.part')

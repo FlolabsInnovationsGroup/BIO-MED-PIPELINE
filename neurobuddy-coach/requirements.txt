@@ -17,5 +17,6 @@ opentelemetry-api>=1.44,<1.46
 # downloaded on first use and pinned by SHA-256), video decoding, and Deflate64 members of the Running
 # Injury Clinic archive (read with byte ranges, never downloaded whole)
 mediapipe>=0.10.20,<2
-opencv-python-headless>=4.10,<6
+# (OpenCV comes with mediapipe as opencv-contrib-python; it needs the system libraries libgl1, libegl1,
+# libgles2 and libglib2.0-0, which python:3.13-slim does not have)
 inflate64>=1.0,<2
