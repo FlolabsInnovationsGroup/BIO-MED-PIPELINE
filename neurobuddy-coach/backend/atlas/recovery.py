@@ -1,4 +1,5 @@
-"""P05 Recovery and readiness: sleep, wellness questionnaire and the morning heart check, from typed inputs.
+"""P05 Recovery and readiness: sleep, wellness questionnaire, muscle soreness, perceived recovery and the morning heart
+check, from typed inputs.
 
 Owner decisions (2026-12-05): typed inputs only, no CSV; at least 2 baseline sessions (unlimited), 1 testing session
 per round; saving a testing session starts the comparison. Every part compares a morning with the SAME athlete's
@@ -75,6 +76,10 @@ class _TypedAdapter(Adapter):
         s = a['source']
         return [('File', s['file']), ('Input form', s['form']), ('Synthetic', 'yes' if s.get('synthetic') else 'no')]
 
+    def trend_metrics(self, metrics):
+        # Owner (2026-12-05): a trend graph (baselines + test, personal range, z) for every stat.
+        return [m.metric_id for m in metrics]
+
     def values_html(self, a):
         out = []
         for sess in a['sessions']:
@@ -140,9 +145,6 @@ class SleepAdapter(_TypedAdapter):
     method_html = ('<p class="note">Time in bed = wake time - bedtime (across midnight). Sleep efficiency = hours asleep / '
                    'time in bed x 100. Midpoint = bedtime + half the time in bed, as hours after midnight (negative = '
                    'before midnight). Each night is compared with this athlete\'s earlier nights of the same kind.</p>')
-
-    def trend_metrics(self, metrics):
-        return ['sleep.total_sleep_h', 'sleep.efficiency_pct', 'sleep.quality_1_5']
 
     def clean(self, e):
         bed = _hhmm(e.get('bedtime'), 'Bedtime')
@@ -224,9 +226,6 @@ class WellnessAdapter(_TypedAdapter):
                    'mornings. Subjective measures reflected acute and chronic training load more consistently than objective '
                    'measures in a systematic review (Saw, Main &amp; Gastin, Br J Sports Med 2016;50:281-291).</p>')
 
-    def trend_metrics(self, metrics):
-        return ['wellness.total', 'wellness.fatigue', 'wellness.soreness']
-
     def clean(self, e):
         out = {'date': _date(e.get('date'))}
         for k, label, _ in WELLNESS_ITEMS:
@@ -242,6 +241,101 @@ class WellnessAdapter(_TypedAdapter):
         low = [label.lower() for k, label, _ in WELLNESS_ITEMS if e[k] <= 2]
         notes = [f'Rated 2 or lower: {", ".join(low)}. Worth a conversation with the athlete.'] if low else []
         return v, notes, 'valid'
+
+
+# ------------------------------------------------------------------ muscle soreness (0-10 perceived soreness scale)
+SORENESS_ITEMS = [   # 0 = not sore at all, 10 = severely sore; higher = MORE sore
+    ('overall', 'Overall muscle soreness', True),
+    ('lower_body', 'Legs / lower body', False),
+    ('upper_body', 'Upper body', False),
+]
+SORENESS_METRICS = [MetricConfig(f'soreness.{k}', f'{label} (0 not sore - 10 severely sore)', 'points')
+                    for k, label, _ in SORENESS_ITEMS]
+KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in SORENESS_METRICS})
+
+
+def _whole(e, key, label, lo, hi, required=False):
+    x = _num(e.get(key), f'{label} ({lo}-{hi})', lo, hi, required=required)
+    if x is not None and x != int(x):
+        raise AdapterInputError(f'{label} must be a whole number from {lo} to {hi}.')
+    return None if x is None else int(x)
+
+
+class SorenessAdapter(_TypedAdapter):
+    module_id, name, part, noun = 'soreness', 'Muscle soreness', 'soreness', 'soreness rating'
+    engine_version = 'atlas-soreness/1.0.0'
+    metrics = SORENESS_METRICS
+    entry_form = 'soreness'
+    entry_options = {'items': [{'id': k, 'label': label, 'required': req} for k, label, req in SORENESS_ITEMS],
+                     'scale': [0, 10], 'anchors': {'0': 'not sore at all', '10': 'severely sore'}}
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": overall muscle soreness from 0 (not sore '
+                   'at all) to 10 (severely sore), and if useful legs and upper body separately.')
+    settings = [{'id': 'protocol', 'label': 'Scale (compatibility key)', 'type': 'text', 'default': 'pss_0_10',
+                 'help': 'Only ratings on the same scale are compared.'}]
+    default_params = {'protocol': 'pss_0_10'}
+    CONTEXT = {'soreness.overall': 'Higher = more sore. A rise against the athlete\'s own range is the signal; soreness '
+                                   'peaks 24-72 h after unaccustomed or eccentric work (Cheung et al., Sports Med 2003).'}
+    limitations = [
+        'A single 0-10 rating per area: quick, but coarse and dependent on consistent, honest answers. Ask at the same '
+        'time of day, before training, in the same words.',
+        'Soreness does not measure the amount of muscle damage (Nosaka, Newton & Sacco, Scand J Med Sci Sports 2002), so a low '
+        'rating does not prove full recovery.',
+        'Pain that is sharp, one-sided, in a joint, or with swelling is an injury question for a clinician, not a '
+        'soreness baseline.',
+    ]
+    method_html = ('<p class="note">Perceived soreness rated 0 (not sore at all) to 10 (severely sore), the 0-10 '
+                   'perceived soreness scale used alongside the Perceived Recovery Status scale (Sikorski et al., J Strength '
+                   'Cond Res 2013;27:2079-2085). Higher = more sore, the opposite direction to the wellness items. Each '
+                   'morning is compared with this athlete\'s earlier mornings.</p>')
+
+    def clean(self, e):
+        out = {'date': _date(e.get('date'))}
+        for k, label, req in SORENESS_ITEMS:
+            out[k] = _whole(e, k, label, 0, 10, required=req)
+        return out
+
+    def values_for(self, e):
+        v = {f'soreness.{k}': (None if e[k] is None else float(e[k])) for k, _, _ in SORENESS_ITEMS}
+        return v, [], 'valid'
+
+
+# ------------------------------------------------------------------ perceived recovery (PRS 0-10)
+RECOVERY_METRICS = [MetricConfig('recovery.prs', 'Perceived recovery (PRS, 0 very poorly - 10 very well recovered)', 'points')]
+KIND_BY_METRIC.update({'recovery.prs': 'self-reported'})
+PRS_ANCHORS = {0: 'very poorly recovered / extremely tired', 5: 'adequately recovered',
+               10: 'very well recovered / highly energetic'}
+
+
+class RecoveryAdapter(_TypedAdapter):
+    module_id, name, part, noun = 'perceived_recovery', 'Perceived recovery', 'perceived_recovery', 'recovery rating'
+    engine_version = 'atlas-prs/1.0.0'
+    metrics = RECOVERY_METRICS
+    entry_form = 'perceived_recovery'
+    entry_options = {'scale': [0, 10], 'anchors': {str(k): v for k, v in PRS_ANCHORS.items()}}
+    intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": one 0-10 rating of how recovered the '
+                   'athlete feels (Perceived Recovery Status scale), before training.')
+    settings = [{'id': 'protocol', 'label': 'Scale (compatibility key)', 'type': 'text', 'default': 'prs_0_10',
+                 'help': 'Only ratings on the same scale are compared.'}]
+    default_params = {'protocol': 'prs_0_10'}
+    CONTEXT = {'recovery.prs': 'Scale bands (Laurent et al. 2011): 0-2 performance expected to decline, 4-6 similar, '
+                               '8-10 expected to improve. Shown for context; the athlete\'s own range is the comparison.'}
+    limitations = [
+        'One subjective rating. It tracked next-session performance in the development study (Laurent et al. 2011) but '
+        'is still a feeling, best read next to sleep, soreness and training load.',
+        'Ask before the warm-up, at the same time of day, with the scale and its words in front of the athlete.',
+    ]
+    method_html = ('<p class="note">Perceived Recovery Status scale, 0 (very poorly recovered / extremely tired), 5 '
+                   '(adequately recovered), 10 (very well recovered / highly energetic) (Laurent et al., J Strength Cond '
+                   'Res 2011;25:620-628). Higher = better recovered. Each rating is compared with this athlete\'s earlier '
+                   'ratings.</p>')
+
+    def clean(self, e):
+        return {'date': _date(e.get('date')), 'prs': _whole(e, 'prs', 'Perceived recovery', 0, 10, required=True)}
+
+    def values_for(self, e):
+        notes = [f'Rated {e["prs"]}/10: in the 0-2 band of the scale ("very poorly recovered"). Worth a conversation '
+                 'with the athlete before hard training.'] if e['prs'] <= 2 else []
+        return {'recovery.prs': float(e['prs'])}, notes, 'valid'
 
 
 # ------------------------------------------------------------------ morning heart check (resting HR, HRV from an app)
@@ -283,9 +377,6 @@ class MorningHeartAdapter(_TypedAdapter):
                    'symmetrical (Plews et al., Sports Med 2013;43:773-781). Resting heart rate and HRV are compared with '
                    'this athlete\'s earlier mornings in the same position (Buchheit, Front Physiol 2014;5:73).</p>')
 
-    def trend_metrics(self, metrics):
-        return ['heart.resting_hr_bpm', 'heart.ln_rmssd']
-
     def clean(self, e):
         out = {'date': _date(e.get('date')),
                'resting_hr_bpm': _num(e.get('resting_hr_bpm'), 'Resting heart rate (bpm)', 25, 120, required=True),
@@ -309,5 +400,7 @@ class MorningHeartAdapter(_TypedAdapter):
 
 SLEEP = SleepAdapter()
 WELLNESS = WellnessAdapter()
+SORENESS = SorenessAdapter()
+RECOVERY = RecoveryAdapter()
 MORNING_HEART = MorningHeartAdapter()
-ADAPTERS = (SLEEP, WELLNESS, MORNING_HEART)
+ADAPTERS = (SLEEP, WELLNESS, SORENESS, RECOVERY, MORNING_HEART)

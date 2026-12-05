@@ -979,6 +979,7 @@ def install(app, base):
                 trends.append({'metric_id': cfg.metric_id, 'label': cfg.label, 'unit': cfg.unit, 'band': band,
                                'history': [(sess.get('date') or s['label'], sess['values'].get(cfg.metric_id)) for s, sess in hist_sessions],
                                'tests': [(c.get('date'), c['value']) for c in rows],
+                               'z': [c.get('z') for c in rows], 'flags': [c.get('flag') for c in rows],
                                'caption': ad.trend_caption(cfg, test) if hasattr(ad, 'trend_caption') else ''})
         ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
                'athlete_id': athlete['id'], 'revision': prev + 1, 'generated_at': base.now(), 'measurement_date': mdate,

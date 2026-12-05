@@ -118,7 +118,7 @@ gait measurement; P04 is about performance.
 | 13 | Running economy for sprints: stated as not applicable (no steady state, largely anaerobic); force-orientation and step measures shown instead (Morin et al. 2011) | implemented/tested |
 | 18 | Planned, shown but refused: velocity-based training devices, radar/laser speed traces, watch FIT/GPX files; P04 workload and agility parts | planned |
 
-## P05 Recovery and readiness: sleep, wellness, morning heart check (owner request 2026-12-05)
+## P05 Recovery and readiness: sleep, wellness, soreness, perceived recovery, morning heart check (owner request 2026-12-05)
 
 Typed inputs only (owner preference from P04): no files or CSV. One adapter per part in `backend/atlas/recovery.py`
 (`atlas-sleep-typed/1.0.0`, `atlas-wellness/1.0.0`, `atlas-morning-heart/1.0.0`); entry JSON `p05.<part>/1`. At least 2
@@ -128,9 +128,12 @@ baselines (unlimited), 1 testing morning per round; saving a testing session sta
 |---|---|---|
 | 13 | Sleep: bedtime, wake time, optional hours asleep, time to fall asleep, awakenings, 1-5 quality, where slept (protocol night_home / night_away / night_altitude). Time in bed, total sleep, efficiency, latency, awakenings, quality, midpoint. Population guidance shown as context only (Hirshkowitz 2015, Ohayon 2017, Walsh 2021); no diagnosis | implemented/tested (known answers) |
 | 13 | Wellness: McLean et al. 2010 five items 1-5 (fatigue, sleep quality, soreness, stress, mood), total 5-25; items rated 2 or lower get a "talk with the athlete" note (Saw et al. 2016 on subjective measures) | implemented/tested |
+| 13 | Muscle soreness (owner 2026-12-05 19:47Z): 0-10 perceived soreness scale, 0 not sore - 10 severely sore (Sikorski et al. 2013), overall required, legs and upper body optional; protocol pss_0_10; higher = more sore. Limits cite Nosaka 2002 (soreness is not muscle damage) | implemented/tested |
+| 13 | Perceived recovery: Perceived Recovery Status scale 0-10 (Laurent et al. 2011; 0 very poorly recovered / extremely tired, 5 adequately, 10 very well recovered / highly energetic), protocol prs_0_10; 0-2 gets a "talk with the athlete" note. Module id `perceived_recovery` | implemented/tested |
+| 13 | Every P05 stat gets a trend graph (baselines, test dot, personal range band) and the test z score in its caption; the z caption is generic (`render.trend_chart`) so other pipelines' trend graphs show it too | implemented/tested |
 | 13 | Morning heart check: resting HR on waking, optional RMSSD from an app, ln RMSSD (Plews et al. 2013), position as compatibility key; raw RR/ECG stays in P01 HRV (linked as "HRV / RHR trends") | implemented/tested |
 | 13 | Readiness: no composite score (none validated); each report explains this and every marker is shown against the athlete's own range. The "Recovery / readiness" overview part stays planned | planned (by design) |
-| 18 | `atlas-synthetic-p05`: SYNTHETIC RC01 (short sleep before the test morning), RC02 (stable), RC03 (after a recovery week), 7 mornings x 3 parts | implemented/tested |
+| 18 | `atlas-synthetic-p05`: SYNTHETIC RC01 (short sleep before the test morning), RC02 (stable), RC03 (after a recovery week), 7 mornings x 5 parts (RC01 test also very sore + PRS 2; RC03 less sore + PRS 9) | implemented/tested |
 | 18 | Lab hypnograms (Sleep-EDF, EDF reader drafted and paused) and wearable sleep exports | planned |
 
 ## Not in this release

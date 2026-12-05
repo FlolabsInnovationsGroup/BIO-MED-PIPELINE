@@ -109,6 +109,14 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Wellness questionnaire (5 items, 1-5)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'fatigue, sleep quality, muscle soreness, stress, mood (McLean et al. 2010 anchors)'},
     ],
+    ('P05', 'soreness'): [
+        {'id': 'form', 'label': 'Soreness rating (0-10)', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'overall muscle soreness 0 not sore - 10 severely sore; optional legs and upper body (Sikorski et al. 2013)'},
+    ],
+    ('P05', 'perceived_recovery'): [
+        {'id': 'form', 'label': 'Perceived Recovery Status (0-10)', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
+    ],
     ('P05', 'morning_hr'): [
         {'id': 'form', 'label': 'Morning check (resting heart rate, RMSSD)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'resting heart rate on waking, optional RMSSD from the HRV app, position, device'},

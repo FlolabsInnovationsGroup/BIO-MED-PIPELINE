@@ -271,11 +271,21 @@
   const VIDEO_ACCEPT = '.mp4,.mov,.avi,.m4v,.webm';
   const ENTRY_HINT = {strength: 'Pick the exercise and type the weight.', sprint: 'Type the distance and time and add the video of the athlete running.',
     endurance: 'Type the distance and time and add the video of the athlete running.', sleep: 'Type bedtime, wake time and, if known, hours asleep.',
-    wellness: 'Five 1-5 ratings each morning.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
+    wellness: 'Five 1-5 ratings each morning.', soreness: 'Overall muscle soreness 0-10, legs and upper body if useful.',
+    perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
+  const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'soreness') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${(o.items || []).map(i => rate10(i.id, i.label + (i.required ? '' : ' (optional)'), '0 not sore at all - 10 severely sore', i.required)).join('')}</div>
+      <p class="helper">0-10 perceived soreness scale (Sikorski et al. 2013), higher = more sore. Ask every morning the same way, before training. Sharp or joint pain is an injury question, not soreness.</p>`;
+    if (part === 'perceived_recovery') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${rate10('prs', 'How recovered do you feel?', '0 very poorly recovered / extremely tired · 5 adequately recovered · 10 very well recovered / highly energetic')}</div>
+      <p class="helper">Perceived Recovery Status scale (Laurent et al. 2011). Ask before the warm-up with the scale in front of the athlete.</p>`;
     if (part === 'sleep') return `<div class="atlas-entry-grid">
         ${fld('date', 'Morning of (date)', `type="date" value="${today()}" required`)}
         ${fld('bed', 'Bedtime', 'type="time" required')}
@@ -372,6 +382,15 @@
       if (Object.values(items).some(x => x === null)) throw new Error('Rate all five items.');
       const total = Object.values(items).reduce((a, b) => a + b, 0);
       return {entry: {date, ...items}, protocol: 'mclean_5item', label: `Wellness ${date} · ${total}/25`};
+    }
+    if (part === 'soreness') {
+      const items = Object.fromEntries((m.adapter.entry_options.items || []).map(i => [i.id, numv(i.id)]));
+      if (items.overall === null) throw new Error('Rate overall muscle soreness (0-10).');
+      return {entry: {date, ...items}, protocol: 'pss_0_10', label: `Soreness ${date} · ${items.overall}/10`};
+    }
+    if (part === 'perceived_recovery') {
+      if (numv('prs') === null) throw new Error('Rate how recovered the athlete feels (0-10).');
+      return {entry: {date, prs: numv('prs')}, protocol: 'prs_0_10', label: `Perceived recovery ${date} · ${numv('prs')}/10`};
     }
     if (part === 'morning_hr') {
       const position = val('position') || 'supine';

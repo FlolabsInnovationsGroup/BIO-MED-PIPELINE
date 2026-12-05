@@ -46,10 +46,13 @@ PIPELINES = [
                  _m('workload', 'Workload'), _m('agility', 'Agility'),
                  _m('vo2max_ref', 'VO2 max (from P01, not recomputed)', REFERENCE, references='P01/vo2max')]},
     {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery and readiness',
-     'scope': 'Typed morning check-ins: sleep, a five-item wellness questionnaire, and resting heart rate with HRV, each '
+     'scope': 'Typed morning check-ins: sleep, a five-item wellness questionnaire, muscle soreness, perceived recovery, '
+              'and resting heart rate with HRV, each '
               'against the athlete\'s own baseline. No composite readiness score (none is validated).',
      'modules': [_m('sleep', 'Sleep', IMPLEMENTED, engine='atlas.recovery'),
                  _m('wellness', 'Wellness', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('soreness', 'Muscle soreness', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('perceived_recovery', 'Perceived recovery', IMPLEMENTED, engine='atlas.recovery'),
                  _m('morning_hr', 'Morning heart rate and HRV', IMPLEMENTED, engine='atlas.recovery'),
                  _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'),
                  _m('readiness', 'Recovery / readiness')]},

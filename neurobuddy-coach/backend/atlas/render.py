@@ -188,4 +188,12 @@ def trend_chart(tr: dict) -> str:
                      y_label=label, markers=markers, band=tr.get('band'))
             + f'<p class="note">{esc(tr["label"])}: blue line = {len(pts)} baseline session(s)'
               + (f' from {esc(tr["history"][0][0])} to {esc(tr["history"][-1][0])}' if tr['history'] else '')
-              + '; red dot(s) = test; green band = personal range.' + (f' {esc(tr["caption"])}' if tr.get('caption') else '') + '</p>')
+              + '; red dot(s) = test; green band = personal range.' + _z_text(tr)
+              + (f' {esc(tr["caption"])}' if tr.get('caption') else '') + '</p>')
+
+
+def _z_text(tr: dict) -> str:
+    zs = [z for z in tr.get('z') or [] if z is not None]
+    if not zs:
+        return ''
+    return ' Test z score: ' + ', '.join(f'{z:+.2f}' for z in zs) + ' (SD units from the personal mean).'

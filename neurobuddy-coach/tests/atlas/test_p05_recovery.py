@@ -46,7 +46,8 @@ def test_p05_registry(cli):
     p = next(x for x in cli.get('/api/v3/pipelines').json()['pipelines'] if x['id'] == 'P05')
     mods = {m['id']: m for m in p['modules']}
     assert p['name'] == 'Recovery and readiness'
-    assert all(mods[k]['status'] == 'implemented' and mods[k]['adapter']['entry_form'] == k for k in ('sleep', 'wellness', 'morning_hr'))
+    assert all(mods[k]['status'] == 'implemented' and mods[k]['adapter']['entry_form'] == k
+               for k in ('sleep', 'wellness', 'soreness', 'perceived_recovery', 'morning_hr'))
     assert mods['readiness']['status'] == 'planned' and registry.pipeline_of('morning_hr') == 'P05'
 
 
@@ -67,11 +68,18 @@ def _series(cli, part, pid):
 
 @pytest.mark.parametrize('part,metric,flag', [('sleep', 'sleep.total_sleep_h', 'below_personal_range'),
                                               ('wellness', 'wellness.total', 'below_personal_range'),
+                                              ('soreness', 'soreness.overall', 'above_personal_range'),
+                                              ('perceived_recovery', 'recovery.prs', 'below_personal_range'),
                                               ('morning_hr', 'heart.resting_hr_bpm', 'above_personal_range')])
 def test_synthetic_rc01_test_morning_is_flagged(cli, part, metric, flag):
     ev, html = _series(cli, part, 'RC01')
     assert ev[metric]['baseline_n'] == 6 and ev[metric]['flag'] == flag
     assert 'SYNTHETIC DATA.' in html and 'Readiness.' in html and 'not a medical assessment' in html
+    # owner (2026-12-05): a trend graph with the z score for every stat of the part
+    part_metrics = next(a for a in recovery.ADAPTERS if a.module_id == part).metrics
+    graphed = [m for m in part_metrics if ev.get(m.metric_id, {}).get('baseline_n', 0) >= 2]
+    assert graphed and html.count('baseline sessions and test') >= len(graphed)
+    assert f'Test z score: {ev[metric]["z"]:+.2f}' in html
 
 
 def test_synthetic_rc02_stable(cli):
@@ -99,3 +107,27 @@ def test_synthetic_dataset_records():
     assert len(d.records('wellness')) == 21 and d.records('wellness')[0]['protocol'] == 'mclean_5item'
     got = json.loads(d.convert('sleep', 'RC03-S7')['files'][0][1])
     assert got['synthetic'] is True and got['sleep_h'] == 8.5
+
+
+def test_soreness_and_recovery_known_answers():
+    v, notes, _ = recovery.SORENESS.values_for(recovery.SORENESS.clean({'overall': 6, 'lower_body': 8}))
+    assert v == {'soreness.overall': 6.0, 'soreness.lower_body': 8.0, 'soreness.upper_body': None} and not notes
+    with pytest.raises(AdapterInputError, match='Overall muscle soreness'):
+        recovery.SORENESS.clean({'lower_body': 3})
+    with pytest.raises(AdapterInputError, match='between 0 and 10'):
+        recovery.SORENESS.clean({'overall': 11})
+    with pytest.raises(AdapterInputError, match='whole number'):
+        recovery.SORENESS.clean({'overall': 2.5})
+    r, notes, _ = recovery.RECOVERY.values_for(recovery.RECOVERY.clean({'prs': 2}))
+    assert r == {'recovery.prs': 2.0} and '0-2 band' in notes[0]
+    assert not recovery.RECOVERY.values_for(recovery.RECOVERY.clean({'prs': 0 + 7}))[1]
+    with pytest.raises(AdapterInputError, match='Perceived recovery'):
+        recovery.RECOVERY.clean({})
+    assert recovery.RECOVERY.clean({'prs': 0})['prs'] == 0      # zero is a valid answer, not "missing"
+
+
+def test_rc03_improves_on_soreness_and_recovery(cli):
+    ev, _ = _series(cli, 'soreness', 'RC03')
+    assert ev['soreness.overall']['flag'] == 'below_personal_range'
+    ev, _ = _series(cli, 'perceived_recovery', 'RC03')
+    assert ev['recovery.prs']['flag'] == 'above_personal_range'
