@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from . import render
+from . import baseline, render
 from .baseline import MetricConfig
 from .render import esc, num
 
@@ -42,7 +42,7 @@ class Adapter:
     settings: list[dict] = []          # UI schema: {id,label,type:text|number|select,options,default,help,min,max,step}
     default_params: dict = {}
     min_baseline_shelves: int = 1
-    min_baseline_sessions: int = 3
+    min_baseline_sessions: int = baseline.MIN_BASELINE_SESSIONS
     synthetic_only: bool = False       # true when the spec says no real data source exists yet
     fixtures: list[dict] = []          # {id,label,note,files:[relative paths under fixtures/]}
     limitations: list[str] = []
@@ -233,7 +233,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
             body.append(render.trend_chart(tr))
     metrics = ctx.get('metrics') or adapter.metrics
     body.append(render.stats_block(threshold_sd=(a.get('params') or {}).get('threshold_sd', 3.0),
-                                   min_sessions=max((m.min_sessions for m in metrics), default=3),
+                                   min_sessions=max((m.min_sessions for m in metrics), default=baseline.MIN_BASELINE_SESSIONS),
                                    log_metrics=[m.label for m in metrics if m.transform == 'log'],
                                    excluded=ctx.get('excluded'), mode=ctx['mode']))
     body.append('<h2>5. Elevated, reduced and otherwise abnormal metrics</h2>')

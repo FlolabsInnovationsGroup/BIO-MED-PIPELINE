@@ -152,7 +152,7 @@ def test_series_import_puts_earlier_sessions_on_baseline_and_the_latest_on_testi
     res = r.json()
     assert [s['role'] for s in res['shelves']] == ['baseline', 'baseline', 'baseline', 'testing']
     assert [s['record'] for s in res['shelves']] == ['S01-10', 'S01-11', 'S01-12', 'S01-13']
-    assert res['min_baseline_sessions_for_deviation'] == 3 and res['protocol'] == 'seated_rest_pre_meditation'
+    assert res['min_baseline_sessions_for_deviation'] == 2 and res['protocol'] == 'seated_rest_pre_meditation'
     for s in res['shelves']:
         assert wait(cli, f'/api/v3/imports/{s["import_id"]}')['status'] == 'ready'
     test = res['shelves'][-1]['shelf_id']
@@ -170,6 +170,21 @@ def test_series_import_puts_earlier_sessions_on_baseline_and_the_latest_on_testi
     res2 = cli.post('/api/v3/datasets/zenodo-21490601/series', json={'athlete_id': ath2, 'module_id': 'hrv', 'participant': 'S01',
                                                                      'max_baselines': 2}).json()
     assert [s['record'] for s in res2['shelves']] == ['S01-11', 'S01-12', 'S01-13']
+    for s in res2['shelves']:
+        assert wait(cli, f'/api/v3/imports/{s["import_id"]}')['status'] == 'ready'
+    # owner rule (2026-12-05): 2 earlier sessions are enough for a deviation; 1 is not
+    body2 = {**body, 'target_id': ath2, 'test_shelf_id': res2['shelves'][-1]['shelf_id']}
+    j2 = wait(cli, f'/api/v3/jobs/{cli.post("/api/v3/jobs", json=body2).json()["id"]}')
+    assert j2['status'] == 'completed', j2
+    ev2 = cli.get(f'/api/v3/reports/{j2["report_ids"][0]}/evidence').json()
+    assert next(e for e in ev2['evidence'] if e['metric_id'] == 'hr.resting_bpm')['z'] is not None
+    ath3 = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'S01 one baseline'}).json()['id']
+    res3 = cli.post('/api/v3/datasets/zenodo-21490601/series', json={'athlete_id': ath3, 'module_id': 'hrv', 'participant': 'S01',
+                                                                     'max_baselines': 1}).json()
+    for s in res3['shelves']:
+        wait(cli, f'/api/v3/imports/{s["import_id"]}')
+    v3 = cli.post('/api/v3/jobs/validate', json={**body, 'target_id': ath3, 'test_shelf_id': res3['shelves'][-1]['shelf_id']}).json()
+    assert not v3['eligible'] and 'at least 2' in ' '.join(v3['reasons'])
     assert cli.post('/api/v3/datasets/zenodo-21490601/series',
                     json={'athlete_id': ath2, 'module_id': 'hrv', 'participant': 'S02'}).status_code == 422
     assert cli.post('/api/v3/datasets/zenodo-21490601/series',
@@ -185,3 +200,13 @@ def test_series_import_of_a_research_only_dataset_needs_the_acknowledgement(cli,
     assert cli.post('/api/v3/datasets/physionet-treadmill-cpet/series', json=body).status_code == 403
     res = cli.post('/api/v3/datasets/physionet-treadmill-cpet/series', json={**body, 'acknowledge_license': True}).json()
     assert [(s['role'], s['record']) for s in res['shelves']] == [('baseline', '7_1'), ('testing', '7_2')]
+
+
+def test_two_earlier_sessions_establish_a_baseline_and_one_does_not():
+    from backend.atlas import baseline
+    cfg = baseline.MetricConfig('m', 'M', 'ms')
+    assert cfg.min_sessions == 2
+    one = baseline.fit(cfg, [('a', 50.0, 'valid')])
+    two = baseline.fit(cfg, [('a', 50.0, 'valid'), ('b', 54.0, 'valid')])
+    assert one.state == 'building' and two.state == 'established'
+    assert two.mean == 52.0 and abs(two.sd - 2.8284271247) < 1e-9          # sample SD, ddof = 1

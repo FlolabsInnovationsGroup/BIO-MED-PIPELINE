@@ -127,7 +127,7 @@
     {id: 'window_s', label: 'Window length (s, 0 = whole record)', type: 'number', default: 300, min: 0, step: 1},
     {id: 'threshold_sd', label: 'Flag threshold (± SD)', type: 'select', default: 3, options: [2, 2.5, 3, 3.5].map(v => ({value: v, label: `±${v} SD`})), help: 'Configurable working hypothesis, not a validated cut-off'},
   ];
-  const HRV_HELP = "HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals; LF and HF power (spline + Welch) for 120-600 s windows only. Inputs: beat annotations, RR tables or raw ECG (beats detected with NeuroKit2). A comparison needs at least 3 ready baseline shelves with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.";
+  const HRV_HELP = "HRV: RMSSD, SDNN, pNN50, mean NN and mean heart rate from normal-to-normal intervals; LF and HF power (spline + Welch) for 120-600 s windows only. Inputs: beat annotations, RR tables or raw ECG (beats detected with NeuroKit2). A comparison needs at least 2 ready baseline shelves (more are all used) and exactly 1 testing shelf, with the same protocol; flags use the athlete's own baseline (±3 SD, configurable). PhysioNet nsr2db records are about 24 h long: pick a comparable window, for example 300 s.";
   const moduleSettings = () => st.module.id === 'hrv' ? HRV_SETTINGS : (st.module.adapter?.settings || []);
   const settingKey = id => `${st.pipeline.id}/${st.module.id}/${id}`;
   function renderSettings() {
@@ -141,7 +141,7 @@
       return `<label class="field" ${f.help ? `title="${esc(f.help)}"` : ''}>${esc(f.label)}${input}</label>`;
     }).join('');
     const help = st.module.id === 'hrv' ? HRV_HELP
-      : `${ad.synthetic_only ? 'No verified real dataset exists for this sub-pipeline yet: use the labelled synthetic fixtures to test it, or upload your own export. Reports made from fixtures are marked SYNTHETIC. ' : ''}A comparison needs ${ad.min_baseline_shelves} ready baseline shelf(s) with the same protocol and at least ${ad.metrics?.[0]?.min_sessions ?? 3} valid baseline sessions per metric; otherwise the baseline reads "building" and nothing is flagged. Flags use the athlete's own baseline (±3 SD, a configurable working hypothesis).`;
+      : `${ad.synthetic_only ? 'No verified real dataset exists for this sub-pipeline yet: use the labelled synthetic fixtures to test it, or upload your own export. Reports made from fixtures are marked SYNTHETIC. ' : ''}A comparison needs ${ad.min_baseline_shelves} ready baseline shelf(s) with the same protocol and at least ${ad.metrics?.[0]?.min_sessions ?? 2} valid baseline sessions per metric; otherwise the baseline reads "building" and nothing is flagged. Flags use the athlete's own baseline (±3 SD, a configurable working hypothesis).`;
     $('atlas-settings').innerHTML = `<div class="atlas-settings-grid">${fields}</div><p class="helper">${esc(help)}</p>`;
     $('atlas-settings').querySelectorAll('[data-setting]').forEach(el => el.addEventListener('change', () => {
       const all = {...(st.last.settings || {})};

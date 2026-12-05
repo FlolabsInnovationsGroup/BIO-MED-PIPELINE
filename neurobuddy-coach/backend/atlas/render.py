@@ -122,7 +122,9 @@ def stats_block(*, threshold_sd: float, min_sessions: int, log_metrics: list[str
         ('Log-scale metrics', (', '.join(log_metrics) + ': modelled as ln(value); the reference and range are reported '
                                'back-transformed (geometric mean).') if log_metrics else 'none'),
         ('Minimum sessions', f'{min_sessions} valid compatible sessions per metric. Fewer: the baseline reads "building" '
-                             'and nothing is flagged.'),
+                             'and nothing is flagged. Every earlier compatible session is used (no upper limit); one test per comparison. '
+                             'With only 2 sessions the SD rests on 1 degree of freedom, so the personal range is wide and '
+                             'imprecise: read early flags with care.'),
         ('Flag threshold', f'±{threshold_sd:g} SD (configurable working hypothesis, not a validated clinical cut-off).'),
         ('Zero or no variance', 'z is not computed and nothing is flagged; no division by zero.'),
         ('Percent change', 'Only where the reference is a meaningful non-zero denominator.'),

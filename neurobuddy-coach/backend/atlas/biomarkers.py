@@ -9,7 +9,7 @@ Methods:
 - A metric is one marker measured in one unit with one method (for example ferritin, ng/mL, immunoassay).
   Different units or methods are different metrics: nothing is converted or pooled silently.
 - Each date is one session. The athlete's personal baseline per metric uses the same shared service as every
-  pipeline (mean and sample SD of earlier results, at least 3, test results excluded).
+  pipeline (mean and sample SD of earlier results, at least 2, test results excluded).
 - The lab reference range is reported as given by the lab, as context ("outside lab range"), separately from
   the personal-baseline flag. Neither is a diagnosis.
 """
@@ -23,11 +23,11 @@ from pathlib import Path
 
 from . import render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
-from .baseline import MetricConfig
+from .baseline import MIN_BASELINE_SESSIONS, MetricConfig
 from .render import esc, num
 
 ENGINE_VERSION = 'atlas-biomarkers/1.0.0'
-MIN_RESULTS = 3
+MIN_RESULTS = MIN_BASELINE_SESSIONS
 
 
 def slug(text: str) -> str:
