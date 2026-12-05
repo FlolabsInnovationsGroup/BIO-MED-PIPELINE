@@ -676,6 +676,11 @@ LITERATURE = {   # metric key -> (mean, SD or None, cohort, what the research sa
                          'The optimal amount of hip extension "remains elusive" and may vary by runner.', ('souza',)),
 }
 REF_Z = 2.0   # reference-footage flag: more than 2 SD from the reference clips' mean
+# Smallest SD used for the reference footage: about the repeat precision of 2D video measures (one frame at 60 fps,
+# a few degrees of marker-less joint angle), so near-identical reference clips do not flag tiny differences.
+REF_MIN_SD = {'cadence_spm': 2.0, 'stride_time_s': 0.01, 'contact_time_ms': 15.0, 'duty_factor_pct': 2.0,
+              'knee_flex_contact_deg': 3.0, 'knee_flex_peak_deg': 3.0, 'hip_ext_peak_deg': 3.0, 'trunk_lean_deg': 2.0,
+              'foot_angle_contact_deg': 3.0, 'vertical_osc_pct_leg': 1.0, 'step_time_si_pct': 4.0, 'knee_flex_si_pct': 4.0}
 
 
 def lit_position(value, mean, sd):
@@ -925,7 +930,8 @@ class GaitAdapter(Adapter):
                     continue
                 mu = float(np.mean(xs)) if xs else None
                 sd = float(np.std(xs, ddof=1)) if len(xs) >= 2 else None
-                z = (v - mu) / sd if v is not None and mu is not None and sd else None
+                sd_used = max(sd, REF_MIN_SD.get(m.metric_id.split('.')[1], 0.0)) if sd is not None else None
+                z = (v - mu) / sd_used if v is not None and mu is not None and sd_used else None
                 flag = ('outside the reference range' if z is not None and abs(z) > REF_Z else
                         'within the reference range' if z is not None else
                         'needs 2 or more reference clips' if v is not None and len(xs) < 2 else 'not available')
@@ -934,7 +940,9 @@ class GaitAdapter(Adapter):
                              str(len(xs)), num(z) if z is not None else '-', esc(flag)])
             out.append(render.table(['Metric', 'This session', 'Reference clips mean +- SD', 'Clips', 'z', 'Position'], rows))
             out.append(f'<p class="note">z = (session - reference mean) / SD between reference clips; "outside" means '
-                       f'more than {REF_Z:g} SD away. With few reference clips the SD is uncertain and the range is wide.</p>')
+                       f'more than {REF_Z:g} SD away. The SD is never taken smaller than the repeat precision of video '
+                       'measures (cadence 2 steps/min, contact 15 ms, angles 2-3 deg, symmetry 4 %), so near-identical '
+                       'reference clips do not flag tiny differences. With few reference clips the SD is uncertain.</p>')
             curves = (test.get('detail') or {}).get('curves') or ctx['analysis']['detail'].get('curves') or {}
             for joint, title in (('knee', 'Knee flexion'), ('hip', 'Hip flexion / extension')):
                 tc = [curves[f'{joint}_{s}'] for s in ('left', 'right') if f'{joint}_{s}' in curves]
