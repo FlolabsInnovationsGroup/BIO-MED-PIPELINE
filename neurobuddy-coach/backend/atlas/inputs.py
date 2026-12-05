@@ -97,6 +97,24 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'fit', 'label': 'Watch activity file (Garmin, Polar, Coros)', 'formats': '.fit / .gpx', 'status': 'planned',
          'columns': 'needs a FIT/GPX reader; enter distance, time and heart rate in the form for now'},
     ],
+    ('P05', 'sleep'): [
+        {'id': 'form', 'label': 'Entry form (bedtime, wake time, hours asleep)', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'date, bedtime, wake time, optional hours asleep, time to fall asleep, awakenings, 1-5 quality, where slept'},
+        {'id': 'psg', 'label': 'Lab sleep study (EDF hypnogram)', 'formats': '.edf', 'status': 'planned',
+         'columns': 'scored hypnogram (Sleep-EDF style); reader drafted and paused'},
+        {'id': 'wearable', 'label': 'Wearable sleep export (Oura, WHOOP, Garmin)', 'formats': 'CSV / API', 'status': 'planned',
+         'columns': 'needs a device connector; type the night in the form for now'},
+    ],
+    ('P05', 'wellness'): [
+        {'id': 'form', 'label': 'Wellness questionnaire (5 items, 1-5)', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'fatigue, sleep quality, muscle soreness, stress, mood (McLean et al. 2010 anchors)'},
+    ],
+    ('P05', 'morning_hr'): [
+        {'id': 'form', 'label': 'Morning check (resting heart rate, RMSSD)', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'resting heart rate on waking, optional RMSSD from the HRV app, position, device'},
+        {'id': 'rr', 'label': 'RR intervals / ECG file', 'formats': 'TXT / CSV / EDF', 'status': 'supported',
+         'columns': 'use P01 Physiological / HRV; its trend is linked in P05'},
+    ],
 }
 
 

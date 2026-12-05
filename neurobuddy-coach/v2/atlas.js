@@ -220,7 +220,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${m.adapter.entry_form === 'strength' ? 'Pick the exercise and type the weight.' : 'Type the distance and time and add the video of the athlete running.'}</p>` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -269,9 +269,35 @@
   const fld = (id, label, attrs = '', help = '') => `<label class="field">${esc(label)}<input id="ent-${id}" ${attrs}>${help ? `<small class="secondary-text">${esc(help)}</small>` : ''}</label>`;
   const splitRow = (d = '', t = '') => `<div class="atlas-entry-row" data-row><span>Split</span><input type="number" step="0.5" min="1" placeholder="distance m" aria-label="Split distance (m)" value="${esc(d)}" data-k="distance_m"><input type="number" step="0.01" min="0.1" placeholder="time s" aria-label="Split time (s)" value="${esc(t)}" data-k="time_s"></div>`;
   const VIDEO_ACCEPT = '.mp4,.mov,.avi,.m4v,.webm';
+  const ENTRY_HINT = {strength: 'Pick the exercise and type the weight.', sprint: 'Type the distance and time and add the video of the athlete running.',
+    endurance: 'Type the distance and time and add the video of the athlete running.', sleep: 'Type bedtime, wake time and, if known, hours asleep.',
+    wellness: 'Five 1-5 ratings each morning.', morning_hr: 'Resting heart rate on waking, and RMSSD if the athlete has an HRV app.'};
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
+  const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'sleep') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Morning of (date)', `type="date" value="${today()}" required`)}
+        ${fld('bed', 'Bedtime', 'type="time" required')}
+        ${fld('wake', 'Wake time', 'type="time" required')}
+        ${fld('sleep', 'Hours asleep (h:mm, optional)', 'type="text" placeholder="7:30" pattern="[0-9:.]+"', 'From a wearable or the athlete\'s estimate. Needed for sleep efficiency.')}
+        ${rate('quality', 'Sleep quality (optional)', '1 poor - 5 excellent').replace(' required', '')}</div>
+      ${more(`<div class="atlas-entry-grid">
+        ${fld('lat', 'Time to fall asleep (min)', 'type="number" step="1" min="0" max="240"')}
+        ${fld('awk', 'Awakenings', 'type="number" step="1" min="0" max="50"')}
+        <label class="field">Where slept<select id="ent-setting">${(o.settings || []).map(x => opt(x, x, 'home')).join('')}</select></label></div>`)}
+      <p class="helper">Population guidance (7-9 h; efficiency 85 % or more) is shown in the report for context only. Atlas compares each night with this athlete's own nights and does not diagnose sleep problems.</p>`;
+    if (part === 'wellness') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${(o.items || []).map(i => rate(i.id, i.label, i.anchors)).join('')}</div>
+      <p class="helper">Five 1-5 ratings (McLean et al. 2010), higher = better. Ask every morning the same way, before training.</p>`;
+    if (part === 'morning_hr') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${fld('rhr', 'Resting heart rate on waking (bpm)', 'type="number" step="1" min="25" max="120" required')}
+        ${fld('rmssd', 'RMSSD from the HRV app (ms, optional)', 'type="number" step="0.1" min="3" max="300"')}
+        <label class="field">Position<select id="ent-position">${(o.positions || []).map(x => opt(x, x, 'supine')).join('')}</select></label>
+        ${fld('device', 'Device / app (optional)', 'type="text" maxlength="60" placeholder="e.g. chest strap + HRV app"')}</div>
+      <p class="helper">Measure on waking, same position and device every morning. Raw RR or ECG files go to P01 Physiological / HRV.</p>`;
     if (part === 'strength') return `<div class="atlas-entry-grid">
         <label class="field">Exercise<select id="ent-exercise">${(o.exercises || []).map(x => opt(x.id, x.label, st.last.p04_exercise || 'back_squat')).join('')}<option value="other">Other…</option></select></label>
         ${fld('other', 'Other exercise name', 'type="text" maxlength="30" placeholder="e.g. landmine press" disabled')}
@@ -333,6 +359,25 @@
       if (numv('weight') === null) throw new Error('Type the weight.');
       return {entry: {date, exercise: ex, weight_kg: numv('weight'), reps: numv('reps')}, protocol: ex, label: `${label} ${numv('weight')} kg ${date}`};
     }
+    if (part === 'sleep') {
+      const sl = val('sleep'), h = sl === null ? null : (sl.includes(':') ? seconds(sl) / 60 : +sl);
+      if (sl !== null && !(h > 0)) throw new Error('Type hours asleep as h:mm (7:30) or hours (7.5).');
+      const setting = val('setting') || 'home';
+      return {entry: {date, bedtime: val('bed'), wake_time: val('wake'), sleep_h: h === null ? null : Math.round(h * 100) / 100,
+                      latency_min: numv('lat'), awakenings: numv('awk'), quality: numv('quality'), setting},
+              protocol: `night_${setting}`, label: `Night to ${date}${h ? ` · ${Math.round(h * 10) / 10} h asleep` : ''}`};
+    }
+    if (part === 'wellness') {
+      const items = Object.fromEntries((m.adapter.entry_options.items || []).map(i => [i.id, numv(i.id)]));
+      if (Object.values(items).some(x => x === null)) throw new Error('Rate all five items.');
+      const total = Object.values(items).reduce((a, b) => a + b, 0);
+      return {entry: {date, ...items}, protocol: 'mclean_5item', label: `Wellness ${date} · ${total}/25`};
+    }
+    if (part === 'morning_hr') {
+      const position = val('position') || 'supine';
+      return {entry: {date, resting_hr_bpm: numv('rhr'), rmssd_ms: numv('rmssd'), position, device: val('device')},
+              protocol: `${position}_waking`, label: `Morning check ${date} · ${numv('rhr')} bpm`};
+    }
     if (!$('ent-video')?.files?.[0]) throw new Error('Add the video of the athlete running.');
     if (part === 'sprint') {
       const d = numv('distance'), start = val('start'), timing = val('timing');
@@ -370,7 +415,7 @@
       shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol: built.protocol.slice(0, 40), label: built.label.slice(0, 120), measurement_date: built.entry.date});
       const fd = new FormData();
       const stamp = (built.entry.date || today()).replaceAll('-', '');
-      fd.append('uploads', new File([JSON.stringify({atlas_entry: `p04.${part}/1`, ...built.entry, synthetic: false}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
+      fd.append('uploads', new File([JSON.stringify({atlas_entry: `${st.pipeline.id.toLowerCase()}.${part}/1`, ...built.entry, synthetic: false}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
@@ -394,7 +439,7 @@
       return;
     }
     const r = await post('/v3/jobs', body);
-    notify(`Saved ${label}. ${m.adapter.entry_form === 'strength' ? 'Comparing it' : 'Analysing the video and comparing it'} with the baselines…`, 'success');
+    notify(`Saved ${label}. ${['sprint', 'endurance'].includes(m.adapter.entry_form) ? 'Analysing the video and comparing it' : 'Comparing it'} with the baselines…`, 'success');
     pollJob(r.id, label);
   }
 

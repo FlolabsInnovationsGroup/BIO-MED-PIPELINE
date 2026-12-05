@@ -118,11 +118,26 @@ gait measurement; P04 is about performance.
 | 13 | Running economy for sprints: stated as not applicable (no steady state, largely anaerobic); force-orientation and step measures shown instead (Morin et al. 2011) | implemented/tested |
 | 18 | Planned, shown but refused: velocity-based training devices, radar/laser speed traces, watch FIT/GPX files; P04 workload and agility parts | planned |
 
+## P05 Recovery and readiness: sleep, wellness, morning heart check (owner request 2026-12-05)
+
+Typed inputs only (owner preference from P04): no files or CSV. One adapter per part in `backend/atlas/recovery.py`
+(`atlas-sleep-typed/1.0.0`, `atlas-wellness/1.0.0`, `atlas-morning-heart/1.0.0`); entry JSON `p05.<part>/1`. At least 2
+baselines (unlimited), 1 testing morning per round; saving a testing session starts the comparison.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 13 | Sleep: bedtime, wake time, optional hours asleep, time to fall asleep, awakenings, 1-5 quality, where slept (protocol night_home / night_away / night_altitude). Time in bed, total sleep, efficiency, latency, awakenings, quality, midpoint. Population guidance shown as context only (Hirshkowitz 2015, Ohayon 2017, Walsh 2021); no diagnosis | implemented/tested (known answers) |
+| 13 | Wellness: McLean et al. 2010 five items 1-5 (fatigue, sleep quality, soreness, stress, mood), total 5-25; items rated 2 or lower get a "talk with the athlete" note (Saw et al. 2016 on subjective measures) | implemented/tested |
+| 13 | Morning heart check: resting HR on waking, optional RMSSD from an app, ln RMSSD (Plews et al. 2013), position as compatibility key; raw RR/ECG stays in P01 HRV (linked as "HRV / RHR trends") | implemented/tested |
+| 13 | Readiness: no composite score (none validated); each report explains this and every marker is shown against the athlete's own range. The "Recovery / readiness" overview part stays planned | planned (by design) |
+| 18 | `atlas-synthetic-p05`: SYNTHETIC RC01 (short sleep before the test morning), RC02 (stable), RC03 (after a recovery week), 7 mornings x 3 parts | implemented/tested |
+| 18 | Lab hypnograms (Sleep-EDF, EDF reader drafted and paused) and wearable sleep exports | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
-| P05 Sleep (Sleep-EDF) | next PR (spec P1) |
+| P05 lab hypnograms (Sleep-EDF), wearable sleep exports, readiness overview | planned (typed P05 parts are implemented) |
 | P04 workload and agility; P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |

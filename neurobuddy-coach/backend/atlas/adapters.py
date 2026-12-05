@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .adapter_base import Adapter
-from . import biomarkers, cardio, endurance, gait, lactate, sprint, strength, vo2
+from . import biomarkers, cardio, endurance, gait, lactate, recovery, sprint, strength, vo2
 
 ADAPTERS: dict[tuple[str, str], Adapter] = {}
 
@@ -13,7 +13,7 @@ def register(adapter: Adapter) -> Adapter:
 
 
 for _a in (vo2.ADAPTER, lactate.ADAPTER, cardio.ADAPTER, biomarkers.ADAPTER, gait.ADAPTER, strength.ADAPTER,
-           sprint.ADAPTER, endurance.ADAPTER):
+           sprint.ADAPTER, endurance.ADAPTER, *recovery.ADAPTERS):
     register(_a)
 
 

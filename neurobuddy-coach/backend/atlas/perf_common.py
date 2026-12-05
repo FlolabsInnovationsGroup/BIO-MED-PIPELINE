@@ -78,7 +78,7 @@ def split_files(folder: Path, names: list[str]):
     return (entries[0] if entries else None), (videos[0] if videos else None)
 
 
-def read_entry(path: Path, part: str) -> tuple[dict, dict]:
+def read_entry(path: Path, part: str, family: str = 'p04') -> tuple[dict, dict]:
     """The entry-form JSON -> (entry, file meta)."""
     text = path.read_text(encoding='utf-8', errors='replace')
     try:
@@ -87,7 +87,7 @@ def read_entry(path: Path, part: str) -> tuple[dict, dict]:
         raise AdapterInputError(f'The entry file is not valid JSON ({exc.msg}, line {exc.lineno}).') from None
     if not isinstance(doc, dict):
         raise AdapterInputError('The entry JSON must be an object.')
-    want = f'p04.{part}/1'
+    want = f'{family}.{part}/1'
     if doc.get('atlas_entry') != want:
         raise AdapterInputError(f'This is not a {part} entry: "atlas_entry" must be "{want}" '
                                 f'(the file says {str(doc.get("atlas_entry"))[:30]!r}).')
