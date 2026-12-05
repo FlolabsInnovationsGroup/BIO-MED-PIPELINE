@@ -220,7 +220,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session. ${m.adapter.entry_form === 'strength' ? 'Pick the exercise and type the weight.' : 'Type the distance and time and add the video of the athlete running.'}</p>` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Enter baseline session</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Enter testing session</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${m.adapter.entry_form === 'strength' ? 'Pick the exercise and type the weight.' : 'Type the distance and time and add the video of the athlete running.'}</p>` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -374,11 +374,28 @@
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
+      if (role === 'testing') await autoProcess(athleteId, m, built.label, built.protocol.slice(0, 40)).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
       if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);   // no empty shelf left behind
       status.textContent = e.message; status.className = 'import-status error'; $('atlas-entry-save').disabled = false;
     }
     await loadDirectory();
+  }
+
+  // A saved testing session is processed straight away (owner 2026-12-05): the video is pose-tracked and the
+  // session compared with that athlete's baselines of the same exercise / event / session type.
+  async function autoProcess(athleteId, m, label, protocol) {
+    const body = {mode: 'athlete', target_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, params: {}};
+    const v = await post('/v3/jobs/validate', body);
+    const mine = (v.plans || []).some(p => p.protocol === protocol);
+    if (!v.eligible || !mine) {
+      const why = [...(v.reasons || []), ...(v.blocked || []).flatMap(b => b.reasons || [])].join(' ');
+      notify(`Saved ${label}. Not processed yet: ${mine && why ? why : 'it needs at least 2 baseline sessions of the same kind (same exercise, event or session type) for this athlete.'}`, 'normal');
+      return;
+    }
+    const r = await post('/v3/jobs', body);
+    notify(`Saved ${label}. ${m.adapter.entry_form === 'strength' ? 'Comparing it' : 'Analysing the video and comparing it'} with the baselines…`, 'success');
+    pollJob(r.id, label);
   }
 
   document.addEventListener('dragstart', e => {
@@ -429,13 +446,16 @@
     if (r.reused) notify('Same inputs and settings as an existing run: showing that result instead of recomputing.', 'success');
     pollJob(r.id);
   }));
-  async function pollJob(id) {
+  async function pollJob(id, autoLabel = null) {
     const j = await api('/v3/jobs/' + id);
     const links = (j.report_ids || []).map(rid => `<a class="secondary-button small-btn" href="#reports" data-open-report="${esc(rid)}">Open report</a>`).join(' ');
     const children = (j.result?.children || []).map(c => `<li>${esc(c.athlete_name)}: ${badge(c.status)} ${esc(c.error || '')}</li>`).join('');
     $('atlas-progress').innerHTML = `<div class="report-meta"><p>Job ${badge(j.status)} · stage ${esc(j.stage || '')}</p>${j.error ? `<p class="error-text">${esc(j.error)}</p>` : ''}${children ? `<ul>${children}</ul>` : ''}<div class="actions">${links}${['failed', 'interrupted'].includes(j.status) ? `<button type="button" class="secondary-button small-btn" data-retry="${esc(j.id)}">Retry</button>` : ''}</div></div>`;
-    if (['queued', 'running', 'generating_report'].includes(j.status)) setTimeout(() => safe(() => pollJob(id)), 1000);
-    else { await loadDirectory(); $('atlas-run').disabled = !st.validation?.eligible; }
+    if (['queued', 'running', 'generating_report'].includes(j.status)) setTimeout(() => safe(() => pollJob(id, autoLabel)), 1000);
+    else {
+      await loadDirectory(); $('atlas-run').disabled = !st.validation?.eligible;
+      if (autoLabel) notify(j.status === 'completed' ? `${autoLabel}: report ready (Reports, or "Open report" under Processing).` : `${autoLabel}: processing ${j.status}. ${j.error || ''}`, j.status === 'completed' ? 'success' : 'error');
+    }
   }
   $('atlas-progress').addEventListener('click', e => {
     const r = e.target.closest('[data-retry]'); if (r) safe(async () => { const j = await post(`/v3/jobs/${r.dataset.retry}/retry`, {}); pollJob(j.id); });
