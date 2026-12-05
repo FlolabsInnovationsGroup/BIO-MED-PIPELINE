@@ -77,12 +77,29 @@ Real data found two bugs, both fixed and tested: PhysioNet answers file requests
 read as an empty body; and chest-strap HR dropouts (for example 160 to 124 bpm for 12 s at the end of exercise) gave
 negative HR recovery.
 
+## P03 Biomechanical: gait and running (stacked on P01, owner request 2026-12-05)
+
+Goal: running footage of one athlete gives a personal movement baseline (at least 2 earlier sessions), and each new
+session is compared with it. Engine `atlas-gait/1.0.0` (`backend/atlas/gait.py`), one adapter for the `gait` part.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 13 | Side-view running video (MP4/MOV/AVI/M4V/WEBM, up to 200 MB): MediaPipe Pose Landmarker (Apache-2.0 model, downloaded on first use and pinned by SHA-256), VIDEO mode, frames scaled to 960 px wide, first 20 s by default (4-60 s setting); landmarks cached next to the video | implemented/tested (no-runner video refused with a reason). Needs `libEGL`/`libGLES` on the server (missing on python:3.13-slim; clear message instead of a crash) |
+| 13 | Pose landmark CSV (template `gait_pose_landmarks_template.csv`): same 2D processing as video; pixel or normalised coordinates | implemented/tested |
+| 13 | 2D metrics: cadence, stride time, contact time and duty factor (only at >= 50 frames/s), knee flexion at contact and peak in stance, hip extension relative to the trunk, trunk lean, foot angle at contact with Altman & Davis strike class, pelvis vertical oscillation in % of leg length (uncalibrated video: no cm), signed symmetry index for step time and knee flexion (only with both legs well tracked) | implemented/tested: hand-built pose with exact angles, synthetic runners with known settings |
+| 13 | Gait events: Zeni et al. 2008 heel-forward candidate, then touchdown and toe-off from foot height (lowest foot point within 2 % of leg length of the ground level); 2nd-order zero-lag Butterworth 8 Hz (or 0.4 x fps) | implemented/tested. Known bias: contact time about 1-3 frames long (+20-50 ms at 60 fps) |
+| 13 | Report: 8 sections, test vs baseline knee and hip curves over the gait cycle (baseline mean +-1 SD), stride table, quality notes (fps, far leg hidden, few strides), declared speed compared between sessions, no injury diagnosis | implemented/tested |
+| 12 | Video 2D values (`.pose2d`) and lab 3D values (`.mocap3d`) have separate metric IDs and are never pooled; compare like speed, task and conditions (protocol per shelf) | implemented/tested |
+| 18 | Running Injury Clinic kinematic dataset (figshare 24255795, CC BY 4.0, code MIT): runners with repeat visits; one run per visit closest to that runner's median speed (within 0.25 m/s); the 22.7 GB zip is read by byte ranges (size check, zip directory, one Deflate64 member with CRC-32 check), only the lab's descriptive variables are kept; signs follow the dataset's `gait_steps.m` | implemented/tested offline; run on the preview |
+| 18 | `atlas-synthetic-p03`: 3 labelled SYNTHETIC runners x 5 sessions of 60 fps side-view pose tracks (cadence retraining, stable, left calf strain story). No open video of one runner filmed on several days exists | implemented/tested |
+| 18 | Planned, shown but refused: C3D/TRC motion capture, foot/pelvis IMU (Stryd, RunScribe, Garmin running dynamics), force plate / instrumented treadmill | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 Sleep (Sleep-EDF) | next PR (spec P1) |
-| P03, P04, P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
+| P04, P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

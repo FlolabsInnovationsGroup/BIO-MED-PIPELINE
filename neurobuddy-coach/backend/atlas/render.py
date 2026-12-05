@@ -105,6 +105,39 @@ def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_l
     return ''.join(parts)
 
 
+def multi_line_svg(series: list[dict], *, title: str, x_label: str, y_label: str,
+                   band: tuple[list[tuple[float, float]], list[tuple[float, float]]] | None = None) -> str:
+    """Several lines on shared axes (series: {points, label, color}); optional shaded band (lower, upper points)."""
+    series = [s for s in series if s.get('points')]
+    if not series:
+        return '<p class="note">No data to plot.</p>'
+    w, h, pad = 900, 280, 46
+    pts = [p for s in series for p in s['points']] + ([p for side in band for p in side] if band else [])
+    xs, ys = [p[0] for p in pts], [float(p[1]) for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    x1 = x1 if x1 != x0 else x0 + 1
+    y0, y1 = (y0 - 1, y1 + 1) if y1 == y0 else (y0, y1)
+    sx = lambda x: pad + (x - x0) / (x1 - x0) * (w - 2 * pad)
+    sy = lambda y: h - pad - (float(y) - y0) / (y1 - y0) * (h - 2 * pad)
+    parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}"><title>{esc(title)}</title>']
+    if band:
+        lo, hi = band
+        poly = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in list(hi) + list(reversed(lo)))
+        parts.append(f'<polygon points="{poly}" fill="#7fb2ff" opacity=".18"/>')
+    for s in series:
+        path = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in s['points'])
+        parts.append(f'<polyline fill="none" stroke="{esc(s.get("color", "#7fb2ff"))}" stroke-width="1.8" points="{path}"/>')
+    lx = pad
+    for s in series:
+        parts.append(f'<rect x="{lx}" y="26" width="14" height="4" fill="{esc(s.get("color", "#7fb2ff"))}"/>'
+                     f'<text x="{lx + 18}" y="32" fill="#c8cfe6" font-size="12">{esc(s.get("label", ""))}</text>')
+        lx += 30 + 7 * len(str(s.get('label', '')))
+    parts.append(f'<text x="{pad}" y="{h - 10}" fill="#8b95b5" font-size="12">{esc(x_label)}: {num(x0)} to {num(x1)}</text>')
+    parts.append(f'<text x="{pad}" y="16" fill="#8b95b5" font-size="12">{esc(y_label)}: {num(y0)} to {num(y1)}</text>')
+    parts.append('</svg>')
+    return ''.join(parts)
+
+
 def evidence_table(rows: list[dict]) -> str:
     return table(['Evidence ID', 'Metric', 'Value', 'Baseline', 'Delta', 'Delta %', 'z', 'Flag', 'Quality', 'Baseline version'],
                  [[f'<code>{esc(r["evidence_id"])}</code>', esc(r['label']), f'{esc(r.get("censored") or num(r["value"]))} {esc(r["unit"])}',

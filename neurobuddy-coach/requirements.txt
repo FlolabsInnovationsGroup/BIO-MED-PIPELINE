@@ -13,3 +13,9 @@ openpyxl>=3.1,<4
 # telemetry still passes positional args, so every request returns 500. Keep <1.46
 # until FastAPI catches up (FastAPI itself needs >=1.44).
 opentelemetry-api>=1.44,<1.46
+# P03 gait / running: pose from side-view video (MediaPipe Pose Landmarker, Apache-2.0; model files are
+# downloaded on first use and pinned by SHA-256), video decoding, and Deflate64 members of the Running
+# Injury Clinic archive (read with byte ranges, never downloaded whole)
+mediapipe>=0.10.20,<2
+opencv-python-headless>=4.10,<6
+inflate64>=1.0,<2

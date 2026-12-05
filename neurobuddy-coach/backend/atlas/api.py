@@ -110,6 +110,8 @@ def install(app, base):
     for folder in (ROOT, SHELVES, REPORTS):
         folder.mkdir(parents=True, exist_ok=True)
     datasets.CACHE_ROOT = ROOT / 'datasets'   # original public-dataset files, fetched on request only
+    from . import gait
+    gait.MODEL_DIR = ROOT / 'models'           # pose model files, downloaded once and checked by SHA-256
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -402,9 +404,11 @@ def install(app, base):
         payload = []
         for up in uploads:
             name = _safe_name(up.filename, shelf)
-            data = await up.read(MAX_UPLOAD_BYTES + 1)
-            if len(data) > MAX_UPLOAD_BYTES:
-                raise HTTPException(413, f'{name} is larger than 64 MB.')
+            ad_up = adapters.get(shelf['pipeline_id'], shelf['module_id'])
+            limit_mb = getattr(ad_up, 'max_upload_mb', None) or MAX_UPLOAD_BYTES // (1024 * 1024)
+            data = await up.read(limit_mb * 1024 * 1024 + 1)
+            if len(data) > limit_mb * 1024 * 1024:
+                raise HTTPException(413, f'{name} is larger than {limit_mb} MB.')
             if not data:
                 raise HTTPException(400, f'{name} is empty.')
             payload.append((name, data))
@@ -551,6 +555,7 @@ def install(app, base):
         if body.max_baselines:
             bases = bases[-body.max_baselines:]     # keep the most recent ones before the test
         protocol = ds.protocols.get(body.module_id) or 'resting'
+        pipeline_id = registry.pipeline_of(body.module_id) or 'P01'
         made = []
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
@@ -560,14 +565,14 @@ def install(app, base):
                 sid, iid = str(uuid4()), str(uuid4())
                 label = f'{r["id"]} ({"session" if ds.id != "physionet-mimic-iv-demo" else "draw"} {r["order"]})'[:120]
                 db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
-                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, body.athlete_id, 'P01', body.module_id, role, protocol, label, None, base.now()))
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, body.athlete_id, pipeline_id, body.module_id, role, protocol, label, None, base.now()))
                 shelf_dir(sid).mkdir(parents=True, exist_ok=True)
                 db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
                            (iid, sid, 'dataset', ds.id, r['id'], 'importing', None, base.now(), base.now()))
                 made.append({'shelf_id': sid, 'import_id': iid, 'role': role, 'record': r['id']})
         for m in made:
             importers.submit(_run_dataset_import, m['import_id'], m['shelf_id'], ds.id, m['record'])
-        ad = adapters.get('P01', body.module_id)
+        ad = adapters.get(pipeline_id, body.module_id)
         need_shelves = ad.min_baseline_shelves if ad else hrv.METRICS[0].min_sessions
         need_stats = ad.min_baseline_sessions if ad else hrv.METRICS[0].min_sessions
         return {'dataset': ds.id, 'participant': body.participant, 'protocol': protocol, 'shelves': made,
@@ -606,7 +611,7 @@ def install(app, base):
             key = str(uuid4())
             with LOCK, database() as db:
                 shelf = must(db, 'atlas_shelves', body.shelf_id, 'Shelf')
-                if shelf['pipeline_id'] != 'P01' or shelf['module_id'] not in ds.parts:
+                if shelf['module_id'] not in ds.parts or registry.pipeline_of(shelf['module_id']) != shelf['pipeline_id']:
                     raise HTTPException(422, f'{ds.title} does not feed this part.')
                 busy = db.execute("SELECT 1 FROM atlas_imports WHERE shelf_id=? AND status='importing'", (body.shelf_id,)).fetchone()
                 if busy:
@@ -925,7 +930,7 @@ def install(app, base):
                'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
                'quality': quality, 'synthetic': synthetic, 'history_metric': hm, 'metrics': metrics, 'trends': trends,
-               'excluded': plan.get('excluded') or [],
+               'excluded': plan.get('excluded') or [], 'history_sessions': [sess for _, sess in hist_sessions],
                'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else []}
         html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,

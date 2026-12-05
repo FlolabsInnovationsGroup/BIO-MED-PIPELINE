@@ -35,7 +35,7 @@ PIPELINES = [
                  _m('neurofeedback', 'Neurofeedback', DEFERRED)]},
     {'id': 'P03', 'slug': 'biomechanical', 'name': 'Biomechanical',
      'scope': 'Gait, running, joint kinematics, force, EMG and symmetry.',
-     'modules': [_m('gait', 'Gait / running'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
+     'modules': [_m('gait', 'Gait / running', IMPLEMENTED, engine='atlas.gait'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
                  _m('emg', 'EMG'), _m('symmetry', 'Symmetry')]},
     {'id': 'P04', 'slug': 'performance', 'name': 'Performance & endurance',
      'scope': 'Strength, power, sprint, acceleration, endurance, workload, agility and VO2 max.',
@@ -177,3 +177,8 @@ def referencing_modules(pipeline_id: str, module_id: str) -> list[tuple[str, str
     """Reference modules that show this module's observations (for example P04/vo2max_ref for P01/vo2max)."""
     key = f'{pipeline_id}/{module_id}'
     return [(p['id'], m['id']) for p in PIPELINES for m in p['modules'] if m.get('references') == key]
+
+
+def pipeline_of(module_id: str) -> str | None:
+    """The pipeline that owns a module ID (module IDs are unique across pipelines)."""
+    return next((p['id'] for p in PIPELINES for m in p['modules'] if m['id'] == module_id and m.get('status') != REFERENCE), None)

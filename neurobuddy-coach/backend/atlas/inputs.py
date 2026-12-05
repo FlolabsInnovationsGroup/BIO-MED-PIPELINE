@@ -54,6 +54,26 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'lab_pdf', 'label': 'Lab report PDF', 'formats': '.pdf', 'status': 'planned',
          'columns': 'not read automatically (values would be guessed); copy them into the CSV template'},
     ],
+    ('P03', 'gait'): [
+        {'id': 'video', 'label': 'Side-view running video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
+         'status': 'supported',
+         'columns': 'one runner, whole body in frame, camera still at hip height, 6-20 s of steady running; '
+                    '60 fps or more for contact time. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated)'},
+        {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
+         'columns': 'time_s, <landmark>_x, _y, _v for hips, knees, ankles, heels, toes, shoulders, ears, nose; '
+                    '"# fps:" and "# coords: px|normalized" lines', 'template': 'gait_pose_landmarks_template.csv'},
+        {'id': 'lab_json', 'label': 'Lab gait JSON (Running Injury Clinic format)', 'formats': 'JSON', 'status': 'supported',
+         'columns': 'dv_r with left/right descriptive variables (STRIDE_RATE, STANCE_TIME, KNEE_FLEX_PEAK_ANGLE, ...); '
+                    '3D lab values, kept apart from video values'},
+        {'id': 'ric', 'label': 'Running Injury Clinic runner visits', 'formats': 'connector', 'status': 'supported',
+         'columns': 'pick a runner with repeat visits in the import dialog; each file checked against the archive CRC-32'},
+        {'id': 'c3d', 'label': 'Motion-capture C3D / TRC', 'formats': '.c3d / .trc', 'status': 'planned',
+         'columns': 'needs a marker-set mapping and the lab\'s gait event code; export descriptive variables as JSON for now'},
+        {'id': 'imu', 'label': 'Foot / pelvis IMU (Stryd, RunScribe, Garmin running dynamics)', 'formats': 'CSV / FIT',
+         'status': 'planned', 'columns': 'needs device samples and validation against video or lab values; never pooled with video'},
+        {'id': 'force', 'label': 'Instrumented treadmill / force plate', 'formats': 'CSV', 'status': 'planned',
+         'columns': 'needs a force threshold method for contact; would replace video contact time when present'},
+    ],
 }
 
 

@@ -1,4 +1,4 @@
-"""Public-dataset connectors for P01 (spec section 18).
+"""Public-dataset connectors for P01 and P03 (spec section 18).
 
 Each connector is reached from a dataset link (landing page, file URL or DOI) and, where needed, a dataset
 ID and version. It resolves the dataset's real manifest (SHA256SUMS.txt, the Zenodo record API or the
@@ -26,7 +26,21 @@ from . import physionet
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 TIMEOUT_S = 120.0
-ALLOWED_HOSTS = {'physionet.org', 'physionet-open.s3.amazonaws.com', 'zenodo.org', 'wwwn.cdc.gov'}
+ALLOWED_HOSTS = {'physionet.org', 'physionet-open.s3.amazonaws.com', 'zenodo.org', 'wwwn.cdc.gov',
+                 'ndownloader.figshare.com', 'api.figshare.com'}
+# figshare serves files from its own S3 buckets; only those paths are allowed on the shared S3 host
+ALLOWED_PREFIXES = {'s3-eu-west-1.amazonaws.com': '/pstorage-'}
+
+
+def _allowed(url: str) -> bool:
+    u = urlparse(url)
+    host = u.hostname or ''
+    if u.scheme != 'https':
+        return False
+    if host in ALLOWED_HOSTS:
+        return True
+    pre = ALLOWED_PREFIXES.get(host)
+    return bool(pre and u.path.startswith(pre))
 CACHE_ROOT: Path | None = None          # set by api.install()
 _LOCK = threading.Lock()
 _INDEX_LOCK = threading.Lock()    # one index build at a time (series imports run in parallel)
@@ -44,7 +58,7 @@ def _fetch(url: str) -> bytes:
     import httpx
     for _ in range(4):
         host = urlparse(url).hostname or ''
-        if urlparse(url).scheme != 'https' or host not in ALLOWED_HOSTS:
+        if not _allowed(url):
             raise DatasetError(f'Refusing to fetch from {host or "an unknown host"}: not on the dataset allowlist.', 400)
         try:
             with httpx.Client(timeout=httpx.Timeout(TIMEOUT_S, connect=20.0), follow_redirects=False,
@@ -71,6 +85,36 @@ def _fetch(url: str) -> bytes:
 
 
 fetch = _fetch   # replaced in tests with captured manifests
+
+
+def _fetch_range(url: str, start: int, end: int) -> tuple[bytes, int]:
+    """Bytes start..end (inclusive) of a remote file and the file's total size, redirects only inside the
+    allowlist. Used to read single members of very large zip archives without downloading them."""
+    import httpx
+    if end - start + 1 > MAX_FILE_BYTES:
+        raise DatasetError('Requested part is larger than the connector limit (64 MB).', 413)
+    for _ in range(5):
+        if not _allowed(url):
+            raise DatasetError(f'Refusing to fetch from {urlparse(url).hostname or "an unknown host"}: not on the dataset allowlist.', 400)
+        try:
+            with httpx.Client(timeout=httpx.Timeout(TIMEOUT_S, connect=20.0), follow_redirects=False,
+                              headers={'User-Agent': 'Atlas-Dataset-Connector', 'Range': f'bytes={start}-{end}'}) as client:
+                r = client.get(url)
+        except Exception as exc:
+            raise DatasetError(f'Could not reach the dataset host ({type(exc).__name__}).', 502) from exc
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get('location'):
+            url = urljoin(url, r.headers['location'])
+            continue
+        if r.status_code != 206:
+            raise DatasetError(f'The dataset host did not serve a byte range (HTTP {r.status_code}).', 502)
+        m = re.match(r'bytes (\d+)-(\d+)/(\d+)', r.headers.get('content-range', ''))
+        if not m or int(m.group(1)) != start:
+            raise DatasetError('The dataset host answered with the wrong byte range.', 502)
+        return r.content, int(m.group(3))
+    raise DatasetError('Too many redirects.', 502)
+
+
+fetch_range = _fetch_range   # replaced in tests
 
 
 def _cache_dir(ds_id: str, version: str) -> Path:
@@ -888,8 +932,246 @@ class AtlasSyntheticP01(Dataset):
                 'summary': {'participant': rec['participant'], 'order': rec['order'], 'synthetic': True}}
 
 
+# ------------------------------------------------------------------ P03 gait / running
+def _zip_index(url: str, expected_size: int) -> list[dict]:
+    """Central directory of a (zip64) archive read with byte ranges: name, method, sizes, offset, CRC-32."""
+    import struct
+    _, size = fetch_range(url, 0, 0)
+    if size != expected_size:
+        raise DatasetError(f'The archive is {size} bytes, not the published {expected_size}: the dataset may have changed.', 422)
+    tail, _ = fetch_range(url, max(0, size - 65536), size - 1)
+    i = tail.rfind(b'PK\x05\x06')
+    if i < 0:
+        raise DatasetError('The archive has no zip directory.', 422)
+    n = struct.unpack('<H', tail[i + 10:i + 12])[0]
+    cds, cdo = struct.unpack('<II', tail[i + 12:i + 20])
+    j = tail.rfind(b'PK\x06\x06')
+    if j >= 0:
+        n = struct.unpack('<Q', tail[j + 32:j + 40])[0]
+        cds, cdo = struct.unpack('<QQ', tail[j + 40:j + 56])
+    cd, _ = fetch_range(url, cdo, cdo + cds - 1)
+    p, out = 0, []
+    while p < len(cd) and cd[p:p + 4] == b'PK\x01\x02':
+        meth = struct.unpack('<H', cd[p + 10:p + 12])[0]
+        crc, csz, usz = struct.unpack('<III', cd[p + 16:p + 28])
+        fl, el, cl = struct.unpack('<HHH', cd[p + 28:p + 34])
+        off = struct.unpack('<I', cd[p + 42:p + 46])[0]
+        name = cd[p + 46:p + 46 + fl].decode('utf-8', 'replace')
+        extra, q = cd[p + 46 + fl:p + 46 + fl + el], 0
+        while q + 4 <= len(extra):
+            hid, hl = struct.unpack('<HH', extra[q:q + 4])
+            if hid == 1:
+                vals, k = extra[q + 4:q + 4 + hl], 0
+                if usz == 0xFFFFFFFF:
+                    usz = struct.unpack('<Q', vals[k:k + 8])[0]; k += 8
+                if csz == 0xFFFFFFFF:
+                    csz = struct.unpack('<Q', vals[k:k + 8])[0]; k += 8
+                if off == 0xFFFFFFFF:
+                    off = struct.unpack('<Q', vals[k:k + 8])[0]; k += 8
+            q += 4 + hl
+        out.append({'name': name, 'method': meth, 'crc': crc, 'csize': csz, 'size': usz, 'offset': off})
+        p += 46 + fl + el + cl
+    if len(out) != n:
+        raise DatasetError(f'The zip directory lists {len(out)} of {n} entries.', 422)
+    return out
+
+
+def _zip_member(url: str, entry: dict) -> bytes:
+    """One member of a remote archive, inflated (Deflate or Deflate64) and checked against its CRC-32."""
+    import struct
+    import zlib
+    if entry['size'] > MAX_FILE_BYTES or entry['csize'] > MAX_FILE_BYTES:
+        raise DatasetError('This file is larger than the connector limit (64 MB).', 413)
+    head, _ = fetch_range(url, entry['offset'], entry['offset'] + 29)
+    if head[:4] != b'PK\x03\x04':
+        raise DatasetError('The archive member header is not where the zip directory says.', 422)
+    fl, el = struct.unpack('<HH', head[26:30])
+    start = entry['offset'] + 30 + fl + el
+    raw, _ = fetch_range(url, start, start + entry['csize'] - 1)
+    if entry['method'] == 0:
+        data = raw
+    elif entry['method'] == 8:
+        data = zlib.decompress(raw, -15)
+    elif entry['method'] == 9:
+        try:
+            import inflate64
+        except ImportError as exc:
+            raise DatasetError('This archive uses Deflate64; the inflate64 package is not installed on the server.', 500) from exc
+        data = inflate64.Inflater().inflate(raw)
+    else:
+        raise DatasetError(f'Unsupported zip compression method {entry["method"]}.', 422)
+    if len(data) != entry['size'] or (zlib.crc32(data) & 0xFFFFFFFF) != entry['crc']:
+        raise DatasetError(f'{entry["name"]} failed its CRC-32 check.', 422)
+    return data
+
+
+class RunningInjuryClinic(Dataset):
+    """Running Injury Clinic kinematic dataset (Fukuchi, Ferber et al., University of Calgary): 3D marker motion
+    capture of treadmill running at 200 Hz with the lab's own gait events and descriptive variables (dv_r)."""
+    id, version, host = 'figshare-ric-running', '24255795 v1', 'figshare.com'
+    title = 'Running Injury Clinic kinematic dataset (treadmill running, 3D motion capture)'
+    landing_url = 'https://doi.org/10.6084/m9.figshare.24255795'
+    files_url = 'https://figshare.com/articles/dataset/24255795'
+    license = 'CC BY 4.0 (data); MIT (processing code)'
+    license_url = 'https://creativecommons.org/licenses/by/4.0/'
+    terms = ('Cite: Fukuchi RK, Ferber R, et al. Running Injury Clinic kinematic dataset, figshare, '
+             'doi:10.6084/m9.figshare.24255795. 3D lab motion capture: never pooled with 2D video values.')
+    parts = ('gait',)
+    link_patterns = (r'figshare\.com/.*24255795', r'10\.6084/m9\.figshare\.24255795', r'figshare-ric-running')
+    META = ('run_data_meta.csv', 'https://ndownloader.figshare.com/files/42922402', 'md5', '63d779c59fa8133865f61f632c403c36')
+    ZIP_URL, ZIP_SIZE = 'https://ndownloader.figshare.com/files/42651352', 22_749_955_646
+    SPEED_TOL = 0.25
+    checksum_note = ('run_data_meta.csv is checked against figshare\'s published MD5. The 22.7 GB ric_data.zip is never '
+                     'downloaded whole: its size is checked against the published size, its zip directory is read with '
+                     'byte ranges, and each runner file is checked against the CRC-32 the archive records for it.')
+    record_note = ('Treadmill runs of 1,700+ runners (2010-2019); some runners came back on other days. One file per '
+                   'visit: the run closest to that runner\'s usual speed (within 0.25 m/s), so sessions compare like speed.')
+    athlete_note = 'Runners are pseudonymous IDs (e.g. 100290). Import all visits of one runner into one athlete.'
+    series_note = ('Visits are ordered by date; for each day the run closest to the runner\'s median speed (within '
+                   '0.25 m/s) is used. Earlier visits go to Baseline, the latest to Testing.')
+    protocols = {'gait': 'treadmill_self_selected'}
+
+    def inputs(self):
+        return {'gait': 'lab gait JSON: dv_r (left/right descriptive variables from the lab code), hz_r, atlas_meta'}
+
+    def _meta_rows(self):
+        path, _ = cached(self.id, 'v1', self.META[0], self.META[1], self.META[2], self.META[3])
+        rows = list(csv.DictReader(io.StringIO(path.read_text(encoding='utf-8-sig'))))
+        return [r for r in rows if r.get('sub_id') and r.get('filename') and _num(r.get('speed_r'))]
+
+    def _index(self):
+        folder = _cache_dir(self.id, 'v1')
+        p = folder / 'zip_index.json'
+        with _INDEX_LOCK:
+            if p.is_file():
+                return json.loads(p.read_text())
+            ents = {e['name']: e for e in _zip_index(self.ZIP_URL, self.ZIP_SIZE) if e['name'].endswith('.json')}
+            p.write_text(json.dumps(ents))
+            return ents
+
+    def _selected(self):
+        """One run per runner per day, closest to the runner's median speed and within SPEED_TOL."""
+        per: dict[str, list[dict]] = {}
+        for r in self._meta_rows():
+            per.setdefault(r['sub_id'].strip(), []).append(r)
+        out = {}
+        for sub, rows in per.items():
+            med = float(sorted(_num(r['speed_r']) for r in rows)[len(rows) // 2])
+            days: dict[str, dict] = {}
+            for r in rows:
+                day, v = r['datestring'][:10], _num(r['speed_r'])
+                if abs(v - med) > self.SPEED_TOL:
+                    continue
+                if day not in days or abs(v - med) < abs(_num(days[day]['speed_r']) - med):
+                    days[day] = r
+            out[sub] = [days[d] for d in sorted(days)]
+        return out
+
+    def _rec(self, sub, k, r):
+        stamp = r['filename'].removesuffix('.json')
+        sp = _num(r['speed_r'])
+        return {'id': f'{sub}-{stamp}', 'participant': sub, 'order': k, 'date': r['datestring'][:10],
+                'speed_m_s': round(sp, 3), 'member': f'reformat_data/{sub}/{r["filename"]}',
+                'label': f'Runner {sub} · {r["datestring"][:10]} · {sp:.2f} m/s'}
+
+    def records(self, part):
+        if part not in self.parts:
+            return []
+        out = []
+        for sub, rows in self._selected().items():
+            out += [self._rec(sub, k, r) for k, r in enumerate(rows, 1)]
+        return out
+
+    def participants(self, part):
+        if part not in self.parts:
+            return []
+        out = [{'participant': s, 'sessions': len(rs), 'label': f'Runner {s} · {len(rs)} visits at a similar speed'}
+               for s, rs in self._selected().items() if len(rs) >= 3]
+        return sorted(out, key=lambda x: (-x['sessions'], x['participant']))
+
+    def series(self, part, participant):
+        rows = self._selected().get(str(participant), [])
+        if len(rows) < 3:
+            raise DatasetError('This runner has fewer than three visits at a similar speed (2 baselines + 1 test needed).', 422)
+        return [self._rec(str(participant), k, r) for k, r in enumerate(rows, 1)]
+
+    def convert(self, part, record):
+        if part not in self.parts:
+            raise DatasetError('This dataset feeds the gait part of P03.', 422)
+        m = re.fullmatch(r'(\d{5,7})-(\d{8}T\d{6})', record or '')
+        if not m:
+            raise DatasetError('Record must look like 100290-20120315T101500 (runner-timestamp).', 400)
+        sub, stamp = m.groups()
+        row = next((r for r in self._meta_rows() if r['sub_id'].strip() == sub and r['filename'] == f'{stamp}.json'), None)
+        if row is None:
+            raise DatasetError('No such run in run_data_meta.csv.', 404)
+        member = f'reformat_data/{sub}/{stamp}.json'
+        entry = self._index().get(member)
+        if entry is None:
+            raise DatasetError('The archive has no file for this run.', 404)
+        doc = json.loads(_zip_member(self.ZIP_URL, entry))
+        if not isinstance(doc.get('dv_r'), dict):
+            raise DatasetError('This run has no running descriptive variables (dv_r).', 422)
+        date = row['datestring'][:10]
+        small = {'_source': f'{self.title}, {self.landing_url}, {self.license}. Runner {sub}, file {stamp}.json: '
+                            'running descriptive variables (dv_r) only; marker trajectories are not copied.',
+                 'hz_r': doc.get('hz_r'), 'dv_r': doc['dv_r'],
+                 'atlas_meta': {'speed_m_s': _num(row['speed_r']), 'date': date, 'subject': sub, 'session_id': record}}
+        out = json.dumps(small, indent=1).encode()
+        meta_path, meta_sha = cached(self.id, 'v1', self.META[0], self.META[1], self.META[2], self.META[3])
+        prov = self._prov(record, part, [
+            {'name': f'ric_data.zip!{member}', 'url': self.ZIP_URL, 'crc32': f'{entry["crc"]:08x}', 'bytes': entry['size']},
+            {'name': self.META[0], 'url': self.META[1], 'md5': self.META[3], 'sha256': meta_sha}],
+            {'participant': sub, 'speed_m_s': _num(row['speed_r']), 'method': 'mocap3d'})
+        return {'files': [(f'ric_{sub}_{stamp}.json', out)], 'provenance': prov, 'measurement_date': date,
+                'summary': {'participant': sub, 'speed_m_s': _num(row['speed_r'])}}
+
+
+class AtlasSyntheticP03(Dataset):
+    """Labelled SYNTHETIC runners (pose landmark CSVs in the format a video produces): no openly licensed video
+    of one runner filmed on several days exists. Generated on request by backend/atlas/synthetic_gait.py."""
+    id, version, host = 'atlas-synthetic-p03', '1', 'none (generated by Atlas)'
+    title = 'Atlas synthetic runners for P03 (SYNTHETIC side-view pose tracks, repeated sessions)'
+    landing_url = 'atlas-synthetic-p03'
+    files_url = 'backend/atlas/synthetic_gait.py'
+    license = 'Synthetic data generated by Atlas (no real person); CC0 1.0'
+    license_url = 'https://creativecommons.org/publicdomain/zero/1.0/'
+    terms = ('SYNTHETIC: not a recording of anyone. Use it to see how a personal movement baseline behaves; never '
+             'interpret it as a runner\'s movement.')
+    parts = ('gait',)
+    link_patterns = (r'atlas-synthetic-p03',)
+    checksum_note = 'Generated deterministically (fixed seed per runner and session); the SHA-256 of each file is recorded.'
+    record_note = '3 synthetic runners (SR01-SR03) x 5 sessions of 10 s side-view treadmill running at 60 frames/s.'
+    athlete_note = 'Sessions of one synthetic runner share the ID (SR01, ...): import them into one athlete.'
+    series_note = 'Sessions are dated and ordered by date: earlier sessions go to Baseline, the latest to Testing.'
+    protocols = {'gait': 'synthetic_treadmill_easy_run'}
+
+    def inputs(self):
+        return {'gait': 'pose landmark CSV (time_s, <landmark>_x/_y/_v; # fps; # coords: px)'}
+
+    def records(self, part):
+        from . import synthetic_gait
+        return synthetic_gait.records() if part in self.parts else []
+
+    def convert(self, part, record):
+        from . import synthetic_gait
+        if part not in self.parts:
+            raise DatasetError('This dataset feeds the gait part of P03.', 422)
+        m = re.fullmatch(r'(SR\d{2})-S(\d)', record or '')
+        if not m or m.group(1) not in synthetic_gait.RUNNERS or not 1 <= int(m.group(2)) <= synthetic_gait.SESSIONS:
+            raise DatasetError('Record must look like SR01-S1.', 400)
+        rec = next(r for r in synthetic_gait.records() if r['id'] == record)
+        raw = synthetic_gait.pose_csv(m.group(1), int(m.group(2))).encode()
+        prov = self._prov(record, part, [{'name': f'synthetic_{record}.csv', 'sha256': hashlib.sha256(raw).hexdigest(),
+                                          'url': self.files_url}],
+                          {'synthetic': True, 'participant': rec['participant'], 'synthetic_note': synthetic_gait.NOTE,
+                           'method': 'pose2d'})
+        return {'files': [(f'synthetic_{record}.csv', raw)], 'provenance': prov, 'measurement_date': rec['date'],
+                'summary': {'participant': rec['participant'], 'order': rec['order'], 'synthetic': True}}
+
+
 DATASETS: dict[str, Dataset] = {d.id: d for d in (ZenodoMeditationHrv(), Nsr2db(), TreadmillCpet(), TrinityGxt(), MimicIvDemo(), Nhanes1718(),
-                                                 AtlasSyntheticP01())}
+                                                 AtlasSyntheticP01(), RunningInjuryClinic(), AtlasSyntheticP03())}
 
 
 def for_part(part: str) -> list[dict]:
