@@ -171,6 +171,7 @@
 
   async function loadDirectory() {
     st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}`);   // every part of the pipeline
+    st.checkins = parts().some(m => m.adapter?.entry_form === 'checkin') ? await api('/v3/checkins?module_id=checkin').catch(() => null) : null;
     renderTree();
   }
   const dragAttr = obj => `draggable="true" data-drag='${esc(JSON.stringify(obj))}'`;
@@ -220,7 +221,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form && !m.adapter.entry_keeps_upload ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions"><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">${FILE_ONLY[m.adapter.entry_form] ? `+ Upload baseline ${FILE_ONLY[m.adapter.entry_form].noun}` : '+ Enter baseline session'}</button><button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">${FILE_ONLY[m.adapter.entry_form] ? `+ Upload testing ${FILE_ONLY[m.adapter.entry_form].noun}` : '+ Enter testing session'}</button></div><p class="helper">At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison. ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions">${['baseline', 'testing'].map(role => `<button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="${role}">${entryButton(m.adapter.entry_form, role)}</button>`).join('')}</div><p class="helper">${m.adapter.entry_form === 'checkin' ? 'At least 2 answered baseline check-ins, then 1 testing check-in; an answered testing check-in is compared automatically.' : 'At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison.'} ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_form === 'checkin' ? checkinWindow(a) : ''}${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -256,6 +257,11 @@
     if (b.closest('summary')) e.preventDefault();
     if (b.dataset.addAthlete) safe(async () => { const name = await askName('Create Athlete'); if (!name) return; await post('/v3/athletes', {team_id: b.dataset.addAthlete, name}); await loadDirectory(); });
     if (b.dataset.addShelf) safe(async () => { const mid = b.dataset.module || st.module.id; await post('/v3/shelves', {athlete_id: b.dataset.addShelf, pipeline_id: st.pipeline.id, module_id: mid, role: b.dataset.role, protocol: protocolFor(mid)}); await loadDirectory(); });
+    if (b.dataset.ciCopy) safe(async () => { await navigator.clipboard.writeText(b.dataset.ciCopy); notify('Check-in link copied. Send it to the athlete yourself (it works once).', 'success'); });
+    if (b.dataset.ciResend) safe(async () => { const r = await post(`/v3/checkins/${b.dataset.ciResend}/resend`, {}); notify(r.delivery.sent ? `Sent again to ${r.email}.` : (r.delivery.error ? `Not sent: ${r.delivery.error}` : 'Dev mode: nothing is emailed. Copy the link instead.'), r.delivery.sent ? 'success' : 'normal'); await loadDirectory(); });
+    if (b.dataset.ciCancel) safe(async () => { if (!confirm('Cancel this check-in? The link stops working.')) return; await api('/v3/checkins/' + b.dataset.ciCancel, {method: 'DELETE'}); await loadDirectory(); });
+    if (b.dataset.ciView) safe(() => viewCheckin(b.dataset.ciView));
+    if (b.dataset.ciRefresh) safe(loadDirectory);
     if (b.dataset.enter) openEntry(b.dataset.enter, b.dataset.module, b.dataset.role);
     if (b.dataset.processPart) location.hash = `#pipeline/${st.pipeline.id}/${b.dataset.processPart}`;
     if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({pipeline_id: st.pipeline.id, module_id: st.module.id, ...o})); }
@@ -275,11 +281,64 @@
     perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.',
     recovery_blood: 'Upload the lab report PDF. Atlas reads CK, CRP, urea, cortisol and testosterone itself; anything it cannot read for sure is left out and listed in the report.',
     lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
+  ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
+  const entryButton = (part, role) => part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
+
+  // ---- P06 emailed check-in (owner 2026-12-05 23:31Z): send a link, answers come back into the response window
+  const CI_STATUS = {sent: 'Waiting for answers', filing: 'Saving answers', answered: 'Answered', expired: 'Expired', cancelled: 'Cancelled'};
+  const ciWhen = iso => iso ? iso.slice(0, 16).replace('T', ' ') : '';
+  function checkinWindow(a) {
+    const all = st.checkins?.checkins || [], mine = all.filter(c => c.athlete_id === a.id);
+    const mail = st.checkins?.mail;
+    const row = c => `<li class="atlas-ci-row atlas-ci-${esc(c.status)}">
+        <div><span class="atlas-role" title="${esc(c.role)}">${c.role === 'baseline' ? 'B' : 'T'}</span> <strong>${esc(c.email)}</strong> <span class="atlas-ci-status">${esc(CI_STATUS[c.status] || c.status)}</span></div>
+        <small>Sent ${esc(ciWhen(c.created_at))} UTC${c.status === 'sent' ? ` · link valid until ${esc(ciWhen(c.expires_at))}` : ''}${c.answered_at ? ` · answered ${esc(ciWhen(c.answered_at))}` : ''}${c.delivery?.mode === 'dev' ? ' · not emailed (dev mode)' : c.delivery?.sent ? ' · emailed' : c.delivery?.error ? ` · <span class="warning-text">email failed: ${esc(c.delivery.error)}</span>` : ''}${c.note ? ' · ' + esc(c.note) : ''}</small>
+        <div class="actions">${c.status === 'sent' ? `<button type="button" class="secondary-button small-btn" data-ci-copy="${esc(c.link)}">Copy link</button><button type="button" class="secondary-button small-btn" data-ci-resend="${esc(c.id)}">${mail?.mode === 'smtp' ? 'Resend email' : 'Retry email'}</button><button type="button" class="secondary-button small-btn" data-ci-cancel="${esc(c.id)}">Cancel</button>` : ''}${c.status === 'answered' ? `<button type="button" class="primary-button small-btn" data-ci-view="${esc(c.id)}">View answers</button>` : ''}</div></li>`;
+    return `<div class="atlas-ci-window"><div class="group-heading">RESPONSES <button type="button" class="secondary-button small-btn" data-ci-refresh="1">Refresh</button></div>
+      ${mail && mail.mode !== 'smtp' ? '<p class="helper warning-text">Dev mode: no email provider is set up, so Atlas does not email the athlete. Use "Copy link" and send it yourself.</p>' : ''}
+      ${mine.length ? `<ul class="atlas-ci-list">${mine.map(row).join('')}</ul>` : '<p class="helper">No check-ins sent to this athlete yet.</p>'}</div>`;
+  }
+  async function sendCheckin(athleteId, role) {
+    const status = $('atlas-entry-status'), email = (val('email') || '').trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { status.textContent = 'Type the athlete\'s email address.'; status.className = 'import-status error'; return; }
+    $('atlas-entry-save').disabled = true; status.textContent = 'Sending…'; status.className = 'import-status';
+    try {
+      const r = await post('/v3/checkins', {athlete_id: athleteId, role, email, days_valid: +(val('days') || 7)});
+      remember({checkin_email: {...(st.last.checkin_email || {}), [athleteId]: email}});
+      $('atlas-entry-dialog').close();
+      if (r.delivery.sent) notify(`Check-in sent to ${email} (${role}). The answers will appear under Responses.`, 'success');
+      else if (r.delivery.mode === 'dev') notify(`Dev mode: nothing was emailed. Copy the link under Responses and send it to ${email} yourself.`, 'normal');
+      else notify(`The check-in was created but the email failed: ${r.delivery.error}. Use "Copy link" or "Resend email".`, 'error');
+    } catch (e) { status.textContent = e.message; status.className = 'import-status error'; $('atlas-entry-save').disabled = false; }
+    await loadDirectory();
+  }
+  async function viewCheckin(id) {
+    const r = await api(`/v3/checkins/${id}/response`), q = r.questionnaire, e = r.entry, ans = e.answers;
+    const sec = s => `<h3>${esc(s.title)}</h3><table class="atlas-input-table"><tbody>${s.items.map(([i, label]) => `<tr><td>${esc(label)}</td><td>${ans[i]} · ${esc(s.scale[ans[i]])}</td></tr>`).join('')}</tbody></table>`;
+    $('atlas-entry-context').textContent = `P06 · CHECK-IN · ${r.request.role.toUpperCase()}${e.synthetic ? ' · SYNTHETIC' : ''}`;
+    $('atlas-entry-title').textContent = `Answers from ${r.request.email}, ${e.date}`;
+    $('atlas-entry-body').innerHTML = `<div class="atlas-ci-answers">
+      <p class="helper">The athlete does not see any score. Scores and the comparison with this athlete's baseline are in the report once 2 baselines and a testing check-in are answered. Not a diagnosis.</p>
+      <h3>In the athlete's own words</h3>${q.open.map(o => `<div class="atlas-ci-open"><strong>${esc(o.question)}</strong><p>${e.open[o.id] ? esc(e.open[o.id]).replaceAll('\n', '<br>') : '<em>(left blank)</em>'}</p></div>`).join('')}
+      <p class="helper">If anything the athlete wrote worries you about their safety, follow your club's or organisation's safeguarding procedure.</p>
+      <h3>Motivation, mindset and workload (0-10, Atlas items, not a validated scale)</h3><table class="atlas-input-table"><tbody>${q.atlas_items.map(i => `<tr><td>${esc(i.question)}</td><td>${ans[i.id]} <small>(0 ${esc(i.lo)} - 10 ${esc(i.hi)})</small></td></tr>`).join('')}</tbody></table>
+      ${q.sections.map(sec).join('')}</div>`;
+    $('atlas-entry-status').textContent = '';
+    $('atlas-entry-save').hidden = true; $('atlas-entry-cancel').textContent = 'Close';
+    const dlg = $('atlas-entry-dialog'), close = () => { dlg.close(); $('atlas-entry-save').hidden = false; $('atlas-entry-cancel').textContent = 'Cancel'; };
+    $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close; $('atlas-entry-form').onsubmit = ev => ev.preventDefault();
+    dlg.showModal();
+  }
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'checkin') return `<div class="atlas-entry-grid">
+        ${fld('email', 'Athlete\'s email', `type="email" required autocomplete="off" placeholder="name@example.com" value="${esc((st.last.checkin_email || {})[st.entryAthlete] || '')}"`)}
+        <label class="field">Link valid for<select id="ent-days">${[3, 7, 14].map(d => opt(String(d), `${d} days`, '7')).join('')}</select></label></div>
+      <p class="helper">The athlete gets a private link (it works once) to ${o.questions || 47} rating questions and ${o.open_questions || 5} written questions: mood right now (Brunel Mood Scale, BRUMS), stress over the past week (DASS-21 stress items), well-being over two weeks (WHO-5), motivation, mindset and workload (Atlas items, not a validated scale), and open questions on how they are managing the workload. About 8 minutes. The athlete never sees a score.</p>
+      ${st.checkins?.mail?.mode === 'smtp' ? '' : '<p class="helper warning-text">Dev mode: no email provider is set up yet, so nothing is emailed. After you press Send, copy the link under Responses and send it to the athlete yourself.</p>'}`;
     if (part === 'morning_hr') return `${filePicker(part)}<label class="field">Position on waking<select id="ent-position">${(o.positions || []).map(x => opt(x, x, 'supine')).join('')}</select></label>
       <p class="helper">Nothing to type. Upload the RR-interval export (Polar Sensor Logger, Polar Flow, Elite HRV, Kubios, HRV Logger, or one interval per line) or a raw ECG CSV with a "# fs_hz:" line. Record 2-5 min lying still on waking, same strap and position every morning. Atlas skips the first minute, then computes resting heart rate, RMSSD and ln RMSSD; anything it cannot read is listed in the report. App summary screens and PDFs are not read: Atlas computes the values from the recording.</p>`;
     if (FILE_ONLY[part]) return `${filePicker(part)}<p class="helper">Nothing to type: Atlas reads the values, units, the lab's reference ranges and the draw date from the PDF when it is saved. Results it cannot read for sure are left out of the statistics and listed in the report. Use the same lab and the same time of day (morning, fasted) each time. Not a diagnosis.</p>`;
@@ -442,15 +501,17 @@
   function openEntry(athleteId, mid, role) {
     const m = modById(mid), part = m.adapter.entry_form;
     $('atlas-entry-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()} · ${role.toUpperCase()}`;
-    $('atlas-entry-title').textContent = FILE_ONLY[part] ? `Upload ${role} ${FILE_ONLY[part].noun}: ${m.name}` : `Enter ${role} session: ${m.name}`;
+    st.entryAthlete = athleteId;
+    $('atlas-entry-title').textContent = part === 'checkin' ? `Send ${role} check-in` : FILE_ONLY[part] ? `Upload ${role} ${FILE_ONLY[part].noun}: ${m.name}` : `Enter ${role} session: ${m.name}`;
     $('atlas-entry-body').innerHTML = entryForm(part, m);
     $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
-    $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = FILE_ONLY[part] ? 'Upload and read' : 'Save session';
+    $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = part === 'checkin' ? 'Send' : FILE_ONLY[part] ? 'Upload and read' : 'Save session';
+    $('atlas-entry-save').hidden = false; $('atlas-entry-cancel').textContent = 'Cancel';
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
-    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); FILE_ONLY[part] ? saveFileEntry(athleteId, m, part, role) : saveEntry(athleteId, m, part, role); };
+    $('atlas-entry-form').onsubmit = e => { e.preventDefault(); part === 'checkin' ? sendCheckin(athleteId, role) : FILE_ONLY[part] ? saveFileEntry(athleteId, m, part, role) : saveEntry(athleteId, m, part, role); };
     dlg.showModal();
   }
   async function saveEntry(athleteId, m, part, role) {

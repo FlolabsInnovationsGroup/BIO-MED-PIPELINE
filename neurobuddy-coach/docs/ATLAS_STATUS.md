@@ -147,12 +147,32 @@ baselines (unlimited), 1 testing morning per round; saving a testing session sta
 | 13 | Morning heart check from the recording (owner 22:48Z, replaces typed RHR/RMSSD): `atlas-morning-heart/2.0.0`. The coach uploads the RR export or raw ECG (position picked, nothing typed). `hrv.read_rr_export` reads Polar Sensor Logger, Polar Flow (elapsed s + RR ms), one RR per line (Elite HRV, Kubios series), Kubios report RR section, HRV Logger (layouts from the RRational data-format guide); raw ECG via the P01 NeuroKit2 path. Non-interval lines skipped and listed, and the interval after a gap is never paired. Recordings >= 2 min: first 60 s skipped, next <= 5 min analysed (Esco & Flatt 2014); RHR, RMSSD, ln RMSSD from `hrv.features`; SDNN/pNN50 shown. Date from timestamps, Kubios Date line or the file name, else undated. App summary screens/PDFs are not read. Typed mornings saved earlier still load. Synthetic RC01-03 mornings are recordings in three app layouts. Not tested with files from a real strap or app | implemented/tested |
 | 18 | Wearable sleep exports (Oura, WHOOP, Garmin) | planned (typed sleep covers wearable numbers) |
 
+## P06 Psychological and behavioural: emailed mood / motivation / stress check-in (owner request 2026-12-05 23:31Z)
+
+The coach presses "+ Send baseline check-in" or "+ Send testing check-in", types the athlete's email and sends. The
+athlete answers through a private link (no account); the answers are filed as that baseline or testing session and
+appear in the part's Responses window. At least 2 answered baselines (unlimited), 1 testing check-in per round; an
+answered testing check-in is compared automatically. Adapter `backend/atlas/checkin.py` (`atlas-checkin/1.0.0`), form
+`atlas-checkin/1`, athlete page `checkin_page.py`, mailer `mailer.py`, entry JSON `p06.checkin/1`.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 13 | Questionnaire: BRUMS 24 mood adjectives 0-4 (6 subscales 0-16 + total mood disturbance; Terry et al. 1999/2003), DASS-21 stress items 1, 6, 8, 11, 12, 14, 18 0-3 raw sum (public domain; no severity bands, no score to the athlete, per the UNSW DASS FAQ), WHO-5 0-5 x 4 = 0-100 (Topp 2015), 11 Atlas items 0-10 for motivation, mindset, coping with workload, demand (labelled NOT a validated scale), 5 open questions on managing the workload, pressure, recovery, mindset and messages to the coach | implemented/tested (known answers) |
+| 13 | Open answers are kept word for word and shown to the coach; Atlas does not score, summarise or classify them. Safeguarding line shown above them | implemented/tested |
+| 13 | Neutral follow-up line when WHO-5 is below 50 or a score leaves the athlete's own range; no clinical label, no diagnosis | implemented/tested |
+| 18 | Requests: table `atlas_checkin_requests`; `POST /api/v3/checkins`, `GET /api/v3/checkins`, `POST .../{id}/resend`, `DELETE .../{id}` (cancel), `GET .../{id}/response`, `GET /api/v3/checkins/mail-status`. Link token 256-bit (`secrets.token_urlsafe(32)`), expires after 3/7/14 days, works once (claimed atomically). 30 sends per hour, 10 open per athlete | implemented/tested |
+| 18 | Athlete page `/checkin/{token}`: plain HTML, no script, CSP `default-src 'none'`, no-referrer, noindex, no-store; answers kept on a validation error; thank-you page shows no score | implemented/tested |
+| 18 | Email: SMTP from `ATLAS_SMTP_HOST`, `ATLAS_SMTP_PORT`, `ATLAS_SMTP_USER`, `ATLAS_SMTP_PASSWORD`, `ATLAS_MAIL_FROM`, `ATLAS_PUBLIC_BASE_URL`. Without a host: DEV MODE, nothing is emailed, the coach copies the link. A delivery error is shown, never raised. Not tested against a real provider | implemented/tested (dev mode); SMTP blocked on owner's provider and key |
+| 18 | `atlas-synthetic-p06`: SYNTHETIC PS01 (heavy block plus exams before the test), PS02 (steady), PS03 (better after a lighter week), 6 weekly check-ins each, written answers are examples written by Atlas | implemented/tested |
+| 18 | Licence follow-ups for the owner: WHO-5 2024 WHO document is CC BY-NC-SA 3.0 IGO (CORC: free, no permission); BRUMS items openly distributed, norms not used; DASS FAQ 21 allows apps only for a defined group with results to the clinician/researcher. SMS-II (CSDT permission for commercial use) and PSS-10 (free MAPI ePROVIDE request) not included | blocked on owner |
+| 18 | Coach login / consent records for check-in answers | deferred (owner decision: no login) |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
-| P04 workload and agility; P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
+| P04 workload and agility; P06 RPE and consistency; P07–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

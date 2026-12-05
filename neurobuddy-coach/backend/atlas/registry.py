@@ -60,8 +60,10 @@ PIPELINES = [
                  _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'),
                  _m('readiness', 'Recovery / readiness')]},
     {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
-     'scope': 'Mood, motivation, RPE, stress, consistency and competitive psychology.',
-     'modules': [_m('checkin', 'Mood / motivation / stress check-in'), _m('rpe', 'RPE'),
+     'scope': 'Emailed mood / motivation / stress check-in (BRUMS, DASS-21 stress items, WHO-5, Atlas motivation, mindset '
+              'and workload items, open questions) against the athlete\'s own baseline; RPE and consistency planned. '
+              'Monitoring only, never a diagnosis.',
+     'modules': [_m('checkin', 'Mood / motivation / stress check-in', IMPLEMENTED, engine='atlas.checkin'), _m('rpe', 'RPE'),
                  _m('consistency', 'Consistency')]},
     {'id': 'P07', 'slug': 'nutrition', 'name': 'Nutrition & metabolic',
      'scope': 'Food, hydration, energy balance and metabolic markers.',

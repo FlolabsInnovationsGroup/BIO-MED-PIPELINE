@@ -134,6 +134,13 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Perceived Recovery Status (0-10)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
     ],
+    ('P06', 'checkin'): [
+        {'id': 'email', 'label': 'Emailed check-in (athlete answers through a private link)', 'formats': 'sent from the app',
+         'status': 'supported',
+         'columns': 'BRUMS 24 mood words (0-4), DASS-21 stress items (0-3), WHO-5 (0-5), 11 Atlas motivation / mindset / '
+                    'workload items (0-10, not a validated scale) and 5 open questions kept word for word; filed as the baseline '
+                    'or testing session the coach chose'},
+    ],
     ('P05', 'morning_hr'): [
         {'id': 'rr', 'label': 'Morning recording: RR-interval export or raw ECG', 'formats': 'TXT / CSV / TSV, uploaded',
          'status': 'supported',

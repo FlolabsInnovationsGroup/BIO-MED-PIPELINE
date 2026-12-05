@@ -16,11 +16,11 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -78,6 +78,13 @@ class ResolveBody(BaseModel):
 
 class FixtureBody(BaseModel):
     fixture_id: str = Field(min_length=1, max_length=40)
+
+
+class CheckinBody(BaseModel):
+    athlete_id: str = Field(min_length=36, max_length=36)
+    role: str = Field(pattern='^(baseline|testing)$')
+    email: str = Field(min_length=3, max_length=254)
+    days_valid: int = Field(default=7, ge=1, le=30)
 
 
 class JobBody(BaseModel):
@@ -147,6 +154,12 @@ def install(app, base):
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, pipeline_id TEXT NOT NULL, module_id TEXT NOT NULL,
           metric_id TEXT NOT NULL, version TEXT NOT NULL, snapshot TEXT NOT NULL, created_at TEXT NOT NULL,
           UNIQUE(athlete_id, metric_id, version));
+        CREATE TABLE IF NOT EXISTS atlas_checkin_requests (
+          id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, athlete_id TEXT NOT NULL, pipeline_id TEXT NOT NULL,
+          module_id TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, email TEXT NOT NULL,
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL, status TEXT NOT NULL, delivery TEXT,
+          answered_at TEXT, shelf_id TEXT, note TEXT);
+        CREATE INDEX IF NOT EXISTS ix_atlas_checkins ON atlas_checkin_requests(athlete_id, module_id);
         CREATE TABLE IF NOT EXISTS atlas_ai_runs (
           id TEXT PRIMARY KEY, scope TEXT NOT NULL, status TEXT NOT NULL, error TEXT, result TEXT,
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -1367,6 +1380,7 @@ def install(app, base):
             db.execute(f'DELETE FROM atlas_shelves WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
             db.execute(f'DELETE FROM recording_files WHERE recording_id IN ({rm})', rids)
             db.execute(f'DELETE FROM recordings WHERE athlete_id IN ({am})', aids)
@@ -1594,6 +1608,190 @@ def install(app, base):
             row = must(db, 'atlas_ai_runs', run_id, 'AI run')
         return {'id': row['id'], 'status': row['status'], 'error': row['error'],
                 'result': json.loads(row['result']) if row['result'] else None, 'created_at': row['created_at']}
+
+    # ------------------------------------------------------------------ P06 emailed check-in (owner 2026-12-05 23:31Z)
+    # The coach sends a one-off link; the athlete answers without an account; the answers are filed as the baseline
+    # or testing session the coach chose. Links are random (256 bit), expire, and work once.
+    import datetime as _dt
+    import secrets
+    from . import mailer
+    email_re = re.compile(r'^[^@\s<>,;"\']{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$')
+    send_limit_per_hour, open_limit_per_athlete = 30, 10
+    page_headers = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                    'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
+                    'X-Content-Type-Options': 'nosniff'}
+
+    def _utc():
+        return _dt.datetime.now(_dt.timezone.utc)
+
+    def _link(token, request=None):
+        root = mailer.config()['base_url'] or (str(request.base_url).rstrip('/') if request is not None else '')
+        return f'{root}/checkin/{token}'
+
+    def _checkin_out(r, request=None):
+        r = dict(r)
+        status = 'expired' if r['status'] == 'sent' and r['expires_at'] < _utc().isoformat() else r['status']
+        return {'id': r['id'], 'athlete_id': r['athlete_id'], 'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'],
+                'role': r['role'], 'protocol': r['protocol'], 'email': r['email'], 'created_at': r['created_at'],
+                'expires_at': r['expires_at'], 'status': status, 'delivery': json.loads(r['delivery'] or '{}'),
+                'answered_at': r['answered_at'], 'shelf_id': r['shelf_id'], 'note': r['note'],
+                'link': _link(r['token'], request) if status == 'sent' else None}
+
+    def _deliver(row, request):
+        with database() as db:
+            name = (db.execute('SELECT name FROM athletes WHERE id=?', (row['athlete_id'],)).fetchone() or {'name': ''})['name']
+        msg = mailer.compose(row['email'], _link(row['token'], request), row['role'], row['expires_at'][:16].replace('T', ' '), name)
+        got = {**mailer.send(msg), 'at': base.now()}
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_checkin_requests SET delivery=? WHERE id=?', (json.dumps(got), row['id']))
+        return got
+
+    @router.get('/checkins/mail-status')
+    def checkin_mail_status():
+        return {**mailer.status(), 'questionnaire': checkin.questionnaire()}
+
+    @router.post('/checkins', status_code=201)
+    def send_checkin(body: CheckinBody, request: Request):
+        email = body.email.strip()
+        if not email_re.fullmatch(email):
+            raise HTTPException(422, 'Type one valid email address, like name@example.com.')
+        now = _utc()
+        with LOCK, database() as db:
+            must(db, 'athletes', body.athlete_id, 'Athlete')
+            hour_ago = (now - _dt.timedelta(hours=1)).isoformat()
+            if db.execute('SELECT COUNT(*) FROM atlas_checkin_requests WHERE created_at>?', (hour_ago,)).fetchone()[0] >= send_limit_per_hour:
+                raise HTTPException(429, f'At most {send_limit_per_hour} check-ins can be sent per hour. Try again later.')
+            n_open = db.execute("SELECT COUNT(*) FROM atlas_checkin_requests WHERE athlete_id=? AND status='sent' AND expires_at>?",
+                                (body.athlete_id, now.isoformat())).fetchone()[0]
+            if n_open >= open_limit_per_athlete:
+                raise HTTPException(429, f'This athlete already has {n_open} unanswered check-ins. Cancel some first.')
+            row = {'id': str(uuid4()), 'token': secrets.token_urlsafe(32), 'athlete_id': body.athlete_id, 'pipeline_id': 'P06',
+                   'module_id': 'checkin', 'role': body.role, 'protocol': checkin.ADAPTER.default_params['protocol'],
+                   'email': email, 'created_at': now.isoformat(), 'expires_at': (now + _dt.timedelta(days=body.days_valid)).isoformat(),
+                   'status': 'sent', 'delivery': None, 'answered_at': None, 'shelf_id': None, 'note': None}
+            db.execute(f'INSERT INTO atlas_checkin_requests({",".join(row)}) VALUES({",".join("?" * len(row))})', tuple(row.values()))
+        row['delivery'] = json.dumps(_deliver(row, request))
+        return {**_checkin_out(row, request), 'mail': mailer.status()}
+
+    @router.get('/checkins')
+    def list_checkins(request: Request, athlete_id: str | None = None, module_id: str = 'checkin'):
+        q, args = 'SELECT * FROM atlas_checkin_requests WHERE module_id=?', [module_id]
+        if athlete_id:
+            q, args = q + ' AND athlete_id=?', args + [athlete_id]
+        with database() as db:
+            rows = [_checkin_out(r, request) for r in db.execute(q + ' ORDER BY created_at DESC LIMIT 500', args)]
+        return {'checkins': rows, 'mail': mailer.status()}
+
+    def _open_request(db, request_id):
+        row = must(db, 'atlas_checkin_requests', request_id, 'Check-in')
+        if _checkin_out(row)['status'] != 'sent':
+            raise HTTPException(409, f'This check-in is {_checkin_out(row)["status"]}.')
+        return row
+
+    @router.post('/checkins/{request_id}/resend')
+    def resend_checkin(request_id: str, request: Request):
+        with database() as db:
+            row = _open_request(db, request_id)
+        _deliver(row, request)
+        with database() as db:
+            return _checkin_out(must(db, 'atlas_checkin_requests', request_id, 'Check-in'), request)
+
+    @router.delete('/checkins/{request_id}')
+    def cancel_checkin(request_id: str):
+        with LOCK, database() as db:
+            _open_request(db, request_id)
+            db.execute("UPDATE atlas_checkin_requests SET status='cancelled', note='Cancelled by the coach.' WHERE id=?", (request_id,))
+        return {'id': request_id, 'status': 'cancelled'}
+
+    @router.get('/checkins/{request_id}/response')
+    def checkin_response(request_id: str):
+        with database() as db:
+            row = must(db, 'atlas_checkin_requests', request_id, 'Check-in')
+            if row['status'] != 'answered' or not row['shelf_id'] or not db.execute('SELECT 1 FROM atlas_shelves WHERE id=?', (row['shelf_id'],)).fetchone():
+                raise HTTPException(404, 'No answers filed for this check-in (not answered yet, or the shelf was deleted).')
+            files = shelf_files(db, row['shelf_id'])
+        entry = json.loads((shelf_dir(row['shelf_id']) / files[0]['name']).read_text(encoding='utf-8'))
+        return {'request': _checkin_out(row), 'entry': entry, 'scores': checkin.scores(entry['answers']),
+                'questionnaire': checkin.questionnaire()}
+
+    def _page(html, code=200):
+        return HTMLResponse(html, status_code=code, headers=page_headers)
+
+    def _token_row(token):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{20,64}', token or ''):
+            return None
+        with database() as db:
+            row = db.execute('SELECT * FROM atlas_checkin_requests WHERE token=?', (token,)).fetchone()
+            if row is None:
+                return None
+            row = dict(row)
+            row['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (row['athlete_id'],)).fetchone() or {'name': ''})['name']
+        return row
+
+    def _closed_page(row):
+        state = 'unknown' if row is None else _checkin_out(row)['status']
+        return _page(checkin_page.closed(state), 404 if state == 'unknown' else 410)
+
+    @app.get('/checkin/{token}', include_in_schema=False)
+    def checkin_form(token: str):
+        row = _token_row(token)
+        if row is None or _checkin_out(row)['status'] != 'sent':
+            return _closed_page(row)
+        return _page(checkin_page.form(row['athlete_name'], row['expires_at']))
+
+    @app.post('/checkin/{token}', include_in_schema=False)
+    async def checkin_submit(token: str, request: Request):
+        row = _token_row(token)
+        if row is None or _checkin_out(row)['status'] != 'sent':
+            return _closed_page(row)
+        form = await request.form()
+        answers = {k: form.get(k) for k in checkin.ALL_SCALED}
+        texts = {q: str(form.get(q) or '')[:checkin.OPEN_MAX + 10] for q, _, _ in checkin.OPEN_QUESTIONS}
+        try:
+            answers, texts = checkin.clean_answers(answers, texts)
+        except adapter_base.AdapterInputError as exc:
+            kept = {k: form.get(k) for k in checkin.ALL_SCALED}
+            return _page(checkin_page.form(row['athlete_name'], row['expires_at'], error=str(exc), kept={**kept, **texts}), 422)
+        with LOCK, database() as db:   # claim the link first: a double submit files one session only
+            claimed = db.execute("UPDATE atlas_checkin_requests SET status='filing' WHERE id=? AND status='sent'", (row['id'],)).rowcount
+        if not claimed:
+            return _closed_page(_token_row(token))
+        now = _utc()
+        day = now.date().isoformat()
+        entry = {'atlas_entry': 'p06.checkin/1', 'form': checkin.FORM_VERSION, 'date': day, 'submitted_at': now.isoformat(),
+                 'request_id': row['id'], 'answers': answers, 'open': texts, 'synthetic': False}
+        sid = None
+        try:
+            with LOCK, database() as db:
+                n = db.execute('SELECT COUNT(*) FROM atlas_shelves WHERE athlete_id=? AND module_id=? AND role=?',
+                               (row['athlete_id'], 'checkin', row['role'])).fetchone()[0]
+                sid = str(uuid4())
+                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, row['athlete_id'], 'P06', 'checkin', row['role'], row['protocol'],
+                                                        f'Check-in {day} ({row["role"]} {n + 1})', day, base.now()))
+                shelf_dir(sid).mkdir(parents=True, exist_ok=True)
+                shelf = must(db, 'atlas_shelves', sid, 'Shelf')
+            _accept_files(shelf, [(f'checkin_{day.replace("-", "")}.json', json.dumps(entry, indent=1).encode())], 'checkin-email', None)
+            note = None
+            if row['role'] == 'testing':
+                try:
+                    create_job(JobBody(mode='athlete', target_id=row['athlete_id'], pipeline_id='P06', module_id='checkin'), Response())
+                    note = 'Compared with the baselines automatically.'
+                except HTTPException as exc:
+                    note = 'Filed; not compared yet: it needs at least 2 answered baseline check-ins.' if exc.status_code == 422 else f'Filed; comparison did not start ({exc.status_code}).'
+            with LOCK, database() as db:
+                db.execute("UPDATE atlas_checkin_requests SET status='answered', answered_at=?, shelf_id=?, note=? WHERE id=?",
+                           (now.isoformat(), sid, note, row['id']))
+        except Exception:
+            with LOCK, database() as db:
+                db.execute("UPDATE atlas_checkin_requests SET status='sent' WHERE id=?", (row['id'],))
+                if sid:
+                    db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (sid,))
+                    db.execute('DELETE FROM atlas_shelves WHERE id=?', (sid,))
+            shutil.rmtree(shelf_dir(sid), ignore_errors=True) if sid else None
+            return _page(checkin_page.closed('error'), 500)
+        return _page(checkin_page.thanks())
+
 
     app.include_router(router)
     return router
