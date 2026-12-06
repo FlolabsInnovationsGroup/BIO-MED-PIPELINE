@@ -6,7 +6,7 @@
   const $ = id => document.getElementById(id);
   const MIME = 'application/x-api-workspace-object';
   const EEG_TABS = ['library', 'analysis', 'advanced'];
-  const ATLAS_VIEWS = ['atlas', 'pipeline', 'reports', 'ai'];
+  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
   const STORE = 'atlas.last';
@@ -64,6 +64,7 @@
       if (p) safe(() => openPipeline(p, m));
       return;
     }
+    if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
     if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; safe(loadReports); return; }
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
@@ -174,6 +175,7 @@
     st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}`);   // every part of the pipeline
     st.checkins = parts().some(m => m.adapter?.entry_form === 'checkin') ? await api('/v3/checkins?module_id=checkin').catch(() => null) : null;
     renderTree();
+    if (!$('view-intake').hidden && st.intake?.pid === st.pipeline.id) renderIntakePanel();
     watchCheckins();
   }
   const dragAttr = obj => `draggable="true" data-drag='${esc(JSON.stringify(obj))}'`;
@@ -256,7 +258,8 @@
     const name = await askName('Create Team'); if (!name) return;
     await post('/v3/teams', {name}); await loadDirectory();
   }));
-  $('atlas-tree').addEventListener('click', e => {
+  // Shared by the pipeline directory and the guided intake panel (same buttons, same endpoints).
+  function treeClick(e) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.closest('summary')) e.preventDefault();
     if (b.dataset.addAthlete) safe(async () => { const name = await askName('Create Athlete'); if (!name) return; await post('/v3/athletes', {team_id: b.dataset.addAthlete, name}); await loadDirectory(); });
@@ -282,7 +285,8 @@
       notify(`Team "${b.dataset.name}" deleted.`, 'success'); await loadDirectory();
     });
     if (b.dataset.deleteShelf) safe(async () => { if (!confirm('Delete this shelf and its files? Reports made from it are kept.')) return; await api('/v3/shelves/' + b.dataset.deleteShelf, {method: 'DELETE'}); await loadDirectory(); });
-  });
+  }
+  $('atlas-tree').addEventListener('click', treeClick);
   // ------------------------------------------------------------------ P04 entry form (strength, sprint, endurance)
   // Writes the session as a JSON entry file on a new shelf (one session per shelf), plus an optional video.
   const today = () => new Date().toISOString().slice(0, 10);
@@ -1255,6 +1259,243 @@
     }
     renderAISelection();
   }));
+
+  // ------------------------------------------------------------------ guided intake (owner 2026-12-06)
+  // A scripted chat that walks one athlete through every visible pipeline. It is only another front door:
+  // the panel reuses the pipeline directory markup and click handler (treeClick), so shelves, entry forms,
+  // uploads and jobs go through the same /api/v3 (and /api/v2 for P02 EEG) endpoints as the pipeline pages.
+  const INTAKE_STORE = 'atlas.intake';
+  const INTAKE_ACTIVE = ['queued', 'running', 'generating_report'];
+  const loadIntakeState = () => { try { return JSON.parse(localStorage.getItem(INTAKE_STORE) || 'null'); } catch { return null; } };
+  const saveIntake = () => { try { const {pid, ...keep} = st.intake; localStorage.setItem(INTAKE_STORE, JSON.stringify(keep)); } catch {} };
+  const intakeSteps = () => ['team', 'athlete', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
+  const intakeParts = p => p.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
+  function say(who, text) { st.intake.log.push({who, text, at: Date.now()}); if (st.intake.log.length > 200) st.intake.log.splice(0, st.intake.log.length - 200); saveIntake(); renderIntakeLog(); }
+  function renderIntakeLog() {
+    const log = $('intake-log');
+    log.innerHTML = st.intake.log.map(m => `<div class="intake-msg ${m.who === 'coach' ? 'coach' : 'bot'}">${esc(m.text).replace(/\n/g, '<br>')}</div>`).join('');
+    log.scrollTop = log.scrollHeight;
+  }
+  async function loadIntake() {
+    if (!st.pipelines.length) await loadPipelines();
+    st.intake = loadIntakeState() || {step: 'team', team_id: null, team_name: '', athlete_id: null, athlete_name: '', runs: {}, done: {}, log: []};
+    st.intake.runs ||= {}; st.intake.done ||= {};
+    if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
+    if (!st.intake.log.length) say('bot', 'Hi coach. I will walk you through every pipeline for one athlete. First, the team: type a new team name below, or pick an existing team.');
+    await intakeGo(st.intake.step, false);
+    watchIntake();
+  }
+  function renderRail() {
+    const steps = intakeSteps(), cur = st.intake.step, ready = !!st.intake.athlete_id;
+    const label = id => id === 'team' ? `Team${st.intake.team_name ? ': ' + st.intake.team_name : ''}` : id === 'athlete' ? `Athlete${st.intake.athlete_name ? ': ' + st.intake.athlete_name : ''}` : id === 'done' ? 'Summary and AI report' : (() => { const p = st.pipelines.find(x => x.id === id); return `${id} ${p?.name || ''}`; })();
+    const mark = id => {
+      const runs = st.intake.runs[id] || [];
+      if (runs.some(r => INTAKE_ACTIVE.includes(r.status))) return '<span class="status">running</span>';
+      if (runs.some(r => r.status === 'failed' || r.status === 'interrupted')) return '<span class="status fail">failed</span>';
+      if (runs.some(r => r.status === 'completed')) return '<span class="status ready">report</span>';
+      return st.intake.done[id] ? `<span class="status">${esc(st.intake.done[id])}</span>` : '';
+    };
+    $('intake-rail').innerHTML = `<div class="eyebrow">STEPS</div>` + steps.map(id => `<button type="button" class="intake-step${id === cur ? ' current' : ''}" data-go="${esc(id)}" ${id === 'team' || id === 'athlete' && st.intake.team_id || ready ? '' : 'disabled'}><span>${esc(label(id))}</span>${mark(id)}</button>`).join('')
+      + `<button type="button" class="secondary-button small-btn intake-restart" id="intake-restart">Start over</button>`;
+    $('intake-chip').textContent = st.intake.athlete_name ? `${st.intake.team_name} · ${st.intake.athlete_name}` : st.intake.team_name || 'Not started';
+  }
+  $('intake-rail').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.id === 'intake-restart') { if (!confirm('Start a new intake? Nothing already saved is deleted.')) return; localStorage.removeItem(INTAKE_STORE); st.intake = null; safe(loadIntake); return; }
+    if (b.dataset.go) safe(() => intakeGo(b.dataset.go, true));
+  });
+
+  async function intakeGo(step, announce) {
+    st.intake.step = step; st.intake.pid = null; saveIntake();
+    const form = $('intake-form'), input = $('intake-input');
+    form.hidden = !(step === 'team' || step === 'athlete');
+    input.value = ''; input.placeholder = step === 'team' ? 'New team name' : 'New athlete name';
+    $('intake-actions').innerHTML = '';
+    renderRail();
+    if (step === 'team') {
+      const dir = await api('/v3/directory?pipeline_id=P01');
+      $('intake-panel').innerHTML = dir.teams.length ? `<p class="helper">Existing teams</p><div class="intake-picks">${dir.teams.map(t => `<button type="button" class="secondary-button small-btn" data-team="${esc(t.id)}" data-name="${esc(t.name)}">${esc(t.name)} <small>${t.athletes.length} athlete(s)</small></button>`).join('')}</div>` : '<p class="helper">No teams yet. Type a name to create the first one.</p>';
+      renderIntakeLog(); input.focus(); return;
+    }
+    if (step === 'athlete') {
+      if (announce) say('bot', `Team ${st.intake.team_name}. Now the athlete: type a new athlete name, or pick one from this team.`);
+      const dir = await api('/v3/directory?pipeline_id=P01');
+      const team = dir.teams.find(t => t.id === st.intake.team_id);
+      if (!team) { st.intake.team_id = null; say('bot', 'That team no longer exists. Pick or create a team.'); return intakeGo('team', false); }
+      $('intake-panel').innerHTML = team.athletes.length ? `<p class="helper">Athletes in ${esc(team.name)}</p><div class="intake-picks">${team.athletes.map(a => `<button type="button" class="secondary-button small-btn" data-athlete="${esc(a.id)}" data-name="${esc(a.name)}">${esc(a.name)}</button>`).join('')}</div>` : '<p class="helper">No athletes in this team yet. Type a name to add one.</p>';
+      renderIntakeLog(); input.focus(); return;
+    }
+    if (step === 'done') return intakeDone(announce);
+    const p = st.pipelines.find(x => x.id === step);
+    if (announce) say('bot', intakeIntro(p));
+    renderIntakeLog();
+    if (p.id === 'P02') return renderEEGStep(p);
+    st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id;
+    await loadDirectory();        // renders the panel through renderIntakePanel()
+  }
+  function intakeIntro(p) {
+    if (p.id === 'P02') return `${p.id} ${p.name}. Upload resting EEG recordings for ${st.intake.athlete_name}: at least 2 baseline recordings and 1 testing recording (.edf, .bdf, .set with its .fdt, .vhdr with its .eeg and .vmrk, or .fif). Each upload is one recording. Press Continue to run the EEG comparison, or Skip.`;
+    const ps = intakeParts(p);
+    if (!ps.length) return `${p.id} ${p.name}. ${p.scope} Nothing to enter here yet: its parts are planned or reuse data from other pipelines. Press Continue.`;
+    return `${p.id} ${p.name}. ${p.scope}\nParts: ${ps.map(m => m.name).join(', ')}.\nFor each part you want analysed, add at least 2 baseline sessions and 1 testing session (forms, files or a labelled synthetic fixture). Leave a part empty to skip it. Continue runs every part that has enough data, then moves to the next pipeline.`;
+  }
+  function renderIntakePanel() {
+    const p = st.pipeline, a = st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id);
+    if (!a) { $('intake-panel').innerHTML = '<p class="error-text">This athlete no longer exists. Pick another athlete.</p>'; return; }
+    const ps = intakeParts(p);
+    $('intake-panel').innerHTML = ps.length ? `<div class="tree intake-tree">${athleteHTML(a, p.id, '__intake')}</div>` : '<p class="helper">Nothing to fill in for this pipeline.</p>';
+    intakeButtons(true);
+  }
+  function intakeButtons(canSkip) {
+    $('intake-actions').innerHTML = `${canSkip ? '<button type="button" class="secondary-button" data-intake="skip">Skip</button>' : ''}<button type="button" class="primary-button" data-intake="continue">Continue</button>`;
+  }
+  $('intake-panel').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.team) { st.intake.team_id = b.dataset.team; st.intake.team_name = b.dataset.name; st.intake.athlete_id = null; st.intake.athlete_name = ''; say('coach', b.dataset.name); safe(() => intakeGo('athlete', true)); return; }
+    if (b.dataset.athlete) { pickAthlete(b.dataset.athlete, b.dataset.name); return; }
+    if (b.dataset.eegUp) { safe(() => uploadEEG(b.dataset.eegUp)); return; }
+    if (b.dataset.eegDel) { safe(async () => { if (!confirm('Delete this EEG recording?')) return; await api('/v2/recordings/' + b.dataset.eegDel, {method: 'DELETE'}); await renderEEGStep(st.pipelines.find(x => x.id === 'P02')); }); return; }
+    if (b.dataset.intakeAi) { safe(intakeAI); return; }
+    if (b.dataset.intakeAnother) { st.intake.athlete_id = null; st.intake.athlete_name = ''; st.intake.runs = {}; st.intake.done = {}; say('coach', 'Start another athlete'); safe(() => intakeGo('athlete', true)); return; }
+    if (st.intake.pid) treeClick(e);
+  });
+  function pickAthlete(id, name) {
+    st.intake.athlete_id = id; st.intake.athlete_name = name; st.intake.runs = {}; st.intake.done = {};
+    say('coach', name);
+    const first = intakeSteps()[2];
+    say('bot', `Athlete ${name} on team ${st.intake.team_name}. I will now go through the pipelines one by one, starting with ${first}.`);
+    safe(() => intakeGo(first, true));
+  }
+  $('intake-form').addEventListener('submit', e => { e.preventDefault(); safe(async () => {
+    const name = $('intake-input').value.trim(); if (!name) return;
+    $('intake-send').disabled = true;
+    try {
+      if (st.intake.step === 'team') {
+        const t = await post('/v3/teams', {name});
+        st.intake.team_id = t.id; st.intake.team_name = t.name || name; st.intake.athlete_id = null; st.intake.athlete_name = '';
+        say('coach', name); say('bot', `Created team ${st.intake.team_name}.`); await intakeGo('athlete', true);
+      } else if (st.intake.step === 'athlete') {
+        const a = await post('/v3/athletes', {team_id: st.intake.team_id, name});
+        say('bot', `Created athlete ${a.name || name}.`); pickAthlete(a.id, a.name || name);
+      }
+    } finally { $('intake-send').disabled = false; }
+  }); });
+  $('intake-actions').addEventListener('click', e => {
+    const b = e.target.closest('[data-intake]'); if (!b) return;
+    safe(async () => {
+      b.disabled = true;
+      try { b.dataset.intake === 'skip' ? await intakeSkip() : await intakeContinue(); } finally { b.disabled = false; }
+    });
+  });
+  const nextStep = () => { const s = intakeSteps(); return s[Math.min(s.indexOf(st.intake.step) + 1, s.length - 1)]; };
+  async function intakeSkip() {
+    const id = st.intake.step;
+    say('coach', `Skip ${id}`); st.intake.done[id] = 'skipped';
+    await intakeGo(nextStep(), true);
+  }
+  async function intakeContinue() {
+    const id = st.intake.step, p = st.pipelines.find(x => x.id === id);
+    say('coach', 'Continue');
+    if (id === 'P02') await continueEEG();
+    else if (p) {
+      const started = [], notRun = [];
+      for (const m of intakeParts(p)) {
+        const body = {mode: 'athlete', target_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, params: {}};
+        const a = st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id);
+        if (!(a?.shelves || []).some(s => s.module_id === m.id)) continue;     // part left empty
+        const v = await post('/v3/jobs/validate', body);
+        if (!v.eligible) { notRun.push(`${m.name}: ${[...(v.reasons || []), ...(v.blocked || []).flatMap(b => b.reasons || [])].join(' ') || 'not enough data yet.'}`); continue; }
+        const r = await post('/v3/jobs', body);
+        (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: r.id, module: m.name, status: r.status || 'queued'});
+        started.push(`${m.name}${r.reused ? ' (same inputs as an earlier run, reusing it)' : ''}`);
+      }
+      st.intake.done[id] = started.length ? 'sent' : 'nothing run';
+      say('bot', [started.length ? `${p.id}: processing ${started.join(', ')}. It keeps running while we move on.` : `${p.id}: nothing was run.`, ...notRun.map(x => `Not run, ${x}`)].join('\n'));
+      watchIntake();
+    }
+    await intakeGo(nextStep(), true);
+  }
+
+  // P02 EEG keeps its own /api/v2 endpoints (the Neuro-Buddy workspace); teams and athletes are shared.
+  async function renderEEGStep(p) {
+    const lib = await api('/v2/library');
+    const a = lib.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id);
+    const recs = a?.recordings || [];
+    const list = role => recs.filter(r => r.classification === role).map(r => `<li>${esc(r.source_name)} <small>${r.files.length} file(s)</small> <button type="button" class="danger-icon" data-eeg-del="${esc(r.id)}" aria-label="Delete recording ${esc(r.source_name)}">×</button></li>`).join('') || '<li class="helper">None yet.</li>';
+    $('intake-panel').innerHTML = ['baseline', 'testing'].map(role => `<div class="intake-eeg"><div class="group-heading">${role.toUpperCase()} EEG</div><ul class="intake-recs">${list(role)}</ul>
+      <label class="field">Files of one ${role} recording<input type="file" id="eeg-${role}" multiple accept=".edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif"></label>
+      <button type="button" class="secondary-button small-btn" data-eeg-up="${role}">Upload ${role} recording</button></div>`).join('')
+      + `<p class="helper">Recordings go into the same EEG library as the P02 workspace (<a href="#library">open it</a>).</p><p id="intake-eeg-status" class="import-status" role="status"></p>`;
+    intakeButtons(true);
+  }
+  async function uploadEEG(role) {
+    const files = [...($('eeg-' + role).files || [])], status = $('intake-eeg-status');
+    if (!files.length) { status.textContent = 'Choose the files of one recording first.'; status.className = 'import-status error'; return; }
+    const fd = new FormData(); fd.append('classification', role); files.forEach(f => fd.append('uploads', f));
+    status.textContent = 'Uploading…'; status.className = 'import-status';
+    try {
+      const r = await api(`/v2/athletes/${st.intake.athlete_id}/recordings`, {method: 'POST', body: fd});
+      say('bot', `Saved ${role} EEG recording ${r.source_name}.`);
+      await renderEEGStep(st.pipelines.find(x => x.id === 'P02'));
+    } catch (e) { status.textContent = e.message; status.className = 'import-status error'; }
+  }
+  async function continueEEG() {
+    const lib = await api('/v2/library');
+    const recs = lib.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.recordings || [];
+    if (!recs.length) { st.intake.done.P02 = 'nothing run'; say('bot', 'P02: no EEG recordings, nothing was run.'); return; }
+    try {
+      const r = await post('/v2/jobs', {mode: 'athlete', target_id: st.intake.athlete_id});
+      (st.intake.runs.P02 ||= []).push({kind: 'v2', id: r.id, module: 'EEG', status: r.status || 'queued'});
+      st.intake.done.P02 = 'sent';
+      say('bot', 'P02: EEG comparison started. It keeps running while we move on.');
+      watchIntake();
+    } catch (e) { st.intake.done.P02 = 'nothing run'; say('bot', `P02: not run. ${e.message}`); }
+  }
+
+  // Background status of every run started from the intake (survives moving between steps).
+  function watchIntake() {
+    clearTimeout(st.intakeTimer);
+    const live = Object.values(st.intake?.runs || {}).flat().filter(r => INTAKE_ACTIVE.includes(r.status));
+    if (!live.length) return;
+    st.intakeTimer = setTimeout(() => safe(async () => {
+      for (const r of live) {
+        const j = await api((r.kind === 'v2' ? '/v2/jobs/' : '/v3/jobs/') + r.id).catch(() => null);
+        if (!j || j.status === r.status) continue;
+        r.status = j.status;
+        if (!INTAKE_ACTIVE.includes(j.status)) {
+          const pid = Object.keys(st.intake.runs).find(k => st.intake.runs[k].includes(r));
+          say('bot', j.status === 'completed' ? `${pid} ${r.module}: report ready.` : `${pid} ${r.module}: ${j.status}. ${j.error || ''}`.trim());
+        }
+      }
+      saveIntake(); renderRail();
+      if (st.intake.step === 'done') await intakeDone(false);
+      watchIntake();
+    }), 2500);
+  }
+  async function intakeDone(announce) {
+    const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r})));
+    const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
+    if (announce) say('bot', `That was every pipeline for ${st.intake.athlete_name}. ${runs.length ? `${runs.length} run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was run.'} Every result is in Reports and on each pipeline page. When the runs finish you can generate the AI report across all pipelines.`);
+    $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
+      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      ${busy ? '<p class="helper">The AI report unlocks when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
+    $('intake-actions').innerHTML = '';
+    renderIntakeLog(); renderRail();
+  }
+  async function intakeAI() {
+    const r = await post('/v3/ai/jobs', {items: [{kind: 'athlete', id: st.intake.athlete_id}], date_range_days: null});
+    say('bot', 'AI report started. It reads every pipeline report of this athlete and usually takes a few minutes.');
+    $('intake-ai-status').innerHTML = '<p class="helper">AI report running…</p>';
+    for (;;) {
+      await new Promise(res => setTimeout(res, 3000));
+      const j = await api('/v3/ai/jobs/' + r.id);
+      if (['queued', 'running'].includes(j.status)) continue;
+      const kid = (j.result?.children || [])[0];
+      say('bot', kid?.report_id ? 'AI report ready. Open it at the bottom of the AI Analysis tab, next to the coach chat.' : `AI report ${j.status}. ${j.error || kid?.error || ''}`.trim());
+      $('intake-ai-status').innerHTML = kid?.report_id ? '<a class="primary-button" href="#ai">Open AI Analysis</a>' : '';
+      break;
+    }
+  }
 
   window.Atlas = {showEEG};
   // Start on the Atlas unless an EEG workspace hash was requested (app.js handles those).

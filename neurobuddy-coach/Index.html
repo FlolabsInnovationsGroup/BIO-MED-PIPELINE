@@ -19,6 +19,7 @@
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
         <button type="button" data-view="atlas" class="nav-button active"><span aria-hidden="true">▦</span> Pipeline Atlas</button>
+        <button type="button" data-view="intake" class="nav-button"><span aria-hidden="true">✚</span> Guided intake</button>
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
         <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
@@ -37,9 +38,22 @@
       </div>
 
       <section id="view-atlas" class="view atlas-view">
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><div class="intake-cta"><a class="primary-button" href="#intake">✚ Guided intake: fill every pipeline in one chat</a><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></div></header>
         <div class="atlas-legend" aria-label="Sub-pipeline status legend"><span class="atlas-module atlas-implemented">Real data and calculations</span><span class="atlas-module atlas-fixture">Calculations ready, synthetic fixture data only</span><span class="atlas-module atlas-reference">Reference to another pipeline (not recalculated)</span><span class="atlas-module atlas-planned">Planned</span></div>
         <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
+      </section>
+
+      <section id="view-intake" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / GUIDED INTAKE</div><h1>Guided intake</h1><p>One conversation fills every pipeline: create or pick a team and an athlete, then add each pipeline's files and sessions in turn. Continue runs that pipeline and moves on; Skip moves on without running anything. Everything lands in the same shelves and reports as entering it pipeline by pipeline, which still works unchanged. This assistant is scripted: it makes no AI calls.</p></div><span class="header-chip" id="intake-chip">Not started</span></header>
+        <div class="intake-layout">
+          <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
+          <section class="panel intake-chat" aria-label="Guided intake conversation">
+            <div class="intake-log" id="intake-log" aria-live="polite"></div>
+            <div class="intake-panel" id="intake-panel"></div>
+            <form class="intake-form" id="intake-form" autocomplete="off"><input id="intake-input" maxlength="80" aria-label="Your answer"><button type="submit" class="primary-button" id="intake-send">Send</button></form>
+            <div class="intake-actions" id="intake-actions"></div>
+          </section>
+        </div>
       </section>
 
       <section id="view-pipeline" class="view atlas-view" hidden>

@@ -63,3 +63,21 @@ def test_team_result_shows_one_separate_report_per_athlete():
     assert "function showTeamResults(" in script
     assert "data-download-report-html" in script and "data-download-report-md" in script
     assert "separate athlete report(s)" in script
+
+
+def test_guided_intake_is_an_extra_front_door():
+    """Owner 2026-12-06: one chat fills every pipeline; the manual pipeline pages stay unchanged."""
+    import re
+    page, script = source("Index.html"), source("v2/atlas.js")
+    assert 'data-view="intake"' in page and 'id="view-intake"' in page
+    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];" in script
+    # Every intake element the script uses exists in the page.
+    for el in set(re.findall(r"\$\('(intake-[a-z-]+)'\)", script)):
+        assert f'id="{el}"' in page or f'id="{el}"' in script, el   # static, or rendered by the script
+    # Same click handler and endpoints as the pipeline directory; the manual page keeps its own listener.
+    assert "$('atlas-tree').addEventListener('click', treeClick);" in script
+    assert "if (st.intake.pid) treeClick(e);" in script
+    for call in ("post('/v3/jobs/validate', body)", "post('/v3/jobs', body)", "post('/v2/jobs', {mode: 'athlete'",
+                 "`/v2/athletes/${st.intake.athlete_id}/recordings`", "post('/v3/teams', {name})",
+                 "post('/v3/athletes', {team_id: st.intake.team_id, name})", "post('/v3/ai/jobs'"):
+        assert call in script, call

@@ -161,3 +161,30 @@
 .ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
 .ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
 @media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}}
+/* Guided intake: a scripted chat that fills every pipeline for one athlete. */
+.intake-cta{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.intake-cta .primary-button{text-decoration:none;white-space:nowrap}
+.intake-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px;align-items:start}
+.intake-rail{display:flex;flex-direction:column;gap:6px;position:sticky;top:12px}
+.intake-step{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;font-size:12px;padding:8px 10px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--text);cursor:pointer}
+.intake-step:disabled{opacity:.45;cursor:default}
+.intake-step.current{border-color:var(--accent);background:#2c2a56}
+.intake-step .status{font-size:10px}
+.intake-restart{margin-top:8px}
+.intake-chat{display:flex;flex-direction:column;gap:12px;min-width:0}
+.intake-log{display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;padding-right:4px}
+.intake-msg{border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:88%;overflow-wrap:anywhere}
+.intake-msg.bot{background:#18223a;border:1px solid #303f59;justify-self:start}
+.intake-msg.coach{background:#2c2a56;align-self:flex-end}
+.intake-panel{border-top:1px solid var(--outline);padding-top:12px;min-width:0}
+.intake-picks{display:flex;flex-wrap:wrap;gap:8px}
+.intake-picks small{color:var(--muted);margin-left:4px}
+.intake-form{display:flex;gap:8px}
+.intake-form input{flex:1;min-width:0}
+.intake-actions{display:flex;justify-content:flex-end;gap:8px}
+.intake-actions:empty{display:none}
+/* Continue runs the parts; selection and per-part processing belong to the pipeline pages. */
+.intake-tree [data-select],.intake-tree [data-process-part],.intake-tree .atlas-part-processing{display:none}
+.intake-eeg{margin-bottom:12px}
+.intake-recs{margin:4px 0 8px;padding-left:18px;font-size:12px}
+@media (max-width:900px){.intake-layout{grid-template-columns:1fr}.intake-rail{position:static}}
