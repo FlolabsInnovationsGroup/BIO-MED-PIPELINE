@@ -1171,7 +1171,7 @@
       : `<div class="ai-msg assistant">${t.reply_html}
           ${t.pipelines.map(p => `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong><p class="abn">${esc(p.abnormal)}</p><p>${esc(p.interpretation)}</p></div>`).join('')}
           ${t.combined ? `<div class="ai-combined"><strong>What it means together</strong><p>${esc(t.combined)}</p></div>` : ''}
-          ${t.numeric_warnings?.length ? `<p class="warning-text">Numbers not found in the evidence: ${esc(t.numeric_warnings.join(', '))}. Check them in the report.</p>` : ''}</div>`).join('')
+          ${t.numeric_warnings?.length ? `<p class="warning-text">Numbers not found in this athlete's evidence: ${esc(t.numeric_warnings.join(', '))}. They may be dates, event names or general guidance; check them before acting.</p>` : ''}</div>`).join('')
       + (c.status === 'thinking' ? `<p class="ai-thinking">${c.turns.length <= 1 ? 'Claude is reading every pipeline and writing the briefing (about a minute)…' : 'Claude is answering…'}</p>` : '')
       + (c.status === 'failed' ? `<p class="error-text">${esc(c.error || 'The answer failed.')} Send it again.</p>` : '');
     log.scrollTop = log.scrollHeight;

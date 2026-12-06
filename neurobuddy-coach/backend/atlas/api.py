@@ -1713,7 +1713,7 @@ def install(app, base):
             ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md),
                                                   coach_chat.api_messages(turns), coach_chat.SCHEMA)
             data = coach_chat.clean(ans['data'], briefing)
-            warn = coach_chat.briefing_warnings(data, package) if briefing else []
+            warn = coach_chat.answer_warnings(data, package)
             turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
                               'numeric_warnings': warn}]
             status, error = 'idle', None

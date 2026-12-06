@@ -123,8 +123,10 @@ def clean(data: dict, briefing: bool) -> dict:
     }
 
 
-def briefing_warnings(data: dict, package: dict) -> list[str]:
-    text = '\n'.join([p.get('abnormal', '') + ' ' + p.get('interpretation', '') for p in data['pipelines']] + [data['combined']])
+def answer_warnings(data: dict, package: dict) -> list[str]:
+    """Numbers in the answer that match no evidence value. In advice they may be general guidance figures."""
+    text = '\n'.join([p.get('abnormal', '') + ' ' + p.get('interpretation', '') for p in data['pipelines']]
+                      + [data['combined'], data['reply']])
     return evidence.unmatched_numbers(text, package)
 
 

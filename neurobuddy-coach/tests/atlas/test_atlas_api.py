@@ -232,6 +232,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'Ideal training week?'}).status_code == 202
     c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
     assert len(c['turns']) == 4 and c['turns'][3]['pipelines'] == [] and c['turns'][3]['combined'] == ''
+    assert c['turns'][3]['numeric_warnings'] == []
     assert [m['role'] for m in asked[1]] == ['user', 'assistant', 'user'] and asked[1][2]['content'] == 'Ideal training week?'
 
     def broken(system, messages, schema):
