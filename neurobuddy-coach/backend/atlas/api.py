@@ -117,6 +117,10 @@ class AIBody(BaseModel):
     include_ai_reports: bool = False
 
 
+class ChatBody(BaseModel):
+    message: str | None = Field(default=None, max_length=2000)   # coach_chat.MAX_MESSAGE_CHARS
+
+
 def install(app, base):
     router = APIRouter(prefix='/api/v3')
     database, LOCK = base.database, base.LOCK
@@ -173,6 +177,10 @@ def install(app, base):
         CREATE TABLE IF NOT EXISTS atlas_ai_runs (
           id TEXT PRIMARY KEY, scope TEXT NOT NULL, status TEXT NOT NULL, error TEXT, result TEXT,
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atlas_ai_chats (
+          id TEXT PRIMARY KEY, turns TEXT NOT NULL, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL);
+        UPDATE atlas_ai_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.'
+          WHERE status='thinking';
         UPDATE atlas_jobs SET status='interrupted', error='Server stopped before the job finished. Retry it.'
           WHERE status IN ('queued','running','generating_report');
         UPDATE atlas_imports SET status='failed', error='Server stopped during import. Import again.'
@@ -1407,6 +1415,7 @@ def install(app, base):
                 marks = ','.join('?' * len(ids))
                 ids += [x['id'] for x in db.execute(f'SELECT id FROM atlas_reports WHERE parent_id IN ({marks})', ids)]
             db.executemany('DELETE FROM atlas_reports WHERE id=?', [(i,) for i in ids])
+            db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in ids])
         for i in ids:
             shutil.rmtree(report_dir(i), ignore_errors=True)
         return {'deleted': True, 'report_id': report_id, 'removed': ids}
@@ -1435,6 +1444,7 @@ def install(app, base):
             v2_jobs = [r['id'] for r in db.execute(f'SELECT id FROM jobs WHERE {v2_where}', v2_args)]
             _drop_shelves(db, shelves)
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
+            db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
@@ -1673,6 +1683,84 @@ def install(app, base):
             row = must(db, 'atlas_ai_runs', run_id, 'AI run')
         return {'id': row['id'], 'status': row['status'], 'error': row['error'],
                 'result': json.loads(row['result']) if row['result'] else None, 'created_at': row['created_at']}
+
+    # ------------------------------------------------------------------ coach chat beside the AI report (owner 2026-12-06 22:14Z)
+    from . import coach_chat
+
+    def _chat_context(report_id):
+        with database() as db:
+            rep = must(db, 'atlas_reports', report_id, 'AI report')
+        if rep['pipeline_id'] != 'P10':
+            raise HTTPException(422, 'The coach chat works on AI analysis reports only.')
+        path = report_dir(report_id) / 'evidence.json'
+        if not path.is_file():
+            raise HTTPException(404, 'The AI report has no evidence file.')
+        ev = json.loads(path.read_text(encoding='utf-8'))
+        return ev['package'], (ev.get('ai') or {}).get('analysis_markdown', '')
+
+    def _chat_row(db, report_id):
+        row = db.execute('SELECT * FROM atlas_ai_chats WHERE id=?', (report_id,)).fetchone()
+        return dict(row) if row else {'id': report_id, 'turns': '[]', 'status': 'idle', 'error': None, 'updated_at': None}
+
+    def _chat_out(row):
+        turns = json.loads(row['turns'])
+        return {'report_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': coach_chat.CHAT_VERSION,
+                'categories': coach_chat.CATEGORIES, 'turns': [coach_chat.turn_out(t) for t in turns]}
+
+    def _chat_turn(report_id, turns, package, report_md):
+        briefing = len(turns) == 1
+        try:
+            ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md),
+                                                  coach_chat.api_messages(turns), coach_chat.SCHEMA)
+            data = coach_chat.clean(ans['data'], briefing)
+            warn = coach_chat.briefing_warnings(data, package) if briefing else []
+            turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
+                              'numeric_warnings': warn}]
+            status, error = 'idle', None
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            turns, status, error = turns[:-1], 'failed', msg[:500]   # drop the unanswered message so it can be sent again
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_ai_chats SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
+                       (json.dumps(turns), status, error, base.now(), report_id))
+
+    @router.get('/ai/chat/{report_id}')
+    def get_chat(report_id: str):
+        report_dir(report_id)
+        with database() as db:
+            return _chat_out(_chat_row(db, report_id))
+
+    @router.post('/ai/chat/{report_id}', status_code=202)
+    def post_chat(report_id: str, body: ChatBody):
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured.')
+        package, report_md = _chat_context(report_id)
+        text = (body.message or '').strip()
+        with LOCK, database() as db:
+            row = _chat_row(db, report_id)
+            if row['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering the last message.')
+            turns = json.loads(row['turns'])
+            if not turns:
+                text = coach_chat.START          # the first call always starts the briefing
+            elif not text:
+                raise HTTPException(422, 'Type a message or pick an option.')
+            turns.append({'role': 'user', 'text': text, 'at': base.now()})
+            db.execute('INSERT INTO atlas_ai_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
+                       "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
+                       (report_id, json.dumps(turns), 'thinking', None, base.now()))
+            row = _chat_row(db, report_id)
+        ai_workers.submit(_chat_turn, report_id, turns, package, report_md)
+        return _chat_out(row)
+
+    @router.delete('/ai/chat/{report_id}')
+    def reset_chat(report_id: str):
+        report_dir(report_id)
+        with LOCK, database() as db:
+            if _chat_row(db, report_id)['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering. Wait for the answer, then start again.')
+            db.execute('DELETE FROM atlas_ai_chats WHERE id=?', (report_id,))
+        return {'deleted': True}
 
     # ------------------------------------------------------------------ P06 emailed check-in (owner 2026-12-05 23:31Z)
     # The coach sends a one-off link; the athlete answers without an account; the answers are filed as the baseline

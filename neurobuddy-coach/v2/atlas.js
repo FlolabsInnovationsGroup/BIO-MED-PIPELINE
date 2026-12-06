@@ -1124,20 +1124,74 @@
     renderAIReports();
   }
   // Owner 2026-12-06: the generated AI report is shown at the bottom of the AI Analysis page.
+  // Owner 2026-12-06 22:14Z: the report sits in a drawer on the left that the coach opens; a coach chat sits beside it.
   function renderAIReports(pick) {
     const ai = (st.reports?.reports || []).filter(r => r.pipeline_id === 'P10' && !r.reference)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    const frame = $('ai-report-frame');
-    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; frame.hidden = true; return; }
+    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; $('ai-workspace').hidden = true; st.chatFor = null; return; }
     const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
     st.aiShown = cur.report_id;
     $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
       + ` <a href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener">Open in a new tab</a>`
       + ` <button type="button" class="danger-icon" data-ai-del="${esc(cur.report_id)}" title="Delete this AI report" aria-label="Delete this AI report">🗑</button>`;
-    const src = `/api/v3/reports/${encodeURIComponent(cur.report_id)}/html`;
-    if (frame.getAttribute('src') !== src) frame.setAttribute('src', src);
-    frame.hidden = false;
+    $('ai-workspace').hidden = false;
+    setDrawer(st.aiDrawerOpen);
+    if (st.chatFor !== cur.report_id) { st.chatFor = cur.report_id; st.chat = null; renderChat(); safe(() => loadChat(true)); }
   }
+  function setDrawer(open) {
+    st.aiDrawerOpen = !!open;
+    const frame = $('ai-report-frame'), btn = $('ai-drawer-toggle');
+    $('ai-workspace').classList.toggle('drawer-open', st.aiDrawerOpen);
+    btn.setAttribute('aria-expanded', String(st.aiDrawerOpen));
+    btn.textContent = st.aiDrawerOpen ? '◀ Close AI report' : '📄 Open AI report';
+    frame.hidden = !st.aiDrawerOpen;
+    const src = `/api/v3/reports/${encodeURIComponent(st.aiShown || '')}/html`;
+    if (st.aiDrawerOpen && st.aiShown && frame.getAttribute('src') !== src) frame.setAttribute('src', src);
+  }
+  $('ai-drawer-toggle').addEventListener('click', () => setDrawer(!st.aiDrawerOpen));
+
+  // ------------------------------------------------------------------ coach chat
+  async function loadChat(start) {
+    const id = st.chatFor; if (!id) return;
+    let c = await api('/v3/ai/chat/' + encodeURIComponent(id));
+    if (id !== st.chatFor) return;
+    if (start && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured) c = await post('/v3/ai/chat/' + encodeURIComponent(id), {});
+    st.chat = c; renderChat();
+    clearTimeout(st.chatTimer);
+    if (c.status === 'thinking') st.chatTimer = setTimeout(() => safe(() => loadChat(false)), 2500);
+  }
+  function renderChat() {
+    const c = st.chat, log = $('ai-chat-log');
+    const busy = !c || c.status === 'thinking';
+    $('ai-chat-send').disabled = busy || !st.aiStatus?.configured; $('ai-chat-reset').disabled = busy;
+    if (!st.aiStatus?.configured) { log.innerHTML = '<p class="helper">Configure the AI backend to use the coach chat.</p>'; $('ai-chat-options').innerHTML = $('ai-chat-questions').innerHTML = ''; return; }
+    if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
+    log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start the briefing.')).map(t => t.role === 'user'
+      ? `<div class="ai-msg user">${esc(t.text)}</div>`
+      : `<div class="ai-msg assistant">${t.reply_html}
+          ${t.pipelines.map(p => `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong><p class="abn">${esc(p.abnormal)}</p><p>${esc(p.interpretation)}</p></div>`).join('')}
+          ${t.combined ? `<div class="ai-combined"><strong>What it means together</strong><p>${esc(t.combined)}</p></div>` : ''}
+          ${t.numeric_warnings?.length ? `<p class="warning-text">Numbers not found in the evidence: ${esc(t.numeric_warnings.join(', '))}. Check them in the report.</p>` : ''}</div>`).join('')
+      + (c.status === 'thinking' ? `<p class="ai-thinking">${c.turns.length <= 1 ? 'Claude is reading every pipeline and writing the briefing (about a minute)…' : 'Claude is answering…'}</p>` : '')
+      + (c.status === 'failed' ? `<p class="error-text">${esc(c.error || 'The answer failed.')} Send it again.</p>` : '');
+    log.scrollTop = log.scrollHeight;
+    const last = [...c.turns].reverse().find(t => t.role === 'assistant');
+    $('ai-chat-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE CONVERSATION</span>' + last.options.map(o => `<button type="button" data-chat-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('') : '';
+    $('ai-chat-questions').innerHTML = last && !busy && last.coach_questions.length ? '<span class="q-head">QUESTIONS A COACH COULD ASK</span>' + last.coach_questions.map(q => `<button type="button" data-chat-ask="${esc(q)}">${esc(q)}</button>`).join('') : '';
+  }
+  async function sendChat(text) {
+    text = (text || '').trim(); if (!text || !st.chatFor) return;
+    st.chat = await post('/v3/ai/chat/' + encodeURIComponent(st.chatFor), {message: text});
+    $('ai-chat-input').value = ''; renderChat(); await loadChat(false);
+  }
+  $('ai-chat-form').addEventListener('submit', e => { e.preventDefault(); safe(() => sendChat($('ai-chat-input').value)); });
+  $('ai-chat-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => sendChat($('ai-chat-input').value)); } });
+  for (const id of ['ai-chat-options', 'ai-chat-questions']) $(id).addEventListener('click', e => { const b = e.target.closest('[data-chat-ask]'); if (b) safe(() => sendChat(b.dataset.chatAsk)); });
+  $('ai-chat-reset').addEventListener('click', () => safe(async () => {
+    if (!confirm('Start a new conversation? The current chat is cleared and the briefing is written again.')) return;
+    await api('/v3/ai/chat/' + encodeURIComponent(st.chatFor), {method: 'DELETE'});
+    st.chat = null; renderChat(); await loadChat(true);
+  }));
   function labelFor(o) {
     if (o.label) return o.label;
     if (o.kind === 'team') return st.reports.teams.find(t => t.id === o.id)?.name || 'Team';

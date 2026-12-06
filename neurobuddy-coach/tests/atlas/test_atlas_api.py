@@ -204,6 +204,47 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     prev2 = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert any(e['report_id'] == child['report_id'] for e in prev2['excluded'])
 
+    # Coach chat beside the AI report (owner 2026-12-06 22:14Z): briefing first, then steer options + coach questions
+    rid = child['report_id']
+    asked = []
+
+    def fake_chat(system, messages, schema):
+        asked.append(messages)
+        assert 'EVIDENCE PACKAGE' in system[1]['text'] and system[1]['cache_control'] == {'type': 'ephemeral'}
+        first = len(messages) == 1
+        opts = [{'category': c, 'label': c, 'prompt': f'Ask about {c}'} for c in
+                ['niche_techniques', 'training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'training_protocol']]
+        return {'model': 'test-model', 'data': {
+            'pipelines': [{'pipeline_id': 'P01', 'name': 'Physiological', 'abnormal': f'RMSSD {rmssd["value"]:.1f} ms, also 777.7.',
+                           'interpretation': 'May relate to recovery.'}],
+            'combined': 'Only P01 has data.', 'reply': 'Briefing for **SYNTHETIC** data.' if first else 'Do *this*.',
+            'options': opts, 'coach_questions': ['Q1?', ' ', 'Q2?']}}
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_chat)
+    assert cli.get(f'/api/v3/ai/chat/{rid}').json()['turns'] == []
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={}).status_code == 202
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert c['status'] == 'idle' and len(c['turns']) == 2 and asked[0] == [{'role': 'user', 'content': 'Start the briefing.'}]
+    b = c['turns'][1]
+    assert [o['category'] for o in b['options']] == ['training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'niche_techniques']
+    assert b['coach_questions'] == ['Q1?', 'Q2?'] and b['numeric_warnings'] == ['777.7']
+    assert '<strong>SYNTHETIC</strong>' in b['reply_html'] and b['combined'] == 'Only P01 has data.'
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={}).status_code == 422          # follow-up needs text
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'Ideal training week?'}).status_code == 202
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert len(c['turns']) == 4 and c['turns'][3]['pipelines'] == [] and c['turns'][3]['combined'] == ''
+    assert [m['role'] for m in asked[1]] == ['user', 'assistant', 'user'] and asked[1][2]['content'] == 'Ideal training week?'
+
+    def broken(system, messages, schema):
+        raise ai_analysis.AIRequestFailed('boom', 502)
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', broken)
+    cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'again'})
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert c['status'] == 'failed' and c['error'] == 'boom' and len(c['turns']) == 4   # unanswered message dropped
+    pipeline_report = next(r for r in index if r['pipeline_id'] == 'P01' and not r.get('reference'))
+    assert cli.post(f'/api/v3/ai/chat/{pipeline_report["report_id"]}', json={}).status_code == 422
+    assert cli.delete(f'/api/v3/ai/chat/{rid}').json() == {'deleted': True}
+    assert cli.get(f'/api/v3/ai/chat/{rid}').json()['turns'] == []
+
 
 def test_checksum_mismatch_never_marks_ready(cli, fake_physionet):
     files, _ = fake_physionet

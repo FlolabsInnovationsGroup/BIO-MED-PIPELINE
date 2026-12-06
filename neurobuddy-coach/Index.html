@@ -89,10 +89,28 @@
             <pre class="json-preview" id="ai-json" hidden tabindex="0"></pre>
           </section></div>
         <section class="panel" id="ai-reports-panel" aria-labelledby="ai-reports-title">
-          <h2 id="ai-reports-title">AI analysis reports</h2>
-          <p class="helper">Newest AI report first. Pick another one from the list to read it here.</p>
+          <h2 id="ai-reports-title">AI analysis reports and coach chat</h2>
+          <p class="helper">Newest AI report first. The report opens on the left; the coach chat beside it reads the same evidence.</p>
           <div id="ai-reports-list" class="actions"></div>
-          <iframe id="ai-report-frame" title="AI analysis report" style="width:100%;height:80vh;border:1px solid #334;border-radius:8px;background:#0b1020" hidden></iframe>
+          <div class="ai-workspace" id="ai-workspace" hidden>
+            <aside class="ai-report-drawer" id="ai-report-drawer" aria-label="AI report">
+              <button type="button" class="ai-drawer-toggle" id="ai-drawer-toggle" aria-expanded="false" aria-controls="ai-report-frame">📄 Open AI report</button>
+              <iframe id="ai-report-frame" title="AI analysis report" sandbox="allow-scripts allow-popups" hidden></iframe>
+            </aside>
+            <section class="ai-chat" aria-labelledby="ai-chat-title">
+              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
+                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div>
+              <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>
+              <div class="ai-chat-options" id="ai-chat-options"></div>
+              <form class="ai-chat-form" id="ai-chat-form">
+                <label class="sr-only" for="ai-chat-input">Message</label>
+                <textarea id="ai-chat-input" rows="2" maxlength="2000" placeholder="Ask about this athlete's findings…"></textarea>
+                <button type="submit" class="primary-button" id="ai-chat-send">Send</button>
+              </form>
+              <div class="ai-chat-questions" id="ai-chat-questions"></div>
+              <p class="helper">Ideas for the coach to consider, not medical advice. Athlete numbers come from the evidence only.</p>
+            </section>
+          </div>
         </section>
       </section>
 
