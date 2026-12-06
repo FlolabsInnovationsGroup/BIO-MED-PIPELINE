@@ -174,7 +174,7 @@
 .intake-chat{display:flex;flex-direction:column;gap:12px;min-width:0}
 .intake-log{display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;padding-right:4px}
 .intake-msg{border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:88%;overflow-wrap:anywhere}
-.intake-msg.bot{background:#18223a;border:1px solid #303f59;justify-self:start}
+.intake-msg.bot{background:#18223a;border:1px solid #303f59;align-self:flex-start}
 .intake-msg.coach{background:#2c2a56;align-self:flex-end}
 .intake-panel{border-top:1px solid var(--outline);padding-top:12px;min-width:0}
 .intake-picks{display:flex;flex-wrap:wrap;gap:8px}

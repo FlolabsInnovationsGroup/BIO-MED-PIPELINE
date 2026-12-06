@@ -1359,9 +1359,10 @@
     if (b.dataset.intakeAnother) { st.intake.athlete_id = null; st.intake.athlete_name = ''; st.intake.runs = {}; st.intake.done = {}; say('coach', 'Start another athlete'); safe(() => intakeGo('athlete', true)); return; }
     if (st.intake.pid) treeClick(e);
   });
-  function pickAthlete(id, name) {
+  function pickAthlete(id, name, created = false) {
     st.intake.athlete_id = id; st.intake.athlete_name = name; st.intake.runs = {}; st.intake.done = {};
     say('coach', name);
+    if (created) say('bot', `Created athlete ${name}.`);
     const first = intakeSteps()[2];
     say('bot', `Athlete ${name} on team ${st.intake.team_name}. I will now go through the pipelines one by one, starting with ${first}.`);
     safe(() => intakeGo(first, true));
@@ -1376,7 +1377,7 @@
         say('coach', name); say('bot', `Created team ${st.intake.team_name}.`); await intakeGo('athlete', true);
       } else if (st.intake.step === 'athlete') {
         const a = await post('/v3/athletes', {team_id: st.intake.team_id, name});
-        say('bot', `Created athlete ${a.name || name}.`); pickAthlete(a.id, a.name || name);
+        pickAthlete(a.id, a.name || name, true);
       }
     } finally { $('intake-send').disabled = false; }
   }); });
@@ -1407,7 +1408,7 @@
         if (!v.eligible) { notRun.push(`${m.name}: ${[...(v.reasons || []), ...(v.blocked || []).flatMap(b => b.reasons || [])].join(' ') || 'not enough data yet.'}`); continue; }
         const r = await post('/v3/jobs', body);
         (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: r.id, module: m.name, status: r.status || 'queued'});
-        started.push(`${m.name}${r.reused ? ' (same inputs as an earlier run, reusing it)' : ''}`);
+        started.push(`${m.name}${r.reused ? ' (already processed with these exact inputs, showing that result)' : ''}`);
       }
       st.intake.done[id] = started.length ? 'sent' : 'nothing run';
       say('bot', [started.length ? `${p.id}: processing ${started.join(', ')}. It keeps running while we move on.` : `${p.id}: nothing was run.`, ...notRun.map(x => `Not run, ${x}`)].join('\n'));
