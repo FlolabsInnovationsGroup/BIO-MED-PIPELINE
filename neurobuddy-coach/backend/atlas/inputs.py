@@ -134,6 +134,14 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Perceived Recovery Status (0-10)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
     ],
+    ('P08', 'conditions'): [
+        {'id': 'form', 'label': 'Day entry: place, "Source today\'s weather" (or typed), last flight, jet lag rating',
+         'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'MET Norway forecast (temperature, humidity, wind, rain, cloud; CC BY 4.0); places and time zones from '
+                    'GeoNames (CC BY 4.0); flight start and end city with local departure and arrival times'},
+        {'id': 'wbgt', 'label': 'Measured WBGT meter readings', 'formats': 'typed', 'status': 'planned',
+         'columns': 'a measured wet-bulb globe temperature at the venue is better than the estimate'},
+    ],
     ('P07', 'intake'): [
         {'id': 'form', 'label': 'Day entry: body weight, body fat % + method, foods and grams', 'formats': 'typed in the app',
          'status': 'supported',

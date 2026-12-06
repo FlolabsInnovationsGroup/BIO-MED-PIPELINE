@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, foods, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -120,6 +120,7 @@ def install(app, base):
     from . import gait
     gait.MODEL_DIR = ROOT / 'models'           # pose model files, downloaded once and checked by SHA-256
     foods.CACHE_DIR = ROOT / 'datasets' / 'usda-fdc-sr-legacy'   # P07 food table, downloaded once (public domain)
+    places.CACHE_DIR = ROOT / 'datasets' / 'geonames'           # P08 places + time zones (CC BY 4.0)
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -1664,6 +1665,22 @@ def install(app, base):
         if f is None:
             raise HTTPException(404, 'Food not found in the table.')
         return f
+
+    # ------------------------------------------------------------------ P08 places and today's weather
+    @router.get('/places')
+    def place_search(q: str = Query('', max_length=80), limit: int = Query(15, ge=1, le=30)):
+        return {'places': places.search(q, limit), 'table': places.status()}
+
+    @router.get('/places/status')
+    def place_status():
+        return places.status()
+
+    @router.get('/weather/now')
+    def weather_now(place_id: str = Query(..., max_length=20)):
+        try:
+            return environment.weather_now(place_id)
+        except adapter_base.AdapterInputError as exc:
+            raise HTTPException(502 if 'reached' in str(exc) or 'returned' in str(exc) else 400, str(exc))
 
     @router.get('/checkins/mail-status')
     def checkin_mail_status():

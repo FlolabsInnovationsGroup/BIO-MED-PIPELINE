@@ -225,7 +225,7 @@ def _rows_table(rows: list[dict]) -> str:
 def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str]) -> str:
     """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability."""
     a, t = package['athlete'], package['team']
-    body = ['<div class="eyebrow">Pipeline Atlas · P10 Personalized intelligence · AI evidence analysis</div>',
+    body = ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>',
             f'<h1>{esc(a["name"])}: integrated AI analysis</h1>',
             f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated {esc(package["generated_at"])} · '
             f'exploratory, not a diagnosis</p>',

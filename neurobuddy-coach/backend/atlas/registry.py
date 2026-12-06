@@ -72,14 +72,19 @@ PIPELINES = [
      'modules': [_m('intake', 'Body composition and daily food intake', IMPLEMENTED, engine='atlas.nutrition'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
                  _m('metabolic', 'Metabolic markers')]},
     {'id': 'P08', 'slug': 'environment', 'name': 'Environment & context',
-     'scope': 'Weather, altitude, travel, surface and routine.',
-     'modules': [_m('weather', 'Weather / altitude'), _m('travel', 'Travel'), _m('surface', 'Surface / routine')]},
+     'scope': 'Weather where the athlete trains (temperature, humidity, heat index, estimated WBGT, wind, altitude) sourced '
+              'from MET Norway or typed, and the last flight (start and end city, local times) for time zones crossed and '
+              'jet lag, against the athlete\'s own baseline days. Surface and routine planned.',
+     'modules': [_m('conditions', 'Weather, heat and travel', IMPLEMENTED, engine='atlas.environment'),
+                 _m('surface', 'Surface / routine')]},
     {'id': 'P09', 'slug': 'injury', 'name': 'Injury prevention',
      'scope': 'Workload, movement deviations, asymmetry and return to performance.',
      'modules': [_m('load', 'Acute / chronic load'), _m('asymmetry', 'Asymmetry'),
                  _m('return', 'Return to performance')]},
-    {'id': 'P10', 'slug': 'intelligence', 'name': 'Personalized intelligence',
-     'scope': 'Cross-pipeline evidence selection, correlations, anomaly flags and AI interpretation. Uses reports, not raw data.',
+    # Owner 2026-12-06: P10 is no longer a pipeline card; the AI Analysis section does this job. The id stays so AI
+    # reports already filed under P10 keep loading.
+    {'id': 'P10', 'slug': 'intelligence', 'name': 'AI analysis', 'hidden': True,
+     'scope': 'AI analysis of selected reports (AI Analysis section). Uses reports, not raw data.',
      'modules': [_m('ai_analysis', 'AI evidence analysis', IMPLEMENTED, engine='atlas.ai')]},
     {'id': 'P11', 'slug': 'competition', 'name': 'Competition',
      'scope': 'Pre-event, in-event, post-event and historical comparison.',

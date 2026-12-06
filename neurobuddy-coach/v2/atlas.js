@@ -75,9 +75,10 @@
   async function loadPipelines() { st.pipelines = (await api('/v3/pipelines')).pipelines; return st.pipelines; }
   async function loadAtlas() {
     await loadPipelines();
-    const total = st.pipelines.reduce((n, p) => n + p.reports, 0);
-    $('atlas-summary').textContent = `${st.pipelines.length} pipelines · ${total} report(s)`;
-    $('atlas-grid').innerHTML = st.pipelines.map(p => {
+    const shown = st.pipelines.filter(p => !p.hidden);
+    const total = shown.reduce((n, p) => n + p.reports, 0);
+    $('atlas-summary').textContent = `${shown.length} pipelines · ${total} report(s)`;
+    $('atlas-grid').innerHTML = shown.map(p => {
       const live = p.modules.filter(m => LIVE.includes(m.status));
       const runStatus = p.reports ? 'Report ready' : p.datasets ? 'Ready' : 'No data';
       return `<article class="atlas-card${live.length ? '' : ' atlas-card-planned'}">
@@ -284,7 +285,8 @@
     lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
   ENTRY_HINT.intake = 'Type body weight (and body fat % with its method) and every food eaten that day with its grams; Atlas computes the nutrients.';
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
-  const entryButton = (part, role) => part === 'intake' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
+  ENTRY_HINT.conditions = 'Pick the place, press "Source today\'s weather" (or type it for another day) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
+  const entryButton = (part, role) => part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
 
   // ---- P06 emailed check-in (owner 2026-12-05 23:31Z): send a link, answers come back into the response window
   const CI_STATUS = {sent: 'Waiting for answers', filing: 'Saving answers', answered: 'Answered', expired: 'Expired', cancelled: 'Cancelled'};
@@ -408,8 +410,71 @@
       r.querySelector('[data-k=grams]').focus(); foodTotal();
     });
   }
+  // ---- P08 place picker (GeoNames on the server), today's weather (MET Norway) and the optional flight
+  const placePick = (id, label, ph) => `<label class="field">${esc(label)}<div class="atlas-food-pick" data-place="${id}"><input type="search" id="ent-${id}" placeholder="${esc(ph)}" autocomplete="off"><ul class="atlas-food-list" hidden></ul></div></label>`;
+  function wirePlaces() {
+    let timer = null, seq = 0;
+    document.querySelectorAll('[data-place]').forEach(box => {
+      const inp = box.querySelector('input'), list = box.querySelector('ul');
+      inp.addEventListener('input', () => {
+        delete box.dataset.pid; delete box.dataset.label; clearTimeout(timer);
+        const q = inp.value.trim(); if (q.length < 2) { list.hidden = true; return; }
+        const mine = ++seq;
+        timer = setTimeout(() => safe(async () => {
+          const res = await api('/v3/places?limit=12&q=' + encodeURIComponent(q)); if (mine !== seq) return;
+          list.innerHTML = res.places.length ? res.places.map(p => `<li><button type="button" data-pid="${esc(p.geonameid)}" data-label="${esc(p.label)}">${esc(p.label)} <small>${esc(p.timezone)}${p.elevation_m != null ? ' · ' + p.elevation_m + ' m' : ''}</small></button></li>`).join('')
+            : `<li class="helper">No city matches "${esc(q)}" (cities with 15,000+ people).${res.table.table === 'subset' ? ' The full place list is still loading on the server.' : ''}</li>`;
+          list.hidden = false;
+        }), 200);
+      });
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); list.querySelector('[data-pid]')?.click(); } });
+      list.addEventListener('click', e => {
+        const b = e.target.closest('[data-pid]'); if (!b) return;
+        box.dataset.pid = b.dataset.pid; box.dataset.label = b.dataset.label; inp.value = b.dataset.label; list.hidden = true;
+      });
+    });
+    const last = (st.last.p08_place || {})[st.entryAthlete];
+    if (last) { const b = document.querySelector('[data-place="place"]'); b.dataset.pid = last.id; b.dataset.label = last.label; $('ent-place').value = last.label; }
+    $('ent-getwx').onclick = () => safe(async () => {
+      const b = document.querySelector('[data-place="place"]'), out = $('ent-wx-status');
+      if (!b.dataset.pid) { out.textContent = 'Pick the place from the list first.'; out.className = 'helper error'; return; }
+      out.textContent = 'Getting the forecast…'; out.className = 'helper';
+      try {
+        const w = await api('/v3/weather/now?place_id=' + encodeURIComponent(b.dataset.pid));
+        $('ent-temp').value = w.temp_c ?? ''; $('ent-rh').value = w.rh_pct ?? ''; $('ent-wind').value = w.wind_ms ?? '';
+        $('ent-rain').value = w.precip_mm ?? ''; $('ent-cloud').value = w.cloud_pct ?? ''; $('ent-date').value = w.local_date;
+        st.wx = w;
+        out.textContent = `${w.place}: ${w.temp_c} °C, humidity ${w.rh_pct} %, wind ${w.wind_ms} m/s (forecast for ${w.forecast_time.replace('T', ' ').slice(0, 16)} UTC; today ${w.today_min_c} to ${w.today_max_c} °C). ${w.credit}.`;
+      } catch (e) { out.textContent = e.message; out.className = 'helper error'; }
+    });
+    ['temp', 'rh', 'wind', 'rain', 'cloud'].forEach(k => $('ent-' + k).addEventListener('input', () => { st.wx = null; }));
+    $('ent-add-flight').onclick = () => { $('ent-flight').hidden = false; $('ent-add-flight').hidden = true; };
+    $('ent-del-flight').onclick = () => { $('ent-flight').hidden = true; $('ent-add-flight').hidden = false; };
+  }
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'conditions') return `<div class="group-heading">WEATHER WHERE THE ATHLETE TRAINS</div><div class="atlas-entry-grid">
+        ${placePick('place', 'Place', 'Search a city, e.g. Denver')}
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        <label class="field">Setting<select id="ent-setting">${(o.settings || []).map(x => opt(x, x[0].toUpperCase() + x.slice(1), 'outdoor')).join('')}</select></label></div>
+      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-getwx">Source today's weather</button></div>
+      <p class="helper" id="ent-wx-status">Sources the MET Norway forecast for this hour at the place, or type the values for another day.</p>
+      <div class="atlas-entry-grid">
+        ${fld('temp', 'Air temperature (°C)', 'type="number" step="0.1" min="-50" max="60"')}
+        ${fld('rh', 'Relative humidity (%)', 'type="number" step="1" min="0" max="100"')}
+        ${fld('wind', 'Wind (m/s, optional)', 'type="number" step="0.1" min="0" max="80"')}
+        ${fld('rain', 'Rain in the hour (mm, optional)', 'type="number" step="0.1" min="0" max="300"')}
+        ${fld('cloud', 'Cloud cover (%, optional)', 'type="number" step="1" min="0" max="100"')}</div>
+      <div class="group-heading">TRAVEL</div>
+      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-add-flight">+ Add a flight</button></div>
+      <div id="ent-flight" hidden><div class="atlas-entry-grid">
+        ${placePick('from', 'From (start city)', 'e.g. New York')}
+        ${fld('dep', 'Departure (local time there)', 'type="datetime-local"')}
+        ${placePick('to', 'To (end city)', 'e.g. London')}
+        ${fld('arr', 'Arrival (local time there)', 'type="datetime-local"')}</div>
+        <button type="button" class="secondary-button small-btn" id="ent-del-flight">Remove the flight</button></div>
+      <div class="atlas-entry-grid">${fld('jl', 'Jet lag rating, athlete (0 none - 10 severe, optional)', 'type="number" step="1" min="0" max="10"')}</div>
+      <p class="helper">Atlas keeps temperature, humidity, the heat index and an estimated WBGT for the report, and from the flight works out the time zones crossed and how far the athlete is likely to be through adjusting (about 1 day per time zone, longer eastward). Weather is a forecast for the city, not a reading at the venue. Not a diagnosis.</p>`;
     if (part === 'intake') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         <label class="field">Kind of day<select id="ent-daytype">${(o.day_types || []).map(x => opt(x, x[0].toUpperCase() + x.slice(1) + ' day', 'training')).join('')}</select></label>
@@ -550,6 +615,25 @@
       if (numv('weight') === null) throw new Error('Type the weight.');
       return {entry: {date, exercise: ex, weight_kg: numv('weight'), reps: numv('reps')}, protocol: ex, label: `${label} ${numv('weight')} kg ${date}`};
     }
+    if (part === 'conditions') {
+      const pb = document.querySelector('[data-place="place"]'), setting = val('setting') || 'outdoor';
+      if ($('ent-place').value.trim() && !pb.dataset.pid) throw new Error('Pick the place from the list.');
+      const w = {temp_c: numv('temp'), rh_pct: numv('rh'), wind_ms: numv('wind'), precip_mm: numv('rain'), cloud_pct: numv('cloud')};
+      if (st.wx) Object.assign(w, {source: 'met_norway', forecast_time: st.wx.forecast_time, fetched_at: st.wx.fetched_at});
+      let flight = null;
+      if (!$('ent-flight').hidden) {
+        const f = document.querySelector('[data-place="from"]'), t = document.querySelector('[data-place="to"]');
+        if (!f.dataset.pid || !t.dataset.pid) throw new Error('Pick the start and end city of the flight from the lists.');
+        if (!val('dep') || !val('arr')) throw new Error('Enter the local departure and arrival times.');
+        flight = {from_id: f.dataset.pid, to_id: t.dataset.pid, depart_local: val('dep'), arrive_local: val('arr')};
+      }
+      if (w.temp_c === null && !flight && numv('jl') === null) throw new Error('Source or type the weather, or add a flight.');
+      if (pb.dataset.pid) remember({p08_place: {...(st.last.p08_place || {}), [st.entryAthlete]: {id: pb.dataset.pid, label: pb.dataset.label}}});
+      const where = pb.dataset.label ? pb.dataset.label.split(',')[0] : '';
+      return {entry: {date, setting, place_id: pb.dataset.pid || null, place: pb.dataset.label || '', weather: w, flight, jet_lag_rating: numv('jl')},
+              protocol: `conditions_${setting}`,
+              label: `${where || 'Conditions'} ${date}${w.temp_c !== null ? ` · ${w.temp_c} °C ${w.rh_pct ?? '?'} %` : ''}${flight ? ' · flight' : ''}`};
+    }
     if (part === 'intake') {
       const items = [...document.querySelectorAll('#ent-foods [data-food-row]')].map(r => ({fdc_id: r.dataset.fdc || '', name: r.querySelector('[data-k=name]').value.trim(), grams: r.querySelector('[data-k=grams]').value === '' ? null : +r.querySelector('[data-k=grams]').value}))
         .filter(x => x.name || x.grams !== null);
@@ -611,6 +695,7 @@
     $('atlas-entry-save').hidden = false; $('atlas-entry-cancel').textContent = 'Cancel';
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
     if (part === 'intake') wireFoods();
+    if (part === 'conditions') { st.wx = null; wirePlaces(); }
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;
@@ -888,7 +973,7 @@
   async function loadReports() {
     if (!st.pipelines.length) await loadPipelines();
     const sel = $('report-filter-pipeline');
-    if (sel.options.length === 1) sel.insertAdjacentHTML('beforeend', st.pipelines.map(p => `<option value="${p.id}">${p.id} ${esc(p.name)}</option>`).join(''));
+    if (sel.options.length === 1) sel.insertAdjacentHTML('beforeend', st.pipelines.map(p => `<option value="${p.id}">${p.hidden ? '' : p.id + ' '}${esc(p.name)}</option>`).join(''));
     const data = await api('/v3/reports?include_files=true' + ($('report-filter-history').checked ? '&include_history=true' : ''));
     st.reports = data;
     const pf = sel.value, rf = $('report-filter-role').value;
