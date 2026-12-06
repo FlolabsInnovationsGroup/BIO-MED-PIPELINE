@@ -328,3 +328,14 @@ def test_neurobuddy_eeg_reports_appear_under_p02(cli, tmp_path):
     assert page.status_code == 307 and page.headers['location'] == f'/api/v2/artifacts/{job}/report.html'
     prev = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert prev['packages'][0]['sections'][1]['reports'][0]['report_id'] == f'eeg-{job}'
+
+
+def test_ai_text_has_no_evidence_or_report_ids():
+    """Owner 2026-12-06 22:50Z: no [3f2a1b9c-ev001] tags or report IDs in AI text the coach reads; numbers and dates stay."""
+    from backend.atlas.evidence import markdown_html, strip_citations
+    assert strip_citations('RMSSD 57.8 vs 86.8 ms (z −9.60) [e44a2f36-ev001] and HR rose.') == 'RMSSD 57.8 vs 86.8 ms (z −9.60) and HR rose.'
+    assert strip_citations('4.9 h [9d69bad3-ev001, 9d69bad3-ev004], so') == '4.9 h, so'
+    assert strip_citations('5000 m on 2026-11-01 (report fdd753d0-447f-4b86-9925-1b6eee0df123).') == '5000 m on 2026-11-01.'
+    assert strip_citations('theta 0.379 [a5a24bd6-eeg0028]; range 31–409') == 'theta 0.379; range 31–409'
+    html = markdown_html('- CK 1450 U/L [9f9afee9-ev004]')
+    assert 'ev004' not in html and '1450' in html
