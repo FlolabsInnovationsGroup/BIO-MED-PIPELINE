@@ -37,6 +37,14 @@ class NameBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class BulkShelfDelete(BaseModel):
+    team_id: str | None = None
+    athlete_id: str | None = None
+    pipeline_id: str | None = None
+    module_id: str | None = None
+    role: str | None = None
+
+
 class AthleteBody(BaseModel):
     team_id: str = Field(min_length=36, max_length=36)
     name: str = Field(min_length=1, max_length=120)
@@ -373,6 +381,15 @@ def install(app, base):
         with database() as db:
             return {'shelves': [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]}
 
+    def _drop_shelves(db, ids):
+        """Delete shelves (rows + stored files). Reports made from them are kept. Caller holds LOCK."""
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            m = ','.join('?' * len(chunk))
+            db.execute(f'DELETE FROM atlas_files WHERE shelf_id IN ({m})', chunk)
+            db.execute(f'DELETE FROM atlas_imports WHERE shelf_id IN ({m})', chunk)
+            db.execute(f'DELETE FROM atlas_shelves WHERE id IN ({m})', chunk)
+
     @router.delete('/shelves/{shelf_id}')
     def delete_shelf(shelf_id: str):
         with LOCK, database() as db:
@@ -380,11 +397,48 @@ def install(app, base):
             status, _, _ = shelf_status(db, shelf)
             if status in ('Processing', 'Importing'):
                 raise HTTPException(409, 'This shelf is in use. Try again when the job or import finishes.')
-            db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (shelf_id,))
-            db.execute('DELETE FROM atlas_imports WHERE shelf_id=?', (shelf_id,))
-            db.execute('DELETE FROM atlas_shelves WHERE id=?', (shelf_id,))
+            _drop_shelves(db, [shelf_id])
         shutil.rmtree(shelf_dir(shelf_id), ignore_errors=True)
         return {'deleted': True, 'id': shelf_id, 'reports_kept': True}
+
+    @router.post('/shelves/delete')
+    def delete_shelves(body: BulkShelfDelete):
+        """Delete every shelf of a team or an athlete, optionally only in one pipeline / part / role.
+        Teams, athletes and reports are kept. Refused while any of those shelves is importing or being processed."""
+        if not (body.team_id or body.athlete_id):
+            raise HTTPException(400, 'Say whose shelves to delete: a team or an athlete.')
+        if body.role and body.role not in ('baseline', 'testing', 'reference'):
+            raise HTTPException(400, 'Role must be baseline, testing or reference.')
+        if body.module_id and not body.pipeline_id:
+            raise HTTPException(400, 'A part needs its pipeline.')
+        with LOCK, database() as db:
+            if body.athlete_id:
+                a = must(db, 'athletes', body.athlete_id, 'Athlete')
+                if body.team_id and a['team_id'] != body.team_id:
+                    raise HTTPException(400, 'That athlete is not in that team.')
+                aids = [body.athlete_id]
+            else:
+                must(db, 'teams', body.team_id, 'Team')
+                aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (body.team_id,))]
+            if not aids:
+                return {'deleted': True, 'shelves': 0, 'reports_kept': True}
+            q = f'SELECT * FROM atlas_shelves WHERE athlete_id IN ({",".join("?" * len(aids))})'
+            args = list(aids)
+            for col in ('pipeline_id', 'module_id', 'role'):
+                val = getattr(body, col)
+                if val:
+                    q += f' AND {col}=?'
+                    args.append(val)
+            shelves = [dict(r) for r in db.execute(q, args)]
+            busy = [s['label'] for s in shelves if shelf_status(db, s)[0] in ('Processing', 'Importing')]
+            if busy:
+                raise HTTPException(409, f'{len(busy)} of these shelves are in use (import or analysis running). '
+                                         'Try again when it finishes. Nothing was deleted.')
+            ids = [s['id'] for s in shelves]
+            _drop_shelves(db, ids)
+        for sid in ids:
+            shutil.rmtree(shelf_dir(sid), ignore_errors=True)
+        return {'deleted': True, 'shelves': len(ids), 'reports_kept': True}
 
     def _safe_name(name, shelf=None):
         name = Path(name or '').name
@@ -1379,9 +1433,7 @@ def install(app, base):
                 raise HTTPException(409, 'Wait until the analyses and imports for this team finish before deleting it.')
             reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])]
             v2_jobs = [r['id'] for r in db.execute(f'SELECT id FROM jobs WHERE {v2_where}', v2_args)]
-            db.execute(f'DELETE FROM atlas_files WHERE shelf_id IN ({sm})', shelves)
-            db.execute(f'DELETE FROM atlas_imports WHERE shelf_id IN ({sm})', shelves)
-            db.execute(f'DELETE FROM atlas_shelves WHERE athlete_id IN ({am})', aids)
+            _drop_shelves(db, shelves)
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)

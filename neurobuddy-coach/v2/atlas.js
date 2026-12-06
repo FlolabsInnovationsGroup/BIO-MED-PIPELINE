@@ -187,7 +187,7 @@
       const athletes = t.athletes.filter(a => match(t.name) || match(a.name) || a.shelves.some(s => match(s.label)));
       if (q && !athletes.length && !match(t.name)) return '';
       return `<details class="folder team-folder" open><summary ${dragAttr({kind: 'team', id: t.id, pipeline_id: pid, module_id: mid})}><span>▱ ${esc(t.name)} <small class="small-count">${t.athletes.length} athlete(s)</small></span>
-        <span class="team-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'team', id: t.id}))}'>Select team</button><button type="button" class="secondary-button small-btn" data-add-athlete="${esc(t.id)}">+ Athlete</button></span></summary>
+        <span class="team-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'team', id: t.id}))}'>Select team</button><button type="button" class="secondary-button small-btn" data-add-athlete="${esc(t.id)}">+ Athlete</button>${delShelvesBtn({team_id: t.id, pipeline_id: pid}, `all shelves of team ${t.name} in ${pid}`, t.athletes.reduce((n, a) => n + a.shelves.length, 0))}<button type="button" class="danger-button small-btn" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${t.athletes.length}" title="Delete the team with its athletes, files and reports in every pipeline">Delete team</button></span></summary>
         <div class="folder-inner">${athletes.map(a => athleteHTML(a, pid, mid)).join('') || '<p class="helper">No athletes yet.</p>'}</div></details>`;
     }).join('');
   }
@@ -202,6 +202,8 @@
     if (compact) return `<div class="atlas-accepts"><span class="atlas-accepts-label">Upload:</span>${sup.map(i => `<span class="atlas-accept" title="${esc(i.columns)}">${esc(i.label)} <small>${esc(i.formats)}</small>${tpl(i)}</span>`).join('')}${planned.map(i => `<span class="atlas-accept atlas-accept-planned" title="${esc(i.columns)}">${esc(i.label)} <small>planned</small></span>`).join('')}</div>`;
     return `<table class="atlas-input-table"><thead><tr><th>Data type</th><th>Format</th><th>Expected content</th><th></th></tr></thead><tbody>${items.map(i => `<tr class="${i.status === 'supported' ? '' : 'atlas-accept-planned'}"><td>${esc(i.label)}</td><td>${esc(i.formats)}</td><td>${esc(i.columns)}</td><td>${i.status === 'supported' ? (i.template_url ? `<a href="${esc(i.template_url)}" download>Template</a>` : '') : 'planned'}</td></tr>`).join('')}</tbody></table>`;
   }
+  // "Delete shelves" for a team, an athlete or one part (in this pipeline). Hidden when there is nothing to delete.
+  const delShelvesBtn = (scope, what, n) => n ? `<button type="button" class="danger-button small-btn" data-del-shelves='${esc(JSON.stringify({...scope, what, n}))}' title="Delete ${esc(what)} (reports are kept)">Delete shelves</button>` : '';
   function shelfHTML(s) {
     return `<div class="recording" ${dragAttr({kind: 'shelf', id: s.id, pipeline_id: s.pipeline_id, module_id: s.module_id})}>
         <div class="recording-top"><strong><span class="atlas-role${s.role === 'reference' ? ' atlas-role-ref' : ''}" title="${esc(s.role)}">${s.role === 'baseline' ? 'B' : s.role === 'reference' ? 'R' : 'T'}</span> ${esc(s.label)}</strong>${badge(s.status)}</div>
@@ -219,7 +221,7 @@
     const tag = m.status === 'fixture' ? '<span class="atlas-part-tag atlas-fixture">synthetic fixtures only</span>' : '<span class="atlas-part-tag atlas-implemented">real data</span>';
     return `<details class="folder part-folder${current ? ' part-current' : ''}" data-part="${esc(m.id)}" ${current || shelves.length ? 'open' : ''}>
       <summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: st.pipeline.id, module_id: m.id})}><span>◇ ${esc(m.name)} ${tag} <small class="small-count">${shelves.length} shelf(s)</small></span>
-        <span class="athlete-actions">${current ? '<span class="atlas-part-processing">processing this part</span>' : `<button type="button" class="secondary-button small-btn" data-process-part="${esc(m.id)}">Process this part</button>`}</span></summary>
+        <span class="athlete-actions">${current ? '<span class="atlas-part-processing">processing this part</span>' : `<button type="button" class="secondary-button small-btn" data-process-part="${esc(m.id)}">Process this part</button>`}${delShelvesBtn({athlete_id: a.id, pipeline_id: st.pipeline.id, module_id: m.id}, `all ${m.name} shelves of ${a.name}`, shelves.length)}</span></summary>
       <div class="folder-inner">${m.adapter && m.adapter.entry_form && !m.adapter.entry_keeps_upload ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
@@ -229,7 +231,7 @@
   function athleteHTML(a, pid, mid) {
     const n = a.shelves.length;
     return `<details class="folder athlete-folder" open><summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: pid, module_id: mid})}><span>♙ ${esc(a.name)} <small class="small-count">${n} shelf(s) in ${esc(pid)}</small></span>
-      <span class="athlete-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'athlete', id: a.id}))}'>Select athlete</button></span></summary>
+      <span class="athlete-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'athlete', id: a.id}))}'>Select athlete</button>${delShelvesBtn({athlete_id: a.id, pipeline_id: pid}, `all shelves of ${a.name} in ${pid}`, n)}</span></summary>
       <div class="folder-inner">${parts().map(m => partHTML(a, m)).join('')}</div></details>`;
   }
   function protocolFor(mid) {
@@ -268,6 +270,17 @@
     if (b.dataset.processPart) location.hash = `#pipeline/${st.pipeline.id}/${b.dataset.processPart}`;
     if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({pipeline_id: st.pipeline.id, module_id: st.module.id, ...o})); }
     if (b.dataset.import) openImport(b.dataset.import);
+    if (b.dataset.delShelves) safe(async () => {
+      const {what, n, ...scope} = JSON.parse(b.dataset.delShelves);
+      if (!confirm(`Delete ${what}?\n\nThis deletes ${n} shelf(s) and their uploaded files and entries. Reports already made from them are kept. This cannot be undone.`)) return;
+      const r = await post('/v3/shelves/delete', scope);
+      notify(`Deleted ${r.shelves} shelf(s). Reports were kept.`, 'success'); await loadDirectory();
+    });
+    if (b.dataset.delTeam) safe(async () => {
+      if (!confirm(`Delete team "${b.dataset.name}"?\n\nThis permanently deletes its ${b.dataset.athletes} athlete(s), all their uploaded files in every pipeline (EEG included) and every report. This cannot be undone.`)) return;
+      await api('/v3/teams/' + b.dataset.delTeam, {method: 'DELETE'});
+      notify(`Team "${b.dataset.name}" deleted.`, 'success'); await loadDirectory();
+    });
     if (b.dataset.deleteShelf) safe(async () => { if (!confirm('Delete this shelf and its files? Reports made from it are kept.')) return; await api('/v3/shelves/' + b.dataset.deleteShelf, {method: 'DELETE'}); await loadDirectory(); });
   });
   // ------------------------------------------------------------------ P04 entry form (strength, sprint, endurance)
