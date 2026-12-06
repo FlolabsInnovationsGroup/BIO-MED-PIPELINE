@@ -1038,13 +1038,14 @@
   async function loadReports() {
     if (!st.pipelines.length) await loadPipelines();
     const sel = $('report-filter-pipeline');
-    if (sel.options.length === 1) sel.insertAdjacentHTML('beforeend', st.pipelines.map(p => `<option value="${p.id}">${p.hidden ? '' : p.id + ' '}${esc(p.name)}</option>`).join(''));
+    if (sel.options.length === 1) sel.insertAdjacentHTML('beforeend', st.pipelines.filter(p => p.id !== 'P10').map(p => `<option value="${p.id}">${p.hidden ? '' : p.id + ' '}${esc(p.name)}</option>`).join(''));
     const data = await api('/v3/reports?include_files=true' + ($('report-filter-history').checked ? '&include_history=true' : ''));
     st.reports = data;
     const pf = sel.value, rf = $('report-filter-role').value;
     const kids = {};
     for (const r of data.reports) if (r.parent_id && !r.reference) (kids[r.parent_id] ||= []).push(r);
-    const keep = r => !r.parent_id && (!pf || r.pipeline_id === pf) && (!rf || r.role === rf);
+    // Owner 2026-12-06: AI reports (P10) live only at the bottom of the AI Analysis tab, not in Reports.
+    const keep = r => !r.parent_id && r.pipeline_id !== 'P10' && (!pf || r.pipeline_id === pf) && (!rf || r.role === rf);
     const pending = data.pending_jobs;
     $('atlas-pending').hidden = !pending.length; $('atlas-pending').textContent = pending.length;
     $('atlas-jobs').hidden = !pending.length;
@@ -1109,7 +1110,7 @@
     st.reports = data; st.aiStatus = status;
     $('atlas-ai-status').textContent = status.configured ? `AI backend: ${status.provider} (${status.endpoint_host || ''})` : 'AI backend: not configured';
     $('atlas-ai-status').className = status.configured ? 'header-chip' : 'not-connected';
-    const tree = groupReports(data, () => true);
+    const tree = groupReports(data, r => r.pipeline_id !== 'P10');
     $('ai-tree').innerHTML = tree.map(({t, athletes}) => `<details class="folder team-folder" open><summary ${dragAttr({kind: 'team', id: t.id})}>▱ ${esc(t.name)}
       <button type="button" class="secondary-button small-btn" data-ai='${esc(JSON.stringify({kind: 'team', id: t.id, label: t.name}))}'>Select team</button></summary><div class="folder-inner">
       ${athletes.filter(x => x.n).map(({a, pipes}) => `<details class="folder athlete-folder" open><summary ${dragAttr({kind: 'athlete', id: a.id})}>♙ ${esc(a.name)}
@@ -1131,7 +1132,8 @@
     const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
     st.aiShown = cur.report_id;
     $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
-      + ` <a href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener">Open in a new tab</a>`;
+      + ` <a href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener">Open in a new tab</a>`
+      + ` <button type="button" class="danger-icon" data-ai-del="${esc(cur.report_id)}" title="Delete this AI report" aria-label="Delete this AI report">🗑</button>`;
     const src = `/api/v3/reports/${encodeURIComponent(cur.report_id)}/html`;
     if (frame.getAttribute('src') !== src) frame.setAttribute('src', src);
     frame.hidden = false;
@@ -1154,7 +1156,15 @@
     $('ai-process').disabled = !has || !st.aiStatus?.configured;
     $('ai-process').title = st.aiStatus?.configured ? '' : 'Configure the AI backend first (see docs/AI_ANALYSIS_API.md). Preview and download still work.';
   }
-  $('ai-reports-list').addEventListener('click', e => { const b = e.target.closest('[data-ai-show]'); if (b) renderAIReports(b.dataset.aiShow); });
+  $('ai-reports-list').addEventListener('click', e => {
+    const d = e.target.closest('[data-ai-del]');
+    if (d) return safe(async () => {
+      if (!confirm('Delete this AI report? The pipeline reports it was made from stay.')) return;
+      await api('/v3/reports/' + encodeURIComponent(d.dataset.aiDel), {method: 'DELETE'});
+      st.aiShown = null; await loadAI();
+    });
+    const b = e.target.closest('[data-ai-show]'); if (b) renderAIReports(b.dataset.aiShow);
+  });
   attachDrop($('ai-drop'), addAI);
   $('ai-tree').addEventListener('click', e => { const b = e.target.closest('[data-ai]'); if (b) { e.preventDefault(); safe(() => addAI(JSON.parse(b.dataset.ai))); } });
   $('ai-selection').addEventListener('click', e => { const b = e.target.closest('[data-ai-remove]'); if (b) { st.aiItems.splice(+b.dataset.aiRemove, 1); st.aiPackages = null; renderAISelection(); } });
