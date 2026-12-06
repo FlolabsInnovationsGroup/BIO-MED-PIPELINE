@@ -64,3 +64,45 @@ def test_synthetic_series(cli):
     assert j['status'] == 'completed', j
     ev = {e['metric_id']: e for e in cli.get(f'/api/v3/reports/{j["report_ids"][0]}/evidence').json()['evidence']}
     assert ev['comp.time_s']['value'] == 1041.0 and ev['comp.time_s']['flag'] == 'below_personal_range'
+
+
+def test_swim_stroke_rate_known_answer_and_refusals():
+    from backend.atlas import synthetic_p11 as sp
+    tr = gait.parse_pose_csv(sp.multi_pose_csv('MS01swim', 5))
+    vals, notes, info = comp.swim_stroke(tr)
+    assert vals['vid.swim_stroke_rate_cpm'] == pytest.approx(53.5, abs=0.5)
+    assert 0.35 <= info['coverage'] < 0.6          # the underwater half of the stroke is not tracked
+    assert 'not measured' in notes[1]
+    # arm never visible -> refused, never a number
+    for k in ('left_wrist', 'right_wrist'):
+        tr['vis'][k][:] = 0.1
+    with pytest.raises(AdapterInputError, match='arm'):
+        comp.swim_stroke(tr)
+
+
+def test_one_athlete_four_sports_with_video(cli):
+    team = cli.post('/api/v3/teams', json={'name': 'P11 MS01'}).json()['id']
+    ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'Synthetic MS01'}).json()['id']
+    expect = {'swimming_100_m_freestyle': ('vid.swim_stroke_rate_cpm', 'above_personal_range'),
+              'cycling_20_km_time_trial': ('vid.cyc_knee_bdc_deg', 'below_personal_range'),
+              'weightlifting_back_squat': ('vid.lift_knee_max_deg', 'below_personal_range'),
+              'running_5000_m': ('comp.time_s', 'below_personal_range')}
+    for part in ('MS01run', 'MS01swim', 'MS01cyc', 'MS01lift'):
+        res = cli.post('/api/v3/datasets/atlas-synthetic-p11/series', json={'athlete_id': ath, 'module_id': 'event', 'participant': part})
+        assert res.status_code == 202, res.text
+        for sh in res.json()['shelves']:
+            assert wait(cli, f'/api/v3/imports/{sh["import_id"]}')['status'] == 'ready'
+    shelves = cli.get('/api/v3/shelves', params={'athlete_id': ath}).json()['shelves']
+    assert {s['protocol'] for s in shelves} == set(expect) and len(shelves) == 20
+    job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath, 'pipeline_id': 'P11', 'module_id': 'event',
+                                         'params': {}}).json()
+    j = wait(cli, f'/api/v3/jobs/{job["id"]}', timeout=300)
+    assert j['status'] == 'completed', j
+    assert len(j['report_ids']) == 4                     # one comparison per sport and event, each with its own baselines
+    by_report = [{e['metric_id']: e for e in cli.get(f'/api/v3/reports/{rid}/evidence').json()['evidence']} for rid in j['report_ids']]
+    for proto, (metric, flag) in expect.items():
+        rows = [ev for ev in by_report if metric in ev and (metric != 'comp.time_s' or 'vid.run_cadence_spm' in ev)]
+        assert len(rows) == 1, proto
+        assert rows[0][metric]['flag'] == flag, (proto, rows[0][metric])
+    swim = next(ev for ev in by_report if 'vid.swim_stroke_rate_cpm' in ev)
+    assert swim['comp.time_s']['flag'].startswith('within')   # same time, more strokes: shorter strokes

@@ -1397,8 +1397,10 @@ class AtlasSyntheticP11(Dataset):
     link_patterns = (r'atlas-synthetic-p11',)
     checksum_note = 'Generated deterministically (fixed seed per athlete and day); the SHA-256 of each file is recorded.'
     record_note = ('CO01 (5000 m personal best on the test day), CO02 (steady 100 m freestyle) and CO03 (back squat '
-                   'down after a hamstring strain), 6 sessions three weeks apart, typed results without video.')
-    athlete_note = 'Days of one synthetic athlete share the ID (CO01, CO02, CO03).'
+                   'down after a hamstring strain), 6 sessions three weeks apart, typed results without video. MS01: one '
+                   'athlete in four sports (MS01run, MS01swim, MS01cyc, MS01lift), 5 sessions each with a SYNTHETIC pose '
+                   'track in place of the video.')
+    athlete_note = 'Days of one synthetic athlete share the ID (CO01, CO02, CO03; MS01run/swim/cyc/lift are one athlete, MS01).'
     series_note = 'Days are dated and ordered by date: the first 5 go to Baseline, the 6th to Testing.'
     protocols = {}            # per athlete: sport_event, taken from the record
 
@@ -1415,7 +1417,7 @@ class AtlasSyntheticP11(Dataset):
             raise DatasetError('This dataset feeds P11 sport and event performance only.', 422)
         rec = next((r for r in synthetic_p11.records(part) if r['id'] == record), None)
         if rec is None:
-            raise DatasetError('Record must look like CO01-S1 (sessions 1-6).', 400)
+            raise DatasetError('Record must look like CO01-S1 (sessions 1-6) or MS01swim-S1 (sessions 1-5).', 400)
         pid, k = record.split('-S')
         fl = synthetic_p11.files(part, pid, int(k))
         prov = self._prov(record, part, [{'name': n, 'sha256': hashlib.sha256(b).hexdigest(), 'url': self.files_url} for n, b in fl],

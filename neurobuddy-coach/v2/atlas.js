@@ -300,7 +300,7 @@
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
   ENTRY_HINT.injury_eeg = 'Upload a resting EEG file (EDF, BDF or FIF). Atlas compares it with the athlete\'s own baseline recordings.';
   ENTRY_HINT.injury_screen = 'Type the screening tests done that day (Nordic, hip strength, hop, Y-balance, reaction time).';
-  ENTRY_HINT.event = 'Pick the sport, name the event, type the time or the weight lifted, and add a side-view video if you have one.';
+  ENTRY_HINT.event = 'Pick the sport (running, swimming, cycling or lifting; one athlete can have baselines in several sports), name the event, type the time or the weight lifted, and add a side-view video if you have one.';
   ENTRY_HINT.conditions = 'Pick the place, press "Source today\'s weather" (or type it for another day) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
   const entryButton = (part, role) => part === 'event' ? `+ Enter ${role} performance` : part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
 
@@ -509,7 +509,7 @@
       <p class="helper">The athlete gets a private link (it works once) to ${o.questions || 47} rating questions and ${o.open_questions || 5} written questions: mood right now (Brunel Mood Scale, BRUMS), stress over the past week (DASS-21 stress items), well-being over two weeks (WHO-5), motivation, mindset and workload (Atlas items, not a validated scale), and open questions on how they are managing the workload. About 8 minutes. The athlete never sees a score.</p>
       ${st.checkins?.mail?.mode === 'smtp' ? '' : '<p class="helper warning-text">Dev mode: no email provider is set up yet, so nothing is emailed. After you press Send, copy the link under Responses and send it to the athlete yourself.</p>'}`;
     if (part === 'event') return `<div class="atlas-entry-grid">
-        <label class="field">Sport / activity<select id="ent-sport">${(o.sports || []).map(x => opt(x.id, x.label, (st.last.p11_sport || {})[st.entryAthlete] || 'running')).join('')}</select></label>
+        <label class="field">Sport / activity (also picks the video analysis)<select id="ent-sport">${(o.sports || []).map(x => opt(x.id, x.label, (st.last.p11_sport || {})[st.entryAthlete] || 'running')).join('')}</select></label>
         ${fld('event', 'Event', `type="text" maxlength="60" required placeholder="e.g. 5000 m, 100 m freestyle, back squat" value="${esc((st.last.p11_event || {})[st.entryAthlete] || '')}"`)}
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>
       <div class="atlas-entry-grid" id="ent-timed">
@@ -518,7 +518,7 @@
       <div class="atlas-entry-grid" id="ent-lift" hidden>
         ${fld('kg', 'Weight lifted (kg)', 'type="number" step="0.5" min="0" max="600"')}
         ${fld('reps', 'Reps (optional)', 'type="number" step="1" min="1" max="50"')}</div>
-      <label class="field">Video of the movement (optional)<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"><small class="secondary-text">Side view, camera still at hip height, whole body in frame. Running, cycling and lifting videos are analysed; swimming videos are kept but not analysed.</small></label>
+      <label class="field">Video of the movement (optional)<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"><small class="secondary-text">Side view, camera still at hip height, whole body in frame (swimming: the arm above the water, at least 3 strokes).</small><small class="secondary-text" id="ent-video-what"></small></label>
       <p class="helper">Only the same sport and event are compared (a 5000 m with 5000 m runs, a back squat with back squats). The movement in the video is compared with the athlete's own baseline videos.</p>`;
     if (part === 'injury_eeg') return `${filePicker(part)}<div class="atlas-entry-grid">${fld('date', 'Recording date', `type="date" value="${today()}"`)}
         <label class="field">Condition<select id="ent-eyes">${opt('eyes_closed', 'Eyes closed, seated', 'eyes_closed')}${opt('eyes_open', 'Eyes open, seated', '')}</select></label></div>
@@ -757,7 +757,8 @@
     if (part === 'conditions') { st.wx = null; wirePlaces(); }
     if (part === 'event') {
       const kinds = Object.fromEntries((m.adapter.entry_options.sports || []).map(x => [x.id, x.kind]));
-      const sync = () => { const lift = kinds[$('ent-sport').value] === 'lift'; $('ent-lift').hidden = !lift; $('ent-timed').hidden = lift; };
+      const what = Object.fromEntries((m.adapter.entry_options.sports || []).map(x => [x.id, x.video || '']));
+      const sync = () => { const lift = kinds[$('ent-sport').value] === 'lift'; $('ent-lift').hidden = !lift; $('ent-timed').hidden = lift; $('ent-video-what').textContent = what[$('ent-sport').value] || ''; };
       $('ent-sport').addEventListener('change', sync); sync();
     }
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
