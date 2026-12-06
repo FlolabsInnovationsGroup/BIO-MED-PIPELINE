@@ -340,14 +340,15 @@ P05_FIELDS = {'creatine_kinase': ('ck', ('U/L', 'IU/L', 'ukat/L')), 'c_reactive_
               'testosterone': ('testosterone', ('ng/dL', 'nmol/L'))}
 
 
-def for_p05(parsed: dict) -> dict:
+def for_p05(parsed: dict, fields: dict | None = None) -> dict:
     """Prefill for the P05 form: field -> {value, unit, ref_low, ref_high, row, issues}. First matching row wins;
     a second result for the same marker is reported, not merged."""
+    fields = P05_FIELDS if fields is None else fields
     out = {}
     for i, r in enumerate(parsed['results']):
-        if r['marker_key'] not in P05_FIELDS:
+        if r['marker_key'] not in fields:
             continue
-        f, units = P05_FIELDS[r['marker_key']]
+        f, units = fields[r['marker_key']]
         if f in out:
             out[f]['issues'].append(f'A second {r["name"]} line (page {r["page"]}) was not used: check which result is right.')
             continue

@@ -134,6 +134,29 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Perceived Recovery Status (0-10)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
     ],
+    ('P11', 'event'): [
+        {'id': 'form', 'label': 'Performance typed in the app + optional video', 'formats': 'typed; MP4 / MOV / AVI / WEBM',
+         'status': 'supported',
+         'columns': 'sport, event, distance and time or weight and reps; side-view video analysed for running, cycling and '
+                    'lifting (swimming stored only)'},
+        {'id': 'results', 'label': 'Race result services and GPS files', 'formats': 'FIT / GPX / results APIs', 'status': 'planned',
+         'columns': 'needs connectors'},
+    ],
+    ('P09', 'injury_blood'): [
+        {'id': 'pdf', 'label': 'Lab report PDF', 'formats': 'PDF with a text layer (no scans)', 'status': 'supported',
+         'columns': '25-OH vitamin D, ferritin, haemoglobin, CK, CRP, testosterone with units, lab ranges and draw date'},
+        {'id': 'more', 'label': 'Estradiol, free T3, IGF-1, bone turnover markers', 'formats': 'PDF', 'status': 'planned',
+         'columns': 'REDs and bone markers (IOC 2023); not read yet'},
+    ],
+    ('P09', 'injury_eeg'): [
+        {'id': 'eeg', 'label': 'Resting EEG file', 'formats': 'EDF, BDF, FIF', 'status': 'supported',
+         'columns': 'any EEG montage; relative delta / theta / alpha / beta power, theta : beta, alpha peak frequency'},
+    ],
+    ('P09', 'injury_screen'): [
+        {'id': 'form', 'label': 'Screening tests typed in the app', 'formats': 'typed', 'status': 'supported',
+         'columns': 'Nordic hamstring force L/R, hip adduction and abduction force, single-leg hop L/R, Y-balance anterior '
+                    'reach L/R, simple reaction time, previous injury'},
+    ],
     ('P08', 'conditions'): [
         {'id': 'form', 'label': 'Day entry: place, "Source today\'s weather" (or typed), last flight, jet lag rating',
          'formats': 'typed in the app', 'status': 'supported',

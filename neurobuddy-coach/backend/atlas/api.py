@@ -586,7 +586,7 @@ def install(app, base):
         bases, test = recs[:-1], recs[-1]
         if body.max_baselines:
             bases = bases[-body.max_baselines:]     # keep the most recent ones before the test
-        protocol = ds.protocols.get(body.module_id) or 'resting'
+        protocol = ds.protocols.get(body.module_id) or test.get('protocol') or 'resting'   # P11: protocol per athlete's event
         pipeline_id = registry.pipeline_of(body.module_id) or 'P01'
         made = []
         with LOCK, database() as db:

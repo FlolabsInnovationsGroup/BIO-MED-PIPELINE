@@ -78,17 +78,24 @@ PIPELINES = [
      'modules': [_m('conditions', 'Weather, heat and travel', IMPLEMENTED, engine='atlas.environment'),
                  _m('surface', 'Surface / routine')]},
     {'id': 'P09', 'slug': 'injury', 'name': 'Injury prevention',
-     'scope': 'Workload, movement deviations, asymmetry and return to performance.',
-     'modules': [_m('load', 'Acute / chronic load'), _m('asymmetry', 'Asymmetry'),
-                 _m('return', 'Return to performance')]},
+     'scope': 'Blood markers linked to injury risk (25-OH vitamin D, ferritin, haemoglobin, CK, CRP, testosterone) from the '
+              'lab report PDF, resting EEG against the athlete\'s own baseline, and screening tests with published links to '
+              'injury (Nordic hamstring force, hip adduction : abduction, single-leg hop symmetry, Y-balance, reaction '
+              'time). Changes from baseline and associations only: no injury-risk score (Bahr 2016).',
+     'modules': [_m('injury_blood', 'Blood markers linked to injury risk', IMPLEMENTED, engine='atlas.injury'),
+                 _m('injury_eeg', 'Resting EEG vs own baseline', IMPLEMENTED, engine='atlas.injury'),
+                 _m('injury_screen', 'Injury screening tests', IMPLEMENTED, engine='atlas.injury'),
+                 _m('load', 'Acute / chronic load'), _m('return', 'Return to performance')]},
     # Owner 2026-12-06: P10 is no longer a pipeline card; the AI Analysis section does this job. The id stays so AI
     # reports already filed under P10 keep loading.
     {'id': 'P10', 'slug': 'intelligence', 'name': 'AI analysis', 'hidden': True,
      'scope': 'AI analysis of selected reports (AI Analysis section). Uses reports, not raw data.',
      'modules': [_m('ai_analysis', 'AI evidence analysis', IMPLEMENTED, engine='atlas.ai')]},
     {'id': 'P11', 'slug': 'competition', 'name': 'Competition',
-     'scope': 'Pre-event, in-event, post-event and historical comparison.',
-     'modules': [_m('pre_event', 'Pre-event'), _m('in_event', 'In-event'), _m('post_event', 'Post-event'),
+     'scope': 'Athletic comparison per sport and event: time over a distance (running, cycling, swimming, rowing) or weight '
+              'lifted, with an optional side-view video of the movement (running, cycling and lifting analysed with the '
+              'P03 pose engine), against the athlete\'s own baselines of the same event.',
+     'modules': [_m('event', 'Sport and event performance', IMPLEMENTED, engine='atlas.competition'),
                  _m('history', 'Historical comparison')]},
 ]
 

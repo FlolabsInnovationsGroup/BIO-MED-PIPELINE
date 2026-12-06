@@ -285,8 +285,11 @@
     lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
   ENTRY_HINT.intake = 'Type body weight (and body fat % with its method) and every food eaten that day with its grams; Atlas computes the nutrients.';
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
+  ENTRY_HINT.injury_eeg = 'Upload a resting EEG file (EDF, BDF or FIF). Atlas compares it with the athlete\'s own baseline recordings.';
+  ENTRY_HINT.injury_screen = 'Type the screening tests done that day (Nordic, hip strength, hop, Y-balance, reaction time).';
+  ENTRY_HINT.event = 'Pick the sport, name the event, type the time or the weight lifted, and add a side-view video if you have one.';
   ENTRY_HINT.conditions = 'Pick the place, press "Source today\'s weather" (or type it for another day) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
-  const entryButton = (part, role) => part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
+  const entryButton = (part, role) => part === 'event' ? `+ Enter ${role} performance` : part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
 
   // ---- P06 emailed check-in (owner 2026-12-05 23:31Z): send a link, answers come back into the response window
   const CI_STATUS = {sent: 'Waiting for answers', filing: 'Saving answers', answered: 'Answered', expired: 'Expired', cancelled: 'Cancelled'};
@@ -492,6 +495,26 @@
         <label class="field">Link valid for<select id="ent-days">${[3, 7, 14].map(d => opt(String(d), `${d} days`, '7')).join('')}</select></label></div>
       <p class="helper">The athlete gets a private link (it works once) to ${o.questions || 47} rating questions and ${o.open_questions || 5} written questions: mood right now (Brunel Mood Scale, BRUMS), stress over the past week (DASS-21 stress items), well-being over two weeks (WHO-5), motivation, mindset and workload (Atlas items, not a validated scale), and open questions on how they are managing the workload. About 8 minutes. The athlete never sees a score.</p>
       ${st.checkins?.mail?.mode === 'smtp' ? '' : '<p class="helper warning-text">Dev mode: no email provider is set up yet, so nothing is emailed. After you press Send, copy the link under Responses and send it to the athlete yourself.</p>'}`;
+    if (part === 'event') return `<div class="atlas-entry-grid">
+        <label class="field">Sport / activity<select id="ent-sport">${(o.sports || []).map(x => opt(x.id, x.label, (st.last.p11_sport || {})[st.entryAthlete] || 'running')).join('')}</select></label>
+        ${fld('event', 'Event', `type="text" maxlength="60" required placeholder="e.g. 5000 m, 100 m freestyle, back squat" value="${esc((st.last.p11_event || {})[st.entryAthlete] || '')}"`)}
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>
+      <div class="atlas-entry-grid" id="ent-timed">
+        ${fld('dist', 'Distance (m)', 'type="number" step="any" min="1"')}
+        ${fld('time', 'Time (h:mm:ss, mm:ss or seconds)', 'type="text" placeholder="e.g. 17:45.3"')}</div>
+      <div class="atlas-entry-grid" id="ent-lift" hidden>
+        ${fld('kg', 'Weight lifted (kg)', 'type="number" step="0.5" min="0" max="600"')}
+        ${fld('reps', 'Reps (optional)', 'type="number" step="1" min="1" max="50"')}</div>
+      <label class="field">Video of the movement (optional)<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}"><small class="secondary-text">Side view, camera still at hip height, whole body in frame. Running, cycling and lifting videos are analysed; swimming videos are kept but not analysed.</small></label>
+      <p class="helper">Only the same sport and event are compared (a 5000 m with 5000 m runs, a back squat with back squats). The movement in the video is compared with the athlete's own baseline videos.</p>`;
+    if (part === 'injury_eeg') return `${filePicker(part)}<div class="atlas-entry-grid">${fld('date', 'Recording date', `type="date" value="${today()}"`)}
+        <label class="field">Condition<select id="ent-eyes">${opt('eyes_closed', 'Eyes closed, seated', 'eyes_closed')}${opt('eyes_open', 'Eyes open, seated', '')}</select></label></div>
+      <p class="helper">2-5 minutes of resting EEG, same device and montage each time. Record baselines before the season. Atlas compares band power and the alpha peak with the athlete's own baselines; no EEG measure predicts injury, so this is a change check, not a risk score.</p>`;
+    if (part === 'injury_screen') return `<div class="atlas-entry-grid">${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${(o.fields || []).map(x => fld(x.id, `${x.label} (${x.unit})`, `type="number" step="any" min="${x.min}" max="${x.max}"`)).join('')}
+        ${fld('device', 'Device / set-up (optional)', 'type="text" maxlength="80" placeholder="e.g. NordBord, handheld dynamometer"')}
+        ${fld('prev', 'Previous injury (optional)', 'type="text" maxlength="300" placeholder="e.g. right hamstring strain, March 2026"')}</div>
+      <p class="helper">Type only the tests done today. Atlas works out the left-right differences, hip adduction : abduction ratio and hop symmetry, and compares each with the athlete's own baselines. Not an injury prediction.</p>`;
     if (part === 'morning_hr') return `${filePicker(part)}<label class="field">Position on waking<select id="ent-position">${(o.positions || []).map(x => opt(x, x, 'supine')).join('')}</select></label>
       <p class="helper">Nothing to type. Upload the RR-interval export (Polar Sensor Logger, Polar Flow, Elite HRV, Kubios, HRV Logger, or one interval per line) or a raw ECG CSV with a "# fs_hz:" line. Record 2-5 min lying still on waking, same strap and position every morning. Atlas skips the first minute, then computes resting heart rate, RMSSD and ln RMSSD; anything it cannot read is listed in the report. App summary screens and PDFs are not read: Atlas computes the values from the recording.</p>`;
     if (FILE_ONLY[part]) return `${filePicker(part)}<p class="helper">Nothing to type: Atlas reads the values, units, the lab's reference ranges and the draw date from the PDF when it is saved. Results it cannot read for sure are left out of the statistics and listed in the report. Use the same lab and the same time of day (morning, fasted) each time. Not a diagnosis.</p>`;
@@ -562,6 +585,7 @@
   // Parts where the coach only uploads a file and Atlas reads it (owner 2026-12-05: lab PDFs, then the morning recording)
   const FILE_ONLY = {recovery_blood: {noun: 'lab report', label: 'Lab report PDF', accept: '.pdf,application/pdf'},
     lab_pdf: {noun: 'lab report', label: 'Lab report PDF', accept: '.pdf,application/pdf'},
+    injury_eeg: {noun: 'EEG recording', label: 'Resting EEG file (EDF, BDF or FIF)', accept: '.edf,.bdf,.fif'},
     morning_hr: {noun: 'recording', label: 'Morning recording (RR intervals or ECG)', accept: '.csv,.txt,.tsv'}};
   const filePicker = part => `<label class="field">${FILE_ONLY[part].label}<input id="ent-file" type="file" accept="${FILE_ONLY[part].accept}" required></label>`;
   const dateInName = n => { const x = n.match(/(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})/); return x ? `${x[1]}-${x[2]}-${x[3]}` : null; };
@@ -572,7 +596,10 @@
     let shelf = null;
     try {
       let d, protocol, label;
-      if (part === 'morning_hr') {      // the server reads the date from the file; the name gives the shelf a date early
+      if (part === 'injury_eeg') {
+        d = val('date') || dateInName(f.name); protocol = `rest_${val('eyes') || 'eyes_closed'}`;
+        label = `Resting EEG ${d || ''} (${(val('eyes') || 'eyes_closed').replace('_', ' ')})`;
+      } else if (part === 'morning_hr') {      // the server reads the date from the file; the name gives the shelf a date early
         d = dateInName(f.name); protocol = `${val('position') || 'supine'}_waking`;
         label = `Morning recording ${d || '(date not in the file name)'}`;
       } else {
@@ -614,6 +641,25 @@
       remember({p04_exercise: ex.startsWith('other_') ? st.last.p04_exercise : ex});
       if (numv('weight') === null) throw new Error('Type the weight.');
       return {entry: {date, exercise: ex, weight_kg: numv('weight'), reps: numv('reps')}, protocol: ex, label: `${label} ${numv('weight')} kg ${date}`};
+    }
+    if (part === 'event') {
+      const sport = val('sport'), kind = (m.adapter.entry_options.sports.find(x => x.id === sport) || {}).kind, ev = (val('event') || '').trim();
+      if (!ev) throw new Error('Name the event.');
+      remember({p11_sport: {...(st.last.p11_sport || {}), [st.entryAthlete]: sport}, p11_event: {...(st.last.p11_event || {}), [st.entryAthlete]: ev}});
+      const protocol = `${sport}_${ev.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40)}`;
+      if (kind === 'lift') {
+        if (numv('kg') === null) throw new Error('Type the weight lifted.');
+        return {entry: {date, sport, event: ev, weight_kg: numv('kg'), reps: numv('reps')}, protocol, label: `${ev} ${numv('kg')} kg${numv('reps') ? ' x ' + numv('reps') : ''} ${date}`};
+      }
+      const tx = val('time'), secs = tx === null ? null : (tx.includes(':') ? seconds(tx) : +tx);
+      if (!(secs > 0)) throw new Error('Type the time (h:mm:ss, mm:ss or seconds).');
+      return {entry: {date, sport, event: ev, distance_m: numv('dist'), time_s: secs}, protocol, label: `${ev} ${tx} ${date}`};
+    }
+    if (part === 'injury_screen') {
+      const vals = Object.fromEntries((m.adapter.entry_options.fields || []).map(x => [x.id, numv(x.id)]));
+      if (Object.values(vals).every(x => x === null)) throw new Error('Type at least one test result.');
+      return {entry: {date, ...vals, device: val('device') || '', previous_injury: val('prev') || ''}, protocol: 'screen_standard',
+              label: `Screening ${date} · ${Object.values(vals).filter(x => x !== null).length} test value(s)`};
     }
     if (part === 'conditions') {
       const pb = document.querySelector('[data-place="place"]'), setting = val('setting') || 'outdoor';
@@ -696,6 +742,11 @@
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
     if (part === 'intake') wireFoods();
     if (part === 'conditions') { st.wx = null; wirePlaces(); }
+    if (part === 'event') {
+      const kinds = Object.fromEntries((m.adapter.entry_options.sports || []).map(x => [x.id, x.kind]));
+      const sync = () => { const lift = kinds[$('ent-sport').value] === 'lift'; $('ent-lift').hidden = !lift; $('ent-timed').hidden = lift; };
+      $('ent-sport').addEventListener('change', sync); sync();
+    }
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;

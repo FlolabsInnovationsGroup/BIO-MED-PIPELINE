@@ -186,12 +186,58 @@ energy, carbohydrate, fat, protein, fibre, sugars and 20 vitamins and minerals. 
 | 14 | `atlas-synthetic-p07`: SYNTHETIC NU01 (under-fuelled test day), NU02 (steady), NU03 (extra protein on the test day), 6 weekly days each, foods from the bundled subset | implemented/tested |
 | 14 | Supplements, branded or non-US foods, recipes, food-logging app import (MyFitnessPal, Cronometer) | planned |
 
+## P08 Environment and context: weather, heat and travel (owner request 2026-12-06 00:35Z)
+
+One session = one day: place (GeoNames cities15000, CC BY 4.0, downloaded by the server; 215-place subset bundled),
+"Source today's weather" (MET Norway Locationforecast 2.0 compact, CC BY 4.0, nearest forecast hour, 10-minute cache,
+4-decimal coordinates; set `ATLAS_WEATHER_CONTACT` to add a contact to the User-Agent as the MET terms ask) or typed
+values, and an optional flight (start and end city, local departure and arrival). Adapter `environment.py`
+(`atlas-environment/1.0.0`), entry `p08.conditions/1`, protocol `conditions_<outdoor|indoor>`.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 15 | Temperature, humidity, wind, dew point (Magnus), heat index (NWS algorithm and categories), estimated WBGT (BoM approximation, labelled estimate), place altitude | implemented/tested (known answers) |
+| 15 | Flight: time zones crossed from IANA offsets at the travel times (DST included), direction, flight time, days since arrival, estimated adjustment left (1 day per zone from 3 zones: Roach & Sargent 2019; Lee & Galvez 2012), athlete jet-lag rating 0-10 | implemented/tested |
+| 15 | `GET /api/v3/places`, `/places/status`, `/weather/now?place_id=` (MET fetch never raises to the UI; 502 with a message) | implemented/tested (MET mocked; live fetch checked on the preview) |
+| 15 | `atlas-synthetic-p08`: WX01 heat wave, WX02 steady Denver altitude, WX03 London-Tokyo flight 2 days before the test | implemented/tested |
+| 15 | Measured WBGT meter input, surface / routine | planned |
+
+## P09 Injury prevention: blood markers, resting EEG, screening tests (owner request 2026-12-06 00:35Z)
+
+No injury-risk score: changes from the athlete's own baseline plus the published association (Bahr 2016). Adapters in
+`injury.py`.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 16 | `injury_blood`: lab report PDF only (same reader as P05), 25-OH vitamin D, ferritin, haemoglobin, CK, CRP, testosterone; vitamin D below 75 nmol/L note (Ruohola 2006); evidence table (Davey 2016, Lappe 2008, IOC REDs 2023) | implemented/tested (SYNTHETIC PDFs only) |
+| 16 | `injury_eeg`: EDF/BDF/FIF via MNE, 1-40 Hz filter, 2-s segments, 150 uV rejection, relative delta/theta/alpha/beta, theta:beta, alpha peak; no prediction claim (McPherson 2019; Patricios 2023) | implemented/tested (known-answer sines, SYNTHETIC EDF) |
+| 16 | `injury_screen`: Nordic L/R (Opar 2015), hip add:abd (Tyler 2001), hop LSI (Grindem 2016), Y-balance anterior difference (Plisky 2006), reaction time (Swanik 2007), previous injury | implemented/tested |
+| 16 | `atlas-synthetic-p09`: IJ01 falling vitamin D / ferritin, IJ02 steady, IJ03 hamstring strain + head knock | implemented/tested |
+| 16 | Estradiol, free T3, IGF-1, bone turnover markers; acute:chronic load (disputed, Impellizzeri 2020); return to performance | planned |
+
+## P10 removed as a pipeline card (owner 2026-12-06 00:35Z)
+
+The AI Analysis section does this job. `P10` stays as a hidden id (`hidden: true`) so AI reports already filed under it
+still load, now labelled "AI analysis".
+
+## P11 Competition: sport and event performance with movement video (owner request 2026-12-06 00:35Z)
+
+One session = one performance: sport, event, time over a distance or weight lifted (+ reps), optional side-view video.
+Protocol = sport + event. Adapter `competition.py` (`atlas-competition/1.0.0`), entry `p11.event/1`.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 17 | Time, speed, pace; weight, Epley e1RM | implemented/tested |
+| 17 | Video: running = P03 gait values; cycling = knee flexion at bottom / top of the stroke (25-35 deg fitting range, Bini 2011); lifting = deepest knee / hip flexion and largest trunk lean; swimming stored, not analysed | implemented/tested (cycling known-answer pose track); no real cycling or lifting video tested |
+| 17 | `atlas-synthetic-p11`: CO01 5000 m PB, CO02 steady 100 m freestyle, CO03 squat down after injury (no video) | implemented/tested |
+| 17 | Race results / GPS file connectors, historical comparison | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
-| P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08, P09, P11 adapters | listed in the atlas as planned (spec P2) |
+| P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08 surface/routine; P09 load and return to performance; P11 history | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

@@ -555,6 +555,9 @@ class RecoveryBloodAdapter(_TypedAdapter):
                    'CRP (endurance), with large differences between athletes, which is why the comparison is with the '
                    'athlete\'s own results (Hecksteden et al. 2016).</p>')
     CONTEXT = {}
+    MARKERS = BLOOD_MARKERS
+    FIELDS = None            # labpdf field map; None = labpdf.P05_FIELDS
+    MARKER_WORDS = 'CK, CRP, urea, cortisol or testosterone'
 
     def clean(self, e):
         from . import biomarkers
@@ -566,7 +569,7 @@ class RecoveryBloodAdapter(_TypedAdapter):
             raise AdapterInputError('Sex must be male, female or not given (used only to pick the reference range).')
         if out['sample_time'] not in SAMPLE_TIMES:
             raise AdapterInputError(f'Sample time must be one of {", ".join(SAMPLE_TIMES)}.')
-        for f, key, mid, label, units in BLOOD_MARKERS:
+        for f, key, mid, label, units in self.MARKERS:
             v = _num(e.get(f), label, 0, 100000)
             if v is None:
                 continue
@@ -602,9 +605,9 @@ class RecoveryBloodAdapter(_TypedAdapter):
 
     def values_for(self, e):
         from . import biomarkers
-        v = {m.metric_id: None for m in BLOOD_METRICS}
+        v = {m.metric_id: None for m in self.metrics}
         notes, ctx = [], {}
-        for f, key, mid, label, _ in BLOOD_MARKERS:
+        for f, key, mid, label, _ in self.MARKERS:
             m = e['markers'].get(f)
             if not m:
                 continue
@@ -640,17 +643,19 @@ class RecoveryBloodAdapter(_TypedAdapter):
         ok = [n for n in names if n.lower().endswith(('.json', '.pdf'))]
         return {'ready': bool(ok), 'missing': [] if ok else ['the lab report PDF']}
 
-    @staticmethod
-    def _p05_key():
+    def _p05_key(self):
+        return {k: v[0] for k, v in self._fields().items()}
+
+    def _fields(self):
         from . import labpdf
-        return {k: v[0] for k, v in labpdf.P05_FIELDS.items()}
+        return self.FIELDS if self.FIELDS is not None else labpdf.P05_FIELDS
 
     def entry_from_pdf(self, data: bytes, file_name: str, params: dict) -> dict:
         """Owner (2026-12-05): the coach only uploads the lab report PDF. Values the reader is sure of are used; the
         rest is left out of the statistics and listed in the report. Nothing is guessed."""
         from . import labpdf
         parsed = labpdf.read_lab_pdf(data, file_name)
-        p05 = parsed['p05']
+        p05 = labpdf.for_p05(parsed, self._fields())
         P05_KEY = self._p05_key()
         proto = str(params.get('protocol') or 'morning_fasted')
         e = {'date': labpdf.draw_date_iso(parsed), 'sex': parsed.get('sex') or 'not given',
@@ -665,14 +670,14 @@ class RecoveryBloodAdapter(_TypedAdapter):
             if x['status'] != 'ok' and not any(x['report_name'] in t for t in left):
                 left.append(f'{x["report_name"]}: "{x["reported"]}". ' + ' '.join(x['issues']))
         found = {f for f in p05} | {P05_KEY.get(u['marker_key']) for u in parsed.get('unread', [])}
-        for f, _, _, label, _ in BLOOD_MARKERS:
+        for f, _, _, label, _ in self.MARKERS:
             if f not in found:
                 left.append(f'{label}: not found in this PDF.')
         e['lab_pdf'] = {'file_name': file_name, 'sha256': parsed['sha256'], 'parser': parsed['parser'], 'automatic': True,
                         'not_used': left, 'unread': [], 'corrections': [], 'pdf_fasting': parsed.get('fasting') or '',
                         'pdf_collection_time': parsed.get('collection_time') or ''}
-        if not any(k in e for k, *_ in BLOOD_MARKERS):
-            raise AdapterInputError(f'{file_name}: no CK, CRP, urea, cortisol or testosterone result could be read for sure. '
+        if not any(k in e for k, *_ in self.MARKERS):
+            raise AdapterInputError(f'{file_name}: no {self.MARKER_WORDS} result could be read for sure. '
                                     + ' '.join(left[:6]))
         return e
 
