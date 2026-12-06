@@ -123,3 +123,13 @@
 .atlas-ci-expired,.atlas-ci-cancelled{opacity:.7}
 .atlas-ci-answers h3{margin:14px 0 6px;font-size:1rem}.atlas-ci-open{border-left:3px solid #9db7e0;padding:4px 10px;margin:8px 0}
 .atlas-ci-open p{margin:4px 0;white-space:normal}
+/* P07 food rows */
+.atlas-food-rows{display:grid;gap:8px;margin:6px 0}
+.atlas-food-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 80px 32px;gap:8px;align-items:center}
+.atlas-food-pick{position:relative;min-width:0}.atlas-food-pick input{width:100%}
+.atlas-food-row input[data-k=grams]{width:100%}
+.atlas-food-list{position:absolute;z-index:20;left:0;right:0;top:100%;margin:2px 0 0;padding:4px;list-style:none;max-height:260px;overflow:auto;
+  background:var(--panel,#141a2b);border:1px solid var(--line,#33405c);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.atlas-food-list button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:6px 8px;border-radius:6px;cursor:pointer;font:inherit;font-size:.9rem}
+.atlas-food-list button:hover,.atlas-food-list button:focus{background:rgba(127,140,255,.18)}
+.atlas-food-list small{opacity:.7;margin-left:6px}

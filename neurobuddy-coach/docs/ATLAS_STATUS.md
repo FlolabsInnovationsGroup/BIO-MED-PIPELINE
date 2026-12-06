@@ -168,12 +168,30 @@ answered testing check-in is compared automatically. Adapter `backend/atlas/chec
 | 18 | Licence follow-ups for the owner: WHO-5 2024 WHO document is CC BY-NC-SA 3.0 IGO (CORC: free, no permission); BRUMS items openly distributed, norms not used; DASS FAQ 21 allows apps only for a defined group with results to the clinician/researcher. SMS-II (CSDT permission for commercial use) and PSS-10 (free MAPI ePROVIDE request) not included | blocked on owner |
 | 18 | Coach login / consent records for check-in answers | deferred (owner decision: no login) |
 
+## P07 Nutrition and body composition: weight, body fat, daily food intake (owner request 2026-12-06 00:07Z)
+
+Each baseline or testing session is one day for one athlete: body weight, optional body fat % with its method, and
+the foods eaten with grams. The coach picks each food from a searchable list and types the grams; Atlas computes
+energy, carbohydrate, fat, protein, fibre, sugars and 20 vitamins and minerals. At least 2 baseline days (unlimited),
+1 testing day per round; saving a testing day processes the part automatically. Adapter `backend/atlas/nutrition.py`
+(`atlas-nutrition/1.0.0`), food table `backend/atlas/foods.py`, entry JSON `p07.intake/1`, protocol `day_<training|rest|competition>`.
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 14 | Food table: USDA FoodData Central SR Legacy 2018-04 (U.S. Government work, public domain), 29 nutrients by FDC nutrient id, values per 100 g copied unchanged. Full table (~7,800 foods) downloaded by the server on first start, SHA-256 checked (`b80817...6fd0`), cached as `datasets/usda-fdc-sr-legacy/sr_legacy_2018-04_index.json.gz`; bundled 71-food subset used until then and by the tests. `GET /api/v3/foods?q=`, `/foods/status`, `/foods/{fdc_id}` | implemented/tested (subset); full download checked on the preview |
+| 14 | Missing values: a nutrient the table does not give for a food is unknown, never zero. If foods without a value make up more than 10% of the day's grams, that nutrient is not computed for the day and the report says so | implemented/tested |
+| 14 | Body weight (required, 25-250 kg). Body fat % stored per method (DXA, air displacement, skinfold equation, lab BIA, scale BIA, other) as separate metrics, never compared across methods (Ackland et al. 2012) | implemented/tested |
+| 14 | Context ranges, no diagnosis: carbohydrate 3-12 g/kg by load, protein 1.2-2.0 g/kg, fat 20-35% of energy (Thomas, Erdman & Burke 2016 joint position statement); protein 1.4-2.0 g/kg (ISSN, Jäger et al. 2017); vitamins and minerals vs NASEM DRIs (RDA/AI, adults 19-30, by sex). One day is not usual intake (NASEM 2000), so DRI rows are context, not a deficiency finding | implemented/tested |
+| 14 | Longitudinal: weight, body fat per method, energy, macros, per-kg values and micronutrients z-scored against the athlete's own baseline days of the same kind of day | implemented/tested |
+| 14 | `atlas-synthetic-p07`: SYNTHETIC NU01 (under-fuelled test day), NU02 (steady), NU03 (extra protein on the test day), 6 weekly days each, foods from the bundled subset | implemented/tested |
+| 14 | Supplements, branded or non-US foods, recipes, food-logging app import (MyFitnessPal, Cronometer) | planned |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
-| P04 workload and agility; P06 RPE and consistency; P07–P09, P11 adapters | listed in the atlas as planned (spec P2) |
+| P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08, P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

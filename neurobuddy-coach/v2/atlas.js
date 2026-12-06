@@ -282,8 +282,9 @@
     perceived_recovery: 'One 0-10 rating of how recovered the athlete feels.',
     recovery_blood: 'Upload the lab report PDF. Atlas reads CK, CRP, urea, cortisol and testosterone itself; anything it cannot read for sure is left out and listed in the report.',
     lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
+  ENTRY_HINT.intake = 'Type body weight (and body fat % with its method) and every food eaten that day with its grams; Atlas computes the nutrients.';
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
-  const entryButton = (part, role) => part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
+  const entryButton = (part, role) => part === 'intake' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
 
   // ---- P06 emailed check-in (owner 2026-12-05 23:31Z): send a link, answers come back into the response window
   const CI_STATUS = {sent: 'Waiting for answers', filing: 'Saving answers', answered: 'Answered', expired: 'Expired', cancelled: 'Cancelled'};
@@ -355,8 +356,72 @@
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
+  // ---- P07 food rows: search USDA FoodData Central on the server, pick a food, type grams
+  const foodRow = () => `<div class="atlas-food-row" data-food-row><div class="atlas-food-pick"><input type="search" data-k="name" placeholder="Search a food, e.g. oats" aria-label="Food" autocomplete="off"><ul class="atlas-food-list" hidden></ul></div><input type="number" data-k="grams" step="1" min="0.1" max="5000" placeholder="grams" aria-label="Grams"><small data-k="est" class="secondary-text"></small><button type="button" class="danger-icon" data-food-del aria-label="Remove food">×</button></div>`;
+  function foodTotal() {
+    const t = {kcal: 0, carb: 0, prot: 0, fat: 0};
+    document.querySelectorAll('#ent-foods [data-food-row]').forEach(r => {
+      const p = r.dataset.per ? JSON.parse(r.dataset.per) : null, g = +r.querySelector('[data-k=grams]').value || 0;
+      const est = r.querySelector('[data-k=est]');
+      if (!p || !g) { est.textContent = ''; return; }
+      const f = k => (p[k] || 0) * g / 100;
+      t.kcal += f('energy_kcal'); t.carb += f('carb_g'); t.prot += f('protein_g'); t.fat += f('fat_g');
+      est.textContent = `${Math.round(f('energy_kcal'))} kcal`;
+    });
+    const el = $('ent-food-total');
+    if (el) el.textContent = t.kcal ? `So far: ${Math.round(t.kcal)} kcal · carbohydrate ${Math.round(t.carb)} g · protein ${Math.round(t.prot)} g · fat ${Math.round(t.fat)} g (Atlas recomputes everything, including vitamins and minerals, when you save).` : '';
+    return t;
+  }
+  function wireFoods() {
+    const box = $('ent-foods'); if (!box) return;
+    const add = () => { box.insertAdjacentHTML('beforeend', foodRow()); };
+    for (let i = 0; i < 3; i++) add();
+    $('ent-add-food').onclick = () => { add(); box.lastElementChild.querySelector('[data-k=name]').focus(); };
+    let timer = null, seq = 0;
+    box.addEventListener('input', e => {
+      const r = e.target.closest('[data-food-row]'); if (!r) return;
+      if (e.target.dataset.k === 'grams') return foodTotal();
+      delete r.dataset.fdc; delete r.dataset.per; foodTotal();
+      const q = e.target.value.trim(), list = r.querySelector('.atlas-food-list');
+      clearTimeout(timer);
+      if (q.length < 2) { list.hidden = true; return; }
+      const mine = ++seq;
+      timer = setTimeout(() => safe(async () => {
+        const res = await api('/v3/foods?limit=20&q=' + encodeURIComponent(q));
+        if (mine !== seq) return;
+        list.innerHTML = res.foods.length ? res.foods.map(f => `<li><button type="button" data-pick='${esc(JSON.stringify({id: f.fdc_id, name: f.name, per: f.per_100g}))}'>${esc(f.name)} <small>${f.per_100g.energy_kcal ?? '?'} kcal/100 g</small></button></li>`).join('')
+          : `<li class="helper">No food matches "${esc(q)}". Try fewer or different words.${res.table.table === 'subset' ? ' The full food table is still loading on the server; only 71 common foods are available for now.' : ''}</li>`;
+        list.hidden = false;
+      }), 200);
+    });
+    box.addEventListener('keydown', e => {   // Enter picks the first match instead of saving the day
+      if (e.key !== 'Enter' || !e.target.closest('[data-food-row]')) return;
+      e.preventDefault();
+      if (e.target.dataset.k === 'name') e.target.closest('[data-food-row]').querySelector('[data-pick]')?.click();
+    });
+    box.addEventListener('click', e => {
+      const del = e.target.closest('[data-food-del]'); if (del) { del.closest('[data-food-row]').remove(); foodTotal(); return; }
+      const b = e.target.closest('[data-pick]'); if (!b) return;
+      const f = JSON.parse(b.dataset.pick), r = b.closest('[data-food-row]');
+      r.dataset.fdc = f.id; r.dataset.per = JSON.stringify(f.per);
+      r.querySelector('[data-k=name]').value = f.name; b.closest('.atlas-food-list').hidden = true;
+      r.querySelector('[data-k=grams]').focus(); foodTotal();
+    });
+  }
   function entryForm(part, m) {
     const o = m.adapter.entry_options || {};
+    if (part === 'intake') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        <label class="field">Kind of day<select id="ent-daytype">${(o.day_types || []).map(x => opt(x, x[0].toUpperCase() + x.slice(1) + ' day', 'training')).join('')}</select></label>
+        ${fld('bm', 'Body weight (kg)', 'type="number" step="0.1" min="25" max="250" required', 'Morning, after the toilet, before eating.')}
+        ${fld('bf', 'Body fat % (optional)', 'type="number" step="0.1" min="2" max="60"')}
+        <label class="field">Body fat measured by<select id="ent-bfm"><option value="">–</option>${(o.bf_methods || []).map(x => opt(x.id, x.label, (st.last.p07_bfm || {})[st.entryAthlete] || '')).join('')}</select></label>
+        <label class="field">Sex (for reference intakes, optional)<select id="ent-sex"><option value="">–</option>${opt('female', 'Female', (st.last.p07_sex || {})[st.entryAthlete] || '')}${opt('male', 'Male', (st.last.p07_sex || {})[st.entryAthlete] || '')}</select></label></div>
+      <div class="group-heading">FOODS EATEN THIS DAY</div>
+      <div id="ent-foods" class="atlas-food-rows"></div>
+      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-add-food">+ Add food</button></div>
+      <p class="helper" id="ent-food-total"></p>
+      <p class="helper">Type part of a food name (for example "rice cooked", "chicken breast roasted", "banana") and pick it from the list, then type the grams eaten. Atlas looks every food up in USDA FoodData Central and computes energy, carbohydrate, protein, fat, fibre, vitamins and minerals. Include drinks, oils and sauces. Body fat % from different methods is not compared. Not a diagnosis.</p>`;
     if (part === 'checkin') return `<div class="atlas-entry-grid">
         ${fld('email', 'Athlete\'s email', `type="email" required autocomplete="off" placeholder="name@example.com" value="${esc((st.last.checkin_email || {})[st.entryAthlete] || '')}"`)}
         <label class="field">Link valid for<select id="ent-days">${[3, 7, 14].map(d => opt(String(d), `${d} days`, '7')).join('')}</select></label></div>
@@ -485,6 +550,20 @@
       if (numv('weight') === null) throw new Error('Type the weight.');
       return {entry: {date, exercise: ex, weight_kg: numv('weight'), reps: numv('reps')}, protocol: ex, label: `${label} ${numv('weight')} kg ${date}`};
     }
+    if (part === 'intake') {
+      const items = [...document.querySelectorAll('#ent-foods [data-food-row]')].map(r => ({fdc_id: r.dataset.fdc || '', name: r.querySelector('[data-k=name]').value.trim(), grams: r.querySelector('[data-k=grams]').value === '' ? null : +r.querySelector('[data-k=grams]').value}))
+        .filter(x => x.name || x.grams !== null);
+      if (!items.length) throw new Error('Add at least one food with its grams.');
+      const bad = items.find(x => !x.fdc_id); if (bad) throw new Error(`Pick "${bad.name || 'the food'}" from the list so Atlas knows which food it is.`);
+      const noG = items.find(x => !(x.grams > 0)); if (noG) throw new Error(`Type the grams for ${noG.name}.`);
+      if (numv('bm') === null) throw new Error('Type the body weight.');
+      if (numv('bf') !== null && !val('bfm')) throw new Error('Say how body fat % was measured.');
+      const dt = val('daytype') || 'training';
+      remember({p07_sex: {...(st.last.p07_sex || {}), [st.entryAthlete]: val('sex') || ''}, p07_bfm: {...(st.last.p07_bfm || {}), [st.entryAthlete]: val('bfm') || ''}});
+      const kcal = Math.round(foodTotal().kcal);
+      return {entry: {date, body_mass_kg: numv('bm'), body_fat_pct: numv('bf'), body_fat_method: val('bfm'), sex: val('sex'), day_type: dt, foods: items},
+              protocol: `day_${dt}`, label: `${dt[0].toUpperCase() + dt.slice(1)} day ${date} · ${numv('bm')} kg · ${kcal} kcal`};
+    }
     if (part === 'sleep') {
       const sl = val('sleep'), h = sl === null ? null : (sl.includes(':') ? seconds(sl) / 60 : +sl);
       if (sl !== null && !(h > 0)) throw new Error('Type hours asleep as h:mm (7:30) or hours (7.5).');
@@ -531,6 +610,7 @@
     $('atlas-entry-save').disabled = false; $('atlas-entry-save').textContent = part === 'checkin' ? 'Send' : FILE_ONLY[part] ? 'Upload and read' : 'Save session';
     $('atlas-entry-save').hidden = false; $('atlas-entry-cancel').textContent = 'Cancel';
     const ex = $('ent-exercise'); if (ex) ex.addEventListener('change', () => { $('ent-other').disabled = ex.value !== 'other'; });
+    if (part === 'intake') wireFoods();
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
     const dlg = $('atlas-entry-dialog'), close = () => dlg.close();
     $('atlas-entry-close').onclick = close; $('atlas-entry-cancel').onclick = close;

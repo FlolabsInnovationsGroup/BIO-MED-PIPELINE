@@ -134,6 +134,14 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'form', 'label': 'Perceived Recovery Status (0-10)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'one rating, 0 very poorly recovered - 10 very well recovered (Laurent et al. 2011)'},
     ],
+    ('P07', 'intake'): [
+        {'id': 'form', 'label': 'Day entry: body weight, body fat % + method, foods and grams', 'formats': 'typed in the app',
+         'status': 'supported',
+         'columns': 'foods picked from USDA FoodData Central SR Legacy (7,793 foods, public domain) with grams; energy, carbohydrate, '
+                    'protein, fat, fibre, sugars, caffeine, 11 vitamins and 9 minerals computed by Atlas'},
+        {'id': 'apps', 'label': 'Food-logging app exports (MyFitnessPal, Cronometer)', 'formats': 'CSV / API', 'status': 'planned',
+         'columns': 'needs a connector; type the day in the form for now'},
+    ],
     ('P06', 'checkin'): [
         {'id': 'email', 'label': 'Emailed check-in (athlete answers through a private link)', 'formats': 'sent from the app',
          'status': 'supported',

@@ -66,8 +66,10 @@ PIPELINES = [
      'modules': [_m('checkin', 'Mood / motivation / stress check-in', IMPLEMENTED, engine='atlas.checkin'), _m('rpe', 'RPE'),
                  _m('consistency', 'Consistency')]},
     {'id': 'P07', 'slug': 'nutrition', 'name': 'Nutrition & metabolic',
-     'scope': 'Food, hydration, energy balance and metabolic markers.',
-     'modules': [_m('intake', 'Food intake'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
+     'scope': 'Body weight, body fat % (per method) and the day\'s food intake: coach types foods and grams, Atlas computes '
+              'energy, carbohydrate, protein, fat, fibre, vitamins and minerals from USDA FoodData Central, against the '
+              'athlete\'s own baseline days. Hydration, energy balance and metabolic markers planned.',
+     'modules': [_m('intake', 'Body composition and daily food intake', IMPLEMENTED, engine='atlas.nutrition'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
                  _m('metabolic', 'Metabolic markers')]},
     {'id': 'P08', 'slug': 'environment', 'name': 'Environment & context',
      'scope': 'Weather, altitude, travel, surface and routine.',

@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, foods, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -119,6 +119,7 @@ def install(app, base):
     datasets.CACHE_ROOT = ROOT / 'datasets'   # original public-dataset files, fetched on request only
     from . import gait
     gait.MODEL_DIR = ROOT / 'models'           # pose model files, downloaded once and checked by SHA-256
+    foods.CACHE_DIR = ROOT / 'datasets' / 'usda-fdc-sr-legacy'   # P07 food table, downloaded once (public domain)
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -1647,6 +1648,22 @@ def install(app, base):
         with LOCK, database() as db:
             db.execute('UPDATE atlas_checkin_requests SET delivery=? WHERE id=?', (json.dumps(got), row['id']))
         return got
+
+    # ------------------------------------------------------------------ P07 food table (USDA FoodData Central)
+    @router.get('/foods')
+    def food_search(q: str = Query('', max_length=120), limit: int = Query(25, ge=1, le=50)):
+        return {'foods': foods.search(q, limit), 'table': foods.status()}
+
+    @router.get('/foods/status')
+    def food_status():
+        return foods.status()
+
+    @router.get('/foods/{fdc_id}')
+    def food_detail(fdc_id: str):
+        f = foods.get(fdc_id)
+        if f is None:
+            raise HTTPException(404, 'Food not found in the table.')
+        return f
 
     @router.get('/checkins/mail-status')
     def checkin_mail_status():
