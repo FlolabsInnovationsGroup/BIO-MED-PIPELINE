@@ -32,7 +32,7 @@ table{border-collapse:collapse;width:100%;margin:6px 0}th,td{text-align:left;pad
 th{color:#a7b0cf;font-weight:600;font-size:12px}
 .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#1c2440}
 .up{background:#4a1d24;color:#ffb3bd}.down{background:#1d2f4a;color:#b3d4ff}.ok{background:#173a2a;color:#a9f0c8}
-.note{color:#a7b0cf}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.note{color:#a7b0cf}.cutoff{border:1px solid #f87171;color:#fecaca;padding:10px;border-radius:8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
 .card{background:#121a33;border:1px solid #222a44;border-radius:8px;padding:10px}
 svg{background:#0f1730;border-radius:8px;width:100%;height:auto}
 code{font-size:12px;color:#c8cfe6}

@@ -31,3 +31,14 @@ def test_ai_sections_are_placed_under_their_pipeline():
     # unstructured AI text is still shown whole
     html2 = evidence.render_ai_report('rid', package, {'analysis_markdown': 'just text', 'model': 'm'}, [])
     assert 'AI interpretation' in html2 and 'just text' in html2
+
+
+def test_cut_off_answer_is_flagged_and_prompt_limits_length():
+    from backend.atlas import evidence
+    assert 'MUST\nreach and complete the combined analysis' in evidence.PROMPT
+    pkg = {'athlete': {'id': 'a', 'name': 'A'}, 'team': {'id': 't', 'name': 'T'}, 'generated_at': 'x', 'reports': [],
+           'excluded': [], 'missing_pipelines': [], 'counts': {'deviations': 0, 'within_range': 0, 'descriptive': 0},
+           'sections': [], 'evidence_hash': 'h', 'prompt_version': 'p', 'schema_version': 's'}
+    cut = evidence.render_ai_report('rid', pkg, {'analysis_markdown': '## P01 Physiological\ntext', 'truncated': True}, [])
+    ok = evidence.render_ai_report('rid', pkg, {'analysis_markdown': '## P01 Physiological\ntext', 'truncated': False}, [])
+    assert 'was cut off' in cut and 'was cut off' not in ok

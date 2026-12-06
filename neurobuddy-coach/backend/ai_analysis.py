@@ -333,7 +333,7 @@ def call_anthropic(payload: dict) -> dict:
     try:
         with client.beta.messages.stream(
             model=model,
-            max_tokens=32000,
+            max_tokens=128000,   # Opus 5.5 maximum; adaptive thinking shares it, 32000 cut off the all-pipeline report
             system=payload['instructions'],
             thinking={'type': 'adaptive'},
             output_config={'effort': cfg['effort']},

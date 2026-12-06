@@ -16,7 +16,7 @@ from . import registry, render
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/3'
+PROMPT_VERSION = 'atlas-ai-prompt/4'
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Combined analysis across pipelines'
@@ -48,6 +48,10 @@ Rules for every section:
 
 Per-pipeline sections: one section per pipeline, case by case, as if that pipeline were the only one: what was measured,
 what changed against the athlete's baseline, what stayed in range, what it may be related to.
+Length: the coach reads the whole report, and the full tables are printed next to your text. Keep each pipeline section
+to its main findings (about 150-400 words; P02 EEG at most about 500). Group rows that move together (for example one line
+for a metric across all EEG channels, citing the first and last evidence ID) instead of repeating every row. You MUST
+reach and complete the combined analysis and the follow-up sections; never spend the length on per-row detail.
 
 Combined analysis (the most important part): read the pipelines together.
 - First line up WHEN each finding was measured (the date of each report or row). Only link findings whose dates are close
@@ -280,6 +284,9 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
                        ('Pipelines without reports', ', '.join(package['missing_pipelines']) or 'none'),
                        ('Deviations', package['counts']['deviations']), ('Within range', package['counts']['within_range']),
                        ('Descriptive (no baseline)', package['counts']['descriptive'])])]
+    if ai.get('truncated'):
+        body.append('<p class="cutoff"><b>The AI answer was cut off at the output limit.</b> Sections after the cut are missing; '
+                    'run the analysis again.</p>')
     pre, parts = split_sections(ai.get('analysis_markdown') or '')
     placed = bool(parts) and any(k.startswith('P') for k in parts)
     if placed and parts.get('athlete and evidence scope'):
