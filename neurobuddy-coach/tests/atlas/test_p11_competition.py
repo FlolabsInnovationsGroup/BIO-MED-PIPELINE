@@ -106,3 +106,7 @@ def test_one_athlete_four_sports_with_video(cli):
         assert rows[0][metric]['flag'] == flag, (proto, rows[0][metric])
     swim = next(ev for ev in by_report if 'vid.swim_stroke_rate_cpm' in ev)
     assert swim['comp.time_s']['flag'].startswith('within')   # same time, more strokes: shorter strokes
+    # The AI analysis keeps the current report of EVERY sport (one per protocol), not only the newest one.
+    pkg = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath}]}).json()
+    p11 = next(s for s in pkg['packages'][0]['sections'] if s['pipeline_id'] == 'P11')
+    assert {r['report_id'] for r in p11['reports']} == set(j['report_ids'])

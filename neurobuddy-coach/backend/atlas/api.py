@@ -1537,10 +1537,19 @@ def install(app, base):
                 return False
             return True
 
+        def protocol_of(r):
+            # Parts that keep one test per protocol (P04 exercises, P05 parts, P11 sports) have one current report
+            # per protocol: the protocol is part of the key, so a squat report never hides a bench press one.
+            if r.get('source') == 'neurobuddy' or r.get('reference'):
+                return None
+            row = db.execute('SELECT s.protocol FROM atlas_reports a JOIN atlas_shelves s '
+                             "ON s.id = json_extract(a.inputs, '$.test_shelf_id') WHERE a.id=?", (r['report_id'],)).fetchone()
+            return row[0] if row else None
+
         def latest_per_module(reports):
             best = {}
             for r in sorted(reports, key=lambda x: x['created_at'], reverse=True):
-                k = (r['pipeline_id'], r['module_id'], r.get('submodule'), r['role'])
+                k = (r['pipeline_id'], r['module_id'], r.get('submodule'), r['role'], protocol_of(r))
                 if k in best:
                     excluded.append({'report_id': r['report_id'], 'reason': 'older report of the same sub-pipeline'})
                 else:
