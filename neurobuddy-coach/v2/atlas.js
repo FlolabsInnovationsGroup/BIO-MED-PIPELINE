@@ -1120,6 +1120,21 @@
           <div class="actions"><button type="button" class="secondary-button small-btn" data-ai='${esc(JSON.stringify({kind: 'report', id: r.report_id, label: r.title + ' · ' + a.name}))}'>Select</button></div></div>`).join('')).join('')).join('')}
       </div></details>`).join('') || '<p class="helper">No reports yet.</p>'}</div></details>`).join('') || '<div class="empty">No reports yet.</div>';
     renderAISelection();
+    renderAIReports();
+  }
+  // Owner 2026-12-06: the generated AI report is shown at the bottom of the AI Analysis page.
+  function renderAIReports(pick) {
+    const ai = (st.reports?.reports || []).filter(r => r.pipeline_id === 'P10' && !r.reference)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const frame = $('ai-report-frame');
+    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; frame.hidden = true; return; }
+    const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
+    st.aiShown = cur.report_id;
+    $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
+      + ` <a href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener">Open in a new tab</a>`;
+    const src = `/api/v3/reports/${encodeURIComponent(cur.report_id)}/html`;
+    if (frame.getAttribute('src') !== src) frame.setAttribute('src', src);
+    frame.hidden = false;
   }
   function labelFor(o) {
     if (o.label) return o.label;
@@ -1139,6 +1154,7 @@
     $('ai-process').disabled = !has || !st.aiStatus?.configured;
     $('ai-process').title = st.aiStatus?.configured ? '' : 'Configure the AI backend first (see docs/AI_ANALYSIS_API.md). Preview and download still work.';
   }
+  $('ai-reports-list').addEventListener('click', e => { const b = e.target.closest('[data-ai-show]'); if (b) renderAIReports(b.dataset.aiShow); });
   attachDrop($('ai-drop'), addAI);
   $('ai-tree').addEventListener('click', e => { const b = e.target.closest('[data-ai]'); if (b) { e.preventDefault(); safe(() => addAI(JSON.parse(b.dataset.ai))); } });
   $('ai-selection').addEventListener('click', e => { const b = e.target.closest('[data-ai-remove]'); if (b) { st.aiItems.splice(+b.dataset.aiRemove, 1); st.aiPackages = null; renderAISelection(); } });
@@ -1167,6 +1183,8 @@
       if (!['queued', 'running'].includes(j.status)) {
         const kids = j.result?.children || [];
         $('ai-progress').innerHTML = `<div class="report-meta"><p>AI run ${badge(j.status)}${j.error ? ' · ' + esc(j.error) : ''}</p><ul>${kids.map(c => `<li>${esc(c.athlete_name)}: ${badge(c.status)} ${c.report_id ? `<a href="/api/v3/reports/${esc(c.report_id)}/html" target="_blank" rel="noopener">Open P10 report</a>` : esc(c.error || '')}${c.numeric_warnings?.length ? ` <span class="warning-text">Numbers not in evidence: ${esc(c.numeric_warnings.join(', '))}</span>` : ''}</li>`).join('')}</ul><p class="helper">The AI report is filed under P10 in Reports.</p></div>`;
+        const newest = kids.find(c => c.report_id)?.report_id;
+        st.reports = await api('/v3/reports'); renderAIReports(newest);
         break;
       }
       await new Promise(res => setTimeout(res, 1500));
