@@ -175,6 +175,8 @@ def install(app, base):
             if col not in cols:
                 db.execute(f'ALTER TABLE atlas_reports ADD COLUMN {col} TEXT')
         db.execute('CREATE INDEX IF NOT EXISTS ix_atlas_reports_parent ON atlas_reports(parent_id)')
+        if 'job_id' not in {r['name'] for r in db.execute('PRAGMA table_info(atlas_checkin_requests)')}:
+            db.execute('ALTER TABLE atlas_checkin_requests ADD COLUMN job_id TEXT')   # the auto-run of an answered testing check-in
 
     # ------------------------------------------------------------------ helpers
     def must(db, table, key, what):
@@ -1634,7 +1636,7 @@ def install(app, base):
         return {'id': r['id'], 'athlete_id': r['athlete_id'], 'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'],
                 'role': r['role'], 'protocol': r['protocol'], 'email': r['email'], 'created_at': r['created_at'],
                 'expires_at': r['expires_at'], 'status': status, 'delivery': json.loads(r['delivery'] or '{}'),
-                'answered_at': r['answered_at'], 'shelf_id': r['shelf_id'], 'note': r['note'],
+                'answered_at': r['answered_at'], 'shelf_id': r['shelf_id'], 'note': r['note'], 'job_id': r.get('job_id'),
                 'link': _link(r['token'], request) if status == 'sent' else None}
 
     def _deliver(row, request):
@@ -1665,7 +1667,7 @@ def install(app, base):
                                 (body.athlete_id, now.isoformat())).fetchone()[0]
             if n_open >= open_limit_per_athlete:
                 raise HTTPException(429, f'This athlete already has {n_open} unanswered check-ins. Cancel some first.')
-            row = {'id': str(uuid4()), 'token': secrets.token_urlsafe(32), 'athlete_id': body.athlete_id, 'pipeline_id': 'P06',
+            row = {'id': str(uuid4()), 'token': secrets.token_urlsafe(32), 'job_id': None, 'athlete_id': body.athlete_id, 'pipeline_id': 'P06',
                    'module_id': 'checkin', 'role': body.role, 'protocol': checkin.ADAPTER.default_params['protocol'],
                    'email': email, 'created_at': now.isoformat(), 'expires_at': (now + _dt.timedelta(days=body.days_valid)).isoformat(),
                    'status': 'sent', 'delivery': None, 'answered_at': None, 'shelf_id': None, 'note': None}
@@ -1772,16 +1774,16 @@ def install(app, base):
                 shelf_dir(sid).mkdir(parents=True, exist_ok=True)
                 shelf = must(db, 'atlas_shelves', sid, 'Shelf')
             _accept_files(shelf, [(f'checkin_{day.replace("-", "")}.json', json.dumps(entry, indent=1).encode())], 'checkin-email', None)
-            note = None
+            note = job_id = None
             if row['role'] == 'testing':
                 try:
-                    create_job(JobBody(mode='athlete', target_id=row['athlete_id'], pipeline_id='P06', module_id='checkin'), Response())
+                    job_id = create_job(JobBody(mode='athlete', target_id=row['athlete_id'], pipeline_id='P06', module_id='checkin'), Response())['id']
                     note = 'Compared with the baselines automatically.'
                 except HTTPException as exc:
                     note = 'Filed; not compared yet: it needs at least 2 answered baseline check-ins.' if exc.status_code == 422 else f'Filed; comparison did not start ({exc.status_code}).'
             with LOCK, database() as db:
-                db.execute("UPDATE atlas_checkin_requests SET status='answered', answered_at=?, shelf_id=?, note=? WHERE id=?",
-                           (now.isoformat(), sid, note, row['id']))
+                db.execute("UPDATE atlas_checkin_requests SET status='answered', answered_at=?, shelf_id=?, note=?, job_id=? WHERE id=?",
+                           (now.isoformat(), sid, note, job_id, row['id']))
         except Exception:
             with LOCK, database() as db:
                 db.execute("UPDATE atlas_checkin_requests SET status='sent' WHERE id=?", (row['id'],))

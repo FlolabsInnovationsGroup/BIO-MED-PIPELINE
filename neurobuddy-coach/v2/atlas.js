@@ -173,6 +173,7 @@
     st.directory = await api(`/v3/directory?pipeline_id=${st.pipeline.id}`);   // every part of the pipeline
     st.checkins = parts().some(m => m.adapter?.entry_form === 'checkin') ? await api('/v3/checkins?module_id=checkin').catch(() => null) : null;
     renderTree();
+    watchCheckins();
   }
   const dragAttr = obj => `draggable="true" data-drag='${esc(JSON.stringify(obj))}'`;
   function renderTree() {
@@ -298,6 +299,28 @@
       ${mail && mail.mode !== 'smtp' ? '<p class="helper warning-text">Dev mode: no email provider is set up, so Atlas does not email the athlete. Use "Copy link" and send it yourself.</p>' : ''}
       ${mine.length ? `<ul class="atlas-ci-list">${mine.map(row).join('')}</ul>` : '<p class="helper">No check-ins sent to this athlete yet.</p>'}</div>`;
   }
+  // Owner (2026-12-06): an athlete's answers appear in the open pipeline on their own, no refresh. While any check-in
+  // is waiting, the list is checked every 4 s (paused while the tab is hidden); a change reloads the directory.
+  const ciKey = list => (list || []).map(c => c.id + ':' + c.status).sort().join('|');
+  function watchCheckins() {
+    clearTimeout(st.ciTimer);
+    const waiting = (st.checkins?.checkins || []).some(c => c.status === 'sent' || c.status === 'filing');
+    if (!waiting || st.pipeline?.id !== 'P06') return;
+    st.ciTimer = setTimeout(() => safe(async () => {
+      if (document.hidden || st.pipeline?.id !== 'P06') return watchCheckins();
+      const now = await api('/v3/checkins?module_id=checkin').catch(() => null);
+      if (!now || ciKey(now.checkins) === ciKey(st.checkins?.checkins)) { if (now) st.checkins = now; return watchCheckins(); }
+      const before = Object.fromEntries((st.checkins?.checkins || []).map(c => [c.id, c.status]));
+      const fresh = now.checkins.filter(c => c.status === 'answered' && before[c.id] && before[c.id] !== 'answered');
+      await loadDirectory();      // shelves, Responses and the waiting list; calls watchCheckins again
+      for (const c of fresh) {
+        const label = `Check-in from ${c.email} (${c.role})`;
+        if (c.job_id) { notify(`${label} answered. Comparing it with the baselines…`, 'success'); pollJob(c.job_id, label); }
+        else notify(`${label} answered and saved as a ${c.role} session.${c.note ? ' ' + c.note : ''}`, 'success');
+      }
+    }), 4000);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && st.pipeline?.id === 'P06') safe(loadDirectory); });
   async function sendCheckin(athleteId, role) {
     const status = $('atlas-entry-status'), email = (val('email') || '').trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { status.textContent = 'Type the athlete\'s email address.'; status.className = 'import-status error'; return; }

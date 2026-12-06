@@ -124,7 +124,8 @@ def test_testing_answer_is_compared_automatically(cli, monkeypatch):
         assert cli.post(f'/checkin/{c["link"].rsplit("/", 1)[1]}', data=_form(v)).status_code == 200
     # two baselines answered the same day carry the same date; still two sessions
     last = cli.get(f'/api/v3/checkins?athlete_id={ath}').json()['checkins'][0]
-    assert last['role'] == 'testing' and last['note'] == 'Compared with the baselines automatically.'
+    assert last['role'] == 'testing' and last['note'] == 'Compared with the baselines automatically.' and last['job_id']
+    assert wait(cli, f'/api/v3/jobs/{last["job_id"]}', timeout=120)['status'] == 'completed'
     jobs = cli.get('/api/v3/jobs').json()
     jobs = jobs.get('jobs', jobs) if isinstance(jobs, dict) else jobs
     mine = [j for j in jobs if j.get('athlete_id') == ath or j.get('target_id') == ath]
