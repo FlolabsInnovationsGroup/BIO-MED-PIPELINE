@@ -1310,9 +1310,10 @@
   const cancelAsk = () => { if (st.ask) st.ask.reject(new Cancelled()); };
   function renderAsk() {
     const q = st.ask.q, box = $('intake-ask');
-    const chips = (q.chips || []).map((c, i) => `<button type="button" class="intake-chip${c.primary ? ' primary' : ''}" data-chip="${i}">${esc(c.label)}</button>`).join('');
+    const chips = (q.chips || []).map((c, i) => `<button type="button" class="intake-chip${c.primary ? ' primary' : ''}" data-chip="${i}"${['string', 'number'].includes(typeof c.value) ? ` data-value="${esc(c.value)}"` : ''}>${esc(c.label)}</button>`).join('');
     const multi = q.multi ? `<div class="intake-chips">${q.multi.map((c, i) => `<button type="button" class="intake-chip toggle" data-multi="${i}" aria-pressed="false">${esc(c.label)}</button>`).join('')}</div><div class="intake-chips"><button type="button" class="intake-chip primary" data-multi-done="1">Done</button></div>` : '';
     const up = q.upload ? `<label class="intake-plus" title="Add file${q.upload.multiple ? 's' : ''}"><input type="file" data-upload ${q.upload.multiple ? 'multiple' : ''} accept="${esc(q.upload.accept || '')}"><span class="intake-plus-btn" aria-hidden="true">+</span><span>${esc(q.upload.label || 'Add file')}</span></label>` : '';
+    box.dataset.field = q.field || '';      // which form field is being asked (also lets tests answer by field)
     box.innerHTML = `${q.widget || ''}${up}${multi}${chips ? `<div class="intake-chips">${chips}</div>` : ''}<p class="import-status" id="intake-ask-status" role="status"></p>`;
     const form = $('intake-form'), input = $('intake-input');
     form.hidden = !q.input;
@@ -1594,6 +1595,7 @@
     return true;
   }
   async function askField(el, part) {
+    const ask0 = ask; const ask = q => ask0({field: el.id, ...q});
     const lab = fieldLabel(el), help = fieldHelp(el), optional = !el.required && !el.closest('#ent-flight');   // a flight the coach said yes to needs all four answers
     const skip = optional ? [{label: 'Skip', value: null}] : [];
     const text = `${lab}${optional && !/optional/i.test(lab) ? ' (optional)' : ''}?${help ? `\n${help}` : ''}`;
@@ -1608,13 +1610,13 @@
       if (v) { const dt = new DataTransfer(); dt.items.add(v[0]); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true})); }
       return;
     }
-    if (el.closest('[data-place]')) return askPlace(el, text, optional);
+    if (el.closest('[data-place]')) return askPlace(el, text, optional, ask);
     const def = el.value ? [{label: el.type === 'date' && el.value === today() ? `Today (${el.value})` : `Use ${el.value}`, value: el.value, primary: true}] : [];
     const v = await ask({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
       placeholder: el.placeholder || lab, chips: def.concat(skip)});
     setVal(el, v === null ? '' : String(v));
   }
-  async function askPlace(el, text, optional) {
+  async function askPlace(el, text, optional, ask) {
     const box = el.closest('[data-place]');
     for (;;) {
       const chips = (box.dataset.pid ? [{label: `Use ${box.dataset.label}`, value: '__keep', primary: true}] : []).concat(optional ? [{label: 'Skip', value: null}] : []);
