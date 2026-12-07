@@ -1627,24 +1627,24 @@
     return true;
   }
   async function askField(el, part) {
-    const ask0 = ask; const ask = q => ask0({field: el.id, ...q});
+    const askF = q => ask({field: el.id, ...q});      // tags the question with the field it fills
     const lab = fieldLabel(el), help = fieldHelp(el), optional = !el.required && !el.closest('#ent-flight');   // a flight the coach said yes to needs all four answers
     const skip = optional ? [{label: 'Skip', value: null}] : [];
     const text = `${lab}${optional && !/optional/i.test(lab) ? ' (optional)' : ''}?${help ? `\n${help}` : ''}`;
     if (el.tagName === 'SELECT') {
       const opts = [...el.options].filter(o => o.value !== '');
-      const v = await ask({text, chips: opts.map(o => ({label: o.textContent.trim(), value: o.value, primary: o.selected && el.value !== ''})).concat(el.querySelector('option[value=""]') ? skip : [])});
+      const v = await askF({text, chips: opts.map(o => ({label: o.textContent.trim(), value: o.value, primary: o.selected && el.value !== ''})).concat(el.querySelector('option[value=""]') ? skip : [])});
       if (v !== null) setVal(el, v);
       return;
     }
     if (el.type === 'file') {
-      const v = await ask({text, upload: {accept: el.accept, multiple: false, label: 'Add the file'}, chips: skip});
+      const v = await askF({text, upload: {accept: el.accept, multiple: false, label: 'Add the file'}, chips: skip});
       if (v) { const dt = new DataTransfer(); dt.items.add(v[0]); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true})); }
       return;
     }
-    if (el.closest('[data-place]')) return askPlace(el, text, optional, ask);
+    if (el.closest('[data-place]')) return askPlace(el, text, optional, askF);
     const def = el.value ? [{label: el.type === 'date' && el.value === today() ? `Today (${el.value})` : `Use ${el.value}`, value: el.value, primary: true}] : [];
-    const v = await ask({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
+    const v = await askF({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
       placeholder: el.placeholder || lab, chips: def.concat(skip)});
     setVal(el, v === null ? '' : String(v));
   }
