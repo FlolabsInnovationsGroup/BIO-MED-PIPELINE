@@ -44,14 +44,14 @@
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / GUIDED INTAKE</div><h1>Guided intake</h1><p>One conversation fills every pipeline: create or pick a team and an athlete, then add each pipeline's files and sessions in turn. Continue runs that pipeline and moves on; Skip moves on without running anything. Everything lands in the same shelves and reports as entering it pipeline by pipeline, which still works unchanged. This assistant is scripted: it makes no AI calls.</p></div><span class="header-chip" id="intake-chip">Not started</span></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / GUIDED INTAKE</div><h1>Guided intake</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><span class="header-chip" id="intake-chip">Not started</span></header>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
           <section class="panel intake-chat" aria-label="Guided intake conversation">
-            <div class="intake-log" id="intake-log" aria-live="polite"></div>
-            <div class="intake-panel" id="intake-panel"></div>
-            <form class="intake-form" id="intake-form" autocomplete="off"><input id="intake-input" maxlength="80" aria-label="Your answer"><button type="submit" class="primary-button" id="intake-send">Send</button></form>
+            <div class="intake-scroll" id="intake-scroll"><div class="intake-log" id="intake-log" aria-live="polite"></div><div class="intake-ask" id="intake-ask"></div></div>
+            <form class="intake-form" id="intake-form" autocomplete="off" hidden><input id="intake-input" maxlength="300" aria-label="Your answer"><button type="submit" class="primary-button" id="intake-send">Send</button></form>
             <div class="intake-actions" id="intake-actions"></div>
+            <div class="intake-panel" id="intake-panel"></div>
           </section>
         </div>
       </section>

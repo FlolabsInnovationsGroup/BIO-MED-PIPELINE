@@ -77,7 +77,18 @@ def test_guided_intake_is_an_extra_front_door():
     # Same click handler and endpoints as the pipeline directory; the manual page keeps its own listener.
     assert "$('atlas-tree').addEventListener('click', treeClick);" in script
     assert "if (st.intake.pid) treeClick(e);" in script
+    # Answers fill the same entry forms and are saved with the same functions as the pipeline pages.
     for call in ("post('/v3/jobs/validate', body)", "post('/v3/jobs', body)", "post('/v2/jobs', {mode: 'athlete'",
-                 "`/v2/athletes/${st.intake.athlete_id}/recordings`", "post('/v3/teams', {name})",
-                 "post('/v3/athletes', {team_id: st.intake.team_id, name})", "post('/v3/ai/jobs'"):
+                 "`/v2/athletes/${st.intake.athlete_id}/recordings`", "post('/v3/teams', {name:", "post('/v3/athletes', {team_id: team.id",
+                 "post('/v3/ai/jobs'", "body.innerHTML = entryForm(part, m); wireEntry(part, m);",
+                 "await saveEntry(st.intake.athlete_id, m, part, role)", "await saveFileEntry(st.intake.athlete_id, m, part, role)",
+                 "await sendCheckin(st.intake.athlete_id, role)", "post(`/v3/shelves/${shelf.id}/fixture`"):
         assert call in script, call
+    # Manual entry dialog uses the same extracted wiring.
+    assert "$('atlas-entry-body').innerHTML = entryForm(part, m);" in script and script.count("wireEntry(part, m)") == 3
+    # Uploads in the intake are "+" buttons, not bare "Choose file" inputs.
+    assert 'class="intake-plus-btn" aria-hidden="true">+</span>' in script
+    # Owner examples: P02 asks how many baselines; P08 asks about a flight; HRV asks for heart rate data.
+    assert "How many baseline EEG recordings will you add" in script
+    assert "Did the athlete fly before this day?" in script
+    assert "please upload the heart rate data" in script

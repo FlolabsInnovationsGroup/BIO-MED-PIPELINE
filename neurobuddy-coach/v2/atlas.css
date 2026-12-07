@@ -161,10 +161,10 @@
 .ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
 .ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
 @media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}}
-/* Guided intake: a scripted chat that fills every pipeline for one athlete. */
+/* Guided intake: a scripted conversation that fills every pipeline for one athlete. */
 .intake-cta{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
 .intake-cta .primary-button{text-decoration:none;white-space:nowrap}
-.intake-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px;align-items:start}
+.intake-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:16px;align-items:start}
 .intake-rail{display:flex;flex-direction:column;gap:6px;position:sticky;top:12px}
 .intake-step{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;font-size:12px;padding:8px 10px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--text);cursor:pointer}
 .intake-step:disabled{opacity:.45;cursor:default}
@@ -172,19 +172,36 @@
 .intake-step .status{font-size:10px}
 .intake-restart{margin-top:8px}
 .intake-chat{display:flex;flex-direction:column;gap:12px;min-width:0}
-.intake-log{display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;padding-right:4px}
-.intake-msg{border-radius:10px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:88%;overflow-wrap:anywhere}
-.intake-msg.bot{background:#18223a;border:1px solid #303f59;align-self:flex-start}
-.intake-msg.coach{background:#2c2a56;align-self:flex-end}
-.intake-panel{border-top:1px solid var(--outline);padding-top:12px;min-width:0}
-.intake-picks{display:flex;flex-wrap:wrap;gap:8px}
-.intake-picks small{color:var(--muted);margin-left:4px}
+.intake-scroll{max-height:64vh;min-height:320px;overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;gap:8px}
+.intake-log{display:flex;flex-direction:column;gap:8px}
+.intake-msg{border-radius:12px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:82%;overflow-wrap:anywhere}
+.intake-msg.bot{background:#18223a;border:1px solid #303f59;align-self:flex-start;border-bottom-left-radius:4px}
+.intake-msg.coach{background:#2c2a56;align-self:flex-end;border-bottom-right-radius:4px}
+.intake-ask{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding-left:4px}
+.intake-ask:empty{display:none}
+.intake-ask .import-status:empty{display:none}
+.intake-chips{display:flex;flex-wrap:wrap;gap:6px}
+.intake-chip{font:inherit;font-size:12px;padding:7px 12px;border-radius:999px;border:1px solid #4a4f85;background:#1b2240;color:var(--text);cursor:pointer}
+.intake-chip:hover{border-color:var(--accent)}
+.intake-chip.primary{background:#3b3580;border-color:var(--accent)}
+.intake-chip.toggle[aria-pressed="true"]{background:#15322f;border-color:#2a5854;color:#9de8da}
+.intake-chip.toggle[aria-pressed="true"]::before{content:"✓ "}
+.intake-plus{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;color:var(--text)}
+.intake-plus input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.intake-plus-btn{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:700;line-height:1;background:linear-gradient(135deg,#887dff,#56d5d0);color:#0b1025}
+.intake-plus:hover .intake-plus-btn,.intake-plus:focus-within .intake-plus-btn{outline:2px solid var(--accent);outline-offset:2px}
+.intake-slots{display:flex;flex-direction:column;gap:6px;min-width:min(420px,100%)}
+.intake-slot{display:flex;align-items:center;gap:10px;border:1px dashed #3c4770;border-radius:10px;padding:6px 10px}
+.intake-slot-name{min-width:84px;font-size:12px;font-weight:600}
+.intake-slot-state{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.intake-slot-state.ok{color:#9de8da}.intake-slot-state.error{color:#ff9aa6}
 .intake-form{display:flex;gap:8px}
+.intake-form[hidden]{display:none}
 .intake-form input{flex:1;min-width:0}
 .intake-actions{display:flex;justify-content:flex-end;gap:8px}
 .intake-actions:empty{display:none}
-/* Continue runs the parts; selection and per-part processing belong to the pipeline pages. */
+.intake-panel{min-width:0}
+.intake-saved summary{cursor:pointer;font-size:12px;color:var(--muted);padding:6px 0}
+/* Selection and per-part processing belong to the pipeline pages. */
 .intake-tree [data-select],.intake-tree [data-process-part],.intake-tree .atlas-part-processing{display:none}
-.intake-eeg{margin-bottom:12px}
-.intake-recs{margin:4px 0 8px;padding-left:18px;font-size:12px}
-@media (max-width:900px){.intake-layout{grid-template-columns:1fr}.intake-rail{position:static}}
+@media (max-width:900px){.intake-layout{grid-template-columns:1fr}.intake-rail{position:static}.intake-msg{max-width:94%}}
