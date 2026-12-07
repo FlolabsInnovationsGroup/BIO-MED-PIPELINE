@@ -161,6 +161,16 @@
 .ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
 .ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
 @media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}}
+/* Ideal training protocol (owner 2026-12-07 02:39Z) */
+.ai-protocol{margin-top:14px;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;display:grid;gap:8px}
+.ai-protocol-doc{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.ai-protocol-doc h2{font-size:17px;margin:4px 0 8px}
+.ai-protocol-doc h3{font-size:13px;letter-spacing:.6px;text-transform:uppercase;color:#bfeee5;margin:14px 0 6px;border-bottom:1px solid #2c3854;padding-bottom:4px}
+.ai-protocol-doc p,.ai-protocol-doc li{font-size:13px;color:var(--text)}
+.ai-protocol-doc ul{margin:4px 0 6px 18px;padding:0}
+.ai-protocol-doc table{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0 8px}
+.ai-protocol-doc th,.ai-protocol-doc td{border:1px solid #2c3854;padding:6px 8px;text-align:left;vertical-align:top}
+.ai-protocol-doc th{background:#1a2440;color:#c8d0e6}
 /* Guided intake: a scripted conversation that fills every pipeline for one athlete. */
 .intake-cta{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
 .intake-cta .primary-button{text-decoration:none;white-space:nowrap}

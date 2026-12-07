@@ -181,6 +181,11 @@ def install(app, base):
           id TEXT PRIMARY KEY, turns TEXT NOT NULL, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL);
         UPDATE atlas_ai_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.'
           WHERE status='thinking';
+        CREATE TABLE IF NOT EXISTS atlas_ai_protocols (
+          id TEXT PRIMARY KEY, data TEXT, status TEXT NOT NULL, error TEXT, warnings TEXT, model TEXT,
+          updated_at TEXT NOT NULL);
+        UPDATE atlas_ai_protocols SET status='failed', error='Server stopped while Claude was writing the protocol. Create it again.'
+          WHERE status='thinking';
         UPDATE atlas_jobs SET status='interrupted', error='Server stopped before the job finished. Retry it.'
           WHERE status IN ('queued','running','generating_report');
         UPDATE atlas_imports SET status='failed', error='Server stopped during import. Import again.'
@@ -1416,6 +1421,7 @@ def install(app, base):
                 ids += [x['id'] for x in db.execute(f'SELECT id FROM atlas_reports WHERE parent_id IN ({marks})', ids)]
             db.executemany('DELETE FROM atlas_reports WHERE id=?', [(i,) for i in ids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in ids])
+            db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in ids])
         for i in ids:
             shutil.rmtree(report_dir(i), ignore_errors=True)
         return {'deleted': True, 'report_id': report_id, 'removed': ids}
@@ -1445,6 +1451,7 @@ def install(app, base):
             _drop_shelves(db, shelves)
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
+            db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in reports])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
@@ -1761,6 +1768,52 @@ def install(app, base):
                 raise HTTPException(409, 'Claude is still answering. Wait for the answer, then start again.')
             db.execute('DELETE FROM atlas_ai_chats WHERE id=?', (report_id,))
         return {'deleted': True}
+
+    # ------------------------------------------------------------------ ideal training protocol (owner 2026-12-07 02:39Z)
+    from . import protocol as protocol_mod
+
+    def _protocol_row(db, report_id):
+        row = db.execute('SELECT * FROM atlas_ai_protocols WHERE id=?', (report_id,)).fetchone()
+        return dict(row) if row else {'id': report_id, 'data': None, 'status': 'none', 'error': None, 'warnings': None,
+                                      'model': None, 'updated_at': None}
+
+    def _protocol_run(report_id, package, report_md):
+        try:
+            ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md), protocol_mod.messages(),
+                                                  protocol_mod.SCHEMA, max_tokens=32000)
+            data = protocol_mod.clean(ans['data'])
+            vals = (json.dumps(data), 'ready', None, json.dumps(protocol_mod.warnings(data, package)), ans['model'])
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            with database() as db:
+                old = _protocol_row(db, report_id)
+            vals = (old['data'], 'failed', msg[:500], old['warnings'], old['model'])   # keep the previous protocol
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_ai_protocols SET data=?, status=?, error=?, warnings=?, model=?, updated_at=? WHERE id=?',
+                       (*vals, base.now(), report_id))
+
+    @router.get('/ai/protocol/{report_id}')
+    def get_protocol(report_id: str):
+        report_dir(report_id)
+        with database() as db:
+            return protocol_mod.out(_protocol_row(db, report_id))
+
+    @router.post('/ai/protocol/{report_id}', status_code=202)
+    def create_protocol(report_id: str):
+        """Write (or rewrite) the ideal training protocol for the athlete of this AI report."""
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured.')
+        package, report_md = _chat_context(report_id)
+        with LOCK, database() as db:
+            row = _protocol_row(db, report_id)
+            if row['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still writing the protocol.')
+            db.execute('INSERT INTO atlas_ai_protocols(id,data,status,error,warnings,model,updated_at) VALUES(?,?,?,?,?,?,?) '
+                       "ON CONFLICT(id) DO UPDATE SET status='thinking', error=NULL, updated_at=excluded.updated_at",
+                       (report_id, None, 'thinking', None, None, None, base.now()))
+            row = _protocol_row(db, report_id)
+        ai_workers.submit(_protocol_run, report_id, package, report_md)
+        return protocol_mod.out(row)
 
     # ------------------------------------------------------------------ P06 emailed check-in (owner 2026-12-05 23:31Z)
     # The coach sends a one-off link; the athlete answers without an account; the answers are filed as the baseline

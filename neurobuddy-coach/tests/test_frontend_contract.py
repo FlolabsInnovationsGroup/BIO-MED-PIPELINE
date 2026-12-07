@@ -92,3 +92,12 @@ def test_guided_intake_is_an_extra_front_door():
     assert "How many baseline EEG recordings will you add" in script
     assert "Did the athlete fly before this day?" in script
     assert "please upload the heart rate data" in script
+
+
+def test_ai_tab_offers_ideal_training_protocol():
+    """Owner 2026-12-07 02:39Z: an option in AI analysis to create an ideal training protocol."""
+    page = (ROOT / 'Index.html').read_text(encoding='utf-8')
+    script = (ROOT / 'v2' / 'atlas.js').read_text(encoding='utf-8')
+    for el in ('ai-protocol', 'ai-protocol-create', 'ai-protocol-body'):
+        assert f'id="{el}"' in page
+    assert 'Create ideal training protocol' in page and "'/v3/ai/protocol/'" in script

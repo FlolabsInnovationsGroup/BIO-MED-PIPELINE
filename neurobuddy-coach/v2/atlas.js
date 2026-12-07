@@ -1136,7 +1136,7 @@
   function renderAIReports(pick) {
     const ai = (st.reports?.reports || []).filter(r => r.pipeline_id === 'P10' && !r.reference)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; $('ai-workspace').hidden = true; st.chatFor = null; return; }
+    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; $('ai-workspace').hidden = true; $('ai-protocol').hidden = true; st.chatFor = st.protocolFor = null; return; }
     const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
     st.aiShown = cur.report_id;
     $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
@@ -1145,6 +1145,8 @@
     $('ai-workspace').hidden = false;
     setDrawer(st.aiDrawerOpen);
     if (st.chatFor !== cur.report_id) { st.chatFor = cur.report_id; st.chat = null; renderChat(); safe(() => loadChat(true)); }
+    $('ai-protocol').hidden = false;
+    if (st.protocolFor !== cur.report_id) { st.protocolFor = cur.report_id; st.protocol = null; renderProtocol(); safe(loadProtocol); }
   }
   function setDrawer(open) {
     st.aiDrawerOpen = !!open;
@@ -1157,6 +1159,36 @@
     if (st.aiDrawerOpen && st.aiShown && frame.getAttribute('src') !== src) frame.setAttribute('src', src);
   }
   $('ai-drawer-toggle').addEventListener('click', () => setDrawer(!st.aiDrawerOpen));
+
+  // ------------------------------------------------------------------ ideal training protocol (owner 2026-12-07 02:39Z)
+  async function loadProtocol() {
+    const id = st.protocolFor; if (!id) return;
+    const p = await api('/v3/ai/protocol/' + encodeURIComponent(id));
+    if (id !== st.protocolFor) return;
+    st.protocol = p; renderProtocol();
+    clearTimeout(st.protocolTimer);
+    if (p.status === 'thinking') st.protocolTimer = setTimeout(() => safe(loadProtocol), 3000);
+  }
+  function renderProtocol() {
+    const p = st.protocol, body = $('ai-protocol-body'), btn = $('ai-protocol-create');
+    const busy = !p || p.status === 'thinking';
+    btn.disabled = busy || !st.aiStatus?.configured;
+    btn.textContent = p?.protocol ? '🏋 Create the protocol again' : '🏋 Create ideal training protocol';
+    if (!st.aiStatus?.configured) { body.innerHTML = '<p class="helper">Configure the AI backend to create a protocol.</p>'; return; }
+    if (!p) { body.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
+    body.innerHTML = (p.status === 'thinking' ? '<p class="ai-thinking">Claude is reading every pipeline and writing the protocol (one to three minutes)…</p>' : '')
+      + (p.status === 'failed' ? `<p class="error-text">${esc(p.error || 'The protocol failed.')} Press the button to try again.</p>` : '')
+      + (p.status === 'none' ? '<p class="helper">No protocol yet for this AI report. Press the button to create one.</p>' : '')
+      + (p.protocol ? `<div class="ai-protocol-doc">${p.html}</div>
+          <p class="helper">Created ${esc((p.updated_at || '').slice(0, 16).replace('T', ' '))} UTC. Coaching guidance to adapt, not medical advice.</p>
+          ${p.numeric_warnings?.length ? `<p class="warning-text">Numbers in "where the athlete is now" not found in this athlete's evidence: ${esc(p.numeric_warnings.join(', '))}. Check them before acting.</p>` : ''}` : '');
+  }
+  $('ai-protocol-create').addEventListener('click', () => safe(async () => {
+    if (!st.protocolFor) return;
+    if (st.protocol?.protocol && !confirm('Write the protocol again? The current one is replaced when the new one is ready.')) return;
+    st.protocol = await post('/v3/ai/protocol/' + encodeURIComponent(st.protocolFor), {});
+    renderProtocol(); await loadProtocol();
+  }));
 
   // ------------------------------------------------------------------ coach chat
   async function loadChat(start) {

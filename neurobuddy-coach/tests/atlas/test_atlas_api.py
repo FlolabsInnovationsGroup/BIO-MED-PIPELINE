@@ -246,6 +246,37 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert cli.delete(f'/api/v3/ai/chat/{rid}').json() == {'deleted': True}
     assert cli.get(f'/api/v3/ai/chat/{rid}').json()['turns'] == []
 
+    # Ideal training protocol (owner 2026-12-07 02:39Z): one saved protocol per AI report, numbers checked, no IDs shown
+    from backend.atlas import protocol as protocol_mod
+    got = {}
+
+    def fake_protocol(system, messages, schema, max_tokens=16000):
+        got.update(system=system, messages=messages, schema=schema, max_tokens=max_tokens)
+        row = {'day': 'Mon', 'session': 'Zone 2 | run', 'dose': '40 min', 'intensity': 'RPE 3', 'why': f'RMSSD low [{rmssd["evidence_id"]}]'}
+        return {'model': 'test-model', 'data': {
+            'title': '4-week protocol', 'where_now': [f'RMSSD {rmssd["value"]:.1f} ms, below range; also 555.5.'],
+            'goal': 'Restore RMSSD.', 'phases': [{'name': 'Base', 'weeks': 'Weeks 1-2', 'aim': 'Aerobic', 'key_sessions': ['3 x 10 min tempo'],
+                                                  'progression': '+10% per week', 'move_on_when': 'RMSSD in range'}],
+            'week': [row] * 9, 'daily_routine': ['Bed by 22:30', ' '], 'recovery_and_nutrition': ['Protein 1.6 g/kg (general guidance)'],
+            'conditions_and_travel': [], 'monitoring': [{'measure': 'RMSSD', 'how_often': 'daily', 'act_when': '2 days low'}],
+            'retest': [{'test': 'P01 HRV', 'when': 'week 4', 'worked_if': 'in range'}], 'cautions': ['Not medical advice.']}}
+    assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_protocol)
+    assert cli.post(f'/api/v3/ai/protocol/{rid}').status_code == 202
+    pr = wait(cli, f'/api/v3/ai/protocol/{rid}', done=('ready', 'failed'))
+    assert pr['status'] == 'ready' and pr['numeric_warnings'] == ['555.5'], pr
+    assert got['max_tokens'] == 32000 and got['schema'] is protocol_mod.SCHEMA and 'EVIDENCE PACKAGE' in got['system'][1]['text']
+    assert len(pr['protocol']['week']) == 7 and pr['protocol']['daily_routine'] == ['Bed by 22:30']
+    assert rmssd['evidence_id'] not in pr['html'] and rmssd['evidence_id'] not in pr['markdown']
+    assert '<table' in pr['html'] and 'Zone 2 / run' in pr['markdown'] and 'Weather, heat and travel' not in pr['markdown']
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', lambda *a, **k: (_ for _ in ()).throw(ai_analysis.AIRequestFailed('boom', 502)))
+    cli.post(f'/api/v3/ai/protocol/{rid}')
+    pr = wait(cli, f'/api/v3/ai/protocol/{rid}', done=('ready', 'failed'))
+    assert pr['status'] == 'failed' and pr['error'] == 'boom' and pr['protocol']['title'] == '4-week protocol'   # old one kept
+    assert cli.post(f'/api/v3/ai/protocol/{pipeline_report["report_id"]}').status_code == 422
+    cli.delete(f'/api/v3/reports/{rid}')
+    assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'   # deleted with the report
+
 
 def test_checksum_mismatch_never_marks_ready(cli, fake_physionet):
     files, _ = fake_physionet
