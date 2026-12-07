@@ -1514,8 +1514,17 @@
     await loadDirectory();
     const recent = (await api('/v3/jobs?limit=200')).jobs;      // a saved testing session is analysed straight away
     const a = st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id);
+    // A running analysis of this athlete marks all of the athlete's shelves as busy, so parts are run one after another.
+    const idle = async () => {
+      for (let i = 0; i < 120; i++) {
+        const js = (await api('/v3/jobs?limit=200')).jobs;
+        if (!js.some(j => (j.athlete_id === st.intake.athlete_id || j.target_id === st.intake.athlete_id) && INTAKE_ACTIVE.includes(j.status))) return;
+        await new Promise(r => setTimeout(r, 2000));
+      }
+    };
     for (const m of parts) {
       if (!(a?.shelves || []).some(s => s.module_id === m.id)) continue;
+      await idle();
       const body = {mode: 'athlete', target_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, params: {}};
       const v = await post('/v3/jobs/validate', body);
       const auto = recent.find(j => j.athlete_id === st.intake.athlete_id && j.pipeline_id === p.id && j.module_id === m.id && !(st.intake.runs[p.id] || []).some(r => r.id === j.id));
