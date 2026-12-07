@@ -1140,7 +1140,7 @@
     const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
     st.aiShown = cur.report_id;
     $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
-      + ` <a href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener">Open in a new tab</a>`
+      + ` <a class="secondary-button small-btn atlas-newtab" href="/api/v3/reports/${esc(cur.report_id)}/html" target="_blank" rel="noopener" title="Open this AI report in a new browser tab">Open in a new tab <span aria-hidden="true">↗</span></a>`
       + ` <button type="button" class="danger-icon" data-ai-del="${esc(cur.report_id)}" title="Delete this AI report" aria-label="Delete this AI report">🗑</button>`;
     $('ai-workspace').hidden = false;
     setDrawer(st.aiDrawerOpen);
@@ -1254,7 +1254,7 @@
       const j = await api('/v3/ai/jobs/' + r.id);
       if (!['queued', 'running'].includes(j.status)) {
         const kids = j.result?.children || [];
-        $('ai-progress').innerHTML = `<div class="report-meta"><p>AI run ${badge(j.status)}${j.error ? ' · ' + esc(j.error) : ''}</p><ul>${kids.map(c => `<li>${esc(c.athlete_name)}: ${badge(c.status)} ${c.report_id ? `<a href="/api/v3/reports/${esc(c.report_id)}/html" target="_blank" rel="noopener">Open P10 report</a>` : esc(c.error || '')}${c.numeric_warnings?.length ? ` <span class="warning-text">Numbers not in evidence: ${esc(c.numeric_warnings.join(', '))}</span>` : ''}</li>`).join('')}</ul><p class="helper">The AI report is filed under P10 in Reports.</p></div>`;
+        $('ai-progress').innerHTML = `<div class="report-meta"><p>AI run ${badge(j.status)}${j.error ? ' · ' + esc(j.error) : ''}</p><ul>${kids.map(c => `<li>${esc(c.athlete_name)}: ${badge(c.status)} ${c.report_id ? `<a class="secondary-button small-btn atlas-newtab" href="/api/v3/reports/${esc(c.report_id)}/html" target="_blank" rel="noopener">Open AI report <span aria-hidden="true">↗</span></a>` : esc(c.error || '')}${c.numeric_warnings?.length ? ` <span class="warning-text">Numbers not in evidence: ${esc(c.numeric_warnings.join(', '))}</span>` : ''}</li>`).join('')}</ul><p class="helper">The AI report is filed under P10 in Reports.</p></div>`;
         const newest = kids.find(c => c.report_id)?.report_id;
         st.reports = await api('/v3/reports'); renderAIReports(newest);
         break;
