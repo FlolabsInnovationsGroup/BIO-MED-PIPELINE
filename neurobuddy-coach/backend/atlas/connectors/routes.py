@@ -18,17 +18,19 @@ Athlete side:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import secrets
 from email.message import EmailMessage
 from uuid import uuid4
 
-from fastapi import HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import demo, mapping, pages, vault
+from . import demo, drop_page, exports, mapping, pages, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -37,6 +39,9 @@ CONSENT_VERSION = 'atlas-connector-consent/1'
 PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
                 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
                 'X-Content-Type-Options': 'nosniff'}
+# The drop page posts its form to itself and links its Web Share Target manifest; still no script.
+DROP_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
 
 
 class StartBody(BaseModel):
@@ -46,6 +51,11 @@ class StartBody(BaseModel):
 class InviteBody(BaseModel):
     email: str | None = Field(default=None, max_length=254)
     days: int = Field(default=7, ge=1, le=14)
+
+
+class DropBody(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
+    tz: str | None = Field(default='UTC', max_length=64)
 
 
 class ImportBody(BaseModel):
@@ -82,7 +92,20 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, account_id TEXT NOT NULL, athlete_id TEXT NOT NULL, provider TEXT NOT NULL, item_id TEXT NOT NULL,
           kind TEXT NOT NULL, shelf_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS ix_connector_imports ON connector_imports(account_id, item_id);
+        CREATE TABLE IF NOT EXISTS connector_exports (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, filename TEXT,
+          items TEXT NOT NULL, notes TEXT, ai_allowed INTEGER NOT NULL, synthetic INTEGER NOT NULL,
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS connector_drop_links (
+          token_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), token TEXT NOT NULL, tz TEXT NOT NULL,
+          email TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, delivery TEXT);
+        CREATE INDEX IF NOT EXISTS ix_connector_drop_links ON connector_drop_links(athlete_id);
+        CREATE TABLE IF NOT EXISTS connector_drop_log (
+          id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
+        cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
+        if 'via' not in cols:
+            db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
 
     # ------------------------------------------------------------------ helpers
     def utc():
@@ -159,6 +182,51 @@ def install(app, router, ctx):
         if demo.enabled():       # SYNTHETIC: no provider page, straight back to the callback
             return f'{redirect_uri(request, pid)}?code={demo.DEMO_CODE}&state={state}'
         return p.authorize_url(redirect_uri(request, pid), state, challenge)
+
+    def file_items(aid, ath, src_id, src_name, account_key, found, body, ai_allowed=True, via='connector'):
+        """File chosen Items as baseline / testing shelves: the same entry file a typed session makes."""
+        pipeline_id, module_id = mapping.TARGET[body.kind]
+        family = f'{pipeline_id.lower()}.{module_id}'
+        created, errors = [], []
+        for item_id in body.item_ids:
+            item: Item | None = found.get(item_id)
+            if item is None:
+                errors.append({'item_id': item_id, 'error': f'Not found in {src_name} any more.'})
+                continue
+            try:
+                src = mapping.source_block(src_id, src_name, item, ctx.now())
+                entry, protocol, label = mapping.build(body.kind, item, {'event': body.event, 'setting': body.setting}, src, family)
+                ai_ok = ai_allowed and not item.summary.get('no_ai')
+                if not ai_ok:
+                    label = (label[:110] + ' · no AI')[:120]
+            except (ValueError, KeyError) as exc:
+                errors.append({'item_id': item_id, 'error': str(exc)})
+                continue
+            sid = str(uuid4())
+            with LOCK, database() as db:
+                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, aid, pipeline_id, module_id, body.role, protocol, label, item.date, ctx.now()))
+                ctx.shelf_dir(sid).mkdir(parents=True, exist_ok=True)
+                shelf = must(db, 'atlas_shelves', sid, 'Shelf')
+            name = f'{module_id}_entry_{item.date.replace("-", "")}.json'
+            try:
+                ctx.accept_files(shelf, [(name, json.dumps(entry, indent=1).encode())], f'connector:{src_id}',
+                                 {'provider': src_id, 'item_id': item.id, 'device': item.summary.get('device'),
+                                  'fetched_at': src['fetched_at'], 'synthetic': item.synthetic, 'via': via,
+                                  'ai_allowed': ai_ok, **({'ai_note': exports.OURA_NOTE} if not ai_ok else {})})
+            except HTTPException as exc:
+                ctx.drop_shelf(sid)
+                errors.append({'item_id': item_id, 'error': str(exc.detail)})
+                continue
+            with LOCK, database() as db:
+                db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (str(uuid4()), account_key, aid, src_id, item.id, body.kind, sid, body.role, ctx.now()))
+            created.append({'shelf_id': sid, 'label': label, 'protocol': protocol, 'pipeline_id': pipeline_id,
+                            'module_id': module_id, 'date': item.date, 'item_id': item.id})
+        if not created and errors:
+            raise HTTPException(422, '; '.join(e['error'] for e in errors[:3]))
+        return {'created': created, 'errors': errors, 'athlete': ath['id']}
+
 
     # ------------------------------------------------------------------ coach side
     @router.get('/connectors')
@@ -303,43 +371,304 @@ def install(app, router, ctx):
             found = {i.id: i for i in p.list_items(t, body.kind, end - dt.timedelta(days=body.days), end, rec)}
         except ConnectorError as exc:
             raise HTTPException(502, str(exc)) from None
-        pipeline_id, module_id = mapping.TARGET[body.kind]
-        family = f'{pipeline_id.lower()}.{module_id}'
-        created, errors = [], []
-        for item_id in body.item_ids:
-            item: Item | None = found.get(item_id)
-            if item is None:
-                errors.append({'item_id': item_id, 'error': f'Not found in {p.name} any more.'})
-                continue
+        return file_items(aid, ath, pid, p.name, a['id'], found, body, p.ai_allowed)
+
+    # ------------------------------------------------------------------ whole-account exports (exports.py)
+    EXPORT_TTL_H = 24
+    KIND_PART = {'sleep': 'P05/sleep', 'activity': 'P11/event', 'weight': 'P07/intake', 'hrv': None}
+
+    def export_row(db, aid, eid):
+        r = db.execute('SELECT * FROM connector_exports WHERE id=? AND athlete_id=?', (eid, aid)).fetchone()
+        if r is None or r['expires_at'] < utc().isoformat():
+            raise HTTPException(404, 'This file is no longer here (a file you add is kept 24 hours, one the athlete sends 30 days). Add it again.')
+        return dict(r)
+
+    def export_items(r):
+        return {i['id']: Item(**i) for i in vault.open_(r['items'], r['id'])}
+
+    def ingest(aid, stream, name, tz, via='coach', ttl_h=EXPORT_TTL_H, max_bytes=None):
+        """Read a whole-account export once; keep only the sessions it holds (sealed), never the file."""
+        tmp_dir = ctx.data_root / '_export_tmp'
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / f'{uuid4()}.upload'
+        name = (name or 'export')[:200]
+        try:
+            size = 0
+            with open(tmp, 'wb') as fh:
+                while chunk := stream.read(8 * 1024 * 1024):
+                    size += len(chunk)
+                    if max_bytes and size > max_bytes:
+                        raise HTTPException(413, f'The file is larger than {max_bytes // 1024 ** 2} MB.')
+                    fh.write(chunk)
             try:
-                src = mapping.source_block(pid, p.name, item, ctx.now())
-                entry, protocol, label = mapping.build(body.kind, item, {'event': body.event, 'setting': body.setting}, src, family)
-            except (ValueError, KeyError) as exc:
-                errors.append({'item_id': item_id, 'error': str(exc)})
+                res = exports.read(tmp, name, tz[:64])
+            except exports.ExportError as exc:
+                raise HTTPException(422, str(exc)) from None
+            except Exception as exc:  # noqa: BLE001 - malformed archives must not 500
+                raise HTTPException(422, f'Could not read this file: {type(exc).__name__}.') from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        eid = str(uuid4())
+        items = [i.__dict__ | {'raw': None} for i in res['items']]
+        now = utc()
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_exports WHERE expires_at < ?', (now.isoformat(),))
+            db.execute('INSERT INTO connector_exports(id, athlete_id, source, source_name, filename, items, notes, ai_allowed, '
+                       'synthetic, created_at, expires_at, via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
+                        int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
+                        (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        counts = {}
+        for i in res['items']:
+            counts[i.kind] = counts.get(i.kind, 0) + 1
+        dates = sorted(i.date for i in res['items'])
+        return {'export_id': eid, 'source': res['source'], 'source_name': res['source_name'], 'filename': name, 'counts': counts,
+                'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
+                'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
+                'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
+
+    @router.post('/connectors/athletes/{aid}/exports', status_code=201)
+    def upload_export(aid: str, upload: UploadFile = File(...), tz: str = Form('UTC')):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        return ingest(aid, upload.file, upload.filename, tz)
+
+    @router.get('/connectors/athletes/{aid}/exports/{eid}/items')
+    def export_list(aid: str, eid: str, kind: str = Query(pattern='^(sleep|activity|weight|hrv)$'), days: int = Query(90, ge=1, le=3650)):
+        with database() as db:
+            r = export_row(db, aid, eid)
+            done = {x['item_id']: dict(x) for x in db.execute(
+                'SELECT i.* FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.account_id LIKE ?',
+                (aid, 'export:%'))}
+        found = [i for i in export_items(r).values() if i.kind == kind]
+        last = max((i.date for i in found), default=None)
+        start = (dt.date.fromisoformat(last) - dt.timedelta(days=days)).isoformat() if last else None
+        out = []
+        for i in sorted(found, key=lambda x: x.date, reverse=True):
+            if start and i.date <= start:
                 continue
-            sid = str(uuid4())
+            row = i.public()
+            if i.synthetic and not row['title'].startswith('SYNTHETIC'):
+                row['title'] = 'SYNTHETIC ' + row['title']
+            if kind == 'activity':
+                row['suggested_event'] = mapping.suggested_event(i)
+            imp = done.get(i.id)
+            row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
+            out.append(row)
+        return {'export_id': eid, 'source_name': r['source_name'], 'kind': kind, 'items': out, 'from': start or '', 'to': last or '',
+                'target': KIND_PART.get(kind), 'notes': json.loads(r['notes'] or '[]'), 'ai_allowed': bool(r['ai_allowed']),
+                'filable': kind in mapping.TARGET,
+                'why_not': None if kind in mapping.TARGET else
+                ('Listed only: the Atlas computes HRV from a recording, not from app scores (owner rule).' if kind == 'hrv'
+                 else 'A P07 day also needs the foods: a weigh-in fills the day form instead.')}
+
+    @router.post('/connectors/athletes/{aid}/exports/{eid}/import', status_code=201)
+    def export_import(aid: str, eid: str, body: ImportBody):
+        if body.role == 'testing' and len(body.item_ids) != 1:
+            raise HTTPException(422, 'File exactly one testing session per round (owner rule: 1 testing file per round).')
+        if body.kind == 'activity' and not (body.event or '').strip():
+            raise HTTPException(422, 'Name the event, the same name for the baselines and the testing session.')
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            r = export_row(db, aid, eid)
+        return file_items(aid, ath, r['source'], r['source_name'], f'export:{r["source"]}', export_items(r), body,
+                          True, via='export')          # no-AI is decided per session (Oura nights, also via Apple Health)
+
+    @router.delete('/connectors/athletes/{aid}/exports/{eid}')
+    def export_drop(aid: str, eid: str):
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_exports WHERE id=? AND athlete_id=?', (eid, aid))
+        return {'deleted': True}
+
+    # ------------------------------------------------------------------ athlete drop link (drop_page.py)
+    # A personal, revocable link per athlete. No login (owner rule): the unguessable token is the only key, it lets
+    # someone SEND files to the coach, never read anything back. Files are read by exports.py and deleted; the sessions
+    # wait in the coach's Incoming tray (DROP_TTL_H) until filed.
+    DROP_TTL_H = 30 * 24
+    DROP_MAX_BYTES = 2 * 1024 ** 3        # per request (Apple export.zip of several years can pass 1 GB)
+    DROP_MAX_FILES = 5                    # per request
+    DROP_DAILY = 30                       # files per link per 24 h
+    DROP_EXT = tuple(drop_page.ACCEPT.split(','))
+    FITS = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 (fills the day form)', 'hrv': 'listed only'}
+
+    def _hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def drop_link(db, aid):
+        r = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
+                       (aid,)).fetchone()
+        return dict(r) if r else None
+
+    def drop_out(r, request):
+        if not r:
+            return {'link': None}
+        token = vault.open_(r['token'], r['token_hash'])['t']
+        return {'link': f'{base_url(request)}/drop/{token}', 'created_at': r['created_at'], 'last_used_at': r['last_used_at'],
+                'email': r['email'], 'delivery': json.loads(r['delivery']) if r['delivery'] else None}
+
+    def drop_limits():
+        return {'max_mb': DROP_MAX_BYTES // 1024 ** 2, 'max_files': DROP_MAX_FILES, 'per_day': DROP_DAILY,
+                'types': list(DROP_EXT), 'kept_days': DROP_TTL_H // 24}
+
+    @router.get('/connectors/droplinks/{aid}')
+    def drop_get(aid: str, request: Request):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            r = drop_link(db, aid)
+        return {**drop_out(r, request), 'mail': mailer.status(), 'limits': drop_limits()}
+
+    @router.post('/connectors/droplinks/{aid}', status_code=201)
+    def drop_new(aid: str, body: DropBody, request: Request):
+        """A new link; the previous one stops working."""
+        email = (body.email or '').strip() or None
+        if email and ('@' not in email or any(c in email for c in ' <>,;"\'')):
+            raise HTTPException(422, 'That email address does not look right.')
+        token = secrets.token_urlsafe(32)
+        h = _hash(token)
+        now = ctx.now()
+        with LOCK, database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            db.execute('UPDATE connector_drop_links SET revoked_at=? WHERE athlete_id=? AND revoked_at IS NULL', (now, aid))
+            db.execute('INSERT INTO connector_drop_links VALUES(?,?,?,?,?,?,NULL,NULL,NULL)',
+                       (h, aid, vault.seal({'t': token}, h), (body.tz or 'UTC')[:64], email, now))
+        link = f'{base_url(request)}/drop/{token}'
+        delivery = {'mode': 'none', 'sent': False}
+        if email:
+            msg = EmailMessage()
+            msg['Subject'] = 'Your link to send training data to your coach'
+            msg['To'] = email
+            first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
+            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses the Bio-Med Pipeline Atlas. This is your '
+                            f'personal page to send files from Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit. It explains '
+                            f'how to download each file and what happens to it:\n\n{link}\n\nKeep the link to yourself. It works '
+                            f'until your coach replaces it, and it cannot show your data to anyone.\n')
+            delivery = mailer.send(msg)
             with LOCK, database() as db:
-                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
-                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, aid, pipeline_id, module_id, body.role, protocol, label, item.date, ctx.now()))
-                ctx.shelf_dir(sid).mkdir(parents=True, exist_ok=True)
-                shelf = must(db, 'atlas_shelves', sid, 'Shelf')
-            name = f'{module_id}_entry_{item.date.replace("-", "")}.json'
-            try:
-                ctx.accept_files(shelf, [(name, json.dumps(entry, indent=1).encode())], f'connector:{pid}',
-                                 {'provider': pid, 'item_id': item.id, 'device': item.summary.get('device'),
-                                  'fetched_at': src['fetched_at'], 'synthetic': item.synthetic, 'via': 'connector'})
-            except HTTPException as exc:
-                ctx.drop_shelf(sid)
-                errors.append({'item_id': item_id, 'error': str(exc.detail)})
-                continue
-            with LOCK, database() as db:
-                db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
-                           (str(uuid4()), a['id'], aid, pid, item.id, body.kind, sid, body.role, ctx.now()))
-            created.append({'shelf_id': sid, 'label': label, 'protocol': protocol, 'pipeline_id': pipeline_id,
-                            'module_id': module_id, 'date': item.date, 'item_id': item.id})
-        if not created and errors:
-            raise HTTPException(422, '; '.join(e['error'] for e in errors[:3]))
-        return {'created': created, 'errors': errors, 'athlete': ath['id']}
+                db.execute('UPDATE connector_drop_links SET delivery=? WHERE token_hash=?', (json.dumps(delivery), h))
+        with database() as db:
+            r = drop_link(db, aid)
+        return {**drop_out(r, request), 'delivery': delivery, 'mail': mailer.status(), 'limits': drop_limits()}
+
+    @router.delete('/connectors/droplinks/{aid}')
+    def drop_revoke(aid: str):
+        with LOCK, database() as db:
+            n = db.execute('UPDATE connector_drop_links SET revoked_at=? WHERE athlete_id=? AND revoked_at IS NULL',
+                           (ctx.now(), aid)).rowcount
+        return {'revoked': n}
+
+    @router.get('/connectors/athletes/{aid}/incoming')
+    def incoming(aid: str):
+        """Files the athlete sent through the drop link, newest first, with what each holds."""
+        now = utc().isoformat()
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            rows = [dict(r) for r in db.execute(
+                "SELECT * FROM connector_exports WHERE athlete_id=? AND via='athlete' AND expires_at>=? ORDER BY created_at DESC",
+                (aid, now))]
+            done = {x['item_id'] for x in db.execute(
+                'SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? '
+                'AND i.account_id LIKE ?', (aid, 'export:%'))}
+        out = []
+        for r in rows:
+            items = export_items(r).values()
+            counts, filed = {}, 0
+            for i in items:
+                counts[i.kind] = counts.get(i.kind, 0) + 1
+                filed += i.id in done
+            dates = sorted(i.date for i in items)
+            out.append({'export_id': r['id'], 'source': r['source'], 'source_name': r['source_name'], 'filename': r['filename'],
+                        'received_at': r['created_at'], 'expires_at': r['expires_at'], 'counts': counts, 'filed': filed,
+                        'from': dates[0] if dates else None, 'to': dates[-1] if dates else None,
+                        'fits': {k: FITS[k] for k in counts}, 'ai_allowed': bool(r['ai_allowed']),
+                        'synthetic': bool(r['synthetic']), 'notes': json.loads(r['notes'] or '[]')})
+        return {'incoming': out}
+
+    def drop_row(token):
+        if not token or len(token) > 100:
+            return None
+        with database() as db:
+            r = db.execute('SELECT * FROM connector_drop_links WHERE token_hash=?', (_hash(token),)).fetchone()
+            if r is None or r['revoked_at']:
+                return None
+            r = dict(r)
+            r['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (r['athlete_id'],)).fetchone() or {'name': ''})['name']
+        return r
+
+    def drop_ai_note(aid):
+        return ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider. '
+                'Oura data never is (Oura\'s terms).')
+
+    def drop_form(r, token):
+        return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']))
+
+    @app.get('/drop/{token}', include_in_schema=False)
+    def drop_landing(token: str):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        return HTMLResponse(drop_form(r, token), headers=DROP_HEADERS)
+
+    @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
+    def drop_manifest(token: str):
+        r = drop_row(token)
+        if r is None:
+            raise HTTPException(404, 'Not found.')
+        return JSONResponse(drop_page.manifest(token, r['athlete_name']), media_type='application/manifest+json',
+                            headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
+
+    @app.post('/drop/{token}', include_in_schema=False)
+    async def drop_receive(token: str, request: Request):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        try:
+            length = int(request.headers.get('content-length') or -1)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return page(drop_page.received(token, [{'filename': 'upload', 'error': 'The upload had no size. Try again from a browser.'}]), 411)
+        if length > DROP_MAX_BYTES:
+            return page(drop_page.received(token, [{'filename': 'upload', 'error':
+                        f'Too large: up to {DROP_MAX_BYTES // 1024 ** 2} MB per send. Send fewer files at a time.'}]), 413)
+        since = (utc() - dt.timedelta(hours=24)).isoformat()
+        with database() as db:
+            used = db.execute('SELECT COUNT(*) FROM connector_drop_log WHERE token_hash=? AND at>=?', (r['token_hash'], since)).fetchone()[0]
+        try:
+            form = await request.form(max_files=DROP_MAX_FILES, max_fields=4)
+        except Exception:  # noqa: BLE001 - starlette raises on too many files / malformed bodies
+            return page(drop_page.received(token, [{'filename': 'upload', 'error':
+                        f'Up to {DROP_MAX_FILES} files at a time, and only files.'}]), 400)
+        files = [f for f in form.getlist('upload') if hasattr(f, 'filename') and f.filename]
+        if not files:
+            return page(drop_page.received(token, [{'filename': 'upload', 'error': 'No file was chosen.'}]), 400)
+        results = []
+        try:
+            for f in files:
+                name = (f.filename or 'file')[:200]
+                if used >= DROP_DAILY:
+                    results.append({'filename': name, 'error': f'This link takes {DROP_DAILY} files a day. Try again tomorrow.'})
+                    continue
+                used += 1
+                if not name.lower().endswith(DROP_EXT):
+                    res = {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
+                else:
+                    try:
+                        got = await run_in_threadpool(ingest, r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
+                        res = {'ok': True, 'filename': name, 'source_name': got['source_name'],
+                               'counts': {k: n for k, n in got['counts'].items()}}
+                    except HTTPException as exc:
+                        res = {'filename': name, 'error': str(exc.detail)}
+                results.append(res)
+                with LOCK, database() as db:
+                    db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
+                               (str(uuid4()), r['token_hash'], utc().isoformat(), name, int(bool(res.get('ok'))),
+                                res.get('source_name') or res.get('error')))
+                    if res.get('ok'):
+                        db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
+        finally:
+            await form.close()
+        code = 201 if any(x.get('ok') for x in results) else 422
+        return HTMLResponse(drop_page.received(token, results), status_code=code, headers=PAGE_HEADERS)
 
     # ------------------------------------------------------------------ provider side
     def finish(request, pid, code, state, error):

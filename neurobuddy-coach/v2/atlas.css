@@ -243,3 +243,5 @@ a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .atlas-connect-planned{margin-top:10px;font-size:12px}
 .atlas-connect-planned summary{cursor:pointer;color:var(--muted)}
 .atlas-connect-planned ul{margin:6px 0 0 18px;padding:0;color:var(--muted)}
+.atlas-connect-open{border-color:var(--primary,#1f6feb);box-shadow:0 0 0 1px var(--primary,#1f6feb)}
+.atlas-connect-head .status{white-space:nowrap}

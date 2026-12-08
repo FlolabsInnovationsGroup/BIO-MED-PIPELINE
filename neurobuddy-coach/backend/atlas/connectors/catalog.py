@@ -127,13 +127,26 @@ CATALOG: dict[str, list[dict]] = {
 }
 
 
+# Whole-account exports the athlete downloads for free (exports.py reads them). Offered where their sessions land.
+EXPORT_KIND = {'P05/sleep': 'sleep', 'P11/event': 'activity', 'P07/intake': 'weight'}
+EXPORTS = [
+    {'name': 'Apple Health', 'url': None, 'how': 'iPhone Health app: your picture > Export All Health Data (export.zip). Garmin, WHOOP, Oura, Polar and most scales sync into it.'},
+    {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com', 'how': 'Account settings > Data Management > Export Your Data (a zip, emailed). Single activities: Export Original (.fit).'},
+    {'name': 'Fitbit (Google Takeout)', 'url': 'https://takeout.google.com', 'how': 'Choose only Fitbit, export as .zip.'},
+    {'name': 'WHOOP', 'url': 'https://app.whoop.com', 'how': 'In the app: menu (bottom right), Data Export, pick the dates. WHOOP emails a link to the CSV files.'},
+    {'name': 'Oura', 'url': 'https://membership.ouraring.com', 'how': "Membership Hub, Export data, Request your data (can take days). Kept out of the AI analysis (Oura's terms)."},
+    {'name': 'Polar Flow (.fit)', 'url': 'https://flow.polar.com/diary', 'how': 'Diary, open the session, Export, FIT.'},
+    {'name': 'Any watch (.fit file)', 'url': None, 'how': 'The original .fit file of a session from the watch app.'},
+]
+
+
 def for_part(pipeline_id: str, module_id: str) -> dict:
     """The window's routes for one part."""
     key = f'{pipeline_id}/{module_id}'
     signin = [{'route': 'signin', 'provider': p.id, 'name': p.name, 'kind': kind}
               for p in PROVIDERS.values() for kind, target in p.pipelines.items() if target == key]
     rest = CATALOG.get(key, [])
-    return {'part': key, 'signin': signin,
+    return {'part': key, 'signin': signin, 'export': EXPORTS if key in EXPORT_KIND else [], 'export_kind': EXPORT_KIND.get(key),
             'file': [e for e in rest if e['route'] == 'file'],
             'look': [e for e in rest if e['route'] == 'look'],
             'planned': [e for e in rest if e['route'] == 'planned']}

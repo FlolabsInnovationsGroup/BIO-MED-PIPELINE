@@ -806,7 +806,7 @@
   // Route 3, for typed parts: open the app next to the form and read the values. The Atlas never sees a password.
   const EEG_ACCEPT = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif';
   const VIDEO_RE = /\.(mp4|mov|avi|m4v|webm)$/i;
-  const cx = {aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
+  const cx = {sec: 0, export: null, drop: null, incoming: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
   const cxMod = () => cx.p.modules.find(x => x.id === cx.mid);
   const cxParts = () => cx.p.modules.filter(x => ['implemented', 'existing'].includes(x.status) && x.id !== 'ai_analysis');
   function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
@@ -814,7 +814,7 @@
     const p = st.pipelines.find(x => x.id === pid);
     if (!p) { notify('Unknown pipeline.', 'error'); return Promise.resolve(0); }
     clearInterval(cx.poll);
-    Object.assign(cx, {aid, pid, mid, p, view: null, items: null, poll: null, filed: 0, intake: !!opts.intake});
+    Object.assign(cx, {aid, pid, mid, p, view: null, items: null, poll: null, filed: 0, intake: !!opts.intake, export: null});
     const ath = findAthlete(aid);
     $('atlas-connect-context').textContent = `${p.id} ${p.name.toUpperCase()}${ath ? ' · ' + ath.name.toUpperCase() : ''}`;
     $('atlas-connect-title').textContent = 'From an app or file';
@@ -832,9 +832,10 @@
   }
   async function loadConnectors() {
     const [p, a, r] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`), api(`/v3/connectors/parts/${cx.pid}/${cx.mid}`)]);
-    cx.routes = r; cx.kind = r.signin[0]?.kind || null;
+    cx.routes = r; cx.kind = r.signin[0]?.kind || r.export_kind || null;
     const ids = new Set(r.signin.map(x => x.provider));
     cx.providers = p.providers.filter(x => ids.has(x.id)); cx.accounts = a.accounts; cx.meta = p;
+    if (r.export_kind) await loadDrop(); else { cx.drop = null; cx.incoming = []; }
     renderConnectors();
   }
   const KIND_WORD = {sleep: 'nights of sleep', activity: 'timed sessions', weight: 'weigh-ins'};
@@ -859,7 +860,7 @@
             </details>`;
       return `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(p.name)}</strong> ${state}</div>${err}${actions}${on ? note : ''}</div>`;
     }).join('');
-    return `<div class="group-heading">1 · SIGN IN AND ALLOW</div><p class="helper">The athlete signs in on the app's own page and presses Allow. Then pick the sessions to file.</p>${rows}${cx.view ? itemsHTML() : ''}`;
+    return `${H('SIGN IN AND ALLOW')}<p class="helper">The athlete signs in on the app's own page and presses Allow. Then pick the sessions to file.</p>${rows}${cx.view && cx.view !== 'export' ? itemsHTML() : ''}`;
   }
   function fileHTML() {
     const m = cxMod(), r = cx.routes;
@@ -868,7 +869,7 @@
     const apps = r.file.map(e => `<div class="atlas-connect-app"><div>${openBtn(e)} ${fit(e)}</div><p class="helper">Download ${esc(e.export)}.</p></div>`).join('');
     const notes = [...new Set(r.file.map(e => e.note).filter(Boolean))].map(n => `<p class="helper">${esc(n)}</p>`).join('');
     const accept = cx.pid === 'P02' ? EEG_ACCEPT : m.id === 'hrv' ? HRV_ACCEPT : (m.adapter?.accept || '');
-    return `<div class="group-heading">2 · OPEN THE APP AND BRING THE FILE</div>
+    return `${H('OPEN THE APP AND BRING THE FILE')}
       <p class="helper">Open the app, sign in there and download the export, then add it here.${tpl && r.file.some(e => e.fit === 'template') ? ` <a href="${esc(tpl.template_url)}" download>CSV template</a>` : ''}</p>
       <div class="atlas-connect-apps">${apps}</div>${notes}
       <div class="atlas-connect-drop" id="cx-drop">
@@ -881,7 +882,72 @@
     const apps = r.look.map(e => `<div class="atlas-connect-app"><div>${openBtn(e)}</div><p class="helper">Read ${esc(e.what)}.</p></div>`).join('');
     const type = cx.intake ? '<p class="helper">Then close this window and type the values in the chat.</p>'
       : ef ? `<div class="actions">${['baseline', 'testing'].map(role => `<button type="button" class="secondary-button small-btn" data-cx-type="${role}">Type the ${role} session</button>`).join('')}</div>` : '';
-    return `<div class="group-heading">${r.file.length ? '3' : '2'} · OPEN THE APP AND READ THE VALUES</div><p class="helper">This part is typed in. Open the app next to the Atlas and copy the values across.</p><div class="atlas-connect-apps">${apps}</div>${type}`;
+    return `${H('OPEN THE APP AND READ THE VALUES')}<p class="helper">This part is typed in. Open the app next to the Atlas and copy the values across.</p><div class="atlas-connect-apps">${apps}</div>${type}`;
+  }
+  const H = t => `<div class="group-heading">${++cx.sec} · ${t}</div>`;
+  const KIND_PLURAL = {sleep: 'nights', activity: 'sessions', weight: 'weigh-ins', hrv: 'HRV / resting-HR days (listed only: the Atlas computes HRV from a recording)'};
+  function exportHTML() {
+    const r = cx.routes, e = cx.export;
+    const apps = r.export.map(x => `<div class="atlas-connect-app"><div>${openBtn(x)}</div><p class="helper">${esc(x.how)}</p></div>`).join('');
+    const sum = e ? `<div class="atlas-connect-row"><strong>${esc(e.synthetic ? 'SYNTHETIC ' : '')}${esc(e.source_name)}</strong> <span class="helper">${esc(e.from || '')} to ${esc(e.to || '')}</span>
+        <p class="helper">${Object.entries(e.counts).map(([k, n]) => `${n} ${KIND_PLURAL[k] || k}`).join(' · ')}</p>${(e.notes || []).map(n => `<p class="helper atlas-connect-err">${esc(n)}</p>`).join('')}</div>` : '';
+    return `${H('DROP THE WHOLE-ACCOUNT EXPORT (NO SIGN-IN, NO APPROVAL)')}
+      <p class="helper">The athlete downloads their own export for free; drop it here. The Atlas reads it once, keeps only the list of sessions for 24 hours and does not keep the file.</p>
+      <details class="atlas-connect-planned"><summary>Where to get the export</summary><div class="atlas-connect-apps">${apps}</div></details>
+      <div class="atlas-connect-drop" id="cx-exp-drop"><label class="intake-plus" title="Add the export"><input type="file" id="cx-exp-file" accept=".zip,.xml,.fit,.json,.csv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add the export (.zip, export.xml, .fit, .csv), or drop it here</span></label></div>
+      ${cx.export?.via === 'athlete' ? '' : sum}${cx.view === 'export' && cx.export?.via !== 'athlete' ? itemsHTML() : ''}`;
+  }
+  // The athlete's own drop page (owner 2026-12-08): a personal link; what they send waits here, in the Incoming tray.
+  async function loadDrop() {
+    const [d, i] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/incoming`)]);
+    cx.drop = d; cx.incoming = i.incoming;
+  }
+  const atTime = t => (t || '').slice(0, 16).replace('T', ' ');
+  const SHORT = {sleep: ['night', 'nights'], activity: ['session', 'sessions'], weight: ['weigh-in', 'weigh-ins'], hrv: ['HRV / resting-HR day', 'HRV / resting-HR days']};
+  function dropHTML() {
+    const d = cx.drop || {}, lim = d.limits || {};
+    const rows = (cx.incoming || []).map(x => {
+      const what = Object.entries(x.counts).map(([k, n]) => `${n} ${(SHORT[k] || [k, k])[n === 1 ? 0 : 1]}${x.fits[k] ? ` → ${x.fits[k]}` : ''}`).join(' · ') || 'nothing usable';
+      const open = cx.export?.export_id === x.export_id && cx.view === 'export';
+      return `<div class="atlas-connect-row${open ? ' atlas-connect-open' : ''}"><div class="atlas-connect-head"><strong>${esc(x.synthetic ? 'SYNTHETIC ' : '')}${esc(x.source_name)}</strong>
+        <span class="helper">${esc(x.filename || '')} · received ${esc(atTime(x.received_at))} · ${esc(x.from || '')} to ${esc(x.to || '')}</span>
+        ${x.ai_allowed ? '' : '<span class="status warn">no AI</span>'}${x.filed ? `<span class="status ready">${x.filed} filed</span>` : '<span class="status">new</span>'}</div>
+        <p class="helper">${esc(what)}</p>
+        <div class="actions"><button type="button" class="primary-button small-btn" data-cx-incoming="${esc(x.export_id)}">Show its ${esc(KIND_WORD[cx.kind] || 'sessions')}</button>
+        <button type="button" class="secondary-button small-btn" data-cx-incoming-del="${esc(x.export_id)}">Remove</button></div></div>`;
+    }).join('');
+    const link = d.link
+      ? `<div class="actions"><input class="atlas-connect-email" id="cx-drop-link" readonly value="${esc(d.link)}" aria-label="The athlete's link"><button type="button" class="secondary-button small-btn" data-cx-drop="copy">Copy</button></div>
+         <p class="helper">Made ${esc(atTime(d.created_at))}${d.last_used_at ? ` · last file ${esc(atTime(d.last_used_at))}` : ' · nothing sent yet'}. Anyone with the link can send files; nobody can read anything through it.</p>
+         <div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email" maxlength="254" value="${esc(d.email || '')}"><button type="button" class="secondary-button small-btn" data-cx-drop="new">New link${d.email ? ' and email it' : ''}</button><button type="button" class="secondary-button small-btn" data-cx-drop="off">Switch off</button></div>`
+      : `<div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email (optional)" maxlength="254"><button type="button" class="primary-button small-btn" data-cx-drop="new">Make the athlete's link</button></div>`;
+    return `${H('THE ATHLETE SENDS THE FILE')}
+      <p class="helper">The athlete gets a personal page with a + button and how-to steps for Garmin, Polar Flow, WHOOP, Oura, Apple Health and Fitbit. What they send waits below for ${esc(lim.kept_days || 30)} days; you tick and file it. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
+      ${link}
+      <div class="group-heading">INCOMING FROM THE ATHLETE (${(cx.incoming || []).length})</div>${rows || '<p class="helper">Nothing yet.</p>'}`;
+  }
+  async function dropAction(what) {
+    if (what === 'copy') { const v = $('cx-drop-link').value; await navigator.clipboard?.writeText(v).catch(() => null); return cStatus('Link copied.', 'success'); }
+    if (what === 'off') {
+      if (!confirm('Switch off this link? The athlete can no longer send files with it. What they already sent stays.')) return;
+      await api(`/v3/connectors/droplinks/${cx.aid}`, {method: 'DELETE'}); cStatus('Link switched off.', 'success');
+    } else {
+      if (cx.drop?.link && !confirm('Make a new link? The current one stops working.')) return;
+      const email = $('cx-drop-email')?.value.trim() || null;
+      const r = await post(`/v3/connectors/droplinks/${cx.aid}`, {email, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+      if (r.delivery?.sent) cStatus(`Link emailed to ${email}.`, 'success');
+      else { await navigator.clipboard?.writeText(r.link).catch(() => null); cStatus(`Link copied${email ? ' (no email provider is set up, so send it yourself)' : ''}: ${r.link}`, 'success'); }
+    }
+    await loadDrop(); renderConnectors();
+  }
+  async function cxExport(f) {
+    cStatus(`Reading ${f.name}… a large Apple Health export can take a minute or two.`);
+    const fd = new FormData(); fd.append('upload', f); fd.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    try {
+      cx.export = await api(`/v3/connectors/athletes/${cx.aid}/exports`, {method: 'POST', body: fd});
+      cStatus(`Read the ${cx.export.source_name}. Tick the ${KIND_WORD[cx.kind]} to file.`, 'success');
+      await showItems('export');
+    } catch (e) { cStatus(e.message, 'error'); }
   }
   function plannedHTML() {
     const r = cx.routes;
@@ -891,15 +957,16 @@
     const r = cx.routes, m = cxMod();
     const demo = cx.meta.demo ? '<p class="banner atlas-connect-demo">Demo mode: every signed-in account here is SYNTHETIC. No real app is contacted.</p>' : '';
     const picker = `<label class="field">Part<select id="cx-part">${cxParts().map(x => `<option value="${esc(x.id)}" ${x.id === cx.mid ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`;
-    const none = !r.signin.length && !r.file.length && !r.look.length ? `<p class="helper">${esc(m.name)} has no app or file route yet${m.adapter?.entry_form ? '; use its own form' : ''}.</p>` : '';
+    cx.sec = 0;
+    const none = !r.signin.length && !r.export?.length && !r.file.length && !r.look.length ? `<p class="helper">${esc(m.name)} has no app or file route yet${m.adapter?.entry_form ? '; use its own form' : ''}.</p>` : '';
     $('atlas-connect-body').innerHTML = demo + picker
       + `<p class="helper">Whatever you bring in lands in <strong>${esc(cx.pid)} ${esc(m.name)}</strong> and is filed as a baseline or the testing session, exactly like a typed or uploaded one. The athlete's password never reaches the Atlas.</p>`
-      + (r.signin.length ? signinHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
+      + (r.signin.length ? signinHTML() : '') + (r.export_kind ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
   }
   function itemsHTML() {
-    const p = cx.providers.find(x => x.id === cx.view), data = cx.items;
+    const data = cx.items, srcName = cx.view === 'export' ? (cx.export?.source_name || 'Export') : cx.providers.find(x => x.id === cx.view)?.name || '';
     if (!data) return '<p class="helper">Loading…</p>';
-    const head = `<div class="group-heading">${esc(p.name.toUpperCase())}: ${esc(KIND_WORD[cx.kind])} ${esc(data.from)} to ${esc(data.to)}</div>${data.push_only ? `<p class="helper">${esc(p.name)} sends new data to the Atlas after each sync; only what arrived since connecting is listed.</p>` : ''}`;
+    const head = `<div class="group-heading">${esc(srcName.toUpperCase())}: ${esc(KIND_WORD[cx.kind])} ${esc(data.from)} to ${esc(data.to)}</div>${data.push_only ? `<p class="helper">${esc(srcName)} sends new data to the Atlas after each sync; only what arrived since connecting is listed.</p>` : ''}`;
     if (!data.items.length) return head + '<p class="helper">Nothing in this period.</p>';
     if (cx.kind === 'weight') return head + `<table class="atlas-connect-items"><tbody>${data.items.map(i => `<tr><td>${esc(i.date)}</td><td>${esc(i.title)}</td><td><button type="button" class="secondary-button small-btn" data-cx-weight="${esc(i.id)}">Use in a P07 day</button></td></tr>`).join('')}</tbody></table><p class="helper">A P07 day also needs the foods eaten, so a weigh-in fills the day form's weight and body fat; you add the foods.</p>`;
     const rows = data.items.map(i => `<tr class="${i.imported ? 'done' : ''}"><td><input type="checkbox" data-cx-item="${esc(i.id)}" ${i.imported ? 'disabled' : ''} aria-label="${esc(i.title)}"></td><td>${esc(i.date)}</td><td>${esc(i.title)}</td><td>${i.imported ? `filed as ${esc(i.imported.role)}` : ''}</td></tr>`).join('');
@@ -913,7 +980,9 @@
   }
   async function showItems(pid) {
     cx.view = pid; cx.items = null; renderConnectors();
-    try { cx.items = await api(`/v3/connectors/athletes/${cx.aid}/${pid}/items?kind=${cx.kind}&days=60`); }
+    const url = pid === 'export' ? `/v3/connectors/athletes/${cx.aid}/exports/${cx.export.export_id}/items?kind=${cx.kind}&days=3650`
+      : `/v3/connectors/athletes/${cx.aid}/${pid}/items?kind=${cx.kind}&days=60`;
+    try { cx.items = await api(url); }
     catch (e) { cx.view = null; cStatus(e.message, 'error'); }
     renderConnectors();
   }
@@ -945,12 +1014,13 @@
     if (cx.kind === 'activity' && !body.event) return cStatus('Name the event first.', 'error');
     $('cx-import').disabled = true; cStatus('Filing…');
     try {
-      const r = await post(`/v3/connectors/athletes/${cx.aid}/${cx.view}/import`, body);
+      const r = await post(cx.view === 'export' ? `/v3/connectors/athletes/${cx.aid}/exports/${cx.export.export_id}/import` : `/v3/connectors/athletes/${cx.aid}/${cx.view}/import`, body);
       cx.filed += r.created.length;
       const errs = r.errors.length ? ` ${r.errors.length} not filed: ${r.errors.map(e => e.error).join(' ')}` : '';
       cStatus(`Filed ${r.created.length} ${role} session(s).${errs}`, errs ? 'error' : 'success');
       await loadDirectory();
       if (role === 'testing' && r.created.length) await runIfReady(r.created[0].label, r.created[0].protocol);
+      if (cx.export?.via === 'athlete') await loadDrop();
       await showItems(cx.view);
     } catch (e) { cStatus(e.message, 'error'); if ($('cx-import')) $('cx-import').disabled = false; }
   }
@@ -1003,7 +1073,7 @@
     const set = (id, v) => { const el = $(id); if (el && v != null) el.value = v; };
     set('ent-date', i.date); set('ent-bm', i.summary.body_mass_kg); set('ent-bf', i.summary.body_fat_pct);
     if (i.summary.body_fat_pct != null) set('ent-bfm', i.summary.body_fat_method || 'bia_scale');
-    $('atlas-entry-status').textContent = `Weight from ${cx.providers.find(p => p.id === cx.view)?.name || 'the app'}${i.synthetic ? ' (SYNTHETIC)' : ''}. Add the foods, then save.`;
+    $('atlas-entry-status').textContent = `Weight from ${cx.view === 'export' ? cx.export?.source_name : cx.providers.find(p => p.id === cx.view)?.name || 'the app'}${i.synthetic ? ' (SYNTHETIC)' : ''}. Add the foods, then save.`;
   }
   const cxBody = $('atlas-connect-body');
   cxBody?.addEventListener('click', e => {
@@ -1024,17 +1094,27 @@
     });
     if (b.dataset.cxType) { const role = b.dataset.cxType; $('atlas-connect-dialog').close(); openEntry(cx.aid, cx.mid, role); }
     if (b.id === 'cx-import') safe(importTicked);
+    if (b.dataset.cxDrop) safe(() => dropAction(b.dataset.cxDrop));
+    if (b.dataset.cxIncoming) { cx.export = {...cx.incoming.find(x => x.export_id === b.dataset.cxIncoming), via: 'athlete'}; safe(() => showItems('export')); }
+    if (b.dataset.cxIncomingDel) safe(async () => {
+      if (!confirm('Remove this file from the tray? Sessions already filed stay.')) return;
+      await api(`/v3/connectors/athletes/${cx.aid}/exports/${b.dataset.cxIncomingDel}`, {method: 'DELETE'});
+      if (cx.export?.export_id === b.dataset.cxIncomingDel) { cx.export = null; cx.view = null; }
+      await loadDrop(); renderConnectors();
+    });
     if (b.dataset.cxWeight) useWeight(b.dataset.cxWeight);
   });
   cxBody?.addEventListener('change', e => {
-    if (e.target.id === 'cx-part') { cx.mid = e.target.value; cx.view = null; cStatus(''); safe(loadConnectors); }
+    if (e.target.id === 'cx-part') { cx.mid = e.target.value; const keep = cx.view === 'export' && cx.export; cx.view = null; cStatus(''); safe(async () => { await loadConnectors(); if (keep && cx.routes.export_kind) await showItems('export'); }); }
+    if (e.target.id === 'cx-exp-file') { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => cxExport(f)); }
     if (e.target.id === 'cx-file') { const files = [...e.target.files]; e.target.value = ''; safe(() => cxFiles(files, $('cx-file-role').value)); }
   });
-  cxBody?.addEventListener('dragover', e => { const z = e.target.closest('#cx-drop'); if (z) { e.preventDefault(); z.classList.add('drag-over'); } });
-  cxBody?.addEventListener('dragleave', e => e.target.closest('#cx-drop')?.classList.remove('drag-over'));
+  cxBody?.addEventListener('dragover', e => { const z = e.target.closest('#cx-drop, #cx-exp-drop'); if (z) { e.preventDefault(); z.classList.add('drag-over'); } });
+  cxBody?.addEventListener('dragleave', e => e.target.closest('#cx-drop, #cx-exp-drop')?.classList.remove('drag-over'));
   cxBody?.addEventListener('drop', e => {
-    const z = e.target.closest('#cx-drop'); if (!z || !e.dataTransfer.files.length) return;
+    const z = e.target.closest('#cx-drop, #cx-exp-drop'); if (!z || !e.dataTransfer.files.length) return;
     e.preventDefault(); z.classList.remove('drag-over');
+    if (z.id === 'cx-exp-drop') { const f = e.dataTransfer.files[0]; safe(() => cxExport(f)); return; }
     const files = [...e.dataTransfer.files]; safe(() => cxFiles(files, $('cx-file-role').value));
   });
   // The P02 EEG workspace (shelf-ui.js) has its own athlete rows: its "From an app or file" button lands here.

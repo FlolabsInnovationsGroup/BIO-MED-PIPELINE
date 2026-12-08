@@ -1552,7 +1552,33 @@ def install(app, base):
             if cutoff and r['created_at'] < cutoff:
                 excluded.append({'report_id': r['report_id'], 'reason': 'outside date range'})
                 return False
+            blocked = no_ai_source(r['report_id'])
+            if blocked:
+                excluded.append({'report_id': r['report_id'], 'reason': blocked})
+                return False
             return True
+
+        def no_ai_source(report_id):
+            # Sessions from a source whose terms forbid AI use (Oura) are filed with provenance ai_allowed=false;
+            # every report built on such a shelf stays out of the AI analysis (owner 2026-12-08).
+            row = db.execute('SELECT inputs FROM atlas_reports WHERE id=?', (report_id,)).fetchone()
+            try:
+                inp = json.loads(row[0]) if row and row[0] else {}
+            except ValueError:
+                return None
+            ids = [inp.get('test_shelf_id')] + list(inp.get('baseline_shelf_ids') or [])
+            ids = [i for i in ids if isinstance(i, str)]
+            if not ids:
+                return None
+            q = ','.join('?' * len(ids))
+            for (prov,) in db.execute(f'SELECT provenance FROM atlas_shelves WHERE id IN ({q})', ids):
+                try:
+                    pv = json.loads(prov) if prov else {}
+                except ValueError:
+                    continue
+                if isinstance(pv, dict) and pv.get('ai_allowed') is False:
+                    return f"built on data from {pv.get('provider', 'a source')} whose terms forbid AI use"
+            return None
 
         def protocol_of(r):
             # Parts that keep one test per protocol (P04 exercises, P05 parts, P11 sports) have one current report

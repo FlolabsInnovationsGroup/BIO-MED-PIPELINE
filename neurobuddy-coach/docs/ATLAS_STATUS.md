@@ -259,12 +259,17 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | Demo mode `ATLAS_CONNECTORS_DEMO=1`: every provider answered by SYNTHETIC data, sign-in page skipped | implemented/tested |
 | P07 filed directly from a weigh-in | blocked by design: a P07 day needs the foods, so weight only prefills the form |
 | Oura (terms forbid AI use of API data), WHOOP (manual approval), Strava (2026 terms: data shown only to that user), Fitbit/Google Health (restricted scopes, review), Apple Health / Health Connect (no cloud API) | deferred |
+| Whole-account export readers (`connectors/exports.py`, owner 2026-12-08): Apple Health export.zip / export.xml (stream-parsed: nights, workouts, weigh-ins, HRV SDNN + RHR), Garmin Connect full export (summarizedActivities, sleepData, weight JSON, nested .FIT zips), single .FIT files (fitdecode, MIT) incl. Garmin "Export Original" and Polar Flow FIT, Fitbit Google Takeout (sleep, exercise), WHOOP CSV (sleeps without naps, workouts, physiological cycles), Oura CSV (new and old layout). The coach drops the file in the window, ticks sessions and files baseline / testing into P05 Sleep or P11 Event; weigh-ins prefill P07; HRV is listed only (owner rule: HRV is computed from a recording). The file is deleted after reading; the session list is sealed for 24 h | fixture-only: tested on SYNTHETIC files built to each documented layout. **No reader has been checked against a real account's export.** |
+| Oura no-AI rule for exports: every Oura night (also Oura nights inside Apple Health, by sourceName) is filed with provenance `ai_allowed: false`; reports built on such shelves are excluded from the AI scope with the reason shown | implemented/tested |
+| Athlete drop page `/drop/<token>` (owner 2026-12-08): one personal link per athlete (32-byte token, sealed at rest, looked up by SHA-256; a new link revokes the old one; the coach can switch it off; copy or email). Plain HTML, no script, strict CSP; big + button, how-to-export steps for Garmin, Polar Flow, WHOOP, Oura, Apple Health, Fitbit with Open-app buttons; "Received" page lists what was read, never the data. Limits: .zip/.fit/.csv/.xml/.json only, 5 files and 2048 MB per send (Content-Length required), 30 files per link per 24 h; unknown content refused by the readers. Files land in the coach's "Incoming from the athlete" tray (30 days) with app, file name, dates, counts and target pipeline; filed like any export | implemented/tested (API + browser, SYNTHETIC) |
+| Web Share Target manifest on the drop page (Android: add to home screen, then share a file from the watch app to it) | built, **not tested on a phone** |
+| Health Connect (Android) export, Fitbit weight files (unit not stated in the export), Polar Flow whole-account download (JSON) | not built: format not documented / not checked |
 
 ## Not in this release
 
 | Item | Status |
 |---|---|
-| P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
+| P05 readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
 | P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08 surface/routine; P09 load and return to performance; P11 history | listed in the atlas as planned (spec P2) |
 | App connectors WHOOP, Oura, Strava, TrainingPeaks, Google Health | deferred (see Connectors: terms or approval) |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |

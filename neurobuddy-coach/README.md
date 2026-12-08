@@ -108,6 +108,15 @@ Redirect / callback URL to register with each provider: `{ATLAS_PUBLIC_BASE_URL}
 (`garmin`, `polar`, `withings`, `concept2`). Garmin push and ping URL: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/garmin/push`
 (checked against the `garmin-client-id` header).
 
+## App exports and the athlete's drop page
+
+No approval needed: the athlete (or coach) downloads the file their app already offers (Apple Health export.zip,
+Garmin Connect export or a single activity's .fit, Polar Flow .fit, Fitbit Google Takeout, WHOOP CSV, Oura CSV).
+The coach drops it in "From an app or file" under P05 Sleep, P11 Event or P07, or makes the athlete's personal link
+there (`/drop/<token>`) so the athlete sends it from their phone. What they send waits in "Incoming from the athlete"
+for 30 days; the coach ticks and files it. Readers are tested on SYNTHETIC files only (`connectors/synthetic_exports.py`).
+Oura data is never sent to the AI analysis. Set `ATLAS_PUBLIC_BASE_URL` so the link uses the public address.
+
 ## Testing
 
 ```bash
