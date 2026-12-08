@@ -1675,8 +1675,69 @@
   const INTAKE_STORE = 'atlas.intake';
   const INTAKE_ACTIVE = ['queued', 'running', 'generating_report'];
   class Cancelled extends Error {}
-  const loadIntakeState = () => { try { return JSON.parse(localStorage.getItem(INTAKE_STORE) || 'null'); } catch { return null; } };
-  const saveIntake = () => { try { const {pid, ...keep} = st.intake; localStorage.setItem(INTAKE_STORE, JSON.stringify(keep)); } catch {} };
+  // Conversations (owner 2026-12-08): one per team (create the team, add its athletes) and one per athlete (the
+  // pipeline-by-pipeline prompting). Kept in this browser: {current: key, convos: {'team:<id>' | 'ath:<id>' | 'new': state}}.
+  const CONVO_STORE = 'atlas.intake.convos';
+  const convoKey = x => x.athlete_id ? `ath:${x.athlete_id}` : x.team_id ? `team:${x.team_id}` : 'new';
+  function convoStore() {
+    let c = null;
+    try { c = JSON.parse(localStorage.getItem(CONVO_STORE) || 'null'); } catch {}
+    if (!c) {                                   // the single conversation of earlier versions becomes the first one
+      c = {current: 'new', convos: {}};
+      try { const old = JSON.parse(localStorage.getItem(INTAKE_STORE) || 'null'); if (old) { c.convos[convoKey(old)] = old; c.current = convoKey(old); } } catch {}
+    }
+    return c;
+  }
+  const writeStore = c => { try { localStorage.setItem(CONVO_STORE, JSON.stringify(c)); } catch {} };
+  const loadIntakeState = () => { const c = convoStore(); return c.convos[c.current] || null; };
+  const saveIntake = () => {
+    if (!st.intake) return;
+    const {pid, ...keep} = st.intake, c = convoStore(), key = convoKey(keep);
+    if (key !== c.current) delete c.convos[c.current];          // 'new' became a team, or a team picked its athlete
+    c.convos[key] = keep; c.current = key; writeStore(c);
+  };
+  const freshConvo = (team, athlete) => ({step: athlete ? (st.pipelines.find(p => !p.hidden)?.id || 'P01') : team ? 'athlete' : 'team',
+    team_id: team?.id || null, team_name: team?.name || '', athlete_id: athlete?.id || null, athlete_name: athlete?.name || '', runs: {}, done: {}, log: []});
+  function switchConvo(key, seed) {
+    cancelAsk();
+    if (st.intake) saveIntake();
+    const c = convoStore();
+    st.intake = c.convos[key] || seed || freshConvo(null, null);
+    st.intake.runs ||= {}; st.intake.done ||= {}; st.intake.log ||= [];
+    if (st.intake.log.at(-1)?.ask) st.intake.log.pop();   // the unanswered question is asked again below
+    c.current = convoKey(st.intake); c.convos[c.current] = st.intake; writeStore(c);
+    renderIntakeLog();
+    if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). I will go through the pipelines one by one.`
+      : st.intake.team_id ? `This is the conversation of team ${st.intake.team_name}. Add its athletes here; each athlete gets a conversation of their own.` : 'A new team: give it a name, then add its athletes.');
+    closeConvoMenu();
+    safe(() => intakeGo(st.intake.step, true));
+  }
+  // The sliding team menu (top right of the Input tab): teams, with their athletes as nested folders.
+  async function renderConvoMenu() {
+    const dir = await api('/v3/directory?pipeline_id=P01');
+    const c = convoStore(), cur = c.current;
+    const has = k => c.convos[k]?.log?.length ? ' <span class="convo-dot" title="Conversation started">●</span>' : '';
+    $('convo-menu-body').innerHTML = `<button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
+      + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
+          <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span aria-hidden="true">▱</span> ${esc(t.name)}<small>${t.athletes.length} athlete(s)${has('team:' + t.id)}</small></button>
+          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${has('ath:' + a.id)}</button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
+        : '<p class="helper">No teams yet.</p>');
+    st.convoDir = dir;
+  }
+  function closeConvoMenu() { $('convo-menu')?.classList.remove('open'); $('convo-toggle')?.setAttribute('aria-expanded', 'false'); }
+  $('convo-toggle')?.addEventListener('click', () => {
+    const m = $('convo-menu'), open = !m.classList.contains('open');
+    m.classList.toggle('open', open); $('convo-toggle').setAttribute('aria-expanded', String(open));
+    if (open) safe(renderConvoMenu);
+  });
+  $('convo-close')?.addEventListener('click', closeConvoMenu);
+  $('convo-menu-body')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-convo]'); if (!b) return;
+    const key = b.dataset.convo, dir = st.convoDir || {teams: []};
+    const team = dir.teams.find(t => t.id === b.dataset.team), ath = team?.athletes.find(a => a.id === b.dataset.athlete);
+    if (key === 'new') { const c = convoStore(); delete c.convos.new; writeStore(c); return switchConvo('new', freshConvo(null, null)); }
+    switchConvo(key, freshConvo(team, ath));
+  });
   const intakeSteps = () => ['team', 'athlete', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
   const intakeParts = p => p.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
   const athleteName = () => st.intake.athlete_name;
@@ -1703,7 +1764,7 @@
   function ask(q) {
     return new Promise((resolve, reject) => {
       if (st.ask) st.ask.reject(new Cancelled());
-      if (q.text) say('bot', q.text);
+      if (q.text) { say('bot', q.text); st.intake.log.at(-1).ask = true; saveIntake(); }
       const done = () => { st.ask = null; $('intake-ask').innerHTML = ''; $('intake-form').hidden = true; };
       st.ask = {q, resolve: (v, shown) => { done(); if (shown !== undefined) say('coach', shown); resolve(v); }, reject: e => { done(); reject(e); }};
       renderAsk();
@@ -1751,7 +1812,7 @@
     st.intake.runs ||= {}; st.intake.done ||= {};
     if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
     renderIntakeLog();
-    if (fresh) say('bot', 'Hi coach. I will ask you for each pipeline\'s data one question at a time, for one athlete. Everything you give me is saved into the pipelines exactly as if you had entered it on each pipeline page.');
+    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation: switch with Teams at the top right. For an athlete, I ask for each pipeline\'s data one question at a time and save it exactly as if it were entered on the pipeline page.');
     else if (st.intake.step !== 'team') say('bot', `Picking up where we left off: ${st.intake.step === 'athlete' ? 'the athlete' : st.intake.step === 'done' ? 'the summary' : st.intake.step}.`);
     await intakeGo(st.intake.step, true);
     watchIntake();
@@ -1776,7 +1837,13 @@
   }
   $('intake-rail').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.id === 'intake-restart') { if (!confirm('Start a new intake? Nothing already saved is deleted.')) return; cancelAsk(); localStorage.removeItem(INTAKE_STORE); st.intake = null; safe(loadIntake); return; }
+    if (b.id === 'intake-restart') {
+      if (!confirm('Clear this conversation and start it again? Nothing already saved is deleted.')) return;
+      const x = st.intake, c = convoStore(); delete c.convos[c.current]; writeStore(c); st.intake = null;
+      switchConvo(convoKey(x), freshConvo(x.team_id ? {id: x.team_id, name: x.team_name} : null, x.athlete_id ? {id: x.athlete_id, name: x.athlete_name} : null)); return;
+    }
+    if (b.dataset.go && st.intake.athlete_id && ['team', 'athlete'].includes(b.dataset.go))     // the team's own conversation
+      return switchConvo(`team:${st.intake.team_id}`, freshConvo({id: st.intake.team_id, name: st.intake.team_name}, null));
     if (b.dataset.go) safe(() => intakeGo(b.dataset.go, true));
     if (b.dataset.check) openCheck(b.dataset.check);
   });
@@ -1848,10 +1915,12 @@
     if (!team) { say('bot', 'That team no longer exists.'); st.intake.team_id = null; return teamStep(); }
     const v = await ask({text: `Team ${team.name}. Now the athlete: type a new athlete name, or pick one from this team.`, input: 'text', placeholder: 'New athlete name',
       chips: team.athletes.map(a => ({label: a.name, value: a}))});
-    if (typeof v === 'string') { const a = await post('/v3/athletes', {team_id: team.id, name: v.trim().slice(0, 80)}); Object.assign(st.intake, {athlete_id: a.id, athlete_name: a.name || v}); say('bot', `Created athlete ${athleteName()}.`); }
-    else Object.assign(st.intake, {athlete_id: v.id, athlete_name: v.name});
-    st.intake.runs = {}; st.intake.done = {}; saveIntake();
-    say('bot', `Good. I will now go through the pipelines one by one for ${athleteName()}. You can skip any pipeline with the Skip button under the chat, or jump with the steps on the left.`);
+    let a = v;
+    if (typeof v === 'string') { a = await post('/v3/athletes', {team_id: team.id, name: v.trim().slice(0, 80)}); a = {id: a.id, name: a.name || v}; say('bot', `Created athlete ${a.name}. Opening ${a.name}'s own conversation (team ${team.name} keeps this one for adding athletes).`); }
+    else say('bot', `Opening ${a.name}'s conversation.`);
+    st.intake.step = 'athlete'; saveIntake();                     // the team conversation waits for the next athlete
+    switchConvo(`ath:${a.id}`, freshConvo({id: team.id, name: team.name}, a));
+    throw new Cancelled();
   }
   // Typed answer for the bottom box
   $('intake-form').addEventListener('submit', e => {

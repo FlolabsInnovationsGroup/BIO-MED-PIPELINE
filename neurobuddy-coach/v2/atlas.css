@@ -269,3 +269,18 @@ body.embed .main{max-width:none;padding:18px 22px}
 .intake-folder .intake-step .fi{margin-right:6px}
 .intake-ask-btn{font-size:11px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--muted);padding:0 8px;cursor:pointer}
 .intake-ask-btn:disabled{opacity:.4}
+
+/* Team / athlete conversations: sliding menu from the top right (owner 2026-12-08) */
+.convo-head{display:flex;gap:10px;align-items:center}
+.convo-menu{position:fixed;top:0;right:0;height:100vh;width:min(360px,92vw);z-index:40;background:#10182d;border-left:1px solid var(--outline);box-shadow:-20px 0 60px #0008;padding:20px 18px;overflow-y:auto;transform:translateX(105%);transition:transform .25s ease}
+.convo-menu.open{transform:none}
+.convo-menu-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px}
+#convo-menu-body{display:grid;gap:10px;margin-top:10px}
+.convo-team{border:1px solid #303c59;border-radius:11px;background:#161f35;overflow:hidden}
+.convo-team-btn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:transparent;border:0;color:var(--text);padding:10px 12px;font-weight:700;font-size:13px;cursor:pointer}
+.convo-team-btn small{font-weight:500;color:var(--muted);font-size:11px}
+.convo-team-btn.current,.convo-ath.current{background:#2c2a56}
+.convo-athletes{display:grid;gap:4px;padding:4px 8px 10px 18px;border-top:1px solid #303c59}
+.convo-ath{text-align:left;border:1px solid transparent;border-radius:8px;background:#1a2440;color:var(--text);padding:7px 10px;font-size:12px;cursor:pointer}
+.convo-ath:hover,.convo-team-btn:hover{border-color:var(--accent)}
+.convo-dot{color:var(--teal,#4fd1c5);font-size:9px;margin-left:4px}
