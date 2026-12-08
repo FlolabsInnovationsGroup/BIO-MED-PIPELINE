@@ -38,18 +38,19 @@
 
       <section id="view-atlas" class="view atlas-view">
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></header>
+        <div class="atlas-legend" aria-label="Sub-pipeline status legend"><span class="atlas-module atlas-implemented">Real data and calculations</span><span class="atlas-module atlas-fixture">Calculations ready, synthetic fixture data only</span><span class="atlas-module atlas-reference">Reference to another pipeline (not recalculated)</span><span class="atlas-module atlas-planned">Planned</span></div>
         <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
       </section>
 
       <section id="view-pipeline" class="view atlas-view" hidden>
         <div class="atlas-crumbbar"><nav class="atlas-crumbs" aria-label="Breadcrumb" id="pipeline-crumbs"></nav></div>
         <header class="page-header"><div><div class="eyebrow" id="pipeline-eyebrow">PIPELINE</div><h1 id="pipeline-title">Pipeline</h1><p id="pipeline-scope"></p></div>
-          <label class="field atlas-inline-field">Sub-pipeline<select id="module-select"></select></label></header>
+          <label class="field atlas-inline-field">Process this part<select id="module-select"></select></label></header>
         <div id="pipeline-sources" class="atlas-sources" aria-label="Data sources for this sub-pipeline"></div>
         <div id="pipeline-planned" class="panel" hidden></div>
         <div id="pipeline-workspace" class="workspace-grid">
           <section class="panel library-panel" aria-labelledby="atlas-dir-title">
-            <div class="panel-title"><div><div class="eyebrow">SHARED DIRECTORY · THIS PIPELINE'S SHELVES</div><h2 id="atlas-dir-title">Teams &amp; Athletes</h2></div>
+            <div class="panel-title"><div><div class="eyebrow">SHARED DIRECTORY · EVERY PART OF THIS PIPELINE</div><h2 id="atlas-dir-title">Teams &amp; Athletes</h2></div>
               <div class="library-panel-actions"><button type="button" id="atlas-add-team" class="primary-button small-btn">+ Team</button><input id="atlas-search" class="search-field" type="search" placeholder="Search teams, athletes, shelves" aria-label="Search directory"></div></div>
             <div id="atlas-tree" class="tree" aria-live="polite"></div>
           </section>

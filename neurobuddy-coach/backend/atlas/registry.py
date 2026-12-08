@@ -2,6 +2,9 @@
 
 Status values are honest labels shown in the UI:
   implemented  real parser + calculations in this repository, tested
+  fixture      real parser + calculations, but the only data source is a labelled synthetic fixture
+               (the spec says no verified real dataset exists yet); real exports in the same format work
+  reference    shows another pipeline's observations without recalculating them (no double counting)
   existing     Neuro-Buddy's existing engine, reached through its own workspace
   planned      listed so the atlas is complete; no processing yet
   deferred     intentionally postponed by the specification
@@ -9,6 +12,7 @@ Status values are honest labels shown in the UI:
 from __future__ import annotations
 
 IMPLEMENTED, EXISTING, PLANNED, DEFERRED = 'implemented', 'existing', 'planned', 'deferred'
+FIXTURE, REFERENCE = 'fixture', 'reference'
 
 
 def _m(module_id, name, status=PLANNED, **extra):
@@ -19,10 +23,10 @@ PIPELINES = [
     {'id': 'P01', 'slug': 'physiological', 'name': 'Physiological',
      'scope': 'Heart-rate variability, resting heart rate, cardiovascular response, VO2 max, lactate and biomarkers.',
      'modules': [_m('hrv', 'HRV / resting heart rate', IMPLEMENTED, engine='atlas.hrv'),
-                 _m('cardio_response', 'Cardiovascular response'),
-                 _m('vo2max', 'VO2 max'),
-                 _m('lactate', 'Lactate'),
-                 _m('biomarkers', 'Biomarkers')]},
+                 _m('cardio_response', 'Cardiovascular response / HR recovery', IMPLEMENTED, engine='atlas.cardio'),
+                 _m('vo2max', 'VO2 max', IMPLEMENTED, engine='atlas.vo2'),
+                 _m('lactate', 'Lactate', IMPLEMENTED, engine='atlas.lactate'),
+                 _m('biomarkers', 'Biomarkers', IMPLEMENTED, engine='atlas.biomarkers')]},
     {'id': 'P02', 'slug': 'neural', 'name': 'Neural & cognitive',
      'scope': 'EEG (Neuro-Buddy): oddball, motor imagery, sleep and unspecified; reaction time; neurofeedback later.',
      'modules': [_m('eeg', 'EEG (Neuro-Buddy)', EXISTING, engine='neurobuddy_v2',
@@ -37,10 +41,10 @@ PIPELINES = [
      'scope': 'Strength, power, sprint, acceleration, endurance, workload, agility and VO2 max.',
      'modules': [_m('strength_power', 'Strength / power'), _m('sprint', 'Sprint / acceleration'),
                  _m('endurance', 'Endurance'), _m('workload', 'Workload'), _m('agility', 'Agility'),
-                 _m('vo2max_ref', 'VO2 max (from P01, not recomputed)')]},
+                 _m('vo2max_ref', 'VO2 max (from P01, not recomputed)', REFERENCE, references='P01/vo2max')]},
     {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery & readiness',
      'scope': 'Sleep, HRV and RHR trends, wellness, recovery and readiness.',
-     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)'), _m('wellness', 'Wellness'),
+     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'), _m('wellness', 'Wellness'),
                  _m('readiness', 'Recovery / readiness')]},
     {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
      'scope': 'Mood, motivation, RPE, stress, consistency and competitive psychology.',
@@ -80,18 +84,64 @@ PROVIDERS = {
     'downloads_rr': {
         'id': 'downloads_rr', 'name': 'Downloads: RR interval or WFDB files', 'kind': 'local_file',
         'status': IMPLEMENTED, 'modules': ['P01/hrv'],
-        'note': 'RR interval CSV/TXT (one interval per row, ms or s), or a WFDB header (.hea) with its beat '
-                'annotation file.'},
+        'note': 'RR interval CSV/TXT (one interval per row, ms or s), raw single-lead ECG CSV (ecg_mv column and a '
+                '"# fs_hz" line; beats detected with NeuroKit2), or a WFDB header (.hea) with its beat annotation file.'},
     'openneuro': {
         'id': 'openneuro', 'name': 'OpenNeuro (Neuro-Buddy EEG connector)', 'kind': 'public_dataset',
         'status': EXISTING, 'modules': ['P02/eeg'], 'dataset_url': 'https://openneuro.org/'},
     'downloads_eeg': {
         'id': 'downloads_eeg', 'name': 'Downloads: EEG files (Neuro-Buddy)', 'kind': 'local_file',
         'status': EXISTING, 'modules': ['P02/eeg']},
+    'synthetic_cpet': {
+        'id': 'synthetic_cpet', 'name': 'Synthetic CPET fixture (labelled)', 'kind': 'fixture', 'status': FIXTURE,
+        'modules': ['P01/vo2max'],
+        'note': 'No verified public repeated-athlete CPET dataset exists (spec section 13). Known-answer synthetic tests '
+                'verify parsing, units and the VO2 calculations. Reports made from them are marked SYNTHETIC.'},
+    'downloads_cpet': {
+        'id': 'downloads_cpet', 'name': 'Downloads: CPET export or device estimates (CSV)', 'kind': 'local_file',
+        'status': IMPLEMENTED, 'modules': ['P01/vo2max'],
+        'note': 'CPET time series with time_s and a VO2 column that declares its unit (vo2_l_min, vo2_ml_min or '
+                'vo2_ml_kg_min), optional vco2, hr_bpm, workload_w, phase; or device estimates (date, vo2max_ml_kg_min).'},
+    'synthetic_lactate': {'id': 'synthetic_lactate', 'name': 'Synthetic lactate test fixtures (labelled)', 'kind': 'fixture',
+                          'status': FIXTURE, 'modules': ['P01/lactate'],
+                          'note': 'No verified public repeated-athlete lactate dataset; known-answer fixtures test the threshold methods.'},
+    'downloads_lactate': {'id': 'downloads_lactate', 'name': 'Downloads: lactate stage table (CSV)', 'kind': 'local_file',
+                          'status': IMPLEMENTED, 'modules': ['P01/lactate'],
+                          'note': 'workload_w or speed_kmh, lactate_mmol_l, optional hr_bpm; one row per stage.'},
+    'synthetic_hr_response': {'id': 'synthetic_hr_response', 'name': 'Synthetic HR response fixtures (labelled)', 'kind': 'fixture',
+                              'status': FIXTURE, 'modules': ['P01/cardio_response'],
+                              'note': 'Known-answer HR tests: rest, a standard exercise bout and recovery.'},
+    'downloads_hr': {'id': 'downloads_hr', 'name': 'Downloads: HR time series (CSV)', 'kind': 'local_file', 'status': IMPLEMENTED,
+                     'modules': ['P01/cardio_response'], 'note': 'time_s, hr_bpm, phase (rest, exercise, recovery).'},
+    'synthetic_labs': {'id': 'synthetic_labs', 'name': 'Synthetic lab panels (labelled)', 'kind': 'fixture', 'status': FIXTURE,
+                       'modules': ['P01/biomarkers'], 'note': 'Known-answer lab results with units, methods and lab ranges.'},
+    'downloads_labs': {'id': 'downloads_labs', 'name': 'Downloads: lab results (CSV)', 'kind': 'local_file', 'status': IMPLEMENTED,
+                       'modules': ['P01/biomarkers'],
+                       'note': 'date, marker, value, unit, method, reference_low, reference_high, lab. Units are never converted.'},
+    'dataset_treadmill_cpet': {
+        'id': 'dataset_treadmill_cpet', 'name': 'PhysioNet: treadmill maximal exercise tests (Malaga), research use only',
+        'kind': 'public_dataset', 'status': IMPLEMENTED, 'modules': ['P01/vo2max', 'P01/cardio_response'],
+        'dataset_url': 'https://physionet.org/content/treadmill-exercise-cardioresp/1.0.1/',
+        'license': 'PhysioNet Contributor Review Health Data License 1.5.0',
+        'license_url': 'https://physionet.org/content/treadmill-exercise-cardioresp/view-license/1.0.1/',
+        'note': '992 breath-by-breath treadmill tests, 857 people, some tested 3-5 times. Research use only, no sharing: '
+                'fetched only after you acknowledge the licence, never shipped with the app.'},
+    'dataset_trinity_gxt': {
+        'id': 'dataset_trinity_gxt', 'name': 'Zenodo: graded incremental tests, Trinity College Dublin (CC BY 4.0)',
+        'kind': 'public_dataset', 'status': IMPLEMENTED, 'modules': ['P01/lactate'],
+        'dataset_url': 'https://zenodo.org/records/10841412', 'license': 'CC BY 4.0',
+        'license_url': 'https://creativecommons.org/licenses/by/4.0/',
+        'note': '835 anonymous tests (cycling, running, rowing, kayaking) with stage lactate, HR and VO2.'},
+    'dataset_nhanes': {
+        'id': 'dataset_nhanes', 'name': 'CDC NHANES 2017-2018 laboratory data (public domain)',
+        'kind': 'public_dataset', 'status': IMPLEMENTED, 'modules': ['P01/biomarkers'],
+        'dataset_url': 'https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/default.aspx?BeginYear=2017',
+        'license': 'Public domain (U.S. government work)', 'license_url': 'https://www.cdc.gov/nchs/data_access/restrictions.htm',
+        'note': 'General population, one blood draw per person, no exam dates or clinical reference ranges released.'},
     'polar': {'id': 'polar', 'name': 'Polar', 'kind': 'app', 'status': PLANNED, 'modules': ['P01/hrv'],
               'requirements': 'Provider terms review and approved credentials; no raw RR assumed until confirmed.'},
     'garmin': {'id': 'garmin', 'name': 'Garmin Health / Activity', 'kind': 'app', 'status': PLANNED,
-               'modules': ['P01/hrv', 'P04/endurance', 'P05/sleep'],
+               'modules': ['P01/hrv', 'P01/vo2max', 'P04/endurance', 'P05/sleep'],
                'requirements': 'Garmin developer program approval, consent flow, push or ping/pull integration.'},
     'whoop': {'id': 'whoop', 'name': 'WHOOP v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
               'requirements': 'Registered app, OAuth grants, webhooks with refresh and revocation.'},
@@ -121,3 +171,9 @@ def module(pipeline_id: str, module_id: str) -> dict | None:
 def providers_for(pipeline_id: str, module_id: str) -> list[dict]:
     key = f'{pipeline_id}/{module_id}'
     return [p for p in PROVIDERS.values() if key in p['modules']]
+
+
+def referencing_modules(pipeline_id: str, module_id: str) -> list[tuple[str, str]]:
+    """Reference modules that show this module's observations (for example P04/vo2max_ref for P01/vo2max)."""
+    key = f'{pipeline_id}/{module_id}'
+    return [(p['id'], m['id']) for p in PIPELINES for m in p['modules'] if m.get('references') == key]

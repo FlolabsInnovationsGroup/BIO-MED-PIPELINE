@@ -12,6 +12,7 @@ import re
 from . import registry, wfdb_io
 
 BASE = 'https://physionet.org/files'
+S3_BASE = 'https://physionet-open.s3.amazonaws.com'
 MAX_FILE_BYTES = 64 * 1024 * 1024
 TIMEOUT_S = 60.0
 
@@ -28,24 +29,35 @@ class ConnectorError(Exception):
 
 
 def _fetch(url: str) -> bytes:
-    """Network fetch. Replaced in tests with captured manifests and fixture bytes."""
+    """Network fetch. Replaced in tests with captured manifests and fixture bytes.
+    PhysioNet answers most open-access files with a 302 to its S3 mirror; only that mirror is followed."""
     import httpx
     if not url.startswith(BASE + '/'):
         raise ConnectorError('Refusing to fetch a URL outside the PhysioNet allowlist.', 400)
     try:
         with httpx.Client(timeout=httpx.Timeout(TIMEOUT_S, connect=15.0), follow_redirects=False,
                           headers={'User-Agent': 'Atlas-PhysioNet-Connector'}) as client:
-            with client.stream('GET', url) as response:
-                if response.status_code == 404:
-                    raise ConnectorError('PhysioNet has no such file in this dataset version.', 404)
-                if response.status_code >= 400:
-                    raise ConnectorError(f'PhysioNet returned HTTP {response.status_code}.', 502)
-                buf = bytearray()
-                for chunk in response.iter_bytes():
-                    buf += chunk
-                    if len(buf) > MAX_FILE_BYTES:
-                        raise ConnectorError('File is larger than the connector limit.', 413)
-                return bytes(buf)
+            for _ in range(3):
+                with client.stream('GET', url) as response:
+                    if response.status_code in (301, 302, 303, 307, 308) and response.headers.get('location'):
+                        nxt = response.headers['location']
+                        if not (nxt.startswith(BASE + '/') or nxt.startswith(S3_BASE + '/')):
+                            raise ConnectorError('PhysioNet redirected outside its own hosts; refused.', 502)
+                        url = nxt
+                        continue
+                    if response.status_code == 404:
+                        raise ConnectorError('PhysioNet has no such file in this dataset version.', 404)
+                    if response.status_code >= 400:
+                        raise ConnectorError(f'PhysioNet returned HTTP {response.status_code}.', 502)
+                    if response.status_code != 200:
+                        raise ConnectorError(f'Unexpected HTTP {response.status_code} from PhysioNet.', 502)
+                    buf = bytearray()
+                    for chunk in response.iter_bytes():
+                        buf += chunk
+                        if len(buf) > MAX_FILE_BYTES:
+                            raise ConnectorError('File is larger than the connector limit.', 413)
+                    return bytes(buf)
+            raise ConnectorError('Too many redirects from PhysioNet.', 502)
     except ConnectorError:
         raise
     except Exception as exc:  # httpx.HTTPError and proxies

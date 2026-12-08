@@ -111,3 +111,46 @@ def evidence_table(rows: list[dict]) -> str:
                    num(r.get('baseline')), num(r.get('delta')), num(r.get('delta_pct')), num(r.get('z')),
                    flag_tag(r['flag']), esc(r['quality']), f'<code>{esc(r.get("baseline_version") or "")}</code>']
                   for r in rows])
+
+
+def stats_block(*, threshold_sd: float, min_sessions: int, log_metrics: list[str], excluded: list[dict] | None,
+                mode: str) -> str:
+    """The statistical rules applied to this report (spec section 12), stated in the report itself."""
+    rows = [
+        ('Reference model', 'Mean and sample standard deviation of the athlete\'s own earlier sessions (ddof = 1, '
+                            'degrees of freedom = n - 1).'),
+        ('Log-scale metrics', (', '.join(log_metrics) + ': modelled as ln(value); the reference and range are reported '
+                               'back-transformed (geometric mean).') if log_metrics else 'none'),
+        ('Minimum sessions', f'{min_sessions} valid compatible sessions per metric. Fewer: the baseline reads "building" '
+                             'and nothing is flagged.'),
+        ('Flag threshold', f'±{threshold_sd:g} SD (configurable working hypothesis, not a validated clinical cut-off).'),
+        ('Zero or no variance', 'z is not computed and nothing is flagged; no division by zero.'),
+        ('Percent change', 'Only where the reference is a meaningful non-zero denominator.'),
+        ('Independence', 'Each session counts once. The same input file on two shelves is excluded as a duplicate, and '
+                         'overlapping windows of one recording are never used as separate baseline sessions.'),
+        ('Leakage', 'Test sessions are never part of their own reference.'),
+    ]
+    if mode != 'comparison':
+        rows = [('Mode', 'Single dataset: descriptive only, no baseline statistics apply.')] + rows[3:4]
+    out = '<h3>Statistical method</h3>' + kv(rows)
+    if excluded:
+        out += '<p class="note">Excluded inputs: ' + '; '.join(f'{esc(x.get("label"))} ({esc(x.get("reason"))})' for x in excluded) + '.</p>'
+    return out
+
+
+def trend_chart(tr: dict) -> str:
+    """Baseline sessions in order, test session(s) as red dots, personal range as a green band."""
+    pts = [(i, v) for i, (_, v) in enumerate(tr['history']) if v is not None]
+    if not pts and not tr['tests']:
+        return ''
+    if len(pts) < 2:   # one point is not a trend; say so instead of drawing an empty chart
+        return (f'<p class="note">{esc(tr["label"])}: no trend chart, only {len(pts)} numeric baseline value(s)'
+                + (' (censored or missing results are not plotted).' if len(tr['history']) > len(pts) else '.') + '</p>')
+    n = len(tr['history'])
+    markers = [(n + i, v) for i, (_, v) in enumerate(tr['tests']) if v is not None]
+    label = f'{tr["label"]} ({tr["unit"]})'
+    return (line_svg(pts or markers, title=f'{tr["label"]}: baseline sessions and test', x_label='Session (baseline, then test)',
+                     y_label=label, markers=markers, band=tr.get('band'))
+            + f'<p class="note">{esc(tr["label"])}: blue line = {len(pts)} baseline session(s)'
+              + (f' from {esc(tr["history"][0][0])} to {esc(tr["history"][-1][0])}' if tr['history'] else '')
+              + '; red dot(s) = test; green band = personal range.' + (f' {esc(tr["caption"])}' if tr.get('caption') else '') + '</p>')

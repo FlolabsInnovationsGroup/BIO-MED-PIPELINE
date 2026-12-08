@@ -24,11 +24,53 @@ Each feature is labelled as the specification asks: **implemented/tested**, **fi
 | 14 | P02 EEG = existing Neuro-Buddy engine and workspace, untouched; its completed reports appear under P02 in Reports and AI Analysis (read-only mirror, no copying) | implemented/tested |
 | 10, 11 | AI Analysis: drag report/athlete/team, latest per sub-pipeline, date range, exclusions shown, deterministic evidence package with P01–P11 + P10 sections, preview + download, per-athlete AI runs (never pooled), P10 HTML report, AI reports excluded from AI input by default, numbers in AI text checked against evidence | implemented/tested with a mocked AI provider. Uses the existing `NEUROBUDDY_AI_*` configuration |
 
+## P01 Physiological, all elements (PR 2, stacked on PR 1)
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 08 | Shared adapter contract (`adapter_base.py`): settings schema, intake check, content validation with rollback, sessions, generic runner, 8-section report, evidence rows, synthetic labelling | implemented/tested |
+| 13 | P01 VO2 max: CPET CSV with declared units (L/min, mL/min, mL/kg/min) and plausibility check, body mass, trailing time-based averaging window (10-60 s), peak VO2 absolute and relative, VO2max label only when the plateau criterion is met (else VO2peak), RER peak as secondary criterion, HR peak, peak workload, HRR60, speed column for the plateau rule when there is no workload column, HR artifact rejection | implemented/tested: synthetic fixtures with known answers, and run on real CPET tests (PhysioNet treadmill-exercise-cardioresp, research use only, see below) |
+| 12, 13 | Lab tests and device estimates kept apart (different metric IDs, never one baseline); protocols never mixed | implemented/tested |
+| 13 | VO2 routed to P04 "VO2 max (from P01)" as a reference view: same report ID in the P04 branch of Reports, `/api/v3/references`, AI evidence counts it once under P01 with a reference note in P04 | implemented/tested |
+| 05 | P05 "HRV / RHR trends" is a reference view of P01 HRV the same way | implemented/tested |
+| 18 | Public CPET source | connector built and run privately. PhysioNet treadmill-exercise-cardioresp 1.0.1 is licensed for scientific research only, no sharing: off by default, needs an explicit licence acknowledgement, and the reports carry a RESEARCH USE ONLY banner. Not imported on the public preview |
+| 13 | HRV frequency domain: cubic spline to 4 Hz, linear detrend, Welch PSD (Hann, 256 s segments, 50 % overlap), LF 0.04-0.15 Hz, HF 0.15-0.40 Hz, LF/HF (log model). Only 120-600 s windows with valid quality; PSD chart in the report | implemented/tested (known-answer sine tests) |
+| 13 | HRV from raw ECG (CSV with `ecg_mv`/`ecg_uv`/`ecg` and declared sampling rate 100-2000 Hz, >= 60 s): NeuroKit2 cleaning and R-peak detection, then the same RR pipeline | implemented/tested (synthetic ECG with known RR) |
+| 13 | HRV report visuals: tachogram, quality and beat counts, feature table, PSD, baseline trend charts for RMSSD, resting HR, SDNN, HF | implemented/tested |
+| 13 | Lactate: stage CSV (watts or km/h), 2.0 and 4.0 mmol/L (OBLA) by interpolation, baseline + 1.0 mmol/L, Dmax (cubic fit, >= 4 stages), peak lactate, HR at 4 mmol/L; curve chart with all thresholds marked; "never reached" notes | implemented/tested: synthetic fixtures with known answers, and run on real Trinity College Dublin GXT tests (Zenodo 10841412) cross-checked against the lab's published values |
+| 13 | Cardiovascular response / HR recovery: rest, exercise, recovery phases; pre-exercise resting HR, exercise peak (10 s), HRR30/60/120, HR rise; full curve and recovery zoom with HRR markers; warm-up phase; HR artifact rejection (more than 25 bpm from the +-30 s median); end-exercise HR = mean of the last 10 s; 3 or more artifacts within 15 s of the end of exercise (strap dropout) means end-exercise HR and HRR are not computed | implemented/tested: synthetic fixtures, and run on real treadmill tests (research use only) |
+| 13 | Biomarkers: marker, value, unit, lab method, lab reference range, lab; censored results (`<x`, `>x`) kept but not used as numbers; one metric per marker + unit + method (no conversion or pooling); lab range shown as context, separate from the personal-baseline flag; no diagnosis; undated public samples allowed only when marked `date_not_released` | implemented/tested: synthetic panels, and run on real CDC NHANES 2017-2018 lab results |
+| 15 | Statistics in every P01 report: sample SD (ddof = 1, df stated), minimum 3 sessions ("building" otherwise), zero variance gives no z, log models for skewed metrics (RMSSD, SDNN, LF, HF, LF/HF), configurable flag threshold (2, 2.5, 3, 3.5 SD), duplicate input files excluded as not independent, tests never in their own reference, trend chart only with >= 2 numeric baseline values | implemented/tested |
+| 09, 10 | One Physiological folder tree: under each athlete, every part (HRV, cardiovascular response, VO2 max, lactate, biomarkers) has its own Baseline and Testing shelves, can be filled from any part's page, and "Process this part" / Select switches to it. Each part lists the data types it accepts (supported vs planned), with a header-only CSV template per supported type (`/api/v3/templates/...`); unedited templates and placeholder dates are refused with a named reason | implemented/tested |
+| 18 | Planned P01 formats, shown but refused: ECG in EDF/EDF+, native metabolic-cart files, FIT activity files, lab report PDFs | planned |
+| 18 | Provider HRV/RHR summaries (Garmin, WHOOP, Oura, Polar) | blocked: app connectors need provider approval and credentials |
+
+## P01 public dataset connectors (link + dataset ID)
+
+The import dialog's "Public dataset" panel and `/api/v3/datasets` resolve a landing-page link plus a dataset ID to a
+fixed, allowlisted manifest (no guessed file names, no arbitrary URLs), verify checksums, list records and import one
+record into an athlete's Baseline or Testing shelf. Code: `backend/atlas/datasets.py`. Driver script:
+`scripts/run_p01_public_datasets.py`. Captured manifests are tested offline in `tests/atlas/test_p01_datasets.py`.
+
+| Part | Dataset ID | Link | Files and data types | Licence | Checksums | Ran on real data |
+|---|---|---|---|---|---|---|
+| HRV | `physionet-nsr2db` 1.0.0 | https://physionet.org/content/nsr2db/1.0.0/ | WFDB `.hea` + `.ecg` beat annotations (128 Hz), 54 ~24 h records; one record per person, so single mode | ODC-By 1.0 | SHA256SUMS.txt | yes: nsr001, nsr002 (300 s window from 3600 s) |
+| VO2 max | `physionet-treadmill-cpet` 1.0.1 | https://physionet.org/content/treadmill-exercise-cardioresp/1.0.1/ | `test_measure.csv` (time s, speed km/h, HR bpm, VO2 and VCO2 mL/min, RR, VE) + `subject-info.csv` (age, weight kg, height, sex); 992 tests, 857 participants, 116 with 2-5 repeated tests; no test dates | Contributor Review Health Data License 1.5.0: **research use only, no sharing** | SHA256SUMS.txt | yes, private sandbox only: participants 492 and 506, athlete mode |
+| Cardiovascular response | same as VO2 max | same | same file, HR and phase (warm-up, exercise, recovery walk at 5 km/h) | same | same | yes, private sandbox only |
+| Lactate | `zenodo-10841412` v2 | https://zenodo.org/records/10841412 | `data_v2.zip`: 835 `.xlsx` graded exercise tests (stage, power W or speed km/h, HR, VO2, blood lactate mmol/L) + `Data_Summary.xlsx`; anonymous single tests, so single mode | CC BY 4.0 | md5 from the Zenodo record API | yes: A537 (cycling), A45 and A1042 (running) |
+| Biomarkers | `cdc-nhanes-2017-2018` | https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/default.aspx?BeginYear=2017 | SAS XPT: FERTIN_J ferritin ng/mL, HSCRP_J hs-CRP mg/L, CBC_J haemoglobin g/dL, VID_J 25(OH)D nmol/L, BIOPRO_J CK IU/L; no exam dates, no reference ranges | US public domain | none published; file must start with the XPT `HEADER` | yes: SEQN 93705, 93706 |
+
+Real-data cross-checks: Trinity A537 2 mmol/L 217.8 W (lab 222 W, graphical method), Dmax 230.1 W (lab Tlac 232 W,
+segmented regression); A45 15.22 km/h (lab 15.2); A1042 20.22 km/h (lab 20.2). NHANES values match the raw XPT.
+Real data found two bugs, both fixed and tested: PhysioNet answers file requests with a 302 to S3, which the connector
+read as an empty body; and chest-strap HR dropouts (for example 160 to 124 bpm for 12 s at the end of exercise) gave
+negative HR recovery.
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
-| P01 VO2 max (synthetic CPET fixture), P05 Sleep (Sleep-EDF) | next release (spec P1) |
+| P05 Sleep (Sleep-EDF) | next PR (spec P1) |
 | P03, P04, P06–P09, P11 adapters | listed in the atlas as planned (spec P2) |
 | App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |

@@ -8,7 +8,7 @@ LIMITATIONS = [
     'HRV depends strongly on measurement protocol (posture, time of day, breathing, recent exercise, caffeine, illness). '
     'Compare only recordings taken under the same protocol.',
     'Deviation flags use the athlete\'s own baseline. The SD threshold is a configurable working hypothesis, not a validated clinical cut-off.',
-    'Frequency-domain HRV (LF, HF, LF/HF) is not computed in this version. LF/HF is not a direct measure of sympathetic or parasympathetic activity.',
+    'Frequency-domain HRV (LF, HF, LF/HF) is computed only for 120-600 s windows of valid quality. LF/HF is not a direct measure of sympathetic or parasympathetic activity.',
     'This report does not diagnose any medical condition, overtraining or readiness.',
 ]
 NSR2DB_NOTE = ('Source data are long-term (about 24 h) Holter beat annotations from adults in normal sinus rhythm '
@@ -67,6 +67,16 @@ def render_report(ctx: dict) -> str:
     body.append('<h2>3. Measured values and charts</h2>')
     rows = [[esc(m.label), f'{num(f["values"].get(m.metric_id))} {esc(m.unit)}'] for m in hrv.METRICS]
     body.append(render.table(['Metric', 'Value'], rows))
+    fd = f.get('frequency') or {}
+    if fd.get('reason'):
+        body.append(f'<p class="note">Frequency-domain HRV not computed: {esc(fd["reason"])}.</p>')
+    elif fd:
+        body.append(f'<p class="note">Frequency domain: {esc(fd["method"])}, resolution {num(fd["resolution_hz"])} Hz, '
+                    f'span {num(fd["span_s"])} s.</p>')
+        if fd.get('psd'):
+            body.append(render.line_svg([tuple(x) for x in fd['psd']], title='Power spectral density of NN intervals',
+                                        x_label='Frequency (Hz)', y_label='PSD (ms²/Hz)'))
+            body.append('<p class="note">LF band 0.04-0.15 Hz, HF band 0.15-0.40 Hz. Welch PSD of the 4 Hz spline-resampled NN series.</p>')
     tach = [(t, rr) for t, rr, ok in a['tachogram']]
     body.append(render.line_svg(tach, title='RR tachogram', x_label='Time (s)', y_label='RR (ms)'))
     body.append('<p class="note">Tachogram of every RR interval in the window, including excluded ones.</p>')
@@ -84,15 +94,20 @@ def render_report(ctx: dict) -> str:
                                    f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
                                    esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
                                    f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
-        hist = ctx.get('baseline_history') or []
-        if hist:
-            pts = [(i, v) for i, (_, v) in enumerate(hist) if v is not None]
-            test_v = f['values'].get('hrv.rmssd_ms')
-            rm = next((c for c in ctx['comparisons'] if c['metric_id'] == 'hrv.rmssd_ms'), {})
-            band = (rm['baseline_low'], rm['baseline_high']) if rm.get('baseline_low') is not None else None
-            body.append(render.line_svg(pts, title='RMSSD baseline sessions and test', x_label='Session', y_label='RMSSD (ms)',
-                                        markers=[(len(hist), test_v)] if test_v is not None else None, band=band))
-            body.append('<p class="note">Blue line: baseline sessions in order. Red dot: test session. Green band: personal range.</p>')
+        histories = ctx.get('baseline_histories') or {}
+        for mid in ('hrv.rmssd_ms', 'hr.resting_bpm', 'hrv.sdnn_ms', 'hrv.hf_ms2'):
+            hist = histories.get(mid) or []
+            if not any(v is not None for _, v in hist):
+                continue
+            cfg = hrv.METRIC_BY_ID[mid]
+            c = next((x for x in ctx['comparisons'] if x['metric_id'] == mid), {})
+            band = (c['baseline_low'], c['baseline_high']) if c.get('baseline_low') is not None else None
+            body.append(render.trend_chart({'label': cfg.label, 'unit': cfg.unit, 'history': hist, 'band': band,
+                                            'tests': [(ctx.get('measurement_date'), f['values'].get(mid))],
+                                            'caption': 'Log-scale model; band back-transformed.' if cfg.transform == 'log' else ''}))
+    body.append(render.stats_block(threshold_sd=a['params'].get('threshold_sd', 3.0), min_sessions=hrv.METRICS[0].min_sessions,
+                                   log_metrics=[m.label for m in hrv.METRICS if m.transform == 'log'],
+                                   excluded=ctx.get('excluded'), mode='comparison' if compared else 'single'))
     # 5 abnormal
     body.append('<h2>5. Elevated, reduced and otherwise abnormal metrics</h2>')
     if not compared:

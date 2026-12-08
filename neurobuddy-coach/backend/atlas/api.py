@@ -6,6 +6,7 @@ or athlete created in any pipeline (including the EEG workspace) is the same UUI
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import csv
 import hashlib
 import json
@@ -19,7 +20,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import baseline, evidence, hrv, hrv_report, physionet, registry
+from . import adapter_base, adapters, baseline, datasets, evidence, hrv, hrv_report, inputs, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?$')
@@ -54,6 +55,18 @@ class ImportBody(BaseModel):
     provider: str
     dataset: str = Field(max_length=40)
     record: str = Field(max_length=64)
+    link: str | None = Field(default=None, max_length=300)
+    acknowledge_license: bool = False
+
+
+class ResolveBody(BaseModel):
+    link: str = Field(default='', max_length=300)
+    dataset_id: str | None = Field(default=None, max_length=40)
+    module_id: str | None = Field(default=None, max_length=40)
+
+
+class FixtureBody(BaseModel):
+    fixture_id: str = Field(min_length=1, max_length=40)
 
 
 class JobBody(BaseModel):
@@ -85,6 +98,7 @@ def install(app, base):
     SHELVES, REPORTS = ROOT / 'shelves', ROOT / 'reports'
     for folder in (ROOT, SHELVES, REPORTS):
         folder.mkdir(parents=True, exist_ok=True)
+    datasets.CACHE_ROOT = ROOT / 'datasets'   # original public-dataset files, fetched on request only
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -138,6 +152,9 @@ def install(app, base):
             raise HTTPException(404, f'{what} not found.')
         return dict(row)
 
+    def runnable(pipeline_id, module_id):
+        return module_id == 'hrv' and pipeline_id == 'P01' or adapters.get(pipeline_id, module_id) is not None
+
     def check_module(pipeline_id, module_id):
         mod = registry.module(pipeline_id, module_id)
         if mod is None:
@@ -175,8 +192,11 @@ def install(app, base):
             return 'No data', [], files
         if shelf['module_id'] == 'hrv':
             info = hrv.describe_inputs([f['name'] for f in files])
-            if not info['ready']:
-                return 'Needs files', info['missing'], files
+        else:
+            ad = adapters.get(shelf['pipeline_id'], shelf['module_id'])
+            info = ad.describe_inputs([f['name'] for f in files]) if ad else {'ready': False, 'missing': ['sub-pipeline has no adapter']}
+        if not info['ready']:
+            return 'Needs files', info['missing'], files
         done = db.execute("SELECT 1 FROM atlas_reports WHERE active=1 AND inputs LIKE ? LIMIT 1",
                           (f'%"test_shelf_id": "{shelf["id"]}"%',)).fetchone()   # a report was made FROM this shelf
         return ('Report ready' if done else 'Ready'), [], files
@@ -221,7 +241,13 @@ def install(app, base):
                 datasets, reports = shelf_counts.get(key, 0), report_counts.get(key, 0)
                 if m['id'] == 'eeg':
                     datasets, reports = eeg_recordings, eeg_reports
-                mods.append({**m, 'datasets': datasets, 'reports': reports,
+                ad = adapters.get(p['id'], m['id'])
+                extra = {'adapter': ad.catalogue()} if ad else {}
+                if m['id'] == 'hrv':
+                    extra = {'adapter': {'engine': hrv.ENGINE_VERSION, 'accept': ','.join(HRV_SUFFIXES), 'fixtures': [],
+                                         'min_baseline_shelves': hrv.METRICS[0].min_sessions, 'synthetic_only': False}}
+                extra['inputs'] = inputs.for_module(p['id'], m['id'])
+                mods.append({**m, **extra, 'datasets': datasets, 'reports': reports,
                              'providers': [{'id': x['id'], 'name': x['name'], 'status': x['status'], 'kind': x['kind']}
                                            for x in registry.providers_for(p['id'], m['id'])]})
             out.append({**p, 'modules': mods, 'datasets': sum(m['datasets'] for m in mods),
@@ -235,6 +261,13 @@ def install(app, base):
             items = registry.providers_for(pipeline_id, module_id)
         return {'providers': items}
 
+    @router.get('/templates/{name}')
+    def template(name: str):
+        path = inputs.template_path(name)
+        if path is None:
+            raise HTTPException(404, 'Unknown template.')
+        return FileResponse(path, media_type='text/csv', filename=name)
+
     # ------------------------------------------------------------------ directory
     @router.get('/directory')
     def directory(pipeline_id: str | None = None, module_id: str | None = None):
@@ -244,6 +277,8 @@ def install(app, base):
             q, args = 'SELECT * FROM atlas_shelves', []
             if pipeline_id and module_id:
                 q, args = q + ' WHERE pipeline_id=? AND module_id=?', [pipeline_id, module_id]
+            elif pipeline_id:   # the whole pipeline: every sub-pipeline's shelves under each athlete
+                q, args = q + ' WHERE pipeline_id=?', [pipeline_id]
             shelves = [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]
         by_athlete = {}
         for s in shelves:
@@ -275,8 +310,8 @@ def install(app, base):
     @router.post('/shelves', status_code=201)
     def add_shelf(body: ShelfBody):
         mod = check_module(body.pipeline_id, body.module_id)
-        if mod['status'] != registry.IMPLEMENTED or mod['id'] == 'ai_analysis':
-            raise HTTPException(422, f'{mod["name"]} has no Atlas input shelves yet ({mod["status"]}).')
+        if not runnable(body.pipeline_id, body.module_id):
+            raise HTTPException(422, f'{mod["name"]} has no Atlas input shelves ({mod["status"]}).')
         if body.role not in ROLES:
             raise HTTPException(422, 'Role must be baseline or testing.')
         key = str(uuid4())
@@ -314,10 +349,14 @@ def install(app, base):
         shutil.rmtree(shelf_dir(shelf_id), ignore_errors=True)
         return {'deleted': True, 'id': shelf_id, 'reports_kept': True}
 
-    def _safe_name(name):
+    def _safe_name(name, shelf=None):
         name = Path(name or '').name
+        ad = adapters.get(shelf['pipeline_id'], shelf['module_id']) if shelf else None
+        suffixes = ad.suffixes if ad else HRV_SUFFIXES
         if (not name or name.startswith('.') or len(name) > 200 or not re.fullmatch(r'[A-Za-z0-9 _.()+-]+', name)
-                or not name.lower().endswith(HRV_SUFFIXES)):
+                or not name.lower().endswith(suffixes)):
+            if ad:
+                raise HTTPException(400, f'Unsupported file for {ad.name}: {name[:80]!r}. Expected: {ad.intake_note}')
             raise HTTPException(400, f'Unsupported file for HRV: {name[:80]!r}. Use RR CSV/TXT, or a WFDB .hea with its beat annotation file.')
         return name
 
@@ -342,21 +381,77 @@ def install(app, base):
             raise HTTPException(400, 'Choose 1 to 10 files.')
         with database() as db:
             shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
-        if shelf['module_id'] != 'hrv':
+        if not runnable(shelf['pipeline_id'], shelf['module_id']):
             raise HTTPException(422, 'This sub-pipeline does not accept file uploads yet.')
         payload = []
         for up in uploads:
-            name = _safe_name(up.filename)
+            name = _safe_name(up.filename, shelf)
             data = await up.read(MAX_UPLOAD_BYTES + 1)
             if len(data) > MAX_UPLOAD_BYTES:
                 raise HTTPException(413, f'{name} is larger than 64 MB.')
             if not data:
                 raise HTTPException(400, f'{name} is empty.')
             payload.append((name, data))
+        return _accept_files(shelf, payload, 'downloads', None)
+
+    def _accept_files(shelf, payload, source_id, provenance, replace=False):
+        """Store files, then validate the content with the adapter. Invalid content is rolled back, so a
+        failed intake never leaves a false Ready status."""
+        shelf_id = shelf['id']
+        ad = adapters.get(shelf['pipeline_id'], shelf['module_id'])
+        folder = shelf_dir(shelf_id)
         with LOCK, database() as db:
+            before = {f['name']: f for f in shelf_files(db, shelf_id)}
+            backup = {n: (folder / n).read_bytes() for n in before if (folder / n).is_file()}
+            if replace:
+                for n in before:
+                    (folder / n).unlink(missing_ok=True)
+                db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (shelf_id,))
             stored = _store_files(db, shelf_id, payload)
-            db.execute("UPDATE atlas_shelves SET source_id='downloads' WHERE id=? AND source_id IS NULL", (shelf_id,))
+            names = [f['name'] for f in shelf_files(db, shelf_id)]
+            error = None
+            if ad and ad.describe_inputs(names)['ready']:
+                try:
+                    ad.inspect(folder, names)
+                except (adapter_base.AdapterInputError, ValueError, UnicodeDecodeError) as exc:
+                    error = str(exc)
+            elif ad is None and shelf['module_id'] == 'hrv' and hrv.describe_inputs(names)['ready']:
+                try:
+                    hrv.load_beats(folder, names, hrv.clean_params({}))   # same validation as a run, before Ready
+                except (ValueError, UnicodeDecodeError) as exc:
+                    error = str(exc)
+            if error:
+                for f in stored:
+                    (folder / f['name']).unlink(missing_ok=True)
+                db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (shelf_id,))
+                for n, data in backup.items():
+                    (folder / n).write_bytes(data)
+                    f = before[n]
+                    db.execute('INSERT INTO atlas_files VALUES(?,?,?,?,?,?)', (f['id'], shelf_id, n, f['sha256'], f['size_bytes'], base.now()))
+                raise HTTPException(422, f'Validation failed, nothing was added: {error}')
+            if provenance is not None:
+                db.execute('UPDATE atlas_shelves SET source_id=?, provenance=? WHERE id=?', (source_id, json.dumps(provenance), shelf_id))
+            else:
+                db.execute("UPDATE atlas_shelves SET source_id=? WHERE id=?", (source_id, shelf_id))
             return {'stored': stored, 'shelf': shelf_out(db, must(db, 'atlas_shelves', shelf_id, 'Shelf'))}
+
+    @router.post('/shelves/{shelf_id}/fixture', status_code=201)
+    def load_fixture(shelf_id: str, body: FixtureBody):
+        """Fill a shelf with a labelled synthetic fixture (spec: VO2 CPET, nutrition, context have no real source)."""
+        with database() as db:
+            shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+        ad = adapters.get(shelf['pipeline_id'], shelf['module_id'])
+        if ad is None or not ad.fixtures:
+            raise HTTPException(422, 'This sub-pipeline has no synthetic fixtures.')
+        try:
+            files = adapter_base.fixture_files(ad, body.fixture_id)
+        except adapter_base.AdapterInputError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        fx = next(f for f in ad.fixtures if f['id'] == body.fixture_id)
+        prov = {'provider': 'synthetic_fixture', 'provider_name': 'Synthetic fixture (labelled, not real data)',
+                'fixture_id': body.fixture_id, 'record': fx['label'], 'synthetic': True,
+                'files': [{'name': n, 'sha256': hashlib.sha256(d).hexdigest()} for n, d in files]}
+        return _accept_files(shelf, files, 'synthetic_fixture', prov, replace=True)
 
     # ------------------------------------------------------------------ PhysioNet connector
     def _connector(fn, *args):
@@ -389,8 +484,74 @@ def install(app, base):
             with LOCK, database() as db:
                 db.execute("UPDATE atlas_imports SET status='failed', error=?, updated_at=? WHERE id=?", (msg[:500], base.now(), import_id))
 
+    # ------------------------------------------------------------------ public-dataset connectors (link + dataset ID)
+    def _ds(fn, *args):
+        try:
+            return fn(*args)
+        except (datasets.DatasetError, physionet.ConnectorError) as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.get('/datasets')
+    def list_datasets(module_id: str):
+        return {'datasets': datasets.for_part(module_id)}
+
+    @router.post('/datasets/resolve')
+    def resolve_dataset(body: ResolveBody):
+        ds = _ds(datasets.resolve, body.link, body.dataset_id)
+        if body.module_id and body.module_id not in ds.parts:
+            raise HTTPException(422, f'{ds.title} does not feed this part. It feeds: {", ".join(ds.parts)}.')
+        return ds.describe()
+
+    @router.get('/datasets/{dataset_id}/records')
+    def dataset_records(dataset_id: str, module_id: str, acknowledge_license: bool = False):
+        ds = _ds(datasets.resolve, '', dataset_id)
+        if module_id not in ds.parts:
+            raise HTTPException(422, 'This dataset does not feed that part.')
+        if ds.research_only and not acknowledge_license:
+            raise HTTPException(403, f'{ds.license}: acknowledge the licence before the files are fetched. {ds.terms}')
+        return {'dataset': ds.describe(), 'records': _ds(ds.records, module_id)}
+
+    def _run_dataset_import(import_id, shelf_id, ds_id, record):
+        try:
+            with database() as db:
+                shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+            got = datasets.DATASETS[ds_id].convert(shelf['module_id'], record)
+            _accept_files(shelf, got['files'], got['provenance']['provider'], got['provenance'], replace=True)
+            with LOCK, database() as db:
+                if got.get('measurement_date'):
+                    db.execute('UPDATE atlas_shelves SET measurement_date=COALESCE(measurement_date, ?) WHERE id=?',
+                               (got['measurement_date'], shelf_id))
+                db.execute("UPDATE atlas_imports SET status='ready', error=NULL, updated_at=? WHERE id=?", (base.now(), import_id))
+        except Exception as exc:
+            if isinstance(exc, HTTPException):
+                msg = str(exc.detail)
+            elif isinstance(exc, (datasets.DatasetError, physionet.ConnectorError, ValueError)):
+                msg = str(exc)
+            else:
+                msg = f'{type(exc).__name__}: {exc}'
+            with LOCK, database() as db:
+                db.execute("UPDATE atlas_imports SET status='failed', error=?, updated_at=? WHERE id=?", (msg[:500], base.now(), import_id))
+
     @router.post('/imports', status_code=202)
     def start_import(body: ImportBody):
+        if body.provider == 'dataset':
+            ds = _ds(datasets.resolve, body.link or '', body.dataset)
+            if ds.research_only and not body.acknowledge_license:
+                raise HTTPException(403, f'{ds.license}: acknowledge the licence before importing. {ds.terms}')
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body.record):
+                raise HTTPException(422, 'Invalid record ID.')
+            key = str(uuid4())
+            with LOCK, database() as db:
+                shelf = must(db, 'atlas_shelves', body.shelf_id, 'Shelf')
+                if shelf['pipeline_id'] != 'P01' or shelf['module_id'] not in ds.parts:
+                    raise HTTPException(422, f'{ds.title} does not feed this part.')
+                busy = db.execute("SELECT 1 FROM atlas_imports WHERE shelf_id=? AND status='importing'", (body.shelf_id,)).fetchone()
+                if busy:
+                    raise HTTPException(409, 'An import is already running for this shelf.')
+                db.execute('INSERT INTO atlas_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (key, body.shelf_id, 'dataset', ds.id, body.record, 'importing', None, base.now(), base.now()))
+            importers.submit(_run_dataset_import, key, body.shelf_id, ds.id, body.record)
+            return {'id': key, 'status': 'importing'}
         if body.provider != 'physionet_nsr2db' or body.dataset not in physionet.DATASETS:
             raise HTTPException(422, 'This provider is not available yet for this pipeline.')
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', body.record):
@@ -433,22 +594,37 @@ def install(app, base):
                     'baseline_shelf_ids': []}, reasons
         bases = ready_shelves(db, athlete['id'], module_id, role='baseline', protocol=test['protocol'])
         other = [s for s in ready_shelves(db, athlete['id'], module_id, role='baseline') if s['protocol'] != test['protocol']]
-        need = hrv.METRICS[0].min_sessions
+        # the same file on two shelves is one observation, not two (spec section 12: no false independence)
+        fingerprint = lambda s: tuple(sorted(f['sha256'] for f in shelf_files(db, s['id'])))
+        seen, unique, duplicates = {fingerprint(test): test['label']}, [], []
+        for s in bases:
+            fp = fingerprint(s)
+            if fp in seen:
+                duplicates.append({'shelf_id': s['id'], 'label': s['label'],
+                                   'reason': f'same input files as "{seen[fp]}"; not an independent observation'})
+            else:
+                seen[fp] = s['label']
+                unique.append(s)
+        bases = unique
+        ad = adapters.get(test['pipeline_id'], module_id)
+        need = ad.min_baseline_shelves if ad else hrv.METRICS[0].min_sessions
         if len(bases) < need:
-            reasons.append(f'Needs at least {need} ready baseline shelves with protocol "{test["protocol"]}"; has {len(bases)}.')
+            reasons.append(f'Needs at least {need} ready baseline shel{"f" if need == 1 else "ves"} with protocol "{test["protocol"]}"; has {len(bases)}.')
         return {'athlete_id': athlete['id'], 'athlete_name': athlete['name'], 'test_shelf_id': test['id'],
                 'test_label': test['label'], 'protocol': test['protocol'], 'baseline_shelf_ids': [s['id'] for s in bases],
-                'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]}, reasons
+                'excluded': [{'shelf_id': s['id'], 'label': s['label'], 'reason': f'protocol {s["protocol"]} differs'} for s in other]
+                            + duplicates}, reasons
 
     def _validate(db, body: JobBody):
         mod = check_module(body.pipeline_id, body.module_id)
         if mod['id'] == 'eeg':
             return {'eligible': False, 'reasons': ['EEG runs in the Neuro-Buddy EEG workspace of P02.'], 'plans': []}
-        if mod['status'] != registry.IMPLEMENTED or mod['id'] == 'ai_analysis':
-            return {'eligible': False, 'reasons': [f'{mod["name"]} is {mod["status"]}; no processing yet.'], 'plans': []}
+        if not runnable(body.pipeline_id, body.module_id):
+            return {'eligible': False, 'reasons': [f'{mod["name"]} is {mod["status"]}; it has no processing of its own.'], 'plans': []}
+        ad = adapters.get(body.pipeline_id, body.module_id)
         try:
-            params = hrv.clean_params(body.params)
-        except hrv.HRVInputError as exc:
+            params = ad.clean_params(body.params) if ad else hrv.clean_params(body.params)
+        except (hrv.HRVInputError, adapter_base.AdapterInputError) as exc:
             return {'eligible': False, 'reasons': [str(exc)], 'plans': []}
         if body.mode == 'single':
             shelf = must(db, 'atlas_shelves', body.target_id, 'Shelf')
@@ -483,7 +659,9 @@ def install(app, base):
         for plan in check['plans']:
             for sid in [plan['test_shelf_id']] + plan['baseline_shelf_ids']:
                 ids.append([sid, sorted(f['sha256'] for f in shelf_files(db, sid))])
-        raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'], hrv.ENGINE_VERSION], sort_keys=True)
+        ad = adapters.get(body.pipeline_id, body.module_id)
+        raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'],
+                          ad.engine_version if ad else hrv.ENGINE_VERSION], sort_keys=True)
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @router.post('/jobs', status_code=202)
@@ -537,6 +715,7 @@ def install(app, base):
         q = test['features']['quality']
         comparisons, snapshots = [], []
         for cfg in hrv.METRICS:
+            cfg = dataclasses.replace(cfg, threshold_sd=params['threshold_sd'])
             value = test['features']['values'].get(cfg.metric_id)
             if mode == 'single':
                 snap = baseline.fit(cfg, [])
@@ -562,7 +741,9 @@ def install(app, base):
                'measurement_date': test_shelf.get('measurement_date'),
                'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
-               'baseline_history': [(s['label'], r['features']['values'].get('hrv.rmssd_ms')) for s, r in history]}
+               'excluded': plan.get('excluded') or [],
+               'baseline_histories': {m.metric_id: [(s.get('measurement_date') or s['label'], r['features']['values'].get(m.metric_id))
+                                                    for s, r in history] for m in hrv.METRICS}}
         html = hrv_report.render_report(ctx)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P01',
                         'module_id': 'hrv', 'role': 'descriptive' if mode == 'single' else 'comparison',
@@ -589,6 +770,118 @@ def install(app, base):
                         test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
         return report_id
 
+    def _analyze_generic(db, ad, shelf_id, params):
+        shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
+        files = shelf_files(db, shelf_id)
+        res = ad.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
+        for sess in res['sessions']:
+            sess['date'] = sess.get('date') or shelf.get('measurement_date')
+        return shelf, files, res
+
+    def publish_report(report_id, html, evidence_doc, extra_files=None):
+        folder = report_dir(report_id)
+        tmp = REPORTS / f'.{report_id}.part'
+        tmp.mkdir()
+        (tmp / 'report.html').write_text(html, encoding='utf-8')
+        (tmp / 'evidence.json').write_text(json.dumps(evidence_doc, indent=1, default=str), encoding='utf-8')
+        for name, text in (extra_files or {}).items():
+            (tmp / name).write_text(text, encoding='utf-8')
+        tmp.replace(folder)
+
+    def _run_generic(ad, job, plan, params):
+        """Shared runner for every adapter: sessions -> per-metric baseline -> comparison -> HTML + evidence."""
+        mode = 'single' if job['mode'] == 'single' else 'comparison'
+        with database() as db:
+            athlete = must(db, 'athletes', plan['athlete_id'], 'Athlete')
+            team = must(db, 'teams', athlete['team_id'], 'Team')
+            test_shelf, test_files, test = _analyze_generic(db, ad, plan['test_shelf_id'], params)
+            history = []
+            for sid in plan['baseline_shelf_ids']:
+                if sid == test_shelf['id']:
+                    continue
+                s, _, r = _analyze_generic(db, ad, sid, params)
+                history.append((s, r))
+        _set_job(job['id'], stage='generating_report', status='generating_report')
+        test_ids = {sess['session_id'] for sess in test['sessions']}
+        hist_sessions = sorted(((s, sess) for s, r in history for sess in r['sessions']),
+                               key=lambda x: (x[1].get('date') or '', x[0]['created_at']))
+        comparisons, snapshots = [], []
+        metrics = [dataclasses.replace(m, threshold_sd=params['threshold_sd']) for m in ad.metrics_for([test] + [r for _, r in history])]
+        for cfg in metrics:
+            snap = None
+            if mode == 'comparison':
+                snap = baseline.fit(cfg, [(f'{s["id"]}:{sess["session_id"]}', sess['values'].get(cfg.metric_id), sess['quality'])
+                                          for s, sess in hist_sessions if sess['session_id'] not in test_ids])
+            for sess in test['sessions']:
+                value = sess['values'].get(cfg.metric_id)
+                if value is None and (snap is None or snap.n == 0):
+                    continue   # metric not part of this input form (for example device estimate vs CPET)
+                if mode == 'single':
+                    row = baseline.compare(cfg, value, sess['quality'], baseline.fit(cfg, []))
+                    row['flag'] = 'descriptive' if value is not None else 'not_available'
+                else:
+                    row = baseline.compare(cfg, value, sess['quality'], snap)
+                row.update(date=sess.get('date'), session_id=sess['session_id'], extra=ad.row_extra(sess, cfg))
+                comparisons.append(row)
+            if snap is not None and snap.n:
+                snapshots.append(snap)
+        quality = adapter_base.worst_quality([sess['quality'] for sess in test['sessions']])
+        prov = json.loads(test_shelf['provenance']) if test_shelf.get('provenance') else {}
+        synthetic = bool(prov.get('synthetic') or test['source'].get('synthetic'))
+        report_id = str(uuid4())
+        dates = sorted(d for d in (sess.get('date') for sess in test['sessions']) if d)
+        mdate = dates[-1] if dates else test_shelf.get('measurement_date')
+        meta = {'protocol': test_shelf['protocol'], 'measurement_date': mdate,
+                'source_label': test_shelf.get('source_id'), 'synthetic': synthetic}
+        ev = adapter_base.evidence_rows(ad, report_id, comparisons, meta)
+        subject_key = f'{athlete["id"]}|{ad.pipeline_id}/{ad.module_id}|{mode}|{test_shelf["id"]}'
+        with database() as db:
+            prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
+        title = f'{ad.name} {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}' + (' (synthetic)' if synthetic else '')
+        with_data = [m for m in metrics if any(sess['values'].get(m.metric_id) is not None for _, sess in hist_sessions)]
+        hm = with_data[0].metric_id if with_data else None
+        trends = []
+        if mode == 'comparison':
+            wanted = set(ad.trend_metrics(with_data))
+            for cfg in with_data:
+                if cfg.metric_id not in wanted:
+                    continue
+                rows = [c for c in comparisons if c['metric_id'] == cfg.metric_id]
+                band = (rows[0]['baseline_low'], rows[0]['baseline_high']) if rows and rows[0].get('baseline_low') is not None else None
+                trends.append({'metric_id': cfg.metric_id, 'label': cfg.label, 'unit': cfg.unit, 'band': band,
+                               'history': [(sess.get('date') or s['label'], sess['values'].get(cfg.metric_id)) for s, sess in hist_sessions],
+                               'tests': [(c.get('date'), c['value']) for c in rows],
+                               'caption': ad.trend_caption(cfg, test) if hasattr(ad, 'trend_caption') else ''})
+        ctx = {'report_id': report_id, 'title': title, 'team': team['name'], 'athlete': athlete['name'],
+               'athlete_id': athlete['id'], 'revision': prev + 1, 'generated_at': base.now(), 'measurement_date': mdate,
+               'shelf': {'label': test_shelf['label'], 'role': test_shelf['role'], 'files': test_files},
+               'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
+               'quality': quality, 'synthetic': synthetic, 'history_metric': hm, 'metrics': metrics, 'trends': trends,
+               'excluded': plan.get('excluded') or [],
+               'baseline_history': [(sess.get('date') or s['label'], sess['values'].get(hm)) for s, sess in hist_sessions] if hm else []}
+        html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
+        evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,
+                        'module_id': ad.module_id, 'role': 'descriptive' if mode == 'single' else 'comparison',
+                        'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': ad.engine_version,
+                        'params': params, 'quality': quality, 'synthetic': synthetic, 'source': test['source'],
+                        'sessions': [{k: v for k, v in sess.items()} for sess in test['sessions']],
+                        'provenance': prov, 'baselines': [x.as_dict() for x in snapshots], 'evidence': ev}
+        publish_report(report_id, html, evidence_doc)
+        inputs = {'test_shelf_id': test_shelf['id'], 'baseline_shelf_ids': [s['id'] for s, _ in history],
+                  'file_sha256': [f['sha256'] for f in test_files], 'synthetic': synthetic}
+        with LOCK, database() as db:
+            for snap in snapshots:
+                db.execute('INSERT OR IGNORE INTO atlas_baselines VALUES(?,?,?,?,?,?,?,?)',
+                           (str(uuid4()), athlete['id'], ad.pipeline_id, ad.module_id, snap.metric_id, snap.version,
+                            json.dumps(snap.as_dict()), base.now()))
+            db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (subject_key,))
+            db.execute('INSERT INTO atlas_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (report_id, job['id'], team['id'], athlete['id'], ad.pipeline_id, ad.module_id, title,
+                        'descriptive' if mode == 'single' else 'comparison', subject_key, prev + 1, 1,
+                        mdate, base.now(), ad.engine_version, quality,
+                        'synthetic_fixture' if synthetic else test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
+        return report_id
+
     def _run_job(job_id):
         with database() as db:
             job = must(db, 'atlas_jobs', job_id, 'Job')
@@ -597,7 +890,8 @@ def install(app, base):
         children = []
         for plan in spec['plans']:
             try:
-                rid = _run_hrv(job, plan, spec['params'])
+                ad = adapters.get(job['pipeline_id'], job['module_id'])
+                rid = _run_generic(ad, job, plan, spec['params']) if ad else _run_hrv(job, plan, spec['params'])
                 children.append({'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
                                  'status': 'completed', 'report_id': rid})
             except Exception as exc:
@@ -642,6 +936,30 @@ def install(app, base):
         return create_job(JobBody(mode=job['mode'], target_id=job['target_id'], pipeline_id=job['pipeline_id'],
                                   module_id=job['module_id'], test_shelf_id=job['test_shelf_id'], params=params), response)
 
+    @router.get('/references')
+    def references(pipeline_id: str, module_id: str):
+        """Observations a reference module shows from its source pipeline, read from the source reports'
+        evidence. Nothing is recalculated and nothing is stored twice."""
+        mod = check_module(pipeline_id, module_id)
+        if not mod.get('references'):
+            raise HTTPException(422, 'This sub-pipeline is not a reference view.')
+        sp, sm = mod['references'].split('/')
+        with database() as db:
+            reps = all_reports(db, pipeline_id=sp, include_references=False)
+            reps = [r for r in reps if r['module_id'] == sm]
+            names = {r['id']: dict(r) for r in db.execute('SELECT id,name,team_id FROM athletes')}
+            out = []
+            for r in reps:
+                rows = report_evidence_rows(db, r)
+                out.append({'report_id': r['report_id'], 'title': r['title'], 'athlete_id': r['athlete_id'],
+                            'athlete_name': names.get(r['athlete_id'], {}).get('name'), 'role': r['role'],
+                            'created_at': r['created_at'], 'measurement_date': r['measurement_date'],
+                            'quality': r['quality'], 'source': r['source'], 'html_url': r['html_url'],
+                            'observations': [{k: x.get(k) for k in ('evidence_id', 'metric_id', 'label', 'value', 'unit', 'flag', 'date', 'kind')}
+                                             for x in rows if x.get('value') is not None]})
+        return {'pipeline_id': pipeline_id, 'module_id': module_id, 'source': {'pipeline_id': sp, 'module_id': sm},
+                'note': f'Shown from {sp} {sm}; not recalculated and counted once (under {sp}) in AI evidence.', 'reports': out}
+
     # ------------------------------------------------------------------ reports (one shared index)
     def _eeg_reports(db, athlete_id=None, team_id=None):
         """Neuro-Buddy EEG analyses, mirrored into the Atlas index under P02 (read-only, never copied)."""
@@ -684,7 +1002,7 @@ def install(app, base):
                 'engine_version': r['engine_version'], 'quality': r['quality'], 'source': r['source'], 'kind': r['kind'],
                 'html_url': f'/api/v3/reports/{r["id"]}/html', 'evidence_url': f'/api/v3/reports/{r["id"]}/evidence'}
 
-    def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False):
+    def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False, include_references=True):
         q, args = 'SELECT * FROM atlas_reports WHERE 1=1', []
         for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
             if val:
@@ -695,6 +1013,15 @@ def install(app, base):
         items = [_report_out(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
         if pipeline_id in (None, 'P02'):
             items += _eeg_reports(db, athlete_id, team_id)
+        if include_references:
+            refs = []
+            pool = items if pipeline_id is None else all_reports(db, athlete_id, team_id, None, include_history, False)
+            for r in pool:
+                for rp, rm in registry.referencing_modules(r['pipeline_id'], r['module_id']):
+                    if pipeline_id in (None, rp):
+                        refs.append({**r, 'pipeline_id': rp, 'module_id': rm, 'reference': True,
+                                     'reference_of': {'pipeline_id': r['pipeline_id'], 'module_id': r['module_id']}})
+            items += refs
         items.sort(key=lambda r: r['created_at'], reverse=True)
         return items
 
@@ -796,7 +1123,7 @@ def install(app, base):
     def _resolve_scope(db, body: AIBody):
         """Selected items -> {athlete_id: [reports]} plus exclusions. Athlete/team scope = latest per sub-pipeline."""
         from datetime import datetime, timedelta, timezone
-        everything = all_reports(db)
+        everything = all_reports(db, include_references=False)   # references are counted once, at their source
         cutoff = None
         if body.date_range_days:
             cutoff = (datetime.now(timezone.utc) - timedelta(days=body.date_range_days)).isoformat()
@@ -835,8 +1162,12 @@ def install(app, base):
                 must(db, 'teams', item.id, 'Team')
                 pool = [x for x in everything if x['team_id'] == item.id]
             else:
-                pool = [x for x in everything if x['athlete_id'] == item.id and x['pipeline_id'] == item.pipeline_id
-                        and (not item.module_id or x['module_id'] == item.module_id)]
+                pid, mid = item.pipeline_id, item.module_id
+                ref = (registry.module(pid, mid) or {}).get('references') if pid and mid else None
+                if ref:
+                    pid, mid = ref.split('/')
+                pool = [x for x in everything if x['athlete_id'] == item.id and x['pipeline_id'] == pid
+                        and (not mid or x['module_id'] == mid)]
             by_athlete = {}
             for r in pool:
                 if eligible(r):
@@ -856,7 +1187,7 @@ def install(app, base):
             reports = []
             for r in reps.values():
                 reports.append({**r, 'evidence': report_evidence_rows(db, r)})
-            mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid))]
+            mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid, include_references=False))]
             packages.append(evidence.build_athlete_package(athlete, team, reports, mine, scope=scope))
         return packages, excluded
 

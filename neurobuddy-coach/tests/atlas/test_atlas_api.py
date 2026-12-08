@@ -165,7 +165,12 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
 
     index = cli.get('/api/v3/reports', params={'athlete_id': ath['id']}).json()['reports']
     assert {r['report_id'] for r in index} == {single_id, comp_id}
-    assert all((r['pipeline_id'], r['module_id']) == ('P01', 'hrv') for r in index)
+    own = [r for r in index if not r.get('reference')]
+    assert len(own) == 2 and all((r['pipeline_id'], r['module_id']) == ('P01', 'hrv') for r in own)
+    # P05 "HRV / RHR trends" shows the same P01 reports as references (same IDs, not recomputed)
+    refs = [r for r in index if r.get('reference')]
+    assert {(r['pipeline_id'], r['module_id']) for r in refs} == {('P05', 'hrv_trend')}
+    assert {r['report_id'] for r in refs} == {single_id, comp_id}
 
     # AI preview: every pipeline section is present, the deviation is enumerated deterministically
     prev = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
