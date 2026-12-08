@@ -317,7 +317,7 @@
   ENTRY_HINT.injury_eeg = 'Upload a resting EEG file (EDF, BDF or FIF). Atlas compares it with the athlete\'s own baseline recordings.';
   ENTRY_HINT.injury_screen = 'Type the screening tests done that day (Nordic, hip strength, hop, Y-balance, reaction time).';
   ENTRY_HINT.event = 'Pick the sport (running, swimming, cycling or lifting; one athlete can have baselines in several sports), name the event, type the time or the weight lifted, and add a side-view video if you have one.';
-  ENTRY_HINT.conditions = 'Pick the place, press "Source today\'s weather" (or type it for another day) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
+  ENTRY_HINT.conditions = 'Pick the place, the date and the session time, press "Find the weather" (past or upcoming, or type it) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
   const entryButton = (part, role) => part === 'event' ? `+ Enter ${role} performance` : part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
 
   // ---- P06 emailed check-in (owner 2026-12-05 23:31Z): send a link, answers come back into the response window
@@ -442,7 +442,7 @@
       r.querySelector('[data-k=grams]').focus(); foodTotal();
     });
   }
-  // ---- P08 place picker (GeoNames on the server), today's weather (MET Norway) and the optional flight
+  // ---- P08 place picker (GeoNames on the server), the session's weather (station record, reanalysis or forecast) and the optional flight
   const placePick = (id, label, ph) => `<label class="field">${esc(label)}<div class="atlas-food-pick" data-place="${id}"><input type="search" id="ent-${id}" placeholder="${esc(ph)}" autocomplete="off"><ul class="atlas-food-list" hidden></ul></div></label>`;
   function wirePlaces() {
     let timer = null, seq = 0;
@@ -470,16 +470,19 @@
     $('ent-getwx').onclick = () => safe(async () => {
       const b = document.querySelector('[data-place="place"]'), out = $('ent-wx-status');
       if (!b.dataset.pid) { out.textContent = 'Pick the place from the list first.'; out.className = 'helper error'; return; }
-      out.textContent = 'Getting the forecast…'; out.className = 'helper';
+      if (!$('ent-date').value) { out.textContent = 'Enter the date of the session first.'; out.className = 'helper error'; return; }
+      out.textContent = 'Finding the weather…'; out.className = 'helper';
       try {
-        const w = await api('/v3/weather/now?place_id=' + encodeURIComponent(b.dataset.pid));
+        const q = `place_id=${encodeURIComponent(b.dataset.pid)}&date=${encodeURIComponent($('ent-date').value)}&time=${encodeURIComponent($('ent-sesstime').value || '12:00')}`;
+        const w = await api('/v3/weather/at?' + q);
         $('ent-temp').value = w.temp_c ?? ''; $('ent-rh').value = w.rh_pct ?? ''; $('ent-wind').value = w.wind_ms ?? '';
-        $('ent-rain').value = w.precip_mm ?? ''; $('ent-cloud').value = w.cloud_pct ?? ''; $('ent-date').value = w.local_date;
+        $('ent-rain').value = w.precip_mm ?? ''; $('ent-cloud').value = w.cloud_pct ?? '';
         st.wx = w;
-        out.textContent = `${w.place}: ${w.temp_c} °C, humidity ${w.rh_pct} %, wind ${w.wind_ms} m/s (forecast for ${w.forecast_time.replace('T', ' ').slice(0, 16)} UTC; today ${w.today_min_c} to ${w.today_max_c} °C). ${w.credit}.`;
+        out.textContent = w.summary + (w.today_min_c != null ? ` That day: ${w.today_min_c} to ${w.today_max_c} °C.` : '');
       } catch (e) { out.textContent = e.message; out.className = 'helper error'; }
     });
-    ['temp', 'rh', 'wind', 'rain', 'cloud'].forEach(k => $('ent-' + k).addEventListener('input', () => { st.wx = null; }));
+    ['temp', 'rh', 'wind', 'rain', 'cloud', 'date', 'sesstime'].forEach(k => $('ent-' + k).addEventListener('input', () => { st.wx = null; }));
+    document.querySelector('[data-place="place"] input').addEventListener('input', () => { st.wx = null; });
     $('ent-add-flight').onclick = () => { $('ent-flight').hidden = false; $('ent-add-flight').hidden = true; };
     $('ent-del-flight').onclick = () => { $('ent-flight').hidden = true; $('ent-add-flight').hidden = false; };
   }
@@ -488,9 +491,10 @@
     if (part === 'conditions') return `<div class="group-heading">WEATHER WHERE THE ATHLETE TRAINS</div><div class="atlas-entry-grid">
         ${placePick('place', 'Place', 'Search a city, e.g. Denver')}
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        ${fld('sesstime', 'Session time (local time there)', `type="time" value="${new Date().toTimeString().slice(0, 5)}"`)}
         <label class="field">Setting<select id="ent-setting">${(o.settings || []).map(x => opt(x, x[0].toUpperCase() + x.slice(1), 'outdoor')).join('')}</select></label></div>
-      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-getwx">Source today's weather</button></div>
-      <p class="helper" id="ent-wx-status">Sources the MET Norway forecast for this hour at the place, or type the values for another day.</p>
+      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-getwx">Find the weather for this date and time</button></div>
+      <p class="helper" id="ent-wx-status">Past sessions: the nearest weather station's record for that hour (or a NASA reanalysis). Upcoming sessions, up to 9 days ahead: the MET Norway forecast. Or type the values.</p>
       <div class="atlas-entry-grid">
         ${fld('temp', 'Air temperature (°C)', 'type="number" step="0.1" min="-50" max="60"')}
         ${fld('rh', 'Relative humidity (%)', 'type="number" step="1" min="0" max="100"')}
@@ -506,7 +510,7 @@
         ${fld('arr', 'Arrival (local time there)', 'type="datetime-local"')}</div>
         <button type="button" class="secondary-button small-btn" id="ent-del-flight">Remove the flight</button></div>
       <div class="atlas-entry-grid">${fld('jl', 'Jet lag rating, athlete (0 none - 10 severe, optional)', 'type="number" step="1" min="0" max="10"')}</div>
-      <p class="helper">Atlas keeps temperature, humidity, the heat index and an estimated WBGT for the report, and from the flight works out the time zones crossed and how far the athlete is likely to be through adjusting (about 1 day per time zone, longer eastward). Weather is a forecast for the city, not a reading at the venue. Not a diagnosis.</p>`;
+      <p class="helper">Atlas keeps temperature, humidity, the heat index and an estimated WBGT for the report, and from the flight works out the time zones crossed and how far the athlete is likely to be through adjusting (about 1 day per time zone, longer eastward). Weather comes from the nearest station, a reanalysis or a forecast, not a reading at the venue. Not a diagnosis.</p>`;
     if (part === 'intake') return `<div class="atlas-entry-grid">
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}
         <label class="field">Kind of day<select id="ent-daytype">${(o.day_types || []).map(x => opt(x, x[0].toUpperCase() + x.slice(1) + ' day', 'training')).join('')}</select></label>
@@ -694,7 +698,8 @@
       const pb = document.querySelector('[data-place="place"]'), setting = val('setting') || 'outdoor';
       if ($('ent-place').value.trim() && !pb.dataset.pid) throw new Error('Pick the place from the list.');
       const w = {temp_c: numv('temp'), rh_pct: numv('rh'), wind_ms: numv('wind'), precip_mm: numv('rain'), cloud_pct: numv('cloud')};
-      if (st.wx) Object.assign(w, {source: 'met_norway', forecast_time: st.wx.forecast_time, fetched_at: st.wx.fetched_at});
+      w.session_time = val('sesstime') || null;
+      if (st.wx) Object.assign(w, {source: st.wx.source, kind: st.wx.kind, forecast_time: st.wx.forecast_time, fetched_at: st.wx.fetched_at, station: st.wx.station || null});
       let flight = null;
       if (!$('ent-flight').hidden) {
         const f = document.querySelector('[data-place="from"]'), t = document.querySelector('[data-place="to"]');
@@ -2332,12 +2337,12 @@
   }
   async function sourceWeather() {
     const b = document.querySelector('[data-place="place"]');
-    const how = await ask({text: `Now the weather conditions${b?.dataset.pid ? ` in ${b.dataset.label.split(',')[0]}` : ''}. Shall I source the current forecast from MET Norway, or will you type the temperature, humidity, wind, rain and cloud cover?`,
-      chips: [...(b?.dataset.pid ? [{label: 'Source today\'s weather', value: 'source', primary: true}] : []), {label: 'I will type them', value: 'type'}]});
+    const how = await ask({text: `Now the weather conditions${b?.dataset.pid ? ` in ${b.dataset.label.split(',')[0]} on ${$('ent-date').value} at ${$('ent-sesstime').value || '12:00'}` : ''}. Shall I find them (the nearest weather station's record for a past session, the forecast for an upcoming one), or will you type the temperature, humidity, wind, rain and cloud cover?`,
+      chips: [...(b?.dataset.pid ? [{label: 'Find the weather', value: 'source', primary: true}] : []), {label: 'I will type them', value: 'type'}]});
     if (how !== 'source') return false;
     $('ent-getwx').click();
     const out = $('ent-wx-status');
-    for (let i = 0; i < 40 && /Getting the forecast|Sources the MET Norway/.test(out.textContent); i++) await new Promise(r => setTimeout(r, 500));
+    for (let i = 0; i < 40 && /Finding the weather|Past sessions:/.test(out.textContent); i++) await new Promise(r => setTimeout(r, 500));
     if (!st.wx) { say('bot', `I could not source it (${out.textContent}). Please type the values.`); return false; }
     say('bot', out.textContent);
     return true;
