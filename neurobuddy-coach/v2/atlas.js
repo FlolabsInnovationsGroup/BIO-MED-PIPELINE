@@ -806,7 +806,7 @@
   // Route 3, for typed parts: open the app next to the form and read the values. The Atlas never sees a password.
   const EEG_ACCEPT = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif';
   const VIDEO_RE = /\.(mp4|mov|avi|m4v|webm)$/i;
-  const cx = {sec: 0, export: null, drop: null, incoming: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
+  const cx = {sec: 0, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
   const cxMod = () => cx.p.modules.find(x => x.id === cx.mid);
   const cxParts = () => cx.p.modules.filter(x => ['implemented', 'existing'].includes(x.status) && x.id !== 'ai_analysis');
   function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
@@ -835,7 +835,7 @@
     cx.routes = r; cx.kind = r.signin[0]?.kind || r.export_kind || null;
     const ids = new Set(r.signin.map(x => x.provider));
     cx.providers = p.providers.filter(x => ids.has(x.id)); cx.accounts = a.accounts; cx.meta = p;
-    if (r.export_kind) await loadDrop(); else { cx.drop = null; cx.incoming = []; }
+    await loadDrop();
     renderConnectors();
   }
   const KIND_WORD = {sleep: 'nights of sleep', activity: 'timed sessions', weight: 'weigh-ins'};
@@ -899,8 +899,8 @@
   }
   // The athlete's own drop page (owner 2026-12-08): a personal link; what they send waits here, in the Incoming tray.
   async function loadDrop() {
-    const [d, i] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/incoming`)]);
-    cx.drop = d; cx.incoming = i.incoming;
+    const [d, i] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/inbox?pipeline_id=${cx.pid}&module_id=${cx.mid}`)]);
+    cx.drop = d; cx.incoming = i.exports; cx.inbox = i.files;
   }
   const atTime = t => (t || '').slice(0, 16).replace('T', ' ');
   const SHORT = {sleep: ['night', 'nights'], activity: ['session', 'sessions'], weight: ['weigh-in', 'weigh-ins'], hrv: ['HRV / resting-HR day', 'HRV / resting-HR days']};
@@ -921,10 +921,18 @@
          <p class="helper">Made ${esc(atTime(d.created_at))}${d.last_used_at ? ` · last file ${esc(atTime(d.last_used_at))}` : ' · nothing sent yet'}. Anyone with the link can send files; nobody can read anything through it.</p>
          <div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email" maxlength="254" value="${esc(d.email || '')}"><button type="button" class="secondary-button small-btn" data-cx-drop="new">New link${d.email ? ' and email it' : ''}</button><button type="button" class="secondary-button small-btn" data-cx-drop="off">Switch off</button></div>`
       : `<div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email (optional)" maxlength="254"><button type="button" class="primary-button small-btn" data-cx-drop="new">Make the athlete's link</button></div>`;
-    return `${H('THE ATHLETE SENDS THE FILE')}
-      <p class="helper">The athlete gets a personal page with a + button and how-to steps for Garmin, Polar Flow, WHOOP, Oura, Apple Health and Fitbit. What they send waits below for ${esc(lim.kept_days || 30)} days; you tick and file it. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
-      ${link}
-      <div class="group-heading">INCOMING FROM THE ATHLETE (${(cx.incoming || []).length})</div>${rows || '<p class="helper">Nothing yet.</p>'}`;
+    const kb = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    const files = (cx.inbox || []).map(x => `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(x.filename)}</strong>
+        <span class="helper">${esc(kb(x.size || 0))} · received ${esc(atTime(x.received_at))}</span>
+        ${x.imported_at ? `<span class="status ready">imported as ${esc(x.imported_role)}</span>` : '<span class="status">new</span>'}</div>
+        <div class="actions"><button type="button" class="primary-button small-btn" data-cx-inbox="${esc(x.id)}" data-role="baseline">Import as baseline</button>
+        <button type="button" class="secondary-button small-btn" data-cx-inbox="${esc(x.id)}" data-role="testing">Import as the test</button>
+        <button type="button" class="secondary-button small-btn" data-cx-inbox-del="${esc(x.id)}">Remove</button></div></div>`).join('');
+    const n = (cx.inbox || []).length + (cx.incoming || []).length;
+    return `${H(`IMPORT ATHLETE DATA (${n})`)}
+      <p class="helper">The athlete has a folder with one shelf per pipeline: each data type, where to get it, and a + to add the file. What they put on the <strong>${esc(cx.pid)} ${esc(cxMod().name)}</strong> shelf waits here for ${esc(lim.kept_days || 30)} days; import it as a baseline or the test. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
+      ${files}${rows}${n ? '' : '<p class="helper">Nothing from the athlete for this part yet.</p>'}
+      <details class="atlas-connect-planned" ${d.link ? '' : 'open'}><summary>The athlete's folder link</summary>${link}</details>`;
   }
   async function dropAction(what) {
     if (what === 'copy') { const v = $('cx-drop-link').value; await navigator.clipboard?.writeText(v).catch(() => null); return cStatus('Link copied.', 'success'); }
@@ -961,7 +969,7 @@
     const none = !r.signin.length && !r.export?.length && !r.file.length && !r.look.length ? `<p class="helper">${esc(m.name)} has no app or file route yet${m.adapter?.entry_form ? '; use its own form' : ''}.</p>` : '';
     $('atlas-connect-body').innerHTML = demo + picker
       + `<p class="helper">Whatever you bring in lands in <strong>${esc(cx.pid)} ${esc(m.name)}</strong> and is filed as a baseline or the testing session, exactly like a typed or uploaded one. The athlete's password never reaches the Atlas.</p>`
-      + (r.signin.length ? signinHTML() : '') + (r.export_kind ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
+      + (['file', 'export', 'mixed'].includes(r.athlete_mode) ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.signin.length ? signinHTML() : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
   }
   function itemsHTML() {
     const data = cx.items, srcName = cx.view === 'export' ? (cx.export?.source_name || 'Export') : cx.providers.find(x => x.id === cx.view)?.name || '';
@@ -1035,20 +1043,34 @@
     const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); inp.files = dt.files;
     inp.dispatchEvent(new Event('change', {bubbles: true}));
   }
+  // A file from the athlete's folder goes through exactly the same route as one the coach drops in the + box.
+  async function inboxFile(aid, row) {
+    const res = await fetch(`/api/v3/connectors/athletes/${aid}/inbox/${row.id}/file`, {cache: 'no-store'});
+    if (!res.ok) throw new Error('The file is no longer in the athlete\'s folder.');
+    return new File([await res.blob()], row.filename, {type: VIDEO_RE.test(row.filename) ? 'video/mp4' : /\.pdf$/i.test(row.filename) ? 'application/pdf' : ''});
+  }
+  async function importInbox(id, role) {
+    const row = cx.inbox.find(x => x.id === id); if (!row) return;
+    cStatus(`Fetching ${row.filename} from the athlete's folder…`);
+    const f = await inboxFile(cx.aid, row);
+    const done = await cxFiles([f], role);
+    if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${id}/imported`, {role});
+    if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
+  }
   async function cxFiles(files, role) {
-    if (!files.length) return;
+    if (!files.length) return false;
     const m = cxMod(), ef = m.adapter?.entry_form;
-    if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) return cStatus('A testing round is one session: add its file(s) one session at a time.', 'error');
+    if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) { cStatus('A testing round is one session: add its file(s) one session at a time.', 'error'); return false; }
     if (cx.pid === 'P02') {
       const fd = new FormData(); fd.append('classification', role); files.forEach(f => fd.append('uploads', f));
       cStatus('Uploading…');
       const r = await api(`/v2/athletes/${cx.aid}/recordings`, {method: 'POST', body: fd}).catch(e => { cStatus(e.message, 'error'); return null; });
-      if (r) { cx.filed++; cStatus(`Saved ${r.source_name} as ${role} in the P02 EEG library.`, 'success'); }
-      return;
+      if (r) { cx.filed++; cStatus(`Saved ${r.source_name} as ${role} in the P02 EEG library.`, 'success'); return 'filed'; }
+      return false;
     }
     const pdf = files.every(f => /\.pdf$/i.test(f.name)), video = files.some(f => VIDEO_RE.test(f.name));
-    if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) return handOver('ent-file', files.slice(0, 1), role);
-    if (ef && video) return handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role);
+    if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) { handOver('ent-file', files.slice(0, 1), role); return 'handed'; }
+    if (ef && video) { handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role); return 'handed'; }
     const d = files.map(f => dateInName(f.name)).find(Boolean) || null;
     const protocol = String(protocolFor(m.id) || 'default').slice(0, 40);
     const label = files[0].name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : '');
@@ -1061,9 +1083,11 @@
       cx.filed++; cStatus(`Filed ${label} as ${role} (${protocol}).`, 'success');
       await loadDirectory();
       if (role === 'testing') await runIfReady(label, protocol);
+      return 'filed';
     } catch (e) {
       if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
       cStatus(e.message, 'error');
+      return false;
     }
   }
   function useWeight(itemId) {
@@ -1095,6 +1119,12 @@
     if (b.dataset.cxType) { const role = b.dataset.cxType; $('atlas-connect-dialog').close(); openEntry(cx.aid, cx.mid, role); }
     if (b.id === 'cx-import') safe(importTicked);
     if (b.dataset.cxDrop) safe(() => dropAction(b.dataset.cxDrop));
+    if (b.dataset.cxInbox) safe(() => importInbox(b.dataset.cxInbox, b.dataset.role));
+    if (b.dataset.cxInboxDel) safe(async () => {
+      if (!confirm('Remove this file from the athlete\'s folder? Sessions already imported stay.')) return;
+      await api(`/v3/connectors/athletes/${cx.aid}/inbox/${b.dataset.cxInboxDel}`, {method: 'DELETE'});
+      await loadDrop(); renderConnectors();
+    });
     if (b.dataset.cxIncoming) { cx.export = {...cx.incoming.find(x => x.export_id === b.dataset.cxIncoming), via: 'athlete'}; safe(() => showItems('export')); }
     if (b.dataset.cxIncomingDel) safe(async () => {
       if (!confirm('Remove this file from the tray? Sessions already filed stay.')) return;
@@ -1826,10 +1856,16 @@
   const shelfCount = (mid) => (st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.shelves || []).filter(s => s.module_id === mid).length;
   async function viaApps(p, m) {
     const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
-    if (!r || !(r.signin.length || r.file.length || r.look.length)) return 'here';
-    const names = [...r.signin.map(x => x.name), ...r.file.map(x => x.name), ...r.look.map(x => x.name)].filter((x, i, a) => a.indexOf(x) === i).slice(0, 5).join(', ');
-    const how = await ask({text: `${m.name}: add it here in the chat, or bring it from an app or a file (${names})?`,
-      chips: [{label: 'Here in the chat', value: 'here', primary: true}, {label: 'From an app or file', value: 'apps'}, {label: `Skip ${m.name}`, value: 'skip'}]});
+    const inbox = r && ['file', 'export', 'mixed'].includes(r.athlete_mode)
+      ? await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`).catch(() => null) : null;
+    const waiting = inbox ? inbox.files.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.fits_here > x.filed).length : 0) : 0;
+    if (!waiting && (!r || !(r.signin.length || r.file.length || r.look.length))) return 'here';
+    const names = r ? [...r.signin.map(x => x.name), ...r.file.map(x => x.name), ...r.look.map(x => x.name)].filter((x, i, a) => a.indexOf(x) === i).slice(0, 5).join(', ') : '';
+    const sent = waiting ? `${athleteName()} put ${waiting} file(s) on the ${p.id} ${m.name} shelf of their folder. ` : '';
+    const how = await ask({text: `${sent}${m.name}: ${waiting ? 'import the athlete\'s data, ' : ''}add it here in the chat${names ? `, or bring it from an app or a file (${names})` : ''}?`,
+      chips: [...(waiting ? [{label: `Import athlete data (${waiting})`, value: 'athlete', primary: true}] : []),
+              {label: 'Here in the chat', value: 'here', primary: !waiting}, ...(names ? [{label: 'From an app or file', value: 'apps'}] : []), {label: `Skip ${m.name}`, value: 'skip'}]});
+    if (how === 'athlete') return fromAthlete(p, m, inbox, r.export_kind);
     if (how !== 'apps') return how;
     if (p.id !== 'P02') await loadDirectory();
     const before = p.id === 'P02' ? 0 : shelfCount(m.id);
@@ -1841,6 +1877,88 @@
     if (n) { st.intake.done[p.id] = 'added'; say('bot', `${m.name}: ${n} session(s) added from the window.`); }
     else say('bot', `${m.name}: nothing was added from the window.`);
     return more ? 'here' : 'done';
+  }
+  // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
+  const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions'};
+  let presetFile = null;           // a file from the athlete's folder, used by the next file question of a form
+  async function fromAthlete(p, m, inbox, exportKind) {
+    let n = 0;
+    const files = inbox.files.filter(x => !x.imported_at);
+    if (files.length) {
+      say('bot', `In ${athleteName()}'s folder (${p.id} ${m.name}):\n${files.map(x => `• ${x.filename}, received ${x.received_at.slice(0, 16).replace('T', ' ')}`).join('\n')}`);
+      let plan;
+      const many = files.length >= 3 && p.id !== 'P02';
+      const how = files.length === 1 ? 'each' : await ask({text: `How should I file these ${files.length} files? A comparison needs at least 2 baselines and exactly 1 test per round.`,
+        chips: [...(many ? [{label: 'Newest is the test, the rest are baselines', value: 'newest', primary: true}] : []), {label: 'All baselines', value: 'base'}, {label: 'One by one', value: 'each', primary: !many}]});
+      if (how === 'newest') plan = files.map((x, i) => [x, i === 0 ? 'testing' : 'baseline']).reverse();
+      else if (how === 'base') plan = files.map(x => [x, 'baseline']).reverse();
+      else {
+        plan = [];
+        for (const x of [...files].reverse()) {
+          const role = await ask({text: `${x.filename}: file it as?`, chips: [{label: 'Baseline', value: 'baseline', primary: true}, {label: 'The test', value: 'testing'}, {label: 'Leave it', value: null}]});
+          if (role) plan.push([x, role]);
+        }
+      }
+      for (const [x, role] of plan) {
+        try {
+          const f = await inboxFile(st.intake.athlete_id, x);
+          const ok = await chatImport(p, m, role, f);
+          if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${x.id}/imported`, {role}); }
+        } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${x.filename}: not imported. ${e.message}`); }
+      }
+    }
+    const kind = EXPORT_KINDS[exportKind] ? exportKind : null;
+    for (const e of kind ? inbox.exports.filter(x => x.fits_here > x.filed) : []) n += await chatExport(p, m, e, kind);
+    if (n) { st.intake.done[p.id] = 'added'; say('bot', `${m.name}: ${n} session(s) imported from ${athleteName()}'s folder.`); }
+    else say('bot', `${m.name}: nothing was imported from the athlete's folder.`);
+    return 'done';
+  }
+  async function chatImport(p, m, role, f) {
+    say('bot', `Importing ${f.name} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
+    if (p.id === 'P02') {
+      const fd = new FormData(); fd.append('classification', role); fd.append('uploads', f);
+      const r = await api(`/v2/athletes/${st.intake.athlete_id}/recordings`, {method: 'POST', body: fd});
+      say('bot', `Saved ${r.source_name} in the P02 EEG library.`); return true;
+    }
+    if (m.adapter?.entry_form) {
+      presetFile = f;
+      try { return (await session(p, m, role, role === 'testing' ? 'Testing session' : 'Baseline')) > 0; }
+      finally { presetFile = null; }
+    }
+    let shelf = null;
+    try {
+      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: protocolFor(m.id),
+        label: f.name.replace(/\.[^.]+$/, '').slice(0, 100), measurement_date: dateInName(f.name)});
+      const fd = new FormData(); fd.append('uploads', f);
+      const r = await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      say('bot', `Saved ${f.name} (${r.shelf.status}${r.shelf.missing.length ? `; still needs ${r.shelf.missing.join('; ')}` : ''}).`);
+      await loadDirectory();
+      return true;
+    } catch (e) {
+      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
+      throw e;
+    }
+  }
+  async function chatExport(p, m, e, kind) {
+    const base = `/v3/connectors/athletes/${st.intake.athlete_id}/exports/${e.export_id}`;
+    let items = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
+    const word = EXPORT_KINDS[kind];
+    let event = null;
+    if (kind === 'activity') {
+      event = items[0]?.suggested_event || null;
+      items = items.filter(i => i.suggested_event === event);
+    }
+    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} ${word}${event ? ` of ${event}` : ''}, not enough for 2 baselines and a test.`); return 0; }
+    const most = Math.min(items.length - 1, 30);
+    const k = await ask({text: `${e.source_name} (${e.from} to ${e.to}) has ${items.length} ${word}${event ? ` of "${event}"` : ''}. The newest (${items[0].date}) becomes the test. How many ${word} before it are the baselines?`,
+      chips: [...new Set([2, 3, 5, 7, most])].filter(x => x >= 2 && x <= most).map(x => ({label: String(x), value: x, primary: x === Math.min(7, most)})).concat({label: 'Leave it', value: null})});
+    if (!k) return 0;
+    const setting = kind === 'sleep' ? await ask({text: 'Where did the athlete sleep on these nights?', chips: (m.adapter?.entry_options?.settings || ['home']).map((x, i) => ({label: x, value: x, primary: !i}))}) : null;
+    const b = await post(`${base}/import`, {kind, role: 'baseline', item_ids: items.slice(1, k + 1).map(i => i.id), event, setting});
+    const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [items[0].id], event, setting});
+    say('bot', `Filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${e.ai_allowed ? '' : '. Oura data stays out of the AI analysis'}.`);
+    await loadDirectory();
+    return b.created.length + t.created.length;
   }
   async function runPart(p, m) {
     if (m.adapter?.entry_form !== 'checkin') { const via = await viaApps(p, m); if (via !== 'here') return; }
@@ -1957,6 +2075,7 @@
       const el = [...body.querySelectorAll('input, select')].find(x => !seen.has(x) && usableField(x));
       if (!el) break;
       const moreBox = el.closest('.atlas-entry-more');
+      if (moreBox && !moreAsked && presetFile && moreBox.querySelector('input[type=file]')) moreAsked = true;   // the athlete's file goes there
       if (moreBox && !moreAsked) {
         moreAsked = true;
         const yes = await ask({text: 'Do you want to add the optional details too?', chips: [{label: 'Yes', value: true}, {label: 'No, save it', value: false, primary: true}]});
@@ -1995,6 +2114,12 @@
       return;
     }
     if (el.type === 'file') {
+      if (presetFile) {
+        const f = presetFile; presetFile = null;
+        say('bot', `${lab}: using ${f.name} from the athlete's folder.`);
+        const dt = new DataTransfer(); dt.items.add(f); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true}));
+        return;
+      }
       const v = await askF({text, upload: {accept: el.accept, multiple: false, label: 'Add the file'}, chips: skip});
       if (v) { const dt = new DataTransfer(); dt.items.add(v[0]); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true})); }
       return;

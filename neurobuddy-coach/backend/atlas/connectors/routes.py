@@ -21,16 +21,17 @@ import datetime as dt
 import hashlib
 import json
 import secrets
+import shutil
 from email.message import EmailMessage
 from uuid import uuid4
 
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import demo, drop_page, exports, mapping, pages, vault
+from . import athlete_folder, demo, drop_page, exports, mapping, pages, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -56,6 +57,10 @@ class InviteBody(BaseModel):
 class DropBody(BaseModel):
     email: str | None = Field(default=None, max_length=254)
     tz: str | None = Field(default='UTC', max_length=64)
+
+
+class InboxDone(BaseModel):
+    role: str = Field(pattern='^(baseline|testing)$')
 
 
 class ImportBody(BaseModel):
@@ -100,6 +105,11 @@ def install(app, router, ctx):
           token_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), token TEXT NOT NULL, tz TEXT NOT NULL,
           email TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, delivery TEXT);
         CREATE INDEX IF NOT EXISTS ix_connector_drop_links ON connector_drop_links(athlete_id);
+        CREATE TABLE IF NOT EXISTS athlete_inbox (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT, module_id TEXT,
+          kind TEXT NOT NULL, filename TEXT NOT NULL, stored_name TEXT, size INTEGER, sha256 TEXT, export_id TEXT,
+          received_at TEXT NOT NULL, expires_at TEXT NOT NULL, imported_at TEXT, imported_role TEXT, deleted_at TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_inbox ON athlete_inbox(athlete_id, pipeline_id, module_id);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -242,7 +252,8 @@ def install(app, router, ctx):
     def part_routes(pipeline_id: str, module_id: str):
         """The routes of the "From an app or file" window for one part (catalog.py)."""
         from . import catalog
-        return catalog.for_part(pipeline_id, module_id)
+        ap = athlete_folder.part(pipeline_id, module_id)
+        return {**catalog.for_part(pipeline_id, module_id), 'athlete_mode': ap['mode'] if ap else None}
 
     @router.get('/connectors/athletes/{aid}')
     def athlete_accounts(aid: str):
@@ -598,8 +609,27 @@ def install(app, router, ctx):
         return ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider. '
                 'Oura data never is (Oura\'s terms).')
 
+    def inbox_dir():
+        d = ctx.data_root / '_athlete_inbox'
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def inbox_sweep(db):
+        now = utc().isoformat()
+        for x in db.execute('SELECT id FROM athlete_inbox WHERE expires_at < ? AND deleted_at IS NULL', (now,)).fetchall():
+            shutil.rmtree(inbox_dir() / x['id'], ignore_errors=True)
+            db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (now, x['id']))
+
     def drop_form(r, token):
-        return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']))
+        since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
+        with database() as db:
+            sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
+                'SELECT pipeline_id, module_id, COUNT(*) n FROM athlete_inbox WHERE athlete_id=? AND received_at>=? '
+                'AND pipeline_id IS NOT NULL GROUP BY pipeline_id, module_id', (r['athlete_id'], since))}
+            team = db.execute('SELECT t.name FROM athletes a JOIN teams t ON t.id=a.team_id WHERE a.id=?',
+                              (r['athlete_id'],)).fetchone()
+        return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
+                              athlete_folder.shelves(), sent, team['name'] if team else '')
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -616,11 +646,62 @@ def install(app, router, ctx):
         return JSONResponse(drop_page.manifest(token, r['athlete_name']), media_type='application/manifest+json',
                             headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
 
-    @app.post('/drop/{token}', include_in_schema=False)
-    async def drop_receive(token: str, request: Request):
+    def keep_file(aid, part, stream, name):
+        """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent, 30 days."""
+        iid = str(uuid4())
+        folder = inbox_dir() / iid
+        folder.mkdir()
+        safe = ''.join(c if c.isalnum() or c in '._-' else '_' for c in name)[-120:] or 'file'
+        h, size = hashlib.sha256(), 0
+        try:
+            with open(folder / safe, 'wb') as fh:
+                while chunk := stream.read(8 * 1024 * 1024):
+                    size += len(chunk)
+                    if size > DROP_MAX_BYTES:
+                        raise HTTPException(413, f'The file is larger than {DROP_MAX_BYTES // 1024 ** 2} MB.')
+                    h.update(chunk)
+                    fh.write(chunk)
+            if not size:
+                raise HTTPException(422, 'The file is empty.')
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        now = utc()
+        with LOCK, database() as db:
+            db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
+                       'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)',
+                       (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
+                        now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat()))
+        return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}}
+
+    def one_file(r, part, f, name):
+        if part is None:
+            if not name.lower().endswith(DROP_EXT):
+                return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
+        else:
+            if not name.lower().endswith(tuple(part['accept'].split(','))):
+                return {'filename': name, 'error': f"{part['name']} takes {part['accept'].replace(',', ', ')} files."}
+            if part['mode'] == 'file' or (part['mode'] == 'mixed' and athlete_folder.is_video(name)):
+                return keep_file(r['athlete_id'], part, f.file, name)
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
+            now = utc()
+            with LOCK, database() as db:
+                db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
+                           'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
+                           (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
+                            got['export_id'], now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat()))
+        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
+
+    async def receive(token, request, part_key=None):
         r = drop_row(token)
         if r is None:
             return page(drop_page.gone(), 410)
+        part = None
+        if part_key:
+            part = athlete_folder.part(*part_key)
+            if part is None or part['mode'] not in ('file', 'export', 'mixed'):
+                return page(drop_page.received(token, [{'filename': 'upload', 'error': 'This shelf does not take files.'}]), 404)
         try:
             length = int(request.headers.get('content-length') or -1)
         except ValueError:
@@ -631,8 +712,9 @@ def install(app, router, ctx):
             return page(drop_page.received(token, [{'filename': 'upload', 'error':
                         f'Too large: up to {DROP_MAX_BYTES // 1024 ** 2} MB per send. Send fewer files at a time.'}]), 413)
         since = (utc() - dt.timedelta(hours=24)).isoformat()
-        with database() as db:
+        with LOCK, database() as db:
             used = db.execute('SELECT COUNT(*) FROM connector_drop_log WHERE token_hash=? AND at>=?', (r['token_hash'], since)).fetchone()[0]
+            inbox_sweep(db)
         try:
             form = await request.form(max_files=DROP_MAX_FILES, max_fields=4)
         except Exception:  # noqa: BLE001 - starlette raises on too many files / malformed bodies
@@ -640,24 +722,20 @@ def install(app, router, ctx):
                         f'Up to {DROP_MAX_FILES} files at a time, and only files.'}]), 400)
         files = [f for f in form.getlist('upload') if hasattr(f, 'filename') and f.filename]
         if not files:
+            await form.close()
             return page(drop_page.received(token, [{'filename': 'upload', 'error': 'No file was chosen.'}]), 400)
         results = []
         try:
             for f in files:
-                name = (f.filename or 'file')[:200]
+                name = (f.filename or 'file').replace('\\', '/').split('/')[-1][:200]
                 if used >= DROP_DAILY:
                     results.append({'filename': name, 'error': f'This link takes {DROP_DAILY} files a day. Try again tomorrow.'})
                     continue
                 used += 1
-                if not name.lower().endswith(DROP_EXT):
-                    res = {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
-                else:
-                    try:
-                        got = await run_in_threadpool(ingest, r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
-                        res = {'ok': True, 'filename': name, 'source_name': got['source_name'],
-                               'counts': {k: n for k, n in got['counts'].items()}}
-                    except HTTPException as exc:
-                        res = {'filename': name, 'error': str(exc.detail)}
+                try:
+                    res = await run_in_threadpool(one_file, r, part, f, name)
+                except HTTPException as exc:
+                    res = {'filename': name, 'error': str(exc.detail)}
                 results.append(res)
                 with LOCK, database() as db:
                     db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
@@ -669,6 +747,84 @@ def install(app, router, ctx):
             await form.close()
         code = 201 if any(x.get('ok') for x in results) else 422
         return HTMLResponse(drop_page.received(token, results), status_code=code, headers=PAGE_HEADERS)
+
+    @app.post('/drop/{token}', include_in_schema=False)
+    async def drop_receive(token: str, request: Request):
+        return await receive(token, request)
+
+    @app.post('/drop/{token}/{pipeline_id}/{module_id}', include_in_schema=False)
+    async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
+        return await receive(token, request, (pipeline_id, module_id))
+
+    # ------------------------------------------------------------------ coach: the athlete's folder
+    @router.get('/connectors/folder')
+    def folder_shelves():
+        return {'shelves': athlete_folder.shelves()}
+
+    def inbox_out(x):
+        return {k: x[k] for k in ('id', 'pipeline_id', 'module_id', 'kind', 'filename', 'size', 'sha256', 'export_id',
+                                  'received_at', 'expires_at', 'imported_at', 'imported_role')}
+
+    @router.get('/connectors/athletes/{aid}/inbox')
+    def inbox(aid: str, pipeline_id: str | None = None, module_id: str | None = None):
+        """What the athlete put in their folder: files waiting per part, and the exports whose sessions fit it."""
+        now = utc().isoformat()
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            inbox_sweep(db)
+            q = 'SELECT * FROM athlete_inbox WHERE athlete_id=? AND deleted_at IS NULL AND expires_at>=?'
+            args = [aid, now]
+            if pipeline_id:
+                q += ' AND pipeline_id=? AND module_id=?'
+                args += [pipeline_id, module_id or '']
+            rows = [dict(x) for x in db.execute(q + ' ORDER BY received_at DESC', args)]
+        files = [inbox_out(x) for x in rows if x['kind'] == 'file']
+        counts = {}
+        for x in rows:
+            if x['kind'] == 'file' and not x['imported_at']:
+                k = f"{x['pipeline_id']}/{x['module_id']}"
+                counts[k] = counts.get(k, 0) + 1
+        part = athlete_folder.part(pipeline_id, module_id) if pipeline_id else None
+        sessions = []
+        if part and part.get('kind') or not pipeline_id:
+            for e in incoming(aid)['incoming']:
+                kinds = [part['kind']] if part else list(e['counts'])
+                n = sum(e['counts'].get(k, 0) for k in kinds if k != 'hrv')
+                if n:
+                    sessions.append({**e, 'fits_here': n})
+        return {'files': files, 'exports': sessions, 'waiting': counts,
+                'waiting_total': sum(counts.values()) + sum(1 for e in sessions if not e['filed'])}
+
+    def inbox_row(db, aid, iid):
+        x = db.execute('SELECT * FROM athlete_inbox WHERE id=? AND athlete_id=? AND deleted_at IS NULL', (iid, aid)).fetchone()
+        if x is None or x['kind'] != 'file':
+            raise HTTPException(404, 'This file is no longer in the athlete\'s folder.')
+        return dict(x)
+
+    @router.get('/connectors/athletes/{aid}/inbox/{iid}/file')
+    def inbox_file(aid: str, iid: str):
+        with database() as db:
+            x = inbox_row(db, aid, iid)
+        path = inbox_dir() / x['id'] / x['stored_name']
+        if not path.is_file():
+            raise HTTPException(404, 'The file is missing.')
+        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream',
+                            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @router.post('/connectors/athletes/{aid}/inbox/{iid}/imported')
+    def inbox_imported(aid: str, iid: str, body: InboxDone):
+        with LOCK, database() as db:
+            inbox_row(db, aid, iid)
+            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=? WHERE id=?', (ctx.now(), body.role, iid))
+        return {'imported': True}
+
+    @router.delete('/connectors/athletes/{aid}/inbox/{iid}')
+    def inbox_delete(aid: str, iid: str):
+        with LOCK, database() as db:
+            inbox_row(db, aid, iid)
+            shutil.rmtree(inbox_dir() / iid, ignore_errors=True)
+            db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (ctx.now(), iid))
+        return {'deleted': True}
 
     # ------------------------------------------------------------------ provider side
     def finish(request, pid, code, state, error):

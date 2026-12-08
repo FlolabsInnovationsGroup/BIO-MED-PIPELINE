@@ -285,3 +285,38 @@ def test_drop_link_limits(acli, monkeypatch):
         assert con.execute('SELECT token FROM connector_drop_links').fetchone()[0].startswith('v1:')   # token sealed at rest
     r = acli.post(path, files={'upload': ('SYNTHETIC_run.fit', many[0][1][1])})
     assert r.status_code == 422 and '30 files a day' in r.text
+
+
+# ---------------------------------------------------------------- the athlete's folder with pipeline shelves (owner 2026-12-08)
+def test_athlete_folder_shelves_and_per_part_upload(acli):
+    import hashlib
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    page = acli.get(path).text
+    assert 'SYNTHETIC Export athlete' in page and '>Athlete<' in page
+    for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11'):
+        assert f'<span class="pid">{pid}</span>' in page
+    assert 'P10' not in page                                                 # AI analysis is not a shelf
+    assert f'action="{path}/P01/biomarkers"' in page and f'action="{path}/P05/wellness"' not in page   # typed: no +
+    assert 'Garmin Connect' in page and 'Where to get it' in page
+    pdf = b'%PDF-1.4 SYNTHETIC lab report'
+    r = acli.post(path + '/P01/biomarkers', files={'upload': ('SYNTHETIC_labs.pdf', pdf)})
+    assert r.status_code == 201 and 'Received' in r.text
+    r = acli.post(path + '/P01/biomarkers', files={'upload': ('SYNTHETIC_run.fit', b'x')})
+    assert r.status_code == 422 and 'takes .pdf' in r.text
+    assert acli.post(path + '/P05/wellness', files={'upload': ('a.json', b'{}')}).status_code == 404
+    assert acli.post(path + '/P05/sleep', files={'upload': ('SYNTHETIC_export.zip', se.apple_zip())}).status_code == 201
+    assert '1 sent' in acli.get(path).text
+    inb = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P01&module_id=biomarkers').json()
+    assert len(inb['files']) == 1 and inb['exports'] == [] and inb['waiting'] == {'P01/biomarkers': 1}
+    f = inb['files'][0]
+    got = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}/file')
+    assert got.content == pdf and f['sha256'] == hashlib.sha256(pdf).hexdigest()
+    sl = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P05&module_id=sleep').json()
+    assert sl['files'] == [] and sl['exports'][0]['fits_here'] == 21
+    assert acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}/imported', json={'role': 'baseline'}).status_code == 200
+    assert acli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['waiting'] == {}
+    assert acli.delete(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}').json()['deleted']
+    assert acli.get(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}/file').status_code == 404
+    other = _athlete(acli)                                                   # one athlete's link never reaches another's folder
+    assert acli.get(f'/api/v3/connectors/athletes/{other}/inbox').json()['files'] == []

@@ -45,6 +45,17 @@ font-size:44px;line-height:1;font-weight:400}
 .apps details{border-top:1px solid #eef1f4;padding:10px 0}.apps summary{font-weight:600;cursor:pointer}
 .apps a.open{display:inline-block;margin-top:6px;border:1px solid #1f6feb;color:#1f6feb;border-radius:8px;padding:6px 12px;text-decoration:none;font-weight:600}
 ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
+.folder{background:#fff;border:1px solid #dde3ea;border-radius:14px;padding:16px;margin:12px 0}
+.folder-head{display:flex;gap:12px;align-items:center}.folder-head h1{margin:0}.ficon{font-size:2.2rem}
+.badge{display:inline-block;background:#e7f0ff;color:#1f4fb3;border:1px solid #b9cff7;border-radius:999px;padding:1px 10px;font-size:.8rem;font-weight:700}
+.shelf{border:1px solid #dde3ea;border-radius:10px;margin:10px 0;background:#fafbfc}
+.shelf>summary{padding:12px;font-weight:700;cursor:pointer}.pid{display:inline-block;min-width:38px;color:#1f6feb}
+.item{border-top:1px solid #eef1f4;padding:10px 12px;background:#fff}.item-head{display:flex;justify-content:space-between;gap:8px}
+.sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
+.from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
+form.send{margin:8px 0 2px}form.send.small .plus{flex-direction:row;padding:8px 12px;justify-content:flex-start}
+form.send.small .plus b{width:36px;height:36px;font-size:26px}
+form.send button{display:none;margin-top:8px}form.send:has(input:valid) button{display:inline-block}
 """
 
 
@@ -59,25 +70,61 @@ def _first(name):
     return (name or '').split()[0] if (name or '').strip() else ''
 
 
-def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str) -> str:
-    apps = ''.join(
-        f'<details><summary>{escape(a["name"])}</summary><p class="small">{escape(a["steps"])}</p>'
-        + (f'<a class="open" href="{escape(a["url"])}" target="_blank" rel="noopener noreferrer">Open {escape(a["name"])}</a>'
-           if a['url'] else '') + '</details>' for a in HOW)
+def _plus(action: str, accept: str, label: str, small=False) -> str:
+    return (f'<form class="send{" small" if small else ""}" method="post" enctype="multipart/form-data" action="{escape(action)}">'
+            f'<label class="plus"><b aria-hidden="true">+</b><span class="pick">{escape(label)}</span>'
+            f'<span class="chosen">File chosen. Now tap Send.</span>'
+            f'<input type="file" name="upload" multiple required accept="{escape(accept)}" aria-label="{escape(label)}"></label>'
+            f'<button type="submit">Send</button></form>')
+
+
+def _platforms(ps: list[dict]) -> str:
+    if not ps:
+        return ''
+    rows = ''.join(
+        f'<li><b>{escape(x["name"])}</b>{(": " + escape(x["how"])) if x.get("how") else ""}'
+        + (f' <a class="open" href="{escape(x["url"])}" target="_blank" rel="noopener noreferrer">Open</a>' if x.get('url') else '')
+        + '</li>' for x in ps)
+    return f'<details class="from"><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+
+
+def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
+         sent: dict | None = None, team: str = '') -> str:
+    sent = sent or {}
     first = _first(athlete_name)
-    return _page('Send your data to your coach', f"""
-<h1>{('Hi ' + escape(first) + ', send') if first else 'Send'} your training data to your coach</h1>
-<p class="intro">This is your personal page{(' for ' + escape(athlete_name)) if athlete_name else ''}. Download a file from your
-watch or ring app (steps below), then tap + and send it. You can come back and send more at any time.</p>
-<form class="card" method="post" enctype="multipart/form-data" action="/drop/{escape(token)}">
-<label class="plus"><b aria-hidden="true">+</b><span class="pick">Choose files (.zip, .fit, .csv, .xml, .json)</span>
-<span class="chosen">File chosen. Now tap Send.</span>
-<input type="file" name="upload" multiple required accept="{ACCEPT}" aria-label="Choose files to send"></label>
-<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p>
-<button type="submit">Send to my coach</button></form>
-<section class="card apps"><h2>How to get the file from your app</h2>{apps}</section>
-<section class="card"><h2>What happens to your file</h2><ul class="small">
-<li>The Atlas reads the nights, sessions and weigh-ins in it, then deletes the file itself.</li>
+    parts_html = []
+    for sh in shelves or []:
+        rows = []
+        n_sent = 0
+        for x in sh['parts']:
+            key = f"{x['pipeline_id']}/{x['module_id']}"
+            got = sent.get(key, 0)
+            n_sent += got
+            if x['mode'] in ('file', 'export', 'mixed'):
+                act = _plus(f'/drop/{token}/{x["pipeline_id"]}/{x["module_id"]}', x['accept'], f'Add: {x["name"]}', small=True)
+            elif x['mode'] == 'checkin':
+                act = '<p class="small">Your coach emails you a short check-in for this.</p>'
+            else:
+                act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
+            rows.append(f'<div class="item"><div class="item-head"><b>{escape(x["name"])}</b>'
+                        f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
+                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
+        parts_html.append(f'<details class="shelf"><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
+                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
+    return _page('My athlete folder', f"""
+<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}</div></div>
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
+testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
+{''.join(parts_html)}
+<details class="shelf"><summary><span class="pid">Any</span> A whole export from your app (the Atlas sorts it)</summary>
+<div class="item"><p class="small">Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit: send the export as it comes. The Atlas finds the
+nights, sessions and weigh-ins in it.</p>{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW])}
+{_plus(f'/drop/{token}', ACCEPT, 'Add an export')}</div></details>
+<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></div>
+<section class="card"><h2>What happens to your files</h2><ul class="small">
+<li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
+recordings) wait in your folder for 30 days until your coach imports them, then they are deleted from it.</li>
 <li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
 <li>{escape(ai_note)}</li>
 <li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
@@ -99,7 +146,7 @@ def received(token: str, results: list[dict]) -> str:
 <h1>{title}</h1>
 <div class="card{'' if any_ok else ' err'}"><ul class="got">{''.join(rows)}</ul>
 <p class="small">{'Your coach will see it in the Atlas.' if any_ok else 'Nothing was sent to your coach.'}</p>
-<p><a href="/drop/{escape(token)}">Send another file</a></p></div>""")
+<p><a href="/drop/{escape(token)}">Back to my folder</a></p></div>""")
 
 
 def gone() -> str:
