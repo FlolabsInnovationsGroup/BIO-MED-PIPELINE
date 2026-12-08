@@ -195,16 +195,17 @@ energy, carbohydrate, fat, protein, fibre, sugars and 20 vitamins and minerals. 
 ## P08 Environment and context: weather, heat and travel (owner request 2026-12-06 00:35Z)
 
 One session = one day: place (GeoNames cities15000, CC BY 4.0, downloaded by the server; 215-place subset bundled),
-"Source today's weather" (MET Norway Locationforecast 2.0 compact, CC BY 4.0, nearest forecast hour, 10-minute cache,
+"Find the weather" for the session date and time (past: Meteostat station or NASA POWER; upcoming: MET Norway Locationforecast 2.0 compact, CC BY 4.0, nearest forecast step, 10-minute cache,
 4-decimal coordinates; set `ATLAS_WEATHER_CONTACT` to add a contact to the User-Agent as the MET terms ask) or typed
 values, and an optional flight (start and end city, local departure and arrival). Adapter `environment.py`
-(`atlas-environment/1.0.0`), entry `p08.conditions/1`, protocol `conditions_<outdoor|indoor>`.
+(`atlas-environment/1.1.0`), entry `p08.conditions/1`, protocol `conditions_<outdoor|indoor>`.
 
 | Spec section | Feature | Status |
 |---|---|---|
 | 15 | Temperature, humidity, wind, dew point (Magnus), heat index (NWS algorithm and categories), estimated WBGT (BoM approximation, labelled estimate), place altitude | implemented/tested (known answers) |
 | 15 | Flight: time zones crossed from IANA offsets at the travel times (DST included), direction, flight time, days since arrival, estimated adjustment left (1 day per zone from 3 zones: Roach & Sargent 2019; Lee & Galvez 2012), athlete jet-lag rating 0-10 | implemented/tested |
 | 15 | `GET /api/v3/places`, `/places/status`, `/weather/now?place_id=` (MET fetch never raises to the UI; 502 with a message) | implemented/tested (MET mocked; live fetch checked on the preview) |
+| 15 | Weather for the session's place, local date and time (owner request 2026-12-08), `GET /api/v3/weather/at?place_id=&date=&time=`: upcoming (to 9 days ahead) = MET Norway step nearest the hour (must be within 3 h; 6-hour steps after about 2.5 days); past = nearest Meteostat station (`stations.py`, data.meteostat.net, CC BY 4.0, within 50 km and 300 m of height, up to 4 tried, observation preferred over Meteostat's model-filled values, km/h to m/s, oktas to %), else NASA POWER hourly reanalysis (MERRA-2, lags 2-3 days). Station list: `stations.db` downloaded once (about 65 MB), reduced to an index, refreshed after 30 days; 475-station subset bundled. Source, station, distance and observed/model/forecast go into the entry and the report. Open-Meteo not used (free tier non-commercial). | implemented/tested (sources mocked with real rows; live check on a Railway fork 2026-12-08, see PR) |
 | 15 | `atlas-synthetic-p08`: WX01 heat wave, WX02 steady Denver altitude, WX03 London-Tokyo flight 2 days before the test | implemented/tested |
 | 15 | Measured WBGT meter input, surface / routine | planned |
 

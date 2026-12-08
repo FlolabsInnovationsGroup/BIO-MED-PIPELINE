@@ -1,15 +1,23 @@
 """P08 Environment and context: weather, heat and travel / jet lag (owner request 2026-12-06 00:35Z).
 
-Each baseline or testing session is one day for one athlete. The coach picks where the athlete trains, presses
-"Source today's weather" (or types the values for another day) and can add a flight with its start and end city and
-local departure and arrival times. Atlas keeps temperature, humidity, wind and the heat measures for the report and
-works out the time zones crossed and how far the athlete is likely to be through adjusting to them.
+Each baseline or testing session is one day for one athlete. The coach picks where the athlete trains, the date and
+the local session time, presses "Find the weather" (or types the values) and can add a flight with its start and end
+city and local departure and arrival times. Atlas keeps temperature, humidity, wind and the heat measures for the
+report and works out the time zones crossed and how far the athlete is likely to be through adjusting to them.
 
-Sources and formulas (all deterministic, nothing guessed):
-- Weather: MET Norway Locationforecast 2.0 "compact" (api.met.no, data CC BY 4.0 / NLOD 2.0, "Data from MET Norway").
-  The value used is the forecast hour nearest to the time of the request; that is a model forecast for the place,
-  not a measurement at the training ground. Coordinates are sent with 4 decimals and responses are cached, as the
-  MET terms of service require.
+Sources and formulas (all deterministic, nothing guessed). Weather for the session's local date and time at the place
+(owner request 2026-12-08: past and upcoming sessions; free sources only, no provider approval):
+- Upcoming (from 1 h ago to 9 days ahead): MET Norway Locationforecast 2.0 "compact" (api.met.no, data CC BY 4.0 /
+  NLOD 2.0, "Data from MET Norway"), the forecast step nearest the session hour (hourly for about 2.5 days, then
+  6-hourly). Coordinates are sent with 4 decimals and responses are cached, as the MET terms of service require.
+- Past: Meteostat hourly station records (data.meteostat.net, CC BY 4.0, commercial use allowed with credit;
+  https://meteostat.net/docs/license, checked 2026-12-08; Meteostat used a NonCommercial CC licence in 2021, so
+  re-check that page before a commercial launch), nearest station within 50 km and 300 m of height. Meteostat marks the
+  origin of every value; an observation is preferred over a value Meteostat filled from a model. Timestamps are UTC,
+  wind is km/h (converted to m/s) and cloud cover is in oktas (x 12.5 = %).
+- Past, when no station has that hour: NASA POWER hourly API (power.larc.nasa.gov, MERRA-2 reanalysis, public NASA
+  data; cite "POWER Project's Hourly 2.x API" and the access date). It lags real time by about 2-3 days.
+  Open-Meteo is not used: its free tier is for non-commercial use only.
 - Places and time zones: GeoNames cities15000 (CC BY 4.0) with the IANA time zone database (Python zoneinfo).
 - Dew point: Magnus formula with Alduchov & Eskridge (1996) constants (a = 17.625, b = 243.04 C).
 - Heat index: US National Weather Service algorithm (Rothfusz 1990 regression with the NWS adjustments; the simple
@@ -22,11 +30,15 @@ Sources and formulas (all deterministic, nothing guessed):
   2012;4:211-216). Atlas reports this as an estimate, together with the athlete's own 0-10 rating if given.
 
 Entry JSON: {"atlas_entry": "p08.conditions/1", "date", "setting", "place_id", "place", "weather": {"temp_c",
-"rh_pct", "wind_ms", "precip_mm", "cloud_pct", "source", "forecast_time", "fetched_at"}, "flight": {"from_id",
+"rh_pct", "wind_ms", "precip_mm", "cloud_pct", "source" (met_norway | meteostat | nasa_power | typed), "kind" (observed |
+model | forecast), "forecast_time" (UTC time of the value), "session_time" (HH:MM local), "station", "fetched_at"}, "flight": {"from_id",
 "to_id", "from", "to", "depart_local", "arrive_local"}, "jet_lag_rating", "synthetic"}.
 """
 from __future__ import annotations
 
+import csv
+import gzip
+import io
 import json
 import math
 import os
@@ -37,7 +49,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import places, render
+from . import places, render, stations
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .perf_common import date as _date, num as _num, read_entry, split_files, truthy
@@ -65,7 +77,8 @@ METRICS = [
     MetricConfig('travel.jet_lag_rating', 'Jet lag rating (0 none - 10 severe, athlete)', 'points', pct_meaningful=False),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in METRICS})
-KIND_BY_METRIC.update({'env.temp_c': 'forecast', 'env.rh_pct': 'forecast', 'env.wind_ms': 'forecast',
+# Weather values are a station observation, a reanalysis or a forecast depending on the day (the report says which).
+KIND_BY_METRIC.update({'env.temp_c': 'weather-source', 'env.rh_pct': 'weather-source', 'env.wind_ms': 'weather-source',
                        'travel.jet_lag_rating': 'self-reported'})
 
 
@@ -174,54 +187,282 @@ def fetch_met(lat: float, lon: float, opener=None) -> dict:
     return doc
 
 
-def weather_now(place_id, opener=None, now: datetime | None = None) -> dict:
+METEOSTAT_URL = 'https://data.meteostat.net/hourly/{year}/{station}.csv.gz'
+METEOSTAT_CREDIT = 'Meteostat (meteostat.net), CC BY 4.0, from national weather services (NOAA, DWD, Environment Canada and others)'
+POWER_URL = 'https://power.larc.nasa.gov/api/temporal/hourly/point'
+POWER_CREDIT = 'NASA POWER Project (power.larc.nasa.gov), Hourly API, MERRA-2 reanalysis'
+SOURCE_CREDIT = {'met_norway': MET_CREDIT, 'meteostat': METEOSTAT_CREDIT, 'nasa_power': POWER_CREDIT}
+SOURCES = tuple(SOURCE_CREDIT)
+FORECAST_DAYS = 9            # MET Norway Locationforecast reaches about 9-10 days ahead
+FORECAST_MAX_GAP_H = 3.0     # nearest forecast step must be within 3 h (steps are 1 h, then 6 h after ~2.5 days)
+STATION_MAX_KM = 50.0
+STATION_MAX_DZ_M = 300.0
+# Meteostat records where every value came from; these are model forecasts or reanalysis, not observations.
+MODEL_SOURCES = {'dwd_mosmix', 'metno_forecast', 'reanalysis', 'era5'}
+_HOURLY_CACHE: dict = {}
+
+
+def _get(url: str, opener=None, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(url, headers={'User-Agent': _user_agent(), 'Accept-Encoding': 'identity'})
+    with (opener or urllib.request.urlopen)(req, timeout=timeout) as r:
+        return r.read()
+
+
+def session_utc(place: dict, day: str, hhmm: str | None) -> tuple[datetime, datetime]:
+    """Local date + time at the place -> (local aware datetime, UTC hour it falls in, rounded to the nearest hour)."""
+    try:
+        d = date.fromisoformat(str(day))
+    except ValueError:
+        raise AdapterInputError('Give the date as YYYY-MM-DD.') from None
+    t = (hhmm or '12:00').strip()
+    try:
+        hh, mm = (int(x) for x in t.split(':')[:2])
+        local = datetime(d.year, d.month, d.day, hh, mm, tzinfo=ZoneInfo(place['timezone']))
+    except (ValueError, TypeError):
+        raise AdapterInputError('Give the time as HH:MM (24 h, local time at the place).') from None
+    utc = local.astimezone(timezone.utc)
+    utc_hour = (utc + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+    return local, utc_hour
+
+
+def _meteostat_rows(station: str, year: int, opener=None, now_s: float | None = None) -> dict:
+    """{(month, day, hour): row dict} for one station and year (UTC), cached 1 h for the current year, 1 day else."""
+    now_s = now_s if now_s is not None else time.time()
+    key = (station, year)
+    with _CACHE_LOCK:
+        hit = _HOURLY_CACHE.get(key)
+        if hit and hit[0] > now_s:
+            return hit[1]
+    raw = _get(METEOSTAT_URL.format(year=year, station=station), opener, timeout=60)
+    text = gzip.decompress(raw).decode('utf-8') if raw[:2] == b'\x1f\x8b' else raw.decode('utf-8')
+    rows = {}
+    reader = csv.DictReader(io.StringIO(text))
+    for r in reader:
+        try:
+            rows[(int(r['month']), int(r['day']), int(r['hour']))] = r
+        except (KeyError, ValueError, TypeError):
+            continue
+    ttl = 3600 if year >= datetime.now(timezone.utc).year else 86400
+    with _CACHE_LOCK:
+        if len(_HOURLY_CACHE) > 48:
+            _HOURLY_CACHE.clear()
+        _HOURLY_CACHE[key] = (now_s + ttl, rows)
+    return rows
+
+
+def _f(r: dict, k: str):
+    v = (r.get(k) or '').strip()
+    try:
+        return float(v) if v else None
+    except ValueError:
+        return None
+
+
+def meteostat_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
+    """Nearest station (<= 50 km, <= 300 m height difference) with temperature and humidity for that UTC hour.
+
+    A station whose temperature and humidity were observed wins over one where Meteostat filled them from a model."""
+    model_hit = None
+    for st in stations.nearest(place['lat'], place['lon'], place.get('elevation_m'), utc_hour.date().isoformat(),
+                               k=4, max_km=STATION_MAX_KM, max_dz_m=STATION_MAX_DZ_M):
+        try:
+            rows = _meteostat_rows(st['id'], utc_hour.year, opener)
+        except Exception:
+            continue
+        r = rows.get((utc_hour.month, utc_hour.day, utc_hour.hour))
+        if not r or _f(r, 'temp') is None or _f(r, 'rhum') is None:
+            continue
+        srcs = {r.get('temp_source') or '', r.get('rhum_source') or ''}
+        observed = not (srcs & MODEL_SOURCES)
+        wspd = _f(r, 'wspd')
+        cldc = _f(r, 'cldc')
+        hit = {'temp_c': _f(r, 'temp'), 'rh_pct': _f(r, 'rhum'),
+               'wind_ms': round(wspd / 3.6, 1) if wspd is not None else None,          # Meteostat km/h -> m/s
+               'precip_mm': _f(r, 'prcp'),
+               'cloud_pct': round(cldc * 12.5) if cldc is not None else None,          # oktas -> %
+               'source': 'meteostat', 'kind': 'observed' if observed else 'model',
+               'value_time': utc_hour.isoformat().replace('+00:00', 'Z'),
+               'station': {'id': st['id'], 'name': st['name'], 'distance_km': st['distance_km'],
+                           'elevation_m': st['elevation_m']},
+               'value_sources': {k: r.get(f'{k}_source') or None for k in ('temp', 'rhum', 'wspd', 'prcp', 'cldc')}}
+        if observed:
+            return hit
+        model_hit = model_hit or hit
+    return model_hit
+
+
+def power_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
+    """NASA POWER hourly (MERRA-2 reanalysis grid cell, about 50 x 60 km) for that UTC hour; None if not yet available."""
+    d = utc_hour.strftime('%Y%m%d')
+    url = (f'{POWER_URL}?parameters=T2M,RH2M,WS10M,PRECTOTCORR&community=RE&longitude={place["lon"]:.4f}'
+           f'&latitude={place["lat"]:.4f}&start={d}&end={d}&format=JSON&time-standard=UTC')
+    doc = json.loads(_get(url, opener, timeout=60))
+    par = (doc.get('properties') or {}).get('parameter') or {}
+    fill = (doc.get('header') or {}).get('fill_value', -999.0)
+    k = utc_hour.strftime('%Y%m%d%H')
+
+    def g(name):
+        v = (par.get(name) or {}).get(k)
+        return None if v is None or v == fill or v <= -998 else float(v)
+    t, rh = g('T2M'), g('RH2M')
+    if t is None or rh is None:
+        return None
+    ws = g('WS10M')
+    return {'temp_c': round(t, 1), 'rh_pct': round(rh, 1), 'wind_ms': round(ws, 1) if ws is not None else None,
+            'precip_mm': g('PRECTOTCORR'), 'cloud_pct': None, 'source': 'nasa_power', 'kind': 'model',
+            'value_time': utc_hour.isoformat().replace('+00:00', 'Z'), 'station': None,
+            'power_version': ((doc.get('header') or {}).get('api') or {}).get('version')}
+
+
+def met_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
+    doc = fetch_met(place['lat'], place['lon'], opener)
+    series = (doc.get('properties') or {}).get('timeseries') or []
+    if not series:
+        return None
+    ts = lambda s: datetime.fromisoformat(s['time'].replace('Z', '+00:00'))
+    best = min(series, key=lambda s: abs((ts(s) - utc_hour).total_seconds()))
+    gap_h = abs((ts(best) - utc_hour).total_seconds()) / 3600
+    if gap_h > FORECAST_MAX_GAP_H:
+        return None
+    inst = best['data']['instant']['details']
+    nxt = ((best['data'].get('next_1_hours') or best['data'].get('next_6_hours') or {}).get('details')) or {}
+    i = series.index(best)
+    step_h = round((ts(series[i + 1]) - ts(best)).total_seconds() / 3600) if i + 1 < len(series) else None
+    return {'temp_c': inst.get('air_temperature'), 'rh_pct': inst.get('relative_humidity'),
+            'wind_ms': inst.get('wind_speed'), 'cloud_pct': inst.get('cloud_area_fraction'),
+            'precip_mm': nxt.get('precipitation_amount') if best['data'].get('next_1_hours') else None,
+            'source': 'met_norway', 'kind': 'forecast', 'value_time': best['time'], 'forecast_step_h': step_h,
+            'station': None, 'model_updated': ((doc.get('properties') or {}).get('meta') or {}).get('updated_at'),
+            '_series': series}
+
+
+def _describe(w: dict, place_label: str, local: datetime) -> str:
+    when = local.strftime('%Y-%m-%d %H:%M')
+    vals = f'{w["temp_c"]:g} °C, humidity {w["rh_pct"]:g} %' + (f', wind {w["wind_ms"]:g} m/s' if w.get('wind_ms') is not None else '')
+    vt = w['value_time'].replace('T', ' ')[:16] + ' UTC'
+    if w['source'] == 'meteostat':
+        s = w['station']
+        how = 'measured at' if w['kind'] == 'observed' else 'model value (no observation that hour) for'
+        where = f'{how} {s["name"]}, {s["distance_km"]:g} km away'
+    elif w['source'] == 'nasa_power':
+        where = 'NASA POWER reanalysis (model grid about 50 km wide, no station nearby had that hour)'
+    else:
+        step = w.get('forecast_step_h')
+        where = 'MET Norway forecast' + (f' ({step} h steps this far ahead)' if step and step > 1 else '')
+    return f'{place_label}, {when} local: {vals}. {where[0].upper() + where[1:]}, for {vt}. {SOURCE_CREDIT[w["source"]]}.'
+
+
+def weather_at(place_id, day: str, hhmm: str | None, opener=None, now: datetime | None = None) -> dict:
+    """Weather for one place at a local date and time, past or upcoming.
+
+    Upcoming (from 1 h ago up to 9 days ahead): MET Norway forecast step nearest that hour.
+    Past: the nearest Meteostat station's hourly record (observation preferred), else NASA POWER reanalysis.
+    Raises AdapterInputError with a plain reason when nothing fits, so the coach can type the values."""
     p = places.get(place_id)
     if p is None:
         raise AdapterInputError('Pick the place from the list first.')
+    now = now or datetime.now(timezone.utc)
+    local, utc_hour = session_utc(p, day, hhmm)
+    ahead_h = (utc_hour - now).total_seconds() / 3600
+    if ahead_h > FORECAST_DAYS * 24:
+        raise AdapterInputError(f'{local:%Y-%m-%d} is more than {FORECAST_DAYS} days ahead; forecasts do not reach that '
+                                'far. Source it again within 9 days of the session.')
+    if utc_hour.year < 1950:
+        raise AdapterInputError('Only sessions from 1950 on can be looked up.')
+    w = None
+    tried = []
     try:
-        doc = fetch_met(p['lat'], p['lon'], opener)
+        if ahead_h >= -1:
+            tried.append('MET Norway forecast')
+            w = met_hour(p, utc_hour, opener)
+            if w is None and ahead_h < 3:      # the forecast starts at the current hour; the last hour is in the records
+                tried.append('Meteostat stations')
+                w = meteostat_hour(p, utc_hour, opener)
+        else:
+            tried.append('Meteostat stations')
+            w = meteostat_hour(p, utc_hour, opener)
+            if w is None or w['kind'] != 'observed':
+                tried.append('NASA POWER')
+                try:
+                    pw = power_hour(p, utc_hour, opener)
+                except Exception:
+                    pw = None
+                w = w or pw
     except AdapterInputError:
         raise
     except Exception as exc:
         raise AdapterInputError(f'The weather service could not be reached ({type(exc).__name__}). Type the values instead.') from None
-    series = (doc.get('properties') or {}).get('timeseries') or []
-    if not series:
-        raise AdapterInputError('The weather service returned no forecast for this place. Type the values instead.')
+    if w is None:
+        recent = ahead_h > -72
+        raise AdapterInputError(f'No weather was found for {local:%Y-%m-%d %H:%M} at {places.label(p)} (tried '
+                                + ', '.join(tried) + ').' + (' Recent hours can take up to a day to arrive; try again '
+                                'later or type the values.' if recent else ' Type the values instead.'))
+    series = w.pop('_series', None)
+    day_temps = None
+    if series:
+        tz = ZoneInfo(p['timezone'])
+        day_temps = [s['data']['instant']['details'].get('air_temperature') for s in series
+                     if datetime.fromisoformat(s['time'].replace('Z', '+00:00')).astimezone(tz).date() == local.date()]
+        day_temps = [t for t in day_temps if t is not None] or None
+    w.update({'place_id': str(p['geonameid']), 'place': places.label(p), 'timezone': p['timezone'],
+              'local_date': local.date().isoformat(), 'local_time': local.strftime('%H:%M'),
+              'requested_utc': utc_hour.isoformat().replace('+00:00', 'Z'),
+              'forecast_time': w['value_time'], 'fetched_at': now.isoformat(timespec='seconds'),
+              'credit': SOURCE_CREDIT[w['source']],
+              'today_max_c': max(day_temps) if day_temps else None, 'today_min_c': min(day_temps) if day_temps else None})
+    w['summary'] = _describe(w, w['place'], local)
+    return w
+
+
+def weather_now(place_id, opener=None, now: datetime | None = None) -> dict:
+    """Today's weather for this hour (kept for the older button and API)."""
+    p = places.get(place_id)
+    if p is None:
+        raise AdapterInputError('Pick the place from the list first.')
     now = now or datetime.now(timezone.utc)
-    best = min(series, key=lambda s: abs((datetime.fromisoformat(s['time'].replace('Z', '+00:00')) - now).total_seconds()))
-    inst = best['data']['instant']['details']
-    nxt = (best['data'].get('next_1_hours') or {}).get('details') or {}
-    tz = ZoneInfo(p['timezone'])
-    today = now.astimezone(tz).date()
-    temps = [s['data']['instant']['details'].get('air_temperature') for s in series
-             if datetime.fromisoformat(s['time'].replace('Z', '+00:00')).astimezone(tz).date() == today]
-    temps = [t for t in temps if t is not None]
-    return {'place_id': str(p['geonameid']), 'place': places.label(p), 'temp_c': inst.get('air_temperature'),
-            'rh_pct': inst.get('relative_humidity'), 'wind_ms': inst.get('wind_speed'),
-            'cloud_pct': inst.get('cloud_area_fraction'), 'precip_mm': nxt.get('precipitation_amount'),
-            'today_max_c': max(temps) if temps else None, 'today_min_c': min(temps) if temps else None,
-            'forecast_time': best['time'], 'fetched_at': now.isoformat(timespec='seconds'),
-            'local_date': today.isoformat(), 'source': 'met_norway', 'credit': MET_CREDIT,
-            'model_updated': ((doc.get('properties') or {}).get('meta') or {}).get('updated_at')}
+    local = now.astimezone(ZoneInfo(p['timezone']))
+    return weather_at(place_id, local.date().isoformat(), local.strftime('%H:%M'), opener, now)
+
+
+def weather_source_text(w: dict) -> str:
+    """One line for the report: where the weather values came from."""
+    at = (' for the session at ' + w['session_time'] + ' local') if w.get('session_time') else ''
+    vt = (w.get('forecast_time') or 'the nearest hour').replace('T', ' ')[:16]
+    fetched = f' (fetched {w["fetched_at"]})' if w.get('fetched_at') else ''
+    if w['source'] == 'met_norway':
+        return f'MET Norway forecast for {vt} UTC{at}{fetched}; {MET_CREDIT}'
+    if w['source'] == 'meteostat':
+        s = w.get('station') or {}
+        how = 'Observed at' if w.get('kind') == 'observed' else 'Model value (no observation that hour) at'
+        return (f'{how} weather station {s.get("name") or "?"} ({num(s.get("distance_km"))} km away), {vt} UTC{at}'
+                f'{fetched}; {METEOSTAT_CREDIT}')
+    if w['source'] == 'nasa_power':
+        return f'NASA POWER reanalysis (model grid, not a station), {vt} UTC{at}{fetched}; {POWER_CREDIT}'
+    return 'typed by the coach' if w['temp_c'] is not None else 'not entered'
 
 
 # ------------------------------------------------------------------ adapter
 class EnvironmentAdapter(_TypedAdapter):
     pipeline_id = 'P08'
     module_id, name, part, noun = 'conditions', 'Weather, heat and travel', 'conditions', 'day'
-    engine_version = 'atlas-environment/1.0.0'
+    engine_version = 'atlas-environment/1.1.0'
     metrics = METRICS
     entry_form = 'conditions'
     entry_options = {'settings': list(SETTINGS)}
-    intake_note = ('Use "+ Enter baseline day" or "+ Enter testing day": pick the place, press "Source today\'s weather" '
-                   '(or type the values), and add the last flight if the athlete travelled.')
+    intake_note = ('Use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
+                   'press "Find the weather" (or type the values), and add the last flight if the athlete travelled.')
     settings = [{'id': 'protocol', 'label': 'Setting (compatibility key)', 'type': 'text', 'default': 'conditions_outdoor',
                  'help': 'Outdoor days are compared with outdoor days, indoor days with indoor days.'}]
     default_params = {'protocol': 'conditions_outdoor'}
     limitations = [
-        '"Source today\'s weather" gives the MET Norway model forecast for the nearest hour at the city\'s coordinates. '
-        'A stadium, track or gym can be hotter (sun, artificial turf, crowds) or cooler; a measured WBGT at the venue '
+        '"Find the weather" uses the session\'s date and local time at the place. For a past session it takes the hourly '
+        'record of the nearest weather station (Meteostat, within 50 km and 300 m of height; usually an airport), and '
+        'NASA POWER reanalysis (a model grid about 50 km wide) when no station has that hour. For an upcoming session '
+        '(up to 9 days ahead) it takes the MET Norway forecast for that hour. None of these is a reading at the venue: '
+        'a stadium, track or gym can be hotter (sun, artificial turf, crowds) or cooler, so a measured WBGT at the venue '
         'is better when heat matters.',
+        'The last few hours before now can be missing from the station records for up to a day; forecasts more than '
+        '2-3 days ahead come in 6-hour steps and change as the day gets closer, so source them again near the session.',
         'The WBGT here is the Bureau of Meteorology estimate from temperature and humidity, assuming strong sun and light '
         'wind. It is not a measured wet-bulb globe temperature and should not replace one for heat-policy decisions.',
         'Heat risk depends on acclimatisation, clothing, intensity and the athlete; heat policies (for example the ACSM '
@@ -232,14 +473,17 @@ class EnvironmentAdapter(_TypedAdapter):
         'Comparing weather with the athlete\'s own baseline days says how unusual today\'s conditions are for this athlete; '
         'it is context for the other pipelines, not a judgement of the athlete.',
     ]
-    method_html = ('<p class="note">Weather values are the MET Norway Locationforecast 2.0 forecast for the hour nearest the '
-                   'request (or typed by the coach). Dew point: Magnus formula (Alduchov &amp; Eskridge 1996). Heat index: '
+    method_html = ('<p class="note">Weather values are for the session\'s local date and time at the place (or typed by the '
+                   'coach): past sessions use the nearest Meteostat weather station\'s hourly record (observations '
+                   'preferred; CC BY 4.0), else NASA POWER hourly reanalysis; upcoming sessions use the MET Norway '
+                   'Locationforecast 2.0 step nearest that hour. Dew point: Magnus formula (Alduchov &amp; Eskridge 1996). Heat index: '
                    'NWS algorithm (Rothfusz regression with NWS adjustments). Estimated WBGT = 0.567 T + 0.393 e + 3.94 '
                    '(Australian Bureau of Meteorology). Time zones crossed = difference of the two cities\' UTC offsets at '
                    'the departure and arrival times (IANA time zones, daylight saving included). Jet lag is expected from 3 '
                    'time zones (Roach &amp; Sargent 2019); estimated adjustment = 1 day per time zone (Lee &amp; Galvez 2012) '
                    'minus the days since arrival. Each day is compared with the athlete\'s own baseline days of the same '
-                   'setting. Places: GeoNames (CC BY 4.0). ' + esc(MET_CREDIT) + '.</p>')
+                   'setting. Places: GeoNames (CC BY 4.0). ' + esc(MET_CREDIT) + '. ' + esc(METEOSTAT_CREDIT) + '. '
+                   + esc(POWER_CREDIT) + '.</p>')
 
     def describe_inputs(self, names):
         ok = [n for n in names if n.lower().endswith('.json')]
@@ -267,8 +511,17 @@ class EnvironmentAdapter(_TypedAdapter):
             'wind_ms': _num(w.get('wind_ms'), 'Wind speed (m/s)', 0, 80),
             'precip_mm': _num(w.get('precip_mm'), 'Rain in the hour (mm)', 0, 300),
             'cloud_pct': _num(w.get('cloud_pct'), 'Cloud cover (%)', 0, 100),
-            'source': 'met_norway' if w.get('source') == 'met_norway' else 'typed',
-            'forecast_time': str(w.get('forecast_time') or '')[:25], 'fetched_at': str(w.get('fetched_at') or '')[:32]}
+            'source': w.get('source') if w.get('source') in SOURCES else 'typed',
+            'kind': w.get('kind') if w.get('kind') in ('observed', 'model', 'forecast') else None,
+            'forecast_time': str(w.get('forecast_time') or '')[:25], 'fetched_at': str(w.get('fetched_at') or '')[:32],
+            'session_time': str(w.get('session_time') or e.get('time') or '')[:5] or None,
+            'station': None}
+        st = w.get('station')
+        if out['weather']['source'] == 'meteostat' and isinstance(st, dict):
+            out['weather']['station'] = {'id': str(st.get('id') or '')[:8], 'name': str(st.get('name') or '')[:60],
+                                         'distance_km': _num(st.get('distance_km'), 'Station distance (km)', 0, 100)}
+        if out['weather']['source'] == 'typed':
+            out['weather']['kind'] = None
         f = e.get('flight')
         out['flight'] = None
         if f:
@@ -346,11 +599,11 @@ class EnvironmentAdapter(_TypedAdapter):
     def qc_rows(self, a):
         e = a['sessions'][0]['detail']['entry']
         w = e['weather']
-        src = ('MET Norway forecast for ' + (w['forecast_time'] or 'the nearest hour') + f' (fetched {w["fetched_at"]}); {MET_CREDIT}'
-               if w['source'] == 'met_norway' else 'typed by the coach' if w['temp_c'] is not None else 'not entered')
+        src = weather_source_text(w)
         return super().qc_rows(a) + [('Place', f'{e["place"] or "not given"}' + (f' · {e.get("timezone")}' if e.get('timezone') else '')),
                                      ('Setting', e['setting']), ('Weather values', src),
-                                     ('Places', 'GeoNames cities15000 (CC BY 4.0)')]
+                                     ('Places', 'GeoNames cities15000 (CC BY 4.0)')] + (
+                                         [('Weather stations', 'Meteostat station list (CC BY 4.0)')] if w['source'] == 'meteostat' else [])
 
     def values_html(self, a):
         out = []
@@ -383,7 +636,8 @@ class EnvironmentAdapter(_TypedAdapter):
                     ['Time shift', f'{fl["shift_h"]:+g} h ({esc(fl["direction"])})'],
                     ['Days since arrival', num(fl['days_since'])],
                     ['Estimated days of adjustment left', num(fl['days_left'])]]))
-        out.append('<div class="card"><strong>Context, not a diagnosis.</strong> Weather is a forecast for the city and the '
+        out.append('<div class="card"><strong>Context, not a diagnosis.</strong> Weather comes from the nearest station, a '
+                   'reanalysis or a forecast for the city, not a reading at the venue, and the '
                    'heat measures are estimates; jet-lag days are a rule of thumb. Read them with the athlete\'s sleep, '
                    'wellness and performance results from the other pipelines.</div>')
         return ''.join(out)
