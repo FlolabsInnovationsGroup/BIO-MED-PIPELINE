@@ -219,3 +219,19 @@
 a.atlas-newtab{display:inline-flex;align-items:center;gap:6px;text-decoration:none;vertical-align:middle;white-space:nowrap}
 a.atlas-newtab span{font-size:13px;line-height:1}
 a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Connected apps window (owner 2026-12-08) */
+.atlas-connect-dialog{width:min(760px,94vw)}
+.atlas-connect-row{border:1px solid var(--outline);border-radius:10px;padding:10px 12px;margin:8px 0}
+.atlas-connect-head{display:flex;gap:8px;align-items:center;margin-bottom:4px}
+.atlas-connect-consent summary{cursor:pointer;font-weight:700;color:var(--accent)}
+.atlas-connect-consent ul{margin:6px 0 8px 18px;padding:0;font-size:12px;color:var(--muted)}
+.atlas-connect-consent .check{display:flex;gap:6px;align-items:flex-start;font-size:12px;margin:6px 0}
+.atlas-connect-email{flex:1;min-width:200px}
+.atlas-connect-err{color:var(--danger,#c0392b)}
+.atlas-connect-demo{display:block;margin-bottom:8px}
+.atlas-connect-items{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}
+.atlas-connect-items td{padding:4px 6px;border-bottom:1px solid var(--outline)}
+.atlas-connect-items tr.done td{color:var(--muted)}
+.atlas-connect-items td:first-child{width:24px}
+.atlas-connect-dialog .import-status:empty{display:none}

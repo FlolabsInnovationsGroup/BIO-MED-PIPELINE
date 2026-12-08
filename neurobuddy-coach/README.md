@@ -88,6 +88,26 @@ A shelf uses a stable UUID in the existing `recordings` table (added `task_type`
 
 FastAPI's own API documentation is at `/docs`.
 
+## Connected apps (Garmin, Polar, Withings, Concept2)
+
+Try it without any account: start the server with `ATLAS_CONNECTORS_DEMO=1`. Every app then answers with SYNTHETIC
+data and the sign-in page is skipped.
+
+For real accounts FloLabs registers one developer app per provider and sets, on the server:
+
+| Variable | Purpose |
+|---|---|
+| `ATLAS_PUBLIC_BASE_URL` | public https address of the Atlas (also used by P06 check-ins) |
+| `ATLAS_CONNECTOR_KEY` | base64 of 32 random bytes (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Without it a key file is written next to the data, which is weaker. Losing it means every athlete reconnects. |
+| `ATLAS_POLAR_CLIENT_ID` / `_SECRET` | https://admin.polaraccesslink.com |
+| `ATLAS_GARMIN_CLIENT_ID` / `_SECRET` | Garmin Connect Developer Program (approval) |
+| `ATLAS_WITHINGS_CLIENT_ID` / `_SECRET` | https://developer.withings.com |
+| `ATLAS_CONCEPT2_CLIENT_ID` / `_SECRET` | Concept2 Logbook API (`ATLAS_CONCEPT2_BASE` defaults to the live log) |
+
+Redirect / callback URL to register with each provider: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/<app>/callback`
+(`garmin`, `polar`, `withings`, `concept2`). Garmin push and ping URL: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/garmin/push`
+(checked against the `garmin-client-id` header).
+
 ## Testing
 
 ```bash

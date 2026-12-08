@@ -238,12 +238,31 @@ Protocol = sport + event. Adapter `competition.py` (`atlas-competition/1.0.0`), 
 | 17 | `atlas-synthetic-p11`: CO01 5000 m PB, CO02 steady 100 m freestyle, CO03 squat down after injury (no video) | implemented/tested |
 | 17 | Race results / GPS file connectors, historical comparison | planned |
 
+## Connectors: data from the athlete's apps (owner request 2026-12-08)
+
+The athlete signs in on the provider's own page (OAuth 2.0 in a popup, PKCE for Garmin); the Atlas never sees the
+password. The coach opens "From a connected app" under P05 Sleep, P11 Event or P07 Day, ticks sessions and files each
+as baseline or testing; a filed session is the same entry file a typed one makes (`source_id = connector:<app>`,
+provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/test_connectors.py`.
+
+| Feature | Status |
+|---|---|
+| Framework: single-use 15 min `state`, consent record (`atlas-connector-consent/1`), tokens AES-256-GCM sealed per account (`ATLAS_CONNECTOR_KEY`, else `connector.key` 0600 on the volume), disconnect deletes tokens + cache, keeps filed shelves | implemented/tested |
+| Athlete link `/connect/<token>` (single use, emailed when SMTP is set, no script, strict CSP) | implemented/tested |
+| Polar AccessLink: sleep -> P05, exercises -> P11 | fixture-only (SYNTHETIC demo transport; needs FloLabs Polar app) |
+| Garmin Health/Activity API: push + ping receiver, sleep/activities/body comp | fixture-only (needs Garmin program approval; field names to re-check after approval) |
+| Withings: weight + body fat -> P07 form prefill, sleep summary -> P05 | fixture-only (needs Withings developer app) |
+| Concept2 Logbook: rowing/SkiErg/BikeErg results -> P11 | fixture-only (needs Concept2 API key) |
+| Demo mode `ATLAS_CONNECTORS_DEMO=1`: every provider answered by SYNTHETIC data, sign-in page skipped | implemented/tested |
+| P07 filed directly from a weigh-in | blocked by design: a P07 day needs the foods, so weight only prefills the form |
+| Oura (terms forbid AI use of API data), WHOOP (manual approval), Strava (2026 terms: data shown only to that user), Fitbit/Google Health (restricted scopes, review), Apple Health / Health Connect (no cloud API) | deferred |
+
 ## Not in this release
 
 | Item | Status |
 |---|---|
 | P05 wearable sleep exports, readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
 | P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08 surface/routine; P09 load and return to performance; P11 history | listed in the atlas as planned (spec P2) |
-| App connectors (Garmin, WHOOP, Oura, Strava, Polar, TrainingPeaks) | blocked: need provider approval and credentials |
+| App connectors WHOOP, Oura, Strava, TrainingPeaks, Google Health | deferred (see Connectors: terms or approval) |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

@@ -1,0 +1,115 @@
+"""Polar AccessLink v3 (https://www.polar.com/accesslink-api/). Free, self-serve client registration.
+
+OAuth 2.0 authorization code (no PKCE), scope accesslink.read_all. Tokens do not refresh; after the token exchange
+the user must be registered with POST /v3/users before any data is readable, and DELETE /v3/users/{id} on
+disconnect (AccessLink agreement s. 3.3: stop access and delete tokens on request). Exercises are kept for 30 days
+and sleep for 28 days, so the window looks back at most that far.
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+from .base import ConnectorError, Item, Provider, TokenSet, utc_now
+from .sports import p11_sport
+from .timeutil import clock as _clock, from_iso_local, hhmm, iso_duration_s
+
+AUTH = 'https://flow.polar.com/oauth2/authorization'
+TOKEN = 'https://polarremote.com/v2/oauth2/token'
+API = 'https://www.polaraccesslink.com/v3'
+
+
+class Polar(Provider):
+    id, name = 'polar', 'Polar'
+    kinds = ('sleep', 'activity')
+    pipelines = {'sleep': 'P05/sleep', 'activity': 'P11/event'}
+    docs_url = 'https://www.polar.com/accesslink-api/'
+    register_url = 'https://admin.polaraccesslink.com/'
+    terms_note = ('Polar AccessLink agreement: free today (Polar may add fees), explicit athlete consent, tokens deleted '
+                  'when the athlete disconnects.')
+    history_note = 'Polar keeps exercises for 30 days and sleep for 28 days in the API.'
+
+    def authorize_url(self, redirect_uri, state, code_challenge):
+        cid, _ = self.credentials()
+        return self._q(AUTH, {'response_type': 'code', 'client_id': cid, 'redirect_uri': redirect_uri,
+                              'scope': 'accesslink.read_all', 'state': state})
+
+    def exchange_code(self, code, redirect_uri, code_verifier):
+        cid, secret = self.credentials()
+        with self.http() as c:
+            r = self._check(c.post(TOKEN, auth=(cid, secret), headers={'Accept': 'application/json'},
+                                   data={'grant_type': 'authorization_code', 'code': code, 'redirect_uri': redirect_uri}),
+                            'the sign-in')
+        d = r.json()
+        if not d.get('access_token'):
+            raise ConnectorError('Polar did not return an access key.')
+        exp = d.get('expires_in')
+        return TokenSet(d['access_token'], None, utc_now() + float(exp) if exp else None, str(d.get('x_user_id') or ''))
+
+    def _auth(self, tokens):
+        return {'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'}
+
+    def after_connect(self, tokens, member_id):
+        with self.http() as c:
+            r = c.post(f'{API}/users', headers=self._auth(tokens), json={'member-id': member_id})
+        if r.status_code not in (200, 201, 409):          # 409: this athlete was registered before
+            self._check(r, 'registering the athlete')
+        return tokens
+
+    def revoke(self, tokens):
+        if not tokens.user_id:
+            return
+        with self.http() as c:
+            r = c.delete(f'{API}/users/{tokens.user_id}', headers=self._auth(tokens))
+        if r.status_code not in (200, 204, 404):
+            self._check(r, 'removing the athlete')
+
+    def list_items(self, tokens, kind, start, end, cached=None):
+        with self.http() as c:
+            if kind == 'sleep':
+                r = self._check(c.get(f'{API}/users/sleep', headers=self._auth(tokens)), 'sleep')
+                rows = (r.json() or {}).get('nights') or []
+                items = [self._sleep(n) for n in rows]
+            elif kind == 'activity':
+                r = self._check(c.get(f'{API}/exercises', headers=self._auth(tokens)), 'exercises')
+                rows = r.json() if r.status_code != 204 else []
+                items = [self._exercise(x) for x in (rows or [])]
+            else:
+                return []
+        return [i for i in items if i and start.isoformat() <= i.date <= end.isoformat()]
+
+    def _sleep(self, n: dict) -> Item | None:
+        try:
+            bed, wake = from_iso_local(n['sleep_start_time']), from_iso_local(n['sleep_end_time'])
+        except (KeyError, ValueError, TypeError):
+            return None
+        asleep = sum(float(n.get(k) or 0) for k in ('light_sleep', 'deep_sleep', 'rem_sleep'))
+        rating = n.get('sleep_rating')
+        summary = {'bed_local': hhmm(bed), 'wake_local': hhmm(wake), 'sleep_h': round(asleep / 3600, 2) if asleep else None,
+                   'latency_min': None, 'awakenings': None,
+                   'quality': int(rating) if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
+                   'interruptions_min': round(float(n['total_interruption_duration']) / 60, 1)
+                   if n.get('total_interruption_duration') is not None else None,
+                   'device': str(n.get('device_id') or 'Polar')}
+        date = wake.date().isoformat()
+        h = summary['sleep_h']
+        return Item(f'sleep-{n.get("date") or date}', 'sleep', date, f'Night to {date}' + (f' · {h:.1f} h asleep' if h else ''),
+                    summary, raw=n, synthetic=bool(n.get('synthetic')))
+
+    def _exercise(self, x: dict) -> Item | None:
+        sport = p11_sport(x.get('detailed_sport_info')) or p11_sport(x.get('sport'))
+        secs = iso_duration_s(x.get('duration'))
+        try:
+            start = from_iso_local(x['start_time'])
+        except (KeyError, ValueError, TypeError):
+            return None
+        if not sport or not secs:
+            return None
+        dist = x.get('distance')
+        hr = (x.get('heart_rate') or {}).get('average')
+        name = str(x.get('detailed_sport_info') or x.get('sport') or sport).replace('_', ' ').lower()
+        summary = {'sport': sport, 'distance_m': float(dist) if dist else None, 'time_s': secs,
+                   'avg_hr_bpm': hr, 'name': name, 'start_local': hhmm(start), 'device': str(x.get('device') or 'Polar')}
+        km = f'{float(dist) / 1000:.2f} km · ' if dist else ''
+        return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{name.capitalize()} {km}{_clock(secs)}',
+                    summary, raw=x, synthetic=bool(x.get('synthetic')))
+

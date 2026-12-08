@@ -227,7 +227,7 @@
       <div class="folder-inner">${m.adapter && m.adapter.entry_form && !m.adapter.entry_keeps_upload ? '' : acceptsHTML(m, true)}
         <div class="group-heading">BASELINE</div>${group('baseline')}<div class="group-heading">TESTING</div>${group('testing')}
         ${ref ? `<div class="group-heading" title="Footage of a runner whose form you consider a model. Every video of this part is compared with all reference clips in the workspace.">REFERENCE FOOTAGE (model form)</div>${group('reference')}` : ''}
-        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions">${['baseline', 'testing'].map(role => `<button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="${role}">${entryButton(m.adapter.entry_form, role)}</button>`).join('')}</div><p class="helper">${m.adapter.entry_form === 'checkin' ? 'At least 2 answered baseline check-ins, then 1 testing check-in; an answered testing check-in is compared automatically.' : 'At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison.'} ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_form === 'checkin' ? checkinWindow(a) : ''}${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
+        ${m.adapter && m.adapter.entry_form ? `<div class="actions atlas-entry-actions">${['baseline', 'testing'].map(role => `<button type="button" class="primary-button small-btn" data-enter="${esc(a.id)}" data-module="${esc(m.id)}" data-role="${role}">${entryButton(m.adapter.entry_form, role)}</button>`).join('')}${CONNECT_KIND[m.adapter.entry_form] ? `<button type="button" class="secondary-button small-btn" data-connect="${esc(a.id)}" data-module="${esc(m.id)}" title="Garmin, Polar, Withings or Concept2: the athlete signs in on the app's own page, you choose the sessions to file">From a connected app</button>` : ''}</div><p class="helper">${m.adapter.entry_form === 'checkin' ? 'At least 2 answered baseline check-ins, then 1 testing check-in; an answered testing check-in is compared automatically.' : 'At least 2 baseline sessions, then 1 testing session; saving the testing session starts the analysis and comparison.'} ${ENTRY_HINT[m.adapter.entry_form] || ''}</p>${m.adapter.entry_form === 'checkin' ? checkinWindow(a) : ''}${m.adapter.entry_keeps_upload ? `<div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf (CSV)</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf (CSV)</button></div>` : ''}` : `
         <div class="actions"><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="baseline">+ Baseline shelf</button><button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="testing">+ Testing shelf</button>${ref ? `<button type="button" class="secondary-button small-btn" data-add-shelf="${esc(a.id)}" data-module="${esc(m.id)}" data-role="reference">+ Reference shelf</button>` : ''}</div>`}</div></details>`;
   }
   function athleteHTML(a, pid, mid) {
@@ -270,6 +270,7 @@
     if (b.dataset.ciView) safe(() => viewCheckin(b.dataset.ciView));
     if (b.dataset.ciRefresh) safe(loadDirectory);
     if (b.dataset.enter) openEntry(b.dataset.enter, b.dataset.module, b.dataset.role);
+    if (b.dataset.connect) safe(() => openConnectors(b.dataset.connect, b.dataset.module));
     if (b.dataset.processPart) location.hash = `#pipeline/${st.pipeline.id}/${b.dataset.processPart}`;
     if (b.dataset.select) { const o = JSON.parse(b.dataset.select); safe(() => chooseTarget({pipeline_id: st.pipeline.id, module_id: st.module.id, ...o})); }
     if (b.dataset.import) openImport(b.dataset.import);
@@ -796,6 +797,146 @@
     }
     await loadDirectory();
   }
+
+  // ------------------------------------------------------------------ connected apps (owner 2026-12-08)
+  // The athlete signs in on the provider's own page in a popup (OAuth): the Atlas never sees the password. The window
+  // then lists the sessions in the account; the coach ticks them and files each as a baseline or the testing session.
+  const CONNECT_KIND = {sleep: 'sleep', event: 'activity', intake: 'weight'};
+  const cx = {aid: null, mid: null, kind: null, providers: [], accounts: [], view: null, items: null, poll: null};
+  function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
+  async function openConnectors(aid, mid) {
+    const m = modById(mid);
+    Object.assign(cx, {aid, mid, kind: CONNECT_KIND[m.adapter.entry_form], view: null, items: null});
+    const ath = findAthlete(aid);
+    $('atlas-connect-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()}${ath ? ' · ' + ath.name.toUpperCase() : ''}`;
+    $('atlas-connect-title').textContent = 'From a connected app';
+    const dlg = $('atlas-connect-dialog');
+    $('atlas-connect-close').onclick = () => dlg.close();
+    dlg.onclose = () => { clearInterval(cx.poll); cx.poll = null; };
+    cStatus('');
+    await loadConnectors();
+    if (!dlg.open) dlg.showModal();
+  }
+  function findAthlete(aid) {
+    for (const t of st.directory.teams || []) for (const a of t.athletes || []) if (a.id === aid) return a;
+    return null;
+  }
+  async function loadConnectors() {
+    const [p, a] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`)]);
+    cx.providers = p.providers.filter(x => x.kinds.includes(cx.kind)); cx.accounts = a.accounts; cx.meta = p;
+    renderConnectors();
+  }
+  const KIND_WORD = {sleep: 'nights of sleep', activity: 'timed sessions', weight: 'weigh-ins'};
+  function renderConnectors() {
+    const acc = Object.fromEntries(cx.accounts.map(a => [a.provider, a]));
+    const demo = cx.meta.demo ? '<p class="banner atlas-connect-demo">Demo mode: every account here is SYNTHETIC. No real app is contacted.</p>' : '';
+    const rows = cx.providers.map(p => {
+      const a = acc[p.id], on = a && a.status === 'connected';
+      const state = on ? `<span class="status ready">connected${a.demo ? ' (SYNTHETIC)' : ''}</span>` : a ? `<span class="status warn">${esc(a.status)}</span>` : '<span class="status">not connected</span>';
+      const note = [p.history_note, p.terms_note].filter(Boolean).map(t => `<p class="helper">${esc(t)}</p>`).join('');
+      const err = a && a.last_error ? `<p class="helper atlas-connect-err">${esc(a.last_error)}</p>` : '';
+      const actions = !p.configured
+        ? `<p class="helper">Not set up yet: FloLabs needs a ${esc(p.name)} developer app (${esc(p.env.join(', '))}). <a href="${esc(p.register_url)}" target="_blank" rel="noopener">Register</a></p>`
+        : on
+          ? `<div class="actions"><button type="button" class="primary-button small-btn" data-cx-show="${esc(p.id)}">Show ${esc(KIND_WORD[cx.kind])}</button><button type="button" class="secondary-button small-btn" data-cx-off="${esc(p.id)}">Disconnect</button></div>`
+          : `<details class="atlas-connect-consent"><summary>Connect ${esc(p.name)}</summary>
+              <ul>${p.consent.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+              <label class="check"><input type="checkbox" data-cx-ok="${esc(p.id)}"> The athlete is here, has read this and agrees.</label>
+              <div class="actions"><button type="button" class="primary-button small-btn" data-cx-start="${esc(p.id)}">Athlete signs in to ${esc(p.name)}</button></div>
+              <p class="helper">Not with you? Send them a link instead (it works once):</p>
+              <div class="actions"><input type="email" class="atlas-connect-email" data-cx-email="${esc(p.id)}" placeholder="athlete@email (optional)" maxlength="254"><button type="button" class="secondary-button small-btn" data-cx-invite="${esc(p.id)}">Make link</button></div>
+            </details>`;
+      return `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(p.name)}</strong> ${state}</div>${err}${actions}${on ? note : ''}</div>`;
+    }).join('') || '<p class="helper">No connected app provides this kind of data yet.</p>';
+    $('atlas-connect-body').innerHTML = demo + `<p class="helper">Sessions land in <strong>${esc(st.pipeline.id)} ${esc(modById(cx.mid).name)}</strong> exactly like a typed session, labelled with the app's name. The athlete's password never reaches the Atlas: they sign in on the app's own page.</p>` + rows + (cx.view ? itemsHTML() : '');
+  }
+  function itemsHTML() {
+    const p = cx.providers.find(x => x.id === cx.view), data = cx.items;
+    if (!data) return '<p class="helper">Loading…</p>';
+    const head = `<div class="group-heading">${esc(p.name.toUpperCase())}: ${esc(KIND_WORD[cx.kind])} ${esc(data.from)} to ${esc(data.to)}</div>${data.push_only ? `<p class="helper">${esc(p.name)} sends new data to the Atlas after each sync; only what arrived since connecting is listed.</p>` : ''}`;
+    if (!data.items.length) return head + '<p class="helper">Nothing in this period.</p>';
+    if (cx.kind === 'weight') return head + `<table class="atlas-connect-items"><tbody>${data.items.map(i => `<tr><td>${esc(i.date)}</td><td>${esc(i.title)}</td><td><button type="button" class="secondary-button small-btn" data-cx-weight="${esc(i.id)}">Use in a P07 day</button></td></tr>`).join('')}</tbody></table><p class="helper">A P07 day also needs the foods eaten, so a weigh-in fills the day form's weight and body fat; you add the foods.</p>`;
+    const rows = data.items.map(i => `<tr class="${i.imported ? 'done' : ''}"><td><input type="checkbox" data-cx-item="${esc(i.id)}" ${i.imported ? 'disabled' : ''} aria-label="${esc(i.title)}"></td><td>${esc(i.date)}</td><td>${esc(i.title)}</td><td>${i.imported ? `filed as ${esc(i.imported.role)}` : ''}</td></tr>`).join('');
+    const sleepOpts = (modById(cx.mid).adapter.entry_options?.settings || ['home']).map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    const extra = cx.kind === 'sleep'
+      ? `<label class="field">Where the athlete slept<select id="cx-setting">${sleepOpts}</select></label>`
+      : `<label class="field">Event name (the same for the baselines and the testing session)<input id="cx-event" maxlength="60" value="${esc(data.items.find(i => !i.imported)?.suggested_event || '')}"></label>`;
+    return head + `<table class="atlas-connect-items"><tbody>${rows}</tbody></table>
+      <div class="atlas-entry-grid">${extra}<label class="field">File as<select id="cx-role"><option value="baseline">Baseline (2 or more)</option><option value="testing">Testing (exactly 1)</option></select></label></div>
+      <div class="actions"><button type="button" class="primary-button small-btn" id="cx-import">File the ticked sessions</button></div>`;
+  }
+  async function showItems(pid) {
+    cx.view = pid; cx.items = null; renderConnectors();
+    try { cx.items = await api(`/v3/connectors/athletes/${cx.aid}/${pid}/items?kind=${cx.kind}&days=60`); }
+    catch (e) { cx.view = null; cStatus(e.message, 'error'); }
+    renderConnectors();
+  }
+  async function startConnect(pid) {
+    const ok = document.querySelector(`[data-cx-ok="${pid}"]`);
+    if (!ok?.checked) { cStatus('Tick that the athlete has read what is shared and agrees.', 'error'); return; }
+    const popup = window.open('about:blank', 'atlas-connect', 'width=520,height=720');
+    const r = await post(`/v3/connectors/athletes/${cx.aid}/${pid}/start`, {consent: true}).catch(e => { popup?.close(); throw e; });
+    if (popup) popup.location = r.authorize_url; else window.open(r.authorize_url, '_blank', 'noopener');
+    cStatus('Waiting for the athlete to sign in in the other window…');
+    const until = Date.now() + r.expires_in_s * 1000;
+    clearInterval(cx.poll);
+    cx.poll = setInterval(() => safe(async () => {
+      const a = (await api(`/v3/connectors/athletes/${cx.aid}`)).accounts;
+      const mine = a.find(x => x.provider === pid && x.status === 'connected');
+      if (mine || Date.now() > until || (popup && popup.closed && !mine)) {
+        clearInterval(cx.poll); cx.poll = null; cx.accounts = a; renderConnectors();
+        if (mine) { cStatus('Connected.', 'success'); popup?.close(); await showItems(pid); }
+        else cStatus('Not connected. The window was closed or the sign-in expired.', 'error');
+      }
+    }), 2000);
+  }
+  async function importTicked() {
+    const ids = [...document.querySelectorAll('[data-cx-item]:checked')].map(x => x.dataset.cxItem);
+    const role = $('cx-role').value;
+    if (!ids.length) return cStatus('Tick at least one session.', 'error');
+    if (role === 'testing' && ids.length !== 1) return cStatus('A testing round is exactly one session.', 'error');
+    const body = {kind: cx.kind, role, item_ids: ids, event: $('cx-event')?.value.trim() || null, setting: $('cx-setting')?.value || null};
+    if (cx.kind === 'activity' && !body.event) return cStatus('Name the event first.', 'error');
+    $('cx-import').disabled = true; cStatus('Filing…');
+    try {
+      const r = await post(`/v3/connectors/athletes/${cx.aid}/${cx.view}/import`, body);
+      const errs = r.errors.length ? ` ${r.errors.length} not filed: ${r.errors.map(e => e.error).join(' ')}` : '';
+      cStatus(`Filed ${r.created.length} ${role} session(s).${errs}`, errs ? 'error' : 'success');
+      await loadDirectory();
+      if (role === 'testing' && r.created.length) {
+        const c = r.created[0];
+        await autoProcess(cx.aid, modById(cx.mid), c.label, c.protocol).catch(e => notify(`Filed, but processing did not start: ${e.message}`, 'error'));
+      }
+      await showItems(cx.view);
+    } catch (e) { cStatus(e.message, 'error'); if ($('cx-import')) $('cx-import').disabled = false; }
+  }
+  function useWeight(itemId) {
+    const i = cx.items.items.find(x => x.id === itemId); if (!i) return;
+    $('atlas-connect-dialog').close();
+    openEntry(cx.aid, cx.mid, 'baseline');
+    const set = (id, v) => { const el = $(id); if (el && v != null) el.value = v; };
+    set('ent-date', i.date); set('ent-bm', i.summary.body_mass_kg); set('ent-bf', i.summary.body_fat_pct);
+    if (i.summary.body_fat_pct != null) set('ent-bfm', i.summary.body_fat_method || 'bia_scale');
+    $('atlas-entry-status').textContent = `Weight from ${cx.providers.find(p => p.id === cx.view)?.name || 'the app'}${i.synthetic ? ' (SYNTHETIC)' : ''}. Add the foods, choose baseline or testing above if needed, then save.`;
+  }
+  $('atlas-connect-body')?.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.cxShow) safe(() => showItems(b.dataset.cxShow));
+    if (b.dataset.cxStart) safe(() => startConnect(b.dataset.cxStart));
+    if (b.dataset.cxOff) safe(async () => {
+      if (!confirm('Disconnect this app? The Atlas deletes its access key and any cached data. Sessions already filed stay.')) return;
+      const r = await api(`/v3/connectors/athletes/${cx.aid}/${b.dataset.cxOff}`, {method: 'DELETE'});
+      cx.view = null; cStatus(r.note || 'Disconnected.', 'success'); await loadConnectors();
+    });
+    if (b.dataset.cxInvite) safe(async () => {
+      const email = document.querySelector(`[data-cx-email="${b.dataset.cxInvite}"]`)?.value.trim() || null;
+      const r = await post(`/v3/connectors/athletes/${cx.aid}/${b.dataset.cxInvite}/invite`, {email});
+      if (r.delivery?.sent) cStatus(`Link emailed to ${email}. It works once.`, 'success');
+      else { await navigator.clipboard?.writeText(r.link).catch(() => null); cStatus(`Link copied (works once): ${r.link}`, 'success'); }
+    });
+    if (b.id === 'cx-import') safe(importTicked);
+    if (b.dataset.cxWeight) useWeight(b.dataset.cxWeight);
+  });
 
   // A saved testing session is processed straight away (owner 2026-12-05): the video is pose-tracked and the
   // session compared with that athlete's baselines of the same exercise / event / session type.

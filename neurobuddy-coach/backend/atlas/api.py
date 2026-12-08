@@ -2031,5 +2031,16 @@ def install(app, base):
         return _page(checkin_page.thanks())
 
 
+    def _drop_connector_shelf(shelf_id):
+        with LOCK, database() as db:
+            _drop_shelves(db, [shelf_id])
+        shutil.rmtree(shelf_dir(shelf_id), ignore_errors=True)
+
+    from types import SimpleNamespace
+    from .connectors import routes as connector_routes
+    connector_routes.install(app, router, SimpleNamespace(
+        database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
+        shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf))
+
     app.include_router(router)
     return router
