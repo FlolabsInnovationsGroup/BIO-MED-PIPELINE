@@ -63,6 +63,9 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
 .trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
 .trials-head{font-weight:700;font-size:.92rem}
+.plan{background:#fff8e6;border:1px solid #f0d58a;border-radius:12px;padding:12px 14px;margin:12px 0}.plan h2{margin:0 0 4px;font-size:1.05rem}
+.shelf.requested{border-color:#f0b429;background:#fffdf5}.req{font-size:.72rem;font-weight:700;color:#8a5a00;background:#fff1c2;border-radius:999px;padding:1px 8px}
+.item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
 
 
@@ -111,6 +114,16 @@ def _trials(action: str, accept: str, trials: list[dict]) -> str:
     return ''.join(out)
 
 
+def _plan_card(plan, asked) -> str:
+    if not plan:
+        return ''
+    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {i["baselines"]} baseline trials + 1 testing trial'
+                   f'{(". " + escape(i["conditions"])) if i.get("conditions") else ""}</li>' for i in asked.values())
+    return (f'<div class="plan"><h2>What your coach asks you to send</h2><ul class="small">{rows}</ul>'
+            f'{("<p class=small>" + escape(plan["note"]) + "</p>") if plan.get("note") else ""}'
+            f'<p class="small">Sent {escape((plan.get("sent_at") or plan.get("created_at") or "")[:10])}. The shelves below are opened for you.</p></div>')
+
+
 def _platforms(ps: list[dict]) -> str:
     if not ps:
         return ''
@@ -122,8 +135,10 @@ def _platforms(ps: list[dict]) -> str:
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
-         sent: dict | None = None, team: str = '', trials: dict | None = None) -> str:
+         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
+    asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
+    asked_pipes = {k.split('/')[0] for k in asked}
     first = _first(athlete_name)
     parts_html = []
     for sh in shelves or []:
@@ -147,14 +162,26 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                 act = '<p class="small">Your coach emails you a short check-in for this.</p>'
             else:
                 act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
-            rows.append(f'<div class="item" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
+            ask = asked.get(key)
+            if ask:
+                mine = trials.get(key, [])
+                nb = sum(1 for t in mine if t['role'] == 'baseline')
+                nt = sum(1 for t in mine if t['role'] == 'testing')
+                act = (f'<p class="asked"><b>Your coach asks:</b> {ask["baselines"]} baseline trials + 1 testing trial'
+                       f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
+                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
+                       + '</p>' + act)
+            rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
                         f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
-        parts_html.append(f'<details class="shelf"><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
+        req = sh['id'] in asked_pipes
+        parts_html.append(f'<details class="shelf{" requested" if req else ""}"{" open" if req else ""}><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
+                          f'{" <span class=req>asked by your coach</span>" if req else ""}'
                           f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
 <div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}</div></div>
+{_plan_card(plan, asked)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}

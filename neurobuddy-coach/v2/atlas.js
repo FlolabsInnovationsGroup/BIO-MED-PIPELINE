@@ -1696,7 +1696,7 @@
     if (key !== c.current) delete c.convos[c.current];          // 'new' became a team, or a team picked its athlete
     c.convos[key] = keep; c.current = key; writeStore(c);
   };
-  const freshConvo = (team, athlete) => ({step: athlete ? (st.pipelines.find(p => !p.hidden)?.id || 'P01') : team ? 'athlete' : 'team',
+  const freshConvo = (team, athlete) => ({step: athlete ? 'plan' : team ? 'athlete' : 'team',
     team_id: team?.id || null, team_name: team?.name || '', athlete_id: athlete?.id || null, athlete_name: athlete?.name || '', runs: {}, done: {}, log: []});
   function switchConvo(key, seed) {
     cancelAsk();
@@ -1738,7 +1738,7 @@
     if (key === 'new') { const c = convoStore(); delete c.convos.new; writeStore(c); return switchConvo('new', freshConvo(null, null)); }
     switchConvo(key, freshConvo(team, ath));
   });
-  const intakeSteps = () => ['team', 'athlete', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
+  const intakeSteps = () => ['team', 'athlete', 'plan', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
   const intakeParts = p => p.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
   const athleteName = () => st.intake.athlete_name;
   const UPLOAD_ASK = {
@@ -1819,7 +1819,7 @@
   }
   function renderRail() {
     const steps = intakeSteps(), cur = st.intake.step, ready = !!st.intake.athlete_id;
-    const label = id => id === 'team' ? `Team${st.intake.team_name ? ': ' + st.intake.team_name : ''}` : id === 'athlete' ? `Athlete${athleteName() ? ': ' + athleteName() : ''}` : id === 'done' ? 'Summary and AI report' : `${id} ${st.pipelines.find(x => x.id === id)?.name || ''}`;
+    const label = id => id === 'team' ? `Team${st.intake.team_name ? ': ' + st.intake.team_name : ''}` : id === 'athlete' ? `Athlete${athleteName() ? ': ' + athleteName() : ''}` : id === 'plan' ? 'Instructions for the athlete' : id === 'done' ? 'Analyze, summary and AI report' : `${id} ${st.pipelines.find(x => x.id === id)?.name || ''}`;
     const mark = id => {
       const runs = st.intake.runs[id] || [];
       if (runs.some(r => INTAKE_ACTIVE.includes(r.status))) return '<span class="status">running</span>';
@@ -1872,11 +1872,12 @@
     try {
       if (step === 'team') await teamStep();
       else if (step === 'athlete') await athleteStep();
+      else if (step === 'plan') { $('intake-actions').innerHTML = analyzeBtn(); await planStep(); }
       else if (step === 'done') return intakeDone(announce);
       else {
         const p = st.pipelines.find(x => x.id === step);
         st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id;
-        $('intake-actions').innerHTML = `<button type="button" class="secondary-button" data-intake="skip">Skip ${esc(p.id)}</button>`;
+        $('intake-actions').innerHTML = `<button type="button" class="secondary-button" data-intake="skip">Skip ${esc(p.id)}</button>${analyzeBtn()}`;
         if (p.id !== 'P02') await loadDirectory();      // fills the "saved so far" panel
         await runPipeline(p);
         if (!st.intake.done[p.id]) st.intake.done[p.id] = 'nothing added';
@@ -1892,12 +1893,64 @@
     await intakeGo(nextStep(step), true);
   }
   $('intake-actions').addEventListener('click', e => {
+    if (e.target.closest('[data-intake="analyze"]')) { say('coach', 'Analyze'); safe(analyzeAll); return; }
     const b = e.target.closest('[data-intake="skip"]'); if (!b) return;
     const id = st.intake.step;
     say('coach', `Skip ${id}`); st.intake.done[id] = 'skipped';
     safe(() => intakeGo(nextStep(id), true));
   });
 
+  // ---- the athlete's instructions (owner 2026-12-08): what to send, how many baselines, under which conditions
+  async function planStep() {
+    const aid = st.intake.athlete_id, name = athleteName();
+    const prev = (await api(`/v3/connectors/athletes/${aid}/instructions`)).instructions;
+    const go = await ask({text: `Before ${name} sends anything: shall I draft their instructions? I ask you, pipeline by pipeline, what they should send, how many baselines (at least 2, then 1 test) and under which conditions; then you send them with ${name}'s folder link.${prev ? `\nInstructions were last sent on ${prev.created_at.slice(0, 10)} (${prev.items.length} item(s)).` : ''}`,
+      chips: [{label: prev ? 'Draft new instructions' : 'Draft the instructions', value: 'draft', primary: !prev}, ...(prev ? [{label: 'Keep the ones sent', value: 'keep', primary: true}] : []), {label: 'Skip: enter the data now', value: 'skip'}]});
+    if (go !== 'draft') return;
+    const folder = await api('/v3/connectors/folder');
+    const items = [];
+    for (const sh of folder.shelves) {
+      const parts = sh.parts.filter(x => ['file', 'export', 'mixed'].includes(x.mode));
+      if (!parts.length) continue;
+      const chosen = await ask({text: `${sh.id} ${sh.name}: what should ${name} send? Pick any, then Done (none skips ${sh.id}).`, multi: parts.map(x => ({label: x.name, value: x}))});
+      for (const x of chosen) {
+        const n = await ask({text: `${x.name}: how many baseline trials? At least 2; then 1 testing trial.`, input: 'number', min: 2, max: 30, step: 1, integer: true,
+          placeholder: 'Number of baselines', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
+        const cond = await ask({text: `${x.name}: under which conditions? Type your own, or use the usual one.`, input: 'text', placeholder: 'Conditions',
+          chips: [...(x.condition ? [{label: x.condition, value: x.condition, primary: true}] : []), {label: 'No conditions', value: ''}]});
+        items.push({pipeline_id: sh.id, module_id: x.module_id, name: x.name, baselines: n, conditions: cond});
+      }
+    }
+    if (!items.length) { say('bot', `Nothing to ask ${name} for. You can still enter the data here.`); return; }
+    say('bot', `Instructions for ${name}:\n${items.map(i => `• ${i.pipeline_id} ${i.name}: ${i.baselines} baseline trials + 1 testing trial${i.conditions ? `. ${i.conditions}` : ''}`).join('\n')}`);
+    const email = await ask({text: `Send them now? Type ${name}'s email, or copy the text with the folder link and send it yourself.`, input: 'email', placeholder: 'athlete@email',
+      chips: [{label: 'Copy the text and link', value: '', primary: true}, {label: 'Change the instructions', value: null}]});
+    if (email === null) return planStep();
+    const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: items.map(({name: _, ...i}) => i), note: '', email: email || null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+    if (r.delivery?.sent) say('bot', `Emailed to ${email}, with the link to ${name}'s folder.`);
+    else {
+      await navigator.clipboard?.writeText(r.text).catch(() => null);
+      say('bot', `${email ? 'No email provider is set up, so nothing was emailed. ' : ''}Copied. Send this to ${name}:\n\n${r.text}`);
+    }
+    say('bot', `When ${name} has uploaded, go through the pipelines here: at each part choose "Import athlete data". Press Analyze when everything is in.`);
+  }
+  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
+  async function analyzeAll() {
+    cancelAsk();
+    st.intakeTok = (st.intakeTok || 0) + 1;
+    say('bot', `Analysing everything entered for ${athleteName()}: every part with at least 2 baselines and a test is run.`);
+    for (const p of st.pipelines.filter(x => !x.hidden)) {
+      if (p.id === 'P02') {
+        const lib = await api('/v2/library');
+        if ((lib.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.recordings || []).length && !(st.intake.runs.P02 || []).length) await continueEEG();
+        continue;
+      }
+      if (!intakeParts(p).length) continue;
+      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null};
+      await runParts(p, intakeParts(p));
+    }
+    await intakeGo('done', true);
+  }
   async function teamStep() {
     const dir = await api('/v3/directory?pipeline_id=P01');
     const v = await ask({text: 'First, the team. Type a new team name, or pick an existing team.', input: 'text', placeholder: 'New team name',
@@ -2364,7 +2417,7 @@
   $('intake-panel').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.intakeAi) { safe(intakeAI); return; }
-    if (b.dataset.intakeAnother) { Object.assign(st.intake, {athlete_id: null, athlete_name: '', runs: {}, done: {}}); say('coach', 'Start another athlete'); safe(() => intakeGo('athlete', true)); return; }
+    if (b.dataset.intakeAnother) { say('coach', 'Start another athlete'); switchConvo(`team:${st.intake.team_id}`, freshConvo({id: st.intake.team_id, name: st.intake.team_name}, null)); return; }
     if (st.intake.pid) treeClick(e);
   });
 
@@ -2391,11 +2444,11 @@
   }
   async function intakeDone(announce) {
     $('intake-actions').innerHTML = '';
-    const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r})));
+    const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r}))).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish you can generate the AI report across all pipelines.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
-      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
       ${busy ? '<p class="helper">The AI report unlocks when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
     renderRail();
   }

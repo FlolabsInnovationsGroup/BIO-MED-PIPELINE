@@ -59,6 +59,20 @@ class DropBody(BaseModel):
     tz: str | None = Field(default='UTC', max_length=64)
 
 
+class PlanItem(BaseModel):
+    pipeline_id: str = Field(max_length=8)
+    module_id: str = Field(max_length=40)
+    baselines: int = Field(ge=2, le=30)                 # owner rule: at least 2 baselines
+    conditions: str | None = Field(default='', max_length=300)
+
+
+class PlanBody(BaseModel):
+    items: list[PlanItem] = Field(min_length=1, max_length=40)
+    note: str | None = Field(default='', max_length=1000)
+    email: str | None = Field(default=None, max_length=254)
+    tz: str | None = Field(default='UTC', max_length=64)
+
+
 class InboxDone(BaseModel):
     role: str = Field(pattern='^(baseline|testing)$')
 
@@ -110,6 +124,10 @@ def install(app, router, ctx):
           kind TEXT NOT NULL, filename TEXT NOT NULL, stored_name TEXT, size INTEGER, sha256 TEXT, export_id TEXT,
           received_at TEXT NOT NULL, expires_at TEXT NOT NULL, imported_at TEXT, imported_role TEXT, deleted_at TEXT);
         CREATE INDEX IF NOT EXISTS ix_athlete_inbox ON athlete_inbox(athlete_id, pipeline_id, module_id);
+        CREATE TABLE IF NOT EXISTS athlete_instructions (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), plan TEXT NOT NULL, note TEXT,
+          created_at TEXT NOT NULL, sent_at TEXT, delivery TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_instructions ON athlete_instructions(athlete_id, created_at);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -637,8 +655,10 @@ def install(app, router, ctx):
         trials = {}
         for t in trials_of(rows):
             trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
+        with database() as db:
+            plan = latest_plan(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
-                              athlete_folder.shelves(), sent, team['name'] if team else '', trials)
+                              athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan)
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -777,6 +797,69 @@ def install(app, router, ctx):
     @app.post('/drop/{token}/{pipeline_id}/{module_id}', include_in_schema=False)
     async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
         return await receive(token, request, (pipeline_id, module_id))
+
+    # ------------------------------------------------------------------ the coach's instructions to the athlete
+    def latest_plan(db, aid):
+        r = db.execute('SELECT * FROM athlete_instructions WHERE athlete_id=? ORDER BY created_at DESC LIMIT 1', (aid,)).fetchone()
+        if r is None:
+            return None
+        r = dict(r)
+        r['items'] = json.loads(r.pop('plan'))
+        r['delivery'] = json.loads(r['delivery']) if r['delivery'] else None
+        return r
+
+    def plan_text(name, items, note, link):
+        lines = [f'Hi{" " + name.split()[0] if (name or "").strip() else ""},', '',
+                 'Your coach asks you to send the following through your athlete folder. For each one: the baseline trials '
+                 '(your normal state, at least 2) and 1 testing trial, each with its date.', '']
+        for it in items:
+            lines.append(f"- {it['pipeline_id']} {it['name']}: {it['baselines']} baseline trials + 1 testing trial"
+                         + (f". Conditions: {it['conditions']}" if it.get('conditions') else ''))
+        if note:
+            lines += ['', note]
+        lines += ['', f'Your folder: {link}', '', 'Keep the link to yourself. It cannot show your data to anyone.']
+        return '\n'.join(lines)
+
+    @router.get('/connectors/athletes/{aid}/instructions')
+    def plan_get(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            return {'instructions': latest_plan(db, aid)}
+
+    @router.post('/connectors/athletes/{aid}/instructions', status_code=201)
+    def plan_send(aid: str, body: PlanBody, request: Request):
+        """Save the coach's instructions (what to send, how many baselines, conditions) and send them with the folder link."""
+        items = []
+        for it in body.items:
+            part = athlete_folder.part(it.pipeline_id, it.module_id)
+            if part is None or part['mode'] not in ('file', 'export', 'mixed'):
+                raise HTTPException(422, f'{it.pipeline_id} {it.module_id} is not something the athlete sends.')
+            items.append({'pipeline_id': it.pipeline_id, 'module_id': it.module_id, 'name': part['name'], 'mode': part['mode'],
+                          'baselines': it.baselines, 'tests': 1, 'conditions': (it.conditions or '').strip()})
+        email = (body.email or '').strip() or None
+        if email and ('@' not in email or any(c in email for c in ' <>,;"\'')):
+            raise HTTPException(422, 'That email address does not look right.')
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            link_row = drop_link(db, aid)
+        if link_row is None:
+            drop_new(aid, DropBody(email=None, tz=body.tz), request)
+            with database() as db:
+                link_row = drop_link(db, aid)
+        link = drop_out(link_row, request)['link']
+        text = plan_text(ath['name'], items, (body.note or '').strip(), link)
+        delivery = {'mode': 'none', 'sent': False}
+        if email:
+            msg = EmailMessage()
+            msg['Subject'] = 'What your coach asks you to send'
+            msg['To'] = email
+            msg.set_content(text)
+            delivery = mailer.send(msg)
+        pid = str(uuid4())
+        with LOCK, database() as db:
+            db.execute('INSERT INTO athlete_instructions VALUES(?,?,?,?,?,?,?)',
+                       (pid, aid, json.dumps(items), (body.note or '').strip(), ctx.now(), ctx.now(), json.dumps({**delivery, 'email': email})))
+        return {'id': pid, 'items': items, 'link': link, 'text': text, 'delivery': delivery, 'mail': mailer.status()}
 
     # ------------------------------------------------------------------ coach: the athlete's folder
     @router.get('/connectors/folder')

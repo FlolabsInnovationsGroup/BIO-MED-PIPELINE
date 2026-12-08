@@ -343,3 +343,22 @@ def test_athlete_trials_baseline_and_testing_with_dates(acli):
     acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{tr[0]["files"][1]["id"]}/imported', json={'role': 'baseline'})
     tr = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['trials']
     assert tr[0]['imported_at'] and all(f['imported_at'] for f in tr[0]['files']) and not tr[1]['imported_at']
+
+
+def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
+    aid = _athlete(acli)
+    body = {'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 3, 'conditions': 'Same ergometer and step protocol'},
+                      {'pipeline_id': 'P05', 'module_id': 'sleep', 'baselines': 7, 'conditions': ''}], 'note': 'Thanks!', 'tz': 'Europe/Berlin'}
+    assert acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json={**body, 'items': [{**body['items'][0], 'baselines': 1}]}).status_code == 422
+    assert acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                     json={**body, 'items': [{'pipeline_id': 'P05', 'module_id': 'wellness', 'baselines': 2}]}).status_code == 422   # typed part
+    r = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json=body)
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert '/drop/' in out['link'] and 'P01 Lactate: 3 baseline trials + 1 testing trial. Conditions: Same ergometer' in out['text']
+    assert out['delivery']['sent'] is False                                   # no SMTP in tests: the coach copies it
+    page = acli.get(out['link'][out['link'].index('/drop/'):]).text
+    assert 'What your coach asks you to send' in page and 'asked by your coach' in page and 'Sent so far: 0 baseline, 0 testing' in page
+    assert acli.get(f'/api/v3/connectors/athletes/{aid}/instructions').json()['instructions']['items'][1]['baselines'] == 7
+    again = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json=body).json()
+    assert again['link'] == out['link']                                       # the same folder link, not a new one

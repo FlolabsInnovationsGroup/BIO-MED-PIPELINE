@@ -46,6 +46,28 @@ PARTS: dict[str, dict] = {
 }
 
 
+# What the coach usually asks for, offered as the first answer when drafting the athlete's instructions.
+CONDITIONS = {
+    'P01/hrv': 'Morning on waking, lying still, 5 minutes, chest strap',
+    'P01/cardio_response': 'Same exercise and intensity each time, then 3 minutes of rest',
+    'P01/vo2max': 'Same lab protocol (ramp or steps) each time',
+    'P01/lactate': 'Same ergometer and step protocol each time',
+    'P01/biomarkers': 'Fasted, in the morning, no hard training the day before',
+    'P02/eeg': 'Same task and eyes condition, same time of day',
+    'P03/gait': 'Side view, whole body in frame, same treadmill speed or route',
+    'P04/sprint': 'Same distance, filmed side-on at 60 frames/s or more',
+    'P04/endurance': 'Same course and distance, filmed from the side',
+    'P05/sleep': 'Normal nights at home; send the whole export from the watch or ring app',
+    'P05/morning_hr': 'Morning on waking, lying still, 5 minutes',
+    'P05/sleep_study': 'Lab night: the signal EDF and the scored hypnogram',
+    'P05/recovery_blood': 'Fasted, in the morning',
+    'P07/intake': 'Weigh in the morning after the toilet, before eating',
+    'P09/injury_blood': 'Fasted, in the morning',
+    'P09/injury_eeg': 'Resting, eyes closed, 5 minutes',
+    'P11/event': 'The same event (sport and distance) each time',
+}
+
+
 def _platforms(key: str, mode: str) -> list[dict]:
     out, seen = [], set()
     entries = (EXPORTS if mode in ('export', 'mixed') else []) + [e for e in CATALOG.get(key, []) if e['route'] in ('file', 'look')]
@@ -70,7 +92,7 @@ def shelves() -> list[dict]:
             if not spec or m['status'] not in ('implemented', 'existing'):
                 continue
             parts.append({'pipeline_id': p['id'], 'module_id': m['id'], 'name': m['name'], **spec,
-                          'platforms': _platforms(key, spec['mode'])})
+                          'platforms': _platforms(key, spec['mode']), 'condition': CONDITIONS.get(key, '')})
         if parts:
             out.append({'id': p['id'], 'name': p['name'], 'parts': parts})
     return out
