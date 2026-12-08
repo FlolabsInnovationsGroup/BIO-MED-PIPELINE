@@ -158,7 +158,7 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
                     'reach L/R, simple reaction time, previous injury'},
     ],
     ('P08', 'conditions'): [
-        {'id': 'form', 'label': 'Day entry: place, "Source today\'s weather" (or typed), last flight, jet lag rating',
+        {'id': 'form', 'label': 'Day entry: place, date and session time, "Find the weather" (station record, reanalysis or forecast; or typed), last flight, jet lag rating',
          'formats': 'typed in the app', 'status': 'supported',
          'columns': 'MET Norway forecast (temperature, humidity, wind, rain, cloud; CC BY 4.0); places and time zones from '
                     'GeoNames (CC BY 4.0); flight start and end city with local departure and arrival times'},
