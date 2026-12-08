@@ -424,3 +424,18 @@ def test_athlete_weigh_ins_fill_p07_days_and_are_recorded_once(acli):
     other = acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P05', 'module_id': 'sleep', 'role': 'baseline', 'protocol': 'night_home'}).json()
     assert used(shelf_id=other['id']).status_code == 422                             # only a P07 day
     assert used(item_id='nope').status_code == 404
+
+
+def test_same_export_sent_twice_waits_once(acli):
+    """Walkthrough 2026-12-08: the athlete sent one Garmin export on the P07 and on the P11 shelf; its nights were
+    listed twice as 'not imported yet'."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    z = se.garmin_zip()
+    for shelf in ('/P07/intake', '/P11/event'):
+        assert acli.post(path + shelf, files=[('upload', ('SYNTHETIC_garmin_export.zip', z))]).status_code == 201
+    inc = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming']
+    assert len(inc) == 2 and sum(bool(e['unfiled']) for e in inc) == 1
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    sleep = next(p for p in new['parts'] if p['module_id'] == 'sleep')
+    assert len(sleep['exports']) == 1 and new['total'] == 1

@@ -1865,7 +1865,7 @@
     const mid = p.modules.find(m => mine.has(m.id))?.id;     // open on the first part that already has this athlete's data
     $('pc-frame').src = `${location.pathname}?embed=1&q=${q}#${pid === 'P02' ? 'library' : `pipeline/${pid}${mid ? '/' + mid : ''}`}`;
     $('pc-close').onclick = () => dlg.close();
-    dlg.onclose = () => { $('pc-frame').src = 'about:blank'; safe(async () => { await loadDirectory(); renderRail(); }); };
+    dlg.onclose = () => { $('pc-frame').src = 'about:blank'; safe(async () => { if (st.pipeline) await loadDirectory(); renderRail(); }); };   // no pipeline chosen yet after a reload
     dlg.showModal();
   }
   const nextStep = step => { const s = intakeSteps(); return s[Math.min(s.indexOf(step) + 1, s.length - 1)]; };
@@ -1884,7 +1884,7 @@
         if (await newFilesStep(false)) return intakeGo('done', true);
         await planStep();
       }
-      else if (step === 'done') { if (await newFilesStep(false) && tok !== st.intakeTok) return; return intakeDone(announce); }
+      else if (step === 'done') { $('intake-actions').innerHTML = analyzeBtn(); if (await newFilesStep(false) && tok !== st.intakeTok) return; return intakeDone(announce); }
       else {
         const p = st.pipelines.find(x => x.id === step);
         st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id;
@@ -2551,7 +2551,7 @@
     }), 2500);
   }
   async function intakeDone(announce) {
-    $('intake-actions').innerHTML = '';
+    $('intake-actions').innerHTML = st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data again, then the summary">Analyze</button>' : '';
     const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r}))).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish you can generate the AI report across all pipelines.`);

@@ -634,15 +634,16 @@ def install(app, router, ctx):
             done = {x['item_id'] for x in db.execute(
                 'SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? '
                 'AND i.account_id LIKE ?', (aid, 'export:%'))}
-        out = []
+        out, seen = [], set()     # the same export sent twice (e.g. on the P07 and P11 shelves): its nights wait once
         for r in rows:
             items = export_items(r).values()
             counts, filed, unfiled = {}, 0, {}
             for i in items:
                 counts[i.kind] = counts.get(i.kind, 0) + 1
                 filed += i.id in done
-                if i.id not in done:
+                if i.id not in done and i.id not in seen:
                     unfiled[i.kind] = unfiled.get(i.kind, 0) + 1
+            seen.update(i.id for i in items)
             dates = sorted(i.date for i in items)
             out.append({'export_id': r['id'], 'source': r['source'], 'source_name': r['source_name'], 'filename': r['filename'],
                         'received_at': r['created_at'], 'expires_at': r['expires_at'], 'counts': counts, 'filed': filed, 'unfiled': unfiled,
