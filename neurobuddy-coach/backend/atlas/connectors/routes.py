@@ -113,6 +113,10 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
+        icols = {r[1] for r in db.execute('PRAGMA table_info(athlete_inbox)')}
+        for col in ('role', 'trial_id', 'trial_date'):
+            if col not in icols:
+                db.execute(f'ALTER TABLE athlete_inbox ADD COLUMN {col} TEXT')
         cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
         if 'via' not in cols:
             db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
@@ -628,8 +632,13 @@ def install(app, router, ctx):
                 'AND pipeline_id IS NOT NULL GROUP BY pipeline_id, module_id', (r['athlete_id'], since))}
             team = db.execute('SELECT t.name FROM athletes a JOIN teams t ON t.id=a.team_id WHERE a.id=?',
                               (r['athlete_id'],)).fetchone()
+            rows = [dict(x) for x in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL "
+                                                'AND received_at>=?', (r['athlete_id'], since))]
+        trials = {}
+        for t in trials_of(rows):
+            trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
-                              athlete_folder.shelves(), sent, team['name'] if team else '')
+                              athlete_folder.shelves(), sent, team['name'] if team else '', trials)
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -646,7 +655,7 @@ def install(app, router, ctx):
         return JSONResponse(drop_page.manifest(token, r['athlete_name']), media_type='application/manifest+json',
                             headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
 
-    def keep_file(aid, part, stream, name):
+    def keep_file(aid, part, stream, name, trial=None):
         """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent, 30 days."""
         iid = str(uuid4())
         folder = inbox_dir() / iid
@@ -668,13 +677,15 @@ def install(app, router, ctx):
             raise
         now = utc()
         with LOCK, database() as db:
+            trial = trial or {}
             db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
-                       'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)',
+                       'sha256, export_id, received_at, expires_at, role, trial_id, trial_date) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)',
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
-                        now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat()))
+                        now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat(),
+                        trial.get('role'), trial.get('id') or iid, trial.get('date')))
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}}
 
-    def one_file(r, part, f, name):
+    def one_file(r, part, f, name, trial=None):
         if part is None:
             if not name.lower().endswith(DROP_EXT):
                 return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
@@ -683,7 +694,7 @@ def install(app, router, ctx):
             if not name.lower().endswith(tuple(part['accept'].split(','))):
                 return {'filename': name, 'error': f"{part['name']} takes {part['accept'].replace(',', ', ')} files."}
             if part['mode'] == 'file' or (part['mode'] == 'mixed' and athlete_folder.is_video(name)):
-                return keep_file(r['athlete_id'], part, f.file, name)
+                return keep_file(r['athlete_id'], part, f.file, name, trial)
             got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
             now = utc()
             with LOCK, database() as db:
@@ -721,6 +732,17 @@ def install(app, router, ctx):
             return page(drop_page.received(token, [{'filename': 'upload', 'error':
                         f'Up to {DROP_MAX_FILES} files at a time, and only files.'}]), 400)
         files = [f for f in form.getlist('upload') if hasattr(f, 'filename') and f.filename]
+        role, tdate = str(form.get('role') or ''), str(form.get('date') or '')
+        trial = None
+        if part is not None and part['mode'] in ('file', 'mixed') and (role or tdate):
+            try:
+                d = dt.date.fromisoformat(tdate)
+            except ValueError:
+                d = None
+            if role not in ('baseline', 'testing') or d is None or not (dt.date(2000, 1, 1) <= d <= dt.date.today() + dt.timedelta(days=1)):
+                await form.close()
+                return page(drop_page.received(token, [{'filename': 'upload', 'error': 'Choose baseline or testing and the date of the trial (not in the future).'}]), 422)
+            trial = {'id': str(uuid4()), 'role': role, 'date': d.isoformat()}
         if not files:
             await form.close()
             return page(drop_page.received(token, [{'filename': 'upload', 'error': 'No file was chosen.'}]), 400)
@@ -733,7 +755,7 @@ def install(app, router, ctx):
                     continue
                 used += 1
                 try:
-                    res = await run_in_threadpool(one_file, r, part, f, name)
+                    res = await run_in_threadpool(one_file, r, part, f, name, trial)
                 except HTTPException as exc:
                     res = {'filename': name, 'error': str(exc.detail)}
                 results.append(res)
@@ -763,7 +785,23 @@ def install(app, router, ctx):
 
     def inbox_out(x):
         return {k: x[k] for k in ('id', 'pipeline_id', 'module_id', 'kind', 'filename', 'size', 'sha256', 'export_id',
-                                  'received_at', 'expires_at', 'imported_at', 'imported_role')}
+                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date')}
+
+    def trials_of(rows):
+        """Files grouped into the athlete's trials (one send = one trial), oldest first, numbered per role."""
+        out = {}
+        for x in sorted(rows, key=lambda x: x['received_at']):
+            t = out.setdefault(x['trial_id'] or x['id'], {'trial_id': x['trial_id'] or x['id'], 'pipeline_id': x['pipeline_id'],
+                                                         'module_id': x['module_id'], 'role': x['role'], 'date': x['trial_date'],
+                                                         'received_at': x['received_at'], 'files': [], 'imported_at': x['imported_at'],
+                                                         'imported_role': x['imported_role']})
+            t['files'].append(inbox_out(x))
+        n = {}
+        for t in out.values():
+            k = (t['pipeline_id'], t['module_id'], t['role'])
+            n[k] = n.get(k, 0) + 1
+            t['number'] = n[k]
+        return list(out.values())
 
     @router.get('/connectors/athletes/{aid}/inbox')
     def inbox(aid: str, pipeline_id: str | None = None, module_id: str | None = None):
@@ -780,9 +818,9 @@ def install(app, router, ctx):
             rows = [dict(x) for x in db.execute(q + ' ORDER BY received_at DESC', args)]
         files = [inbox_out(x) for x in rows if x['kind'] == 'file']
         counts = {}
-        for x in rows:
-            if x['kind'] == 'file' and not x['imported_at']:
-                k = f"{x['pipeline_id']}/{x['module_id']}"
+        for t in trials_of([x for x in rows if x['kind'] == 'file']):
+            if not t['imported_at']:
+                k = f"{t['pipeline_id']}/{t['module_id']}"
                 counts[k] = counts.get(k, 0) + 1
         part = athlete_folder.part(pipeline_id, module_id) if pipeline_id else None
         sessions = []
@@ -792,7 +830,7 @@ def install(app, router, ctx):
                 n = sum(e['counts'].get(k, 0) for k in kinds if k != 'hrv')
                 if n:
                     sessions.append({**e, 'fits_here': n})
-        return {'files': files, 'exports': sessions, 'waiting': counts,
+        return {'files': files, 'trials': trials_of([x for x in rows if x['kind'] == 'file']), 'exports': sessions, 'waiting': counts,
                 'waiting_total': sum(counts.values()) + sum(1 for e in sessions if not e['filed'])}
 
     def inbox_row(db, aid, iid):
@@ -814,8 +852,9 @@ def install(app, router, ctx):
     @router.post('/connectors/athletes/{aid}/inbox/{iid}/imported')
     def inbox_imported(aid: str, iid: str, body: InboxDone):
         with LOCK, database() as db:
-            inbox_row(db, aid, iid)
-            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=? WHERE id=?', (ctx.now(), body.role, iid))
+            x = inbox_row(db, aid, iid)
+            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=? WHERE athlete_id=? AND (id=? OR trial_id=?)',
+                       (ctx.now(), body.role, aid, iid, x['trial_id'] or iid))
         return {'imported': True}
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}')

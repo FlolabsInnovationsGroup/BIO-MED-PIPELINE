@@ -245,3 +245,16 @@ a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .atlas-connect-planned ul{margin:6px 0 0 18px;padding:0;color:var(--muted)}
 .atlas-connect-open{border-color:var(--primary,#1f6feb);box-shadow:0 0 0 1px var(--primary,#1f6feb)}
 .atlas-connect-head .status{white-space:nowrap}
+
+/* The athlete's folder seen by the coach (owner 2026-12-08): only the pipeline being filled can be used */
+.athlete-folder-dialog{width:min(820px,94vw)}
+.af-head{display:flex;align-items:center;gap:12px;margin:4px 0 10px}.af-head .af-icon{font-size:2rem}
+.af-badge{display:inline-block;border:1px solid var(--primary,#8b7cf6);color:var(--primary,#8b7cf6);border-radius:999px;padding:0 10px;font-size:.75rem;font-weight:700;margin-left:6px}
+.af-shelf{border:1px solid var(--outline);border-radius:10px;margin:8px 0;padding:10px 12px;transition:opacity .2s}
+.af-shelf.locked{opacity:.38;filter:saturate(.3) hue-rotate(200deg);pointer-events:none;user-select:none;background:rgba(120,130,160,.08)}
+.af-shelf.current{border-color:var(--primary,#8b7cf6);box-shadow:0 0 0 2px rgba(139,124,246,.45),0 0 24px rgba(139,124,246,.25);background:rgba(139,124,246,.08)}
+.af-shelf-head{display:flex;justify-content:space-between;gap:8px;font-weight:700}.af-pid{color:var(--primary,#8b7cf6);margin-right:6px}
+.af-part{border-top:1px solid var(--outline);margin-top:8px;padding-top:8px}.af-part.other{opacity:.6}
+.af-trial{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--outline)}
+.af-trial select{min-width:120px}.af-trial.done{opacity:.55}
+.af-role-baseline{color:#7aa2ff}.af-role-testing{color:#f0a24a}

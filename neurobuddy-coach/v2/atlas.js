@@ -900,7 +900,7 @@
   // The athlete's own drop page (owner 2026-12-08): a personal link; what they send waits here, in the Incoming tray.
   async function loadDrop() {
     const [d, i] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/inbox?pipeline_id=${cx.pid}&module_id=${cx.mid}`)]);
-    cx.drop = d; cx.incoming = i.exports; cx.inbox = i.files;
+    cx.drop = d; cx.incoming = i.exports; cx.inbox = i.files; cx.trials = i.trials;
   }
   const atTime = t => (t || '').slice(0, 16).replace('T', ' ');
   const SHORT = {sleep: ['night', 'nights'], activity: ['session', 'sessions'], weight: ['weigh-in', 'weigh-ins'], hrv: ['HRV / resting-HR day', 'HRV / resting-HR days']};
@@ -922,13 +922,13 @@
          <div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email" maxlength="254" value="${esc(d.email || '')}"><button type="button" class="secondary-button small-btn" data-cx-drop="new">New link${d.email ? ' and email it' : ''}</button><button type="button" class="secondary-button small-btn" data-cx-drop="off">Switch off</button></div>`
       : `<div class="actions"><input type="email" class="atlas-connect-email" id="cx-drop-email" placeholder="athlete@email (optional)" maxlength="254"><button type="button" class="primary-button small-btn" data-cx-drop="new">Make the athlete's link</button></div>`;
     const kb = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
-    const files = (cx.inbox || []).map(x => `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(x.filename)}</strong>
-        <span class="helper">${esc(kb(x.size || 0))} · received ${esc(atTime(x.received_at))}</span>
-        ${x.imported_at ? `<span class="status ready">imported as ${esc(x.imported_role)}</span>` : '<span class="status">new</span>'}</div>
-        <div class="actions"><button type="button" class="primary-button small-btn" data-cx-inbox="${esc(x.id)}" data-role="baseline">Import as baseline</button>
-        <button type="button" class="secondary-button small-btn" data-cx-inbox="${esc(x.id)}" data-role="testing">Import as the test</button>
-        <button type="button" class="secondary-button small-btn" data-cx-inbox-del="${esc(x.id)}">Remove</button></div></div>`).join('');
-    const n = (cx.inbox || []).length + (cx.incoming || []).length;
+    const files = (cx.trials || []).map(t => `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(trialName(t))}</strong>
+        <span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · ${esc(kb(t.files.reduce((a, f) => a + (f.size || 0), 0)))} · received ${esc(atTime(t.received_at))}</span>
+        ${t.imported_at ? `<span class="status ready">imported as ${esc(t.imported_role)}</span>` : '<span class="status">new</span>'}</div>
+        <div class="actions"><button type="button" class="${t.role !== 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="baseline">Import as baseline</button>
+        <button type="button" class="${t.role === 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="testing">Import as the test</button>
+        <button type="button" class="secondary-button small-btn" data-cx-inbox-del="${esc(t.files[0].id)}">Remove</button></div></div>`).join('');
+    const n = (cx.trials || []).length + (cx.incoming || []).length;
     return `${H(`IMPORT ATHLETE DATA (${n})`)}
       <p class="helper">The athlete has a folder with one shelf per pipeline: each data type, where to get it, and a + to add the file. What they put on the <strong>${esc(cx.pid)} ${esc(cxMod().name)}</strong> shelf waits here for ${esc(lim.kept_days || 30)} days; import it as a baseline or the test. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
       ${files}${rows}${n ? '' : '<p class="helper">Nothing from the athlete for this part yet.</p>'}
@@ -1044,20 +1044,22 @@
     inp.dispatchEvent(new Event('change', {bubbles: true}));
   }
   // A file from the athlete's folder goes through exactly the same route as one the coach drops in the + box.
+  const trialName = t => `${t.role === 'testing' ? 'Testing' : t.role === 'baseline' ? 'Baseline' : 'Trial'} ${t.number}${t.date ? ' · ' + t.date : ''}`;
+  async function trialFiles(aid, t) { return Promise.all(t.files.map(f => inboxFile(aid, f))); }
   async function inboxFile(aid, row) {
     const res = await fetch(`/api/v3/connectors/athletes/${aid}/inbox/${row.id}/file`, {cache: 'no-store'});
     if (!res.ok) throw new Error('The file is no longer in the athlete\'s folder.');
     return new File([await res.blob()], row.filename, {type: VIDEO_RE.test(row.filename) ? 'video/mp4' : /\.pdf$/i.test(row.filename) ? 'application/pdf' : ''});
   }
   async function importInbox(id, role) {
-    const row = cx.inbox.find(x => x.id === id); if (!row) return;
-    cStatus(`Fetching ${row.filename} from the athlete's folder…`);
-    const f = await inboxFile(cx.aid, row);
-    const done = await cxFiles([f], role);
-    if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${id}/imported`, {role});
+    const t = cx.trials.find(x => x.trial_id === id); if (!t) return;
+    cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
+    const files = await trialFiles(cx.aid, t);
+    const done = await cxFiles(files, role, t.date);
+    if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
     if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
   }
-  async function cxFiles(files, role) {
+  async function cxFiles(files, role, date = null) {
     if (!files.length) return false;
     const m = cxMod(), ef = m.adapter?.entry_form;
     if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) { cStatus('A testing round is one session: add its file(s) one session at a time.', 'error'); return false; }
@@ -1071,7 +1073,7 @@
     const pdf = files.every(f => /\.pdf$/i.test(f.name)), video = files.some(f => VIDEO_RE.test(f.name));
     if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) { handOver('ent-file', files.slice(0, 1), role); return 'handed'; }
     if (ef && video) { handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role); return 'handed'; }
-    const d = files.map(f => dateInName(f.name)).find(Boolean) || null;
+    const d = date || files.map(f => dateInName(f.name)).find(Boolean) || null;
     const protocol = String(protocolFor(m.id) || 'default').slice(0, 40);
     const label = files[0].name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : '');
     let shelf = null;
@@ -1858,7 +1860,7 @@
     const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
     const inbox = r && ['file', 'export', 'mixed'].includes(r.athlete_mode)
       ? await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`).catch(() => null) : null;
-    const waiting = inbox ? inbox.files.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.fits_here > x.filed).length : 0) : 0;
+    const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.fits_here > x.filed).length : 0) : 0;
     if (!waiting && (!r || !(r.signin.length || r.file.length || r.look.length))) return 'here';
     const names = r ? [...r.signin.map(x => x.name), ...r.file.map(x => x.name), ...r.look.map(x => x.name)].filter((x, i, a) => a.indexOf(x) === i).slice(0, 5).join(', ') : '';
     const sent = waiting ? `${athleteName()} put ${waiting} file(s) on the ${p.id} ${m.name} shelf of their folder. ` : '';
@@ -1881,57 +1883,87 @@
   // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
   const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions'};
   let presetFile = null;           // a file from the athlete's folder, used by the next file question of a form
+  // The athlete's folder as the coach sees it from the chat: every pipeline shelf, only the one being filled usable.
+  async function openAthleteFolder(aid, name, pid, mid, exportKind) {
+    const [folder, inbox] = await Promise.all([api('/v3/connectors/folder'), api(`/v3/connectors/athletes/${aid}/inbox`)]);
+    const dlg = $('athlete-folder-dialog'), body = $('af-body');
+    $('af-context').textContent = `THE ATHLETE'S FOLDER · NOW FILLING ${pid}`;
+    $('af-title').textContent = name;
+    $('af-status').textContent = '';
+    const mine = (p2, m2) => inbox.trials.filter(t => t.pipeline_id === p2 && t.module_id === m2);
+    const expFits = inbox.exports.map(e => ({...e, n: exportKind ? (e.counts[exportKind] || 0) : 0})).filter(e => e.n);
+    const partHTML = (sh, x) => {
+      const cur = sh.id === pid && x.module_id === mid, ts = mine(sh.id, x.module_id);
+      const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · emailed check-in' : ''}</span></div>`;
+      if (!cur) return `<div class="af-part other">${head}</div>`;
+      const rows = ts.map(t => `<label class="af-trial${t.imported_at ? ' done' : ''}"><input type="checkbox" data-af-trial="${esc(t.trial_id)}" ${t.imported_at ? '' : 'checked'}>
+          <span><strong class="af-role-${esc(t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))}${t.imported_at ? ` · already imported as ${esc(t.imported_role)}` : ''}</span></span>
+          <select data-af-role="${esc(t.trial_id)}" aria-label="File as"><option value="baseline" ${t.role !== 'testing' ? 'selected' : ''}>Baseline</option><option value="testing" ${t.role === 'testing' ? 'selected' : ''}>The test</option></select></label>`).join('');
+      const exps = expFits.map(e => `<label class="af-trial"><input type="checkbox" data-af-export="${esc(e.export_id)}" ${e.filed >= e.n ? '' : 'checked'}>
+          <span><strong>${esc(e.source_name)}</strong><br><span class="helper">${e.n} ${esc(EXPORT_KINDS[exportKind] || 'items')}, ${esc(e.from || '')} to ${esc(e.to || '')}${e.filed ? ` · ${e.filed} filed` : ''}${e.ai_allowed ? '' : ' · no AI'}</span></span><span class="helper">the chat picks</span></label>`).join('');
+      return `<div class="af-part">${head}${rows || exps ? rows + exps : '<p class="helper">The athlete has not added anything here yet.</p>'}</div>`;
+    };
+    body.innerHTML = `<div class="af-head"><span class="af-icon" aria-hidden="true">📁</span><div><strong>${esc(name)}</strong><span class="af-badge">Athlete</span>
+        <p class="helper">What the athlete added, shelf by shelf. Only the ${esc(pid)} shelf can be used now; tick what to import and choose baseline or the test.</p></div></div>`
+      + folder.shelves.map(sh => `<section class="af-shelf ${sh.id === pid ? 'current' : 'locked'}" ${sh.id === pid ? '' : 'aria-disabled="true" inert'}>
+          <div class="af-shelf-head"><span><span class="af-pid">${esc(sh.id)}</span>${esc(sh.name)}</span>${sh.id === pid ? '<span class="status ready">now filling</span>' : ''}</div>
+          ${sh.parts.map(x => partHTML(sh, x)).join('')}</section>`).join('')
+      + `<div class="actions"><button type="button" class="primary-button" id="af-go">Import the ticked ones into the chat</button><button type="button" class="secondary-button" id="af-cancel">Cancel</button></div>`;
+    body.querySelector('.af-shelf.current')?.scrollIntoView?.({block: 'nearest'});
+    return new Promise(resolve => {
+      let out = null;
+      dlg.onclose = () => resolve(out);
+      $('af-close').onclick = () => dlg.close();
+      $('af-cancel').onclick = () => dlg.close();
+      $('af-go').onclick = () => {
+        const trials = [...body.querySelectorAll('[data-af-trial]:checked')].map(c => ({t: inbox.trials.find(t => t.trial_id === c.dataset.afTrial), role: body.querySelector(`[data-af-role="${c.dataset.afTrial}"]`).value}));
+        const exportsSel = [...body.querySelectorAll('[data-af-export]:checked')].map(c => expFits.find(e => e.export_id === c.dataset.afExport));
+        const tests = trials.filter(x => x.role === 'testing').length;
+        if (tests > 1) { $('af-status').textContent = 'One test per round: choose the test for one trial only.'; $('af-status').className = 'import-status error'; return; }
+        out = {trials, exports: exportsSel}; dlg.close();
+      };
+      dlg.showModal();
+    });
+  }
   async function fromAthlete(p, m, inbox, exportKind) {
     let n = 0;
-    const files = inbox.files.filter(x => !x.imported_at);
-    if (files.length) {
-      say('bot', `In ${athleteName()}'s folder (${p.id} ${m.name}):\n${files.map(x => `• ${x.filename}, received ${x.received_at.slice(0, 16).replace('T', ' ')}`).join('\n')}`);
-      let plan;
-      const many = files.length >= 3 && p.id !== 'P02';
-      const how = files.length === 1 ? 'each' : await ask({text: `How should I file these ${files.length} files? A comparison needs at least 2 baselines and exactly 1 test per round.`,
-        chips: [...(many ? [{label: 'Newest is the test, the rest are baselines', value: 'newest', primary: true}] : []), {label: 'All baselines', value: 'base'}, {label: 'One by one', value: 'each', primary: !many}]});
-      if (how === 'newest') plan = files.map((x, i) => [x, i === 0 ? 'testing' : 'baseline']).reverse();
-      else if (how === 'base') plan = files.map(x => [x, 'baseline']).reverse();
-      else {
-        plan = [];
-        for (const x of [...files].reverse()) {
-          const role = await ask({text: `${x.filename}: file it as?`, chips: [{label: 'Baseline', value: 'baseline', primary: true}, {label: 'The test', value: 'testing'}, {label: 'Leave it', value: null}]});
-          if (role) plan.push([x, role]);
-        }
-      }
-      for (const [x, role] of plan) {
-        try {
-          const f = await inboxFile(st.intake.athlete_id, x);
-          const ok = await chatImport(p, m, role, f);
-          if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${x.id}/imported`, {role}); }
-        } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${x.filename}: not imported. ${e.message}`); }
-      }
+    const pick = await openAthleteFolder(st.intake.athlete_id, athleteName(), p.id, m.id, EXPORT_KINDS[exportKind] ? exportKind : null);
+    if (!pick || !(pick.trials.length || pick.exports.length)) { say('bot', `${m.name}: nothing was imported from the athlete's folder.`); return 'here'; }
+    if (pick.trials.length) say('coach', `Import from ${athleteName()}'s folder: ${pick.trials.map(x => `${trialName(x.t)} as ${x.role === 'testing' ? 'the test' : 'a baseline'}`).join('; ')}`);
+    const plan = [...pick.trials].sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.t.date).localeCompare(String(b.t.date)));
+    for (const {t, role} of plan) {
+      try {
+        const files = await trialFiles(st.intake.athlete_id, t);
+        const ok = await chatImport(p, m, role, files, t.date);
+        if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${t.files[0].id}/imported`, {role}); }
+      } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${trialName(t)}: not imported. ${e.message}`); }
     }
-    const kind = EXPORT_KINDS[exportKind] ? exportKind : null;
-    for (const e of kind ? inbox.exports.filter(x => x.fits_here > x.filed) : []) n += await chatExport(p, m, e, kind);
+    for (const e of pick.exports) n += await chatExport(p, m, e, exportKind);
     if (n) { st.intake.done[p.id] = 'added'; say('bot', `${m.name}: ${n} session(s) imported from ${athleteName()}'s folder.`); }
     else say('bot', `${m.name}: nothing was imported from the athlete's folder.`);
     return 'done';
   }
-  async function chatImport(p, m, role, f) {
-    say('bot', `Importing ${f.name} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
+  let presetDate = null;
+  async function chatImport(p, m, role, files, date = null) {
+    const f = files[0], names = files.map(x => x.name).join(', ');
+    say('bot', `Importing ${names}${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
     if (p.id === 'P02') {
-      const fd = new FormData(); fd.append('classification', role); fd.append('uploads', f);
+      const fd = new FormData(); fd.append('classification', role); files.forEach(x => fd.append('uploads', x));
       const r = await api(`/v2/athletes/${st.intake.athlete_id}/recordings`, {method: 'POST', body: fd});
       say('bot', `Saved ${r.source_name} in the P02 EEG library.`); return true;
     }
     if (m.adapter?.entry_form) {
-      presetFile = f;
+      presetFile = f; presetDate = date;
       try { return (await session(p, m, role, role === 'testing' ? 'Testing session' : 'Baseline')) > 0; }
-      finally { presetFile = null; }
+      finally { presetFile = null; presetDate = null; }
     }
     let shelf = null;
     try {
       shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: protocolFor(m.id),
-        label: f.name.replace(/\.[^.]+$/, '').slice(0, 100), measurement_date: dateInName(f.name)});
-      const fd = new FormData(); fd.append('uploads', f);
+        label: f.name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : ''), measurement_date: date || dateInName(f.name)});
+      const fd = new FormData(); files.forEach(x => fd.append('uploads', x));
       const r = await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
-      say('bot', `Saved ${f.name} (${r.shelf.status}${r.shelf.missing.length ? `; still needs ${r.shelf.missing.join('; ')}` : ''}).`);
+      say('bot', `Saved ${names} (${r.shelf.status}${r.shelf.missing.length ? `; still needs ${r.shelf.missing.join('; ')}` : ''}).`);
       await loadDirectory();
       return true;
     } catch (e) {
@@ -2125,6 +2157,7 @@
       return;
     }
     if (el.closest('[data-place]')) return askPlace(el, text, optional, askF);
+    if (presetDate && el.type === 'date') { setVal(el, presetDate); presetDate = null; }
     const def = el.value ? [{label: el.type === 'date' && el.value === today() ? `Today (${el.value})` : `Use ${el.value}`, value: el.value, primary: true}] : [];
     const v = await askF({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
       placeholder: el.placeholder || lab, chips: def.concat(skip)});

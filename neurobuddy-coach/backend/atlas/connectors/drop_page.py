@@ -6,11 +6,13 @@ The page never shows the athlete any of their data back, only what was received.
 """
 from __future__ import annotations
 
+import datetime as dt
 from html import escape
 
 from ..checkin_page import _shell
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json'
+VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
          'hrv': ('day of HRV / resting heart rate', 'days of HRV / resting heart rate')}
 
@@ -55,7 +57,12 @@ ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
 .from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
 form.send{margin:8px 0 2px}form.send.small .plus{flex-direction:row;padding:8px 12px;justify-content:flex-start}
 form.send.small .plus b{width:36px;height:36px;font-size:26px}
-form.send button{display:none;margin-top:8px}form.send:has(input:valid) button{display:inline-block}
+form.send button{display:none;margin-top:8px}form.send:has(input[type=file]:valid) button{display:inline-block}
+form.trial button{display:none!important}form.trial:has(input[type=file]:valid):has(input[type=date]:valid) button{display:inline-block!important}
+form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(input[type=file]:valid) .date{display:block}
+.date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
+.trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
+.trials-head{font-weight:700;font-size:.92rem}
 """
 
 
@@ -78,6 +85,32 @@ def _plus(action: str, accept: str, label: str, small=False) -> str:
             f'<button type="submit">Send</button></form>')
 
 
+def _trial_form(action: str, accept: str, role: str, n: int) -> str:
+    what = f'baseline trial {n + 1}' if role == 'baseline' else 'testing trial'
+    return (f'<form class="send small trial" method="post" enctype="multipart/form-data" action="{escape(action)}">'
+            f'<input type="hidden" name="role" value="{role}">'
+            f'<label class="plus"><b aria-hidden="true">+</b><span class="pick">Add {what}</span>'
+            f'<span class="chosen">File(s) chosen. Set the date, then tap Send.</span>'
+            f'<input type="file" name="upload" multiple required accept="{escape(accept)}" aria-label="Add {what}"></label>'
+            f'<label class="date">Date of this trial <input type="date" name="date" required max="{dt.date.today().isoformat()}"></label>'
+            f'<button type="submit">Send {what}</button></form>')
+
+
+def _trials(action: str, accept: str, trials: list[dict]) -> str:
+    out = []
+    for role, title, need in (('baseline', 'Baseline trials', 'at least 2'), ('testing', 'Testing trials', '1 per round')):
+        mine = [t for t in trials if t['role'] == role]
+        rows = ''.join(f'<li><b>{"Baseline" if role == "baseline" else "Testing"} {t["number"]}</b> · {escape(t["date"] or "no date")} · '
+                       f'{escape(", ".join(f["filename"] for f in t["files"]))}{" · imported by your coach" if t["imported_at"] else ""}</li>'
+                       for t in mine)
+        out.append(f'<div class="trials {role}"><div class="trials-head">{title} <span class="small">({len(mine)}, {need})</span></div>'
+                   f'{f"<ul class=small>{rows}</ul>" if rows else ""}{_trial_form(action, accept, role, len(mine))}</div>')
+    old = [t for t in trials if t['role'] not in ('baseline', 'testing')]
+    if old:
+        out.append('<ul class="small">' + ''.join(f'<li>{escape(", ".join(f["filename"] for f in t["files"]))} (no trial label)</li>' for t in old) + '</ul>')
+    return ''.join(out)
+
+
 def _platforms(ps: list[dict]) -> str:
     if not ps:
         return ''
@@ -89,8 +122,8 @@ def _platforms(ps: list[dict]) -> str:
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
-         sent: dict | None = None, team: str = '') -> str:
-    sent = sent or {}
+         sent: dict | None = None, team: str = '', trials: dict | None = None) -> str:
+    sent, trials = sent or {}, trials or {}
     first = _first(athlete_name)
     parts_html = []
     for sh in shelves or []:
@@ -100,13 +133,21 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
             key = f"{x['pipeline_id']}/{x['module_id']}"
             got = sent.get(key, 0)
             n_sent += got
-            if x['mode'] in ('file', 'export', 'mixed'):
-                act = _plus(f'/drop/{token}/{x["pipeline_id"]}/{x["module_id"]}', x['accept'], f'Add: {x["name"]}', small=True)
+            action = f'/drop/{token}/{x["pipeline_id"]}/{x["module_id"]}'
+            if x['mode'] == 'file':
+                act = _trials(action, x['accept'], trials.get(key, []))
+            elif x['mode'] == 'mixed':
+                vid = ','.join(a for a in x['accept'].split(',') if a in VIDEO_EXT)
+                act = ('<p class="small">A watch export: the Atlas finds the sessions in it.</p>'
+                       + _plus(action, ','.join(a for a in x['accept'].split(',') if a not in VIDEO_EXT), 'Add a watch export', small=True)
+                       + '<p class="small">Or a video of the event, one trial at a time:</p>' + _trials(action, vid, trials.get(key, [])))
+            elif x['mode'] == 'export':
+                act = _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
             elif x['mode'] == 'checkin':
                 act = '<p class="small">Your coach emails you a short check-in for this.</p>'
             else:
                 act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
-            rows.append(f'<div class="item"><div class="item-head"><b>{escape(x["name"])}</b>'
+            rows.append(f'<div class="item" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
                         f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
         parts_html.append(f'<details class="shelf"><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'

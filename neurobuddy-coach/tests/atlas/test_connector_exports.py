@@ -320,3 +320,26 @@ def test_athlete_folder_shelves_and_per_part_upload(acli):
     assert acli.get(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}/file').status_code == 404
     other = _athlete(acli)                                                   # one athlete's link never reaches another's folder
     assert acli.get(f'/api/v3/connectors/athletes/{other}/inbox').json()['files'] == []
+
+
+def test_athlete_trials_baseline_and_testing_with_dates(acli):
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    page = acli.get(path).text
+    assert 'name="role" value="baseline"' in page and 'name="role" value="testing"' in page and 'type="date"' in page
+    send = lambda role, date, files: acli.post(path + '/P02/eeg', data={'role': role, 'date': date}, files=files)
+    assert send('baseline', '2026-11-01', [('upload', ('SYNTHETIC_b1.set', b'a')), ('upload', ('SYNTHETIC_b1.fdt', b'b'))]).status_code == 201
+    assert send('baseline', '2026-11-08', [('upload', ('SYNTHETIC_b2.edf', b'c'))]).status_code == 201
+    assert send('testing', '2026-11-22', [('upload', ('SYNTHETIC_t1.edf', b'd'))]).status_code == 201
+    assert send('testing', '2999-01-01', [('upload', ('x.edf', b'd'))]).status_code == 422          # no future dates
+    assert send('maybe', '2026-11-22', [('upload', ('x.edf', b'd'))]).status_code == 422
+    page = acli.get(path).text
+    assert 'Baseline 2</b> · 2026-11-08' in page and 'Testing 1</b> · 2026-11-22' in page and 'SYNTHETIC_b1.set, SYNTHETIC_b1.fdt' in page
+    inb = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()
+    tr = inb['trials']
+    assert [(t['role'], t['number'], t['date'], len(t['files'])) for t in tr] == [
+        ('baseline', 1, '2026-11-01', 2), ('baseline', 2, '2026-11-08', 1), ('testing', 1, '2026-11-22', 1)]
+    assert inb['waiting'] == {'P02/eeg': 3}
+    acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{tr[0]["files"][1]["id"]}/imported', json={'role': 'baseline'})
+    tr = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['trials']
+    assert tr[0]['imported_at'] and all(f['imported_at'] for f in tr[0]['files']) and not tr[1]['imported_at']
