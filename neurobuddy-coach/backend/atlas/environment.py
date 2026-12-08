@@ -11,7 +11,8 @@ Sources and formulas (all deterministic, nothing guessed). Weather for the sessi
   NLOD 2.0, "Data from MET Norway"), the forecast step nearest the session hour (hourly for about 2.5 days, then
   6-hourly). Coordinates are sent with 4 decimals and responses are cached, as the MET terms of service require.
 - Past: Meteostat hourly station records (data.meteostat.net, CC BY 4.0, commercial use allowed with credit;
-  https://meteostat.net/docs/license), nearest station within 50 km and 300 m of height. Meteostat marks the
+  https://meteostat.net/docs/license, checked 2026-12-08; Meteostat used a NonCommercial CC licence in 2021, so
+  re-check that page before a commercial launch), nearest station within 50 km and 300 m of height. Meteostat marks the
   origin of every value; an observation is preferred over a value Meteostat filled from a model. Timestamps are UTC,
   wind is km/h (converted to m/s) and cloud cover is in oktas (x 12.5 = %).
 - Past, when no station has that hour: NASA POWER hourly API (power.larc.nasa.gov, MERRA-2 reanalysis, public NASA
