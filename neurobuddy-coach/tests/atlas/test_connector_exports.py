@@ -281,10 +281,10 @@ def test_drop_link_limits(acli, monkeypatch):
     with sqlite3.connect(db) as con:
         h = con.execute('SELECT token_hash FROM connector_drop_links WHERE revoked_at IS NULL').fetchone()[0]
         now = dt.datetime.now(dt.timezone.utc).isoformat()
-        con.executemany('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)', [(f'x{i}', h, now, 'f', 1, '') for i in range(30)])
+        con.executemany('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)', [(f'x{i}', h, now, 'f', 1, '') for i in range(200)])
         assert con.execute('SELECT token FROM connector_drop_links').fetchone()[0].startswith('v1:')   # token sealed at rest
     r = acli.post(path, files={'upload': ('SYNTHETIC_run.fit', many[0][1][1])})
-    assert r.status_code == 422 and '30 files a day' in r.text
+    assert r.status_code == 422 and '200 files a day' in r.text
 
 
 # ---------------------------------------------------------------- the athlete's folder with pipeline shelves (owner 2026-12-08)
@@ -399,3 +399,28 @@ def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
     assert acli.get(f'/api/v3/connectors/athletes/{aid}/instructions').json()['instructions']['items'][1]['baselines'] == 7
     again = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json=body).json()
     assert again['link'] == out['link']                                       # the same folder link, not a new one
+
+
+def test_athlete_weigh_ins_fill_p07_days_and_are_recorded_once(acli):
+    """Walkthrough 2026-12-08: the athlete's scale / watch export is asked for on the P07 shelf, so the chat must offer
+    its weigh-ins; a weigh-in used for a saved P07 day is recorded and not offered again."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    assert acli.post(path + '/P07/intake', files=[('upload', ('SYNTHETIC_garmin_export.zip', se.garmin_zip()))]).status_code == 201
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    p07 = next(p for p in new['parts'] if p['pipeline_id'] == 'P07')
+    assert p07['exports'][0]['kind'] == 'weight' and p07['exports'][0]['n'] == 3
+    eid = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming'][0]['export_id']
+    w = acli.get(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/items?kind=weight&days=3650').json()['items']
+    assert len(w) == 3 and w[0]['summary']['body_mass_kg'] and not w[0]['imported']
+    shelf = acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P07', 'module_id': 'intake', 'role': 'baseline',
+                                               'protocol': 'day', 'label': 'SYNTHETIC day', 'measurement_date': w[2]['date']}).json()
+    used = lambda **b: acli.post(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/used', json={'item_id': w[2]['id'], 'shelf_id': shelf['id'], 'role': 'baseline', **b})
+    assert used().status_code == 201 and used().status_code == 201                    # twice: recorded once
+    w2 = acli.get(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/items?kind=weight&days=3650').json()['items']
+    assert [bool(i['imported']) for i in w2] == [False, False, True]
+    inc = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming'][0]
+    assert inc['unfiled']['weight'] == 2 and inc['filed'] == 1
+    other = acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P05', 'module_id': 'sleep', 'role': 'baseline', 'protocol': 'night_home'}).json()
+    assert used(shelf_id=other['id']).status_code == 422                             # only a P07 day
+    assert used(item_id='nope').status_code == 404

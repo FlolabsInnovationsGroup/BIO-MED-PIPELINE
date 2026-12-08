@@ -10,6 +10,7 @@ import datetime as dt
 from html import escape
 
 from ..checkin_page import _shell
+from . import athlete_folder
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json'
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
@@ -117,7 +118,7 @@ def _trials(action: str, accept: str, trials: list[dict]) -> str:
 def _plan_card(plan, asked) -> str:
     if not plan:
         return ''
-    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {i["baselines"]} baseline trials + 1 testing trial'
+    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {escape(athlete_folder.ask_text(i))}'
                    f'{(". " + escape(i["conditions"])) if i.get("conditions") else ""}</li>' for i in asked.values())
     return (f'<div class="plan"><h2>What your coach asks you to send</h2><ul class="small">{rows}</ul>'
             f'{("<p class=small>" + escape(plan["note"]) + "</p>") if plan.get("note") else ""}'
@@ -167,7 +168,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                 mine = trials.get(key, [])
                 nb = sum(1 for t in mine if t['role'] == 'baseline')
                 nt = sum(1 for t in mine if t['role'] == 'testing')
-                act = (f'<p class="asked"><b>Your coach asks:</b> {ask["baselines"]} baseline trials + 1 testing trial'
+                act = (f'<p class="asked"><b>Your coach asks:</b> {escape(athlete_folder.ask_text(ask))}'
                        f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
                        + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
                        + '</p>' + act)

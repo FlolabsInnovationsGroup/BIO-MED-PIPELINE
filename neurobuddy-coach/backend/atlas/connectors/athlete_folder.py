@@ -108,3 +108,20 @@ def part(pipeline_id: str, module_id: str) -> dict | None:
 
 def is_video(name: str) -> bool:
     return name.lower().endswith(tuple(VIDEO.split(',')))
+
+
+UNIT = {'sleep': 'nights', 'weight': 'weigh-ins', 'activity': 'sessions of the same event'}
+
+
+def ask_text(item: dict) -> str:
+    """What the coach asks for one part, in the athlete's words. Trials for file parts; for an app export the whole
+    export, which must hold the baselines and the test (walkthrough 2026-12-08: '3 baseline trials' read wrongly there)."""
+    n = item.get('baselines') or 2
+    spec = PARTS.get(f"{item.get('pipeline_id')}/{item.get('module_id')}") or {}
+    if spec.get('mode') == 'export':
+        unit = UNIT.get(spec.get('kind'), 'entries')
+        return f'the whole export from your app, with at least {n + 1} {unit} ({n} baselines, the newest is the test)'
+    if spec.get('mode') == 'mixed':
+        return (f'{n} baseline trials + 1 testing trial (videos), or the whole export from your watch app with at least '
+                f'{n + 1} {UNIT.get(spec.get("kind"), "entries")}')
+    return f'{n} baseline trials + 1 testing trial'

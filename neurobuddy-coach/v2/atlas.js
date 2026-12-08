@@ -633,12 +633,12 @@
         d = val('date') || dateInName(f.name); protocol = `rest_${val('eyes') || 'eyes_closed'}`;
         label = `Resting EEG ${d || ''} (${(val('eyes') || 'eyes_closed').replace('_', ' ')})`;
       } else if (part === 'morning_hr') {      // the server reads the date from the file; the name gives the shelf a date early
-        d = dateInName(f.name); protocol = `${val('position') || 'supine'}_waking`;
+        d = dateInName(f.name) || st.trialDate || null; protocol = `${val('position') || 'supine'}_waking`;   // else the athlete's trial date
         label = `Morning recording ${d || '(date not in the file name)'}`;
       } else {
         const fd0 = new FormData(); fd0.append('upload', f);
         const r = await api('/v3/labpdf/extract', {method: 'POST', body: fd0});      // only for the shelf's date and name
-        d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : null;
+        d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : (st.trialDate || null);
         protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report';
         label = `Lab report ${d || '(draw date not read)'}`;
       }
@@ -806,6 +806,7 @@
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
+      st.lastSavedShelf = shelf.id;
       if (role === 'testing') await autoProcess(athleteId, m, built.label, built.protocol.slice(0, 40)).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
       if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);   // no empty shelf left behind
@@ -1925,19 +1926,20 @@
       if (!parts.length) continue;
       const chosen = await ask({text: `${sh.id} ${sh.name}: what should ${name} send? Pick any, then Done (none skips ${sh.id}).`, multi: parts.map(x => ({label: x.name, value: x}))});
       for (const x of chosen) {
-        const n = await ask({text: `${x.name}: how many baseline trials? At least 2; then 1 testing trial.`, input: 'number', min: 2, max: 30, step: 1, integer: true,
+        const exp = x.mode === 'export';      // an app export holds the baselines and the test itself
+        const n = await ask({text: exp ? `${x.name} comes as one export from the athlete's app. How many baseline ${x.kind === 'weight' ? 'weigh-ins' : x.kind === 'sleep' ? 'nights' : 'days'} should it hold before the newest (the test)? At least 2.` : `${x.name}: how many baseline trials? At least 2; then 1 testing trial.`, input: 'number', min: 2, max: 30, step: 1, integer: true,
           placeholder: 'Number of baselines', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
         const cond = await ask({text: `${x.name}: under which conditions? Type your own, or use the usual one.`, input: 'text', placeholder: 'Conditions',
           chips: [...(x.condition ? [{label: x.condition, value: x.condition, primary: true}] : []), {label: 'No conditions', value: ''}]});
-        items.push({pipeline_id: sh.id, module_id: x.module_id, name: x.name, baselines: n, conditions: cond});
+        items.push({pipeline_id: sh.id, module_id: x.module_id, name: x.name, baselines: n, conditions: cond, exp});
       }
     }
     if (!items.length) { say('bot', `Nothing to ask ${name} for. You can still enter the data here.`); return; }
-    say('bot', `Instructions for ${name}:\n${items.map(i => `• ${i.pipeline_id} ${i.name}: ${i.baselines} baseline trials + 1 testing trial${i.conditions ? `. ${i.conditions}` : ''}`).join('\n')}`);
+    say('bot', `Instructions for ${name}:\n${items.map(i => `• ${i.pipeline_id} ${i.name}: ${i.exp ? `one app export with ${i.baselines} baselines + the newest as the test` : `${i.baselines} baseline trials + 1 testing trial`}${i.conditions ? `. ${i.conditions}` : ''}`).join('\n')}`);
     const email = await ask({text: `Send them now? Type ${name}'s email, or copy the text with the folder link and send it yourself.`, input: 'email', placeholder: 'athlete@email',
       chips: [{label: 'Copy the text and link', value: '', primary: true}, {label: 'Change the instructions', value: null}]});
     if (email === null) return planStep();
-    const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: items.map(({name: _, ...i}) => i), note: '', email: email || null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+    const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: items.map(({name: _, exp: _e, ...i}) => i), note: '', email: email || null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
     if (r.delivery?.sent) say('bot', `Emailed to ${email}, with the link to ${name}'s folder.`);
     else {
       await navigator.clipboard?.writeText(r.text).catch(() => null);
@@ -2094,7 +2096,8 @@
     return true;
   }
   // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
-  const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions'};
+  const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions', weight: 'weigh-ins'};
+  let presetVals = null;           // field id -> value from the athlete's weigh-in, offered as "Use ..." by the next form
   let presetFile = null;           // a file from the athlete's folder, used by the next file question of a form
   // The athlete's folder as the coach sees it from the chat: every pipeline shelf, only the one being filled usable.
   async function openAthleteFolder(aid, name, pid, mid, exportKind) {
@@ -2105,6 +2108,7 @@
     $('af-status').textContent = '';
     const mine = (p2, m2) => inbox.trials.filter(t => t.pipeline_id === p2 && t.module_id === m2);
     const expFits = inbox.exports.map(e => ({...e, n: exportKind ? (e.counts[exportKind] || 0) : 0})).filter(e => e.n);
+    const firstExp = expFits.find(e => e.unfiled?.[exportKind])?.export_id;     // one export per round (it brings its own test)
     const partHTML = (sh, x) => {
       const cur = sh.id === pid && x.module_id === mid, ts = mine(sh.id, x.module_id);
       const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · emailed check-in' : ''}</span></div>`;
@@ -2114,8 +2118,8 @@
           <span><strong class="af-role-${esc(t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))}${t.imported_at ? ` · already imported as ${esc(t.imported_role)}` : ''}</span></span>
           <select data-af-role="${esc(t.trial_id)}" aria-label="File as"><option value="baseline" ${t.role !== 'testing' ? 'selected' : ''}>Baseline</option><option value="testing" ${t.role === 'testing' ? 'selected' : ''}>The test</option></select></label>`).join('')
         + (old.length ? `<details class="af-old"><summary>Imported earlier: ${old.length} (not imported again)</summary>${old.map(t => `<div class="af-trial done"><span><strong class="af-role-${esc(t.imported_role || t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · imported ${esc((t.imported_at || '').slice(0, 10))} as ${esc(t.imported_role)}</span></span></div>`).join('')}</details>` : '');
-      const exps = expFits.map(e => `<label class="af-trial"><input type="checkbox" data-af-export="${esc(e.export_id)}" ${e.filed >= e.n ? '' : 'checked'}>
-          <span><strong>${esc(e.source_name)}</strong><br><span class="helper">${e.n} ${esc(EXPORT_KINDS[exportKind] || 'items')}, ${esc(e.from || '')} to ${esc(e.to || '')}${e.filed ? ` · ${e.filed} filed` : ''}${e.ai_allowed ? '' : ' · no AI'}</span></span><span class="helper">the chat picks</span></label>`).join('');
+      const exps = expFits.map(e => `<label class="af-trial"><input type="checkbox" data-af-export="${esc(e.export_id)}" ${e.export_id === firstExp ? 'checked' : ''}>
+          <span><strong>${esc(e.source_name)}</strong><br><span class="helper">${e.n} ${esc(EXPORT_KINDS[exportKind] || 'items')}, ${esc(e.from || '')} to ${esc(e.to || '')}${e.n - (e.unfiled?.[exportKind] || 0) ? ` · ${e.n - (e.unfiled?.[exportKind] || 0)} already used` : ''}${e.ai_allowed ? '' : ' · no AI'}</span></span><span class="helper">the chat picks</span></label>`).join('');
       return `<div class="af-part">${head}${rows || exps ? rows + exps : '<p class="helper">The athlete has not added anything here yet.</p>'}</div>`;
     };
     body.innerHTML = `<div class="af-head"><span class="af-icon" aria-hidden="true">📁</span><div><strong>${esc(name)}</strong><span class="af-badge">Athlete</span>
@@ -2135,6 +2139,8 @@
         const exportsSel = [...body.querySelectorAll('[data-af-export]:checked')].map(c => expFits.find(e => e.export_id === c.dataset.afExport));
         const tests = trials.filter(x => x.role === 'testing').length;
         if (tests > 1) { $('af-status').textContent = 'One test per round: choose the test for one trial only, then import the next one in the next round.'; $('af-status').className = 'import-status error'; return; }
+        // each app export gives its own newest night / session / weigh-in as a test, so one export per round too
+        if (tests + exportsSel.length > 1) { $('af-status').textContent = 'One test per round: an app export brings its own test, so tick one export (and no test trial) now; the others stay in the folder for the next round.'; $('af-status').className = 'import-status error'; return; }
         const had = (st.directory?.teams || []).flatMap(t => t.athletes).find(x => x.id === aid)?.shelves?.filter(s2 => s2.module_id === mid && s2.role === 'baseline').length || 0;
         if (tests && pid !== 'P02' && had + trials.filter(x => x.role === 'baseline').length < 2) { $('af-status').textContent = `A test needs at least 2 baselines: ${had} on file, ${trials.filter(x => x.role === 'baseline').length} ticked.`; $('af-status').className = 'import-status error'; return; }
         out = {trials, exports: exportsSel}; dlg.close();
@@ -2172,9 +2178,9 @@
       say('bot', `Saved ${r.source_name} in the P02 EEG library.`); return true;
     }
     if (m.adapter?.entry_form) {
-      presetFile = f; presetDate = date;
+      presetFile = f; presetDate = date; st.trialDate = date;
       try { return (await session(p, m, role, role === 'testing' ? 'Testing session' : 'Baseline')) > 0; }
-      finally { presetFile = null; presetDate = null; }
+      finally { presetFile = null; presetDate = null; st.trialDate = null; }
     }
     let shelf = null;
     try {
@@ -2191,12 +2197,20 @@
     }
   }
   async function chatExport(p, m, e, kind) {
+    if (kind === 'weight') return chatWeighins(p, m, e);
     const base = `/v3/connectors/athletes/${st.intake.athlete_id}/exports/${e.export_id}`;
     let items = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
     const word = EXPORT_KINDS[kind];
     let event = null;
     if (kind === 'activity') {
-      event = items[0]?.suggested_event || null;
+      // the event with enough sessions, not just the newest session's event (a single 2000 m row last must not hide 7 runs)
+      const byEvent = {};
+      items.forEach(i => { (byEvent[i.suggested_event || ''] ||= []).push(i); });
+      const ok = Object.entries(byEvent).filter(([ev, xs]) => ev && xs.length >= 3).sort((x, y) => y[1].length - x[1].length);
+      if (ok.length > 1) event = await ask({text: `${e.source_name} has sessions of several events. Which event is this round?`,
+        chips: ok.map(([ev, xs], k) => ({label: `${ev} (${xs.length})`, value: ev, primary: !k})).concat({label: 'Leave it', value: null})});
+      else event = ok.length ? ok[0][0] : (items[0]?.suggested_event || null);
+      if (ok.length > 1 && !event) return 0;
       items = items.filter(i => i.suggested_event === event);
     }
     if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} ${word}${event ? ` of ${event}` : ''}, not enough for 2 baselines and a test.`); return 0; }
@@ -2210,6 +2224,30 @@
     say('bot', `Filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${e.ai_allowed ? '' : '. Oura data stays out of the AI analysis'}.`);
     await loadDirectory();
     return b.created.length + t.created.length;
+  }
+  // Weigh-ins from the athlete's watch / scale export (P07): each one fills a P07 day's date, weight and body fat;
+  // the coach confirms them and adds the foods. Saved days are recorded so they are not offered again.
+  async function chatWeighins(p, m, e) {
+    const base = `/v3/connectors/athletes/${st.intake.athlete_id}/exports/${e.export_id}`;
+    const items = (await api(`${base}/items?kind=weight&days=3650`)).items.filter(i => !i.imported);
+    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} weigh-in(s) not used yet, not enough for 2 baselines and a test.`); return 0; }
+    const most = Math.min(items.length - 1, 30);
+    const k = await ask({text: `${e.source_name} (${e.from} to ${e.to}) has ${items.length} weigh-ins not used yet. The newest (${items[0].date}) becomes the test day. How many weigh-ins before it are the baseline days? For each day I fill in the weight and you add the foods eaten.`,
+      chips: [...new Set([2, 3, 5, 7, most])].filter(x => x >= 2 && x <= most).map(x => ({label: String(x), value: x, primary: x === Math.min(3, most)})).concat({label: 'Leave it', value: null})});
+    if (!k) return 0;
+    const plan = [...items.slice(1, k + 1).reverse().map((i, n) => ({i, role: 'baseline', label: `Baseline ${n + 1} of ${k}`})), {i: items[0], role: 'testing', label: 'Testing session'}];
+    let n = 0;
+    for (const {i, role, label} of plan) {
+      const sm = i.summary || {};
+      say('bot', `Weigh-in ${i.date}: ${i.title} from ${e.source_name}.`);
+      presetVals = {'ent-date': i.date, 'ent-bm': sm.body_mass_kg, 'ent-bf': sm.body_fat_pct, 'ent-bfm': sm.body_fat_pct != null ? (sm.body_fat_method || 'bia_scale') : null};
+      st.lastSavedShelf = null;
+      let ok = 0;
+      try { ok = await session(p, m, role, label); } finally { presetVals = null; }
+      if (ok && st.lastSavedShelf) { await post(`${base}/used`, {item_id: i.id, shelf_id: st.lastSavedShelf, role}); n++; }
+    }
+    await loadDirectory();
+    return n;
   }
   async function runPart(p, m) {
     if (m.adapter?.entry_form !== 'checkin') { const via = await viaApps(p, m); if (via !== 'here') return; }
@@ -2359,6 +2397,7 @@
     const skip = optional ? [{label: 'Skip', value: null}] : [];
     const text = `${lab}${optional && !/optional/i.test(lab) ? ' (optional)' : ''}?${help ? `\n${help}` : ''}`;
     if (el.tagName === 'SELECT') {
+      if (presetVals && presetVals[el.id] != null && [...el.options].some(o => o.value === presetVals[el.id])) setVal(el, presetVals[el.id]);
       const opts = [...el.options].filter(o => o.value !== '');
       const v = await askF({text, chips: opts.map(o => ({label: o.textContent.trim(), value: o.value, primary: o.selected && el.value !== ''})).concat(el.querySelector('option[value=""]') ? skip : [])});
       if (v !== null) setVal(el, v);
@@ -2377,6 +2416,7 @@
     }
     if (el.closest('[data-place]')) return askPlace(el, text, optional, askF);
     if (presetDate && el.type === 'date') { setVal(el, presetDate); presetDate = null; }
+    if (presetVals && presetVals[el.id] != null && el.tagName !== 'SELECT') setVal(el, String(presetVals[el.id]));
     const def = el.value ? [{label: el.type === 'date' && el.value === today() ? `Today (${el.value})` : `Use ${el.value}`, value: el.value, primary: true}] : [];
     const v = await askF({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
       placeholder: el.placeholder || lab, chips: def.concat(skip)});

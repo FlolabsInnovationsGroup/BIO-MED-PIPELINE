@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import secrets
 import shutil
 from email.message import EmailMessage
@@ -74,6 +75,12 @@ class PlanBody(BaseModel):
 
 
 class InboxDone(BaseModel):
+    role: str = Field(pattern='^(baseline|testing)$')
+
+
+class UsedBody(BaseModel):
+    item_id: str = Field(min_length=1, max_length=200)
+    shelf_id: str = Field(min_length=1, max_length=64)
     role: str = Field(pattern='^(baseline|testing)$')
 
 
@@ -507,6 +514,26 @@ def install(app, router, ctx):
         return file_items(aid, ath, r['source'], r['source_name'], f'export:{r["source"]}', export_items(r), body,
                           True, via='export')          # no-AI is decided per session (Oura nights, also via Apple Health)
 
+    @router.post('/connectors/athletes/{aid}/exports/{eid}/used', status_code=201)
+    def export_used(aid: str, eid: str, body: UsedBody):
+        """A weigh-in that filled a P07 day the coach saved (the chat): recorded like a filed session, so it is not
+        offered again and the athlete's folder shows it as imported."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            r = export_row(db, aid, eid)
+            item = export_items(r).get(body.item_id)
+            if item is None or item.kind != 'weight':
+                raise HTTPException(404, 'This weigh-in is not in the export.')
+            sh = db.execute('SELECT * FROM atlas_shelves WHERE id=? AND athlete_id=?', (body.shelf_id, aid)).fetchone()
+            if sh is None or (sh['pipeline_id'], sh['module_id']) != ('P07', 'intake'):
+                raise HTTPException(422, 'A weigh-in fills a P07 day: give the P07 shelf it was saved on.')
+            account = f'export:{r["source"]}'
+            if not db.execute('SELECT 1 FROM connector_imports WHERE account_id=? AND item_id=? AND athlete_id=?',
+                              (account, item.id, aid)).fetchone():
+                db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (str(uuid4()), account, aid, r['source'], item.id, 'weight', body.shelf_id, body.role, ctx.now()))
+        return {'ok': True, 'item_id': item.id, 'shelf_id': body.shelf_id}
+
     @router.delete('/connectors/athletes/{aid}/exports/{eid}')
     def export_drop(aid: str, eid: str):
         with LOCK, database() as db:
@@ -524,7 +551,9 @@ def install(app, router, ctx):
     IMPORTED_TTL_H = 30 * 24
     DROP_MAX_BYTES = 2 * 1024 ** 3        # per request (Apple export.zip of several years can pass 1 GB)
     DROP_MAX_FILES = 5                    # per request
-    DROP_DAILY = 30                       # files per link per 24 h
+    # files per link per 24 h: room for a full instructions plan (every shelf, up to 7 baselines + 1 test, PSG pairs);
+    # 30 stopped a 14-part plan half way (walkthrough 2026-12-08)
+    DROP_DAILY = int(os.environ.get('ATLAS_DROP_DAILY_FILES') or 200)
     DROP_EXT = tuple(drop_page.ACCEPT.split(','))
     FITS = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 (fills the day form)', 'hrv': 'listed only'}
 
@@ -819,7 +848,7 @@ def install(app, router, ctx):
                  'Your coach asks you to send the following through your athlete folder. For each one: the baseline trials '
                  '(your normal state, at least 2) and 1 testing trial, each with its date.', '']
         for it in items:
-            lines.append(f"- {it['pipeline_id']} {it['name']}: {it['baselines']} baseline trials + 1 testing trial"
+            lines.append(f"- {it['pipeline_id']} {it['name']}: {athlete_folder.ask_text(it)}"
                          + (f". Conditions: {it['conditions']}" if it.get('conditions') else ''))
         if note:
             lines += ['', note]
@@ -973,14 +1002,14 @@ def install(app, router, ctx):
             must(db, 'athletes', aid, 'Athlete')
             inbox_sweep(db)
             out = new_files(db, aid)
-        # weight only pre-fills the P07 form and HRV is never taken from an app, so neither counts as waiting
-        exports = [e for e in incoming(aid)['incoming'] if any(n for k, n in e['unfiled'].items() if k in ('sleep', 'activity'))]
+        # weigh-ins fill P07 days in the chat (recorded through /used); HRV is never taken from an app, so it never waits
+        exports = [e for e in incoming(aid)['incoming'] if any(n for k, n in e['unfiled'].items() if k in ('sleep', 'activity', 'weight'))]
         out['exports'] = [{k: e[k] for k in ('export_id', 'source_name', 'received_at', 'counts', 'filed', 'from', 'to')} for e in exports]
         # an export's nights/sessions go to the parts that read that kind (sleep -> P05, activity -> P11, weight -> P07)
         for e in exports:
             for sh in athlete_folder.shelves():
                 for x in sh['parts']:
-                    if x.get('kind') in ('sleep', 'activity') and e['unfiled'].get(x['kind']):
+                    if x.get('kind') in ('sleep', 'activity', 'weight') and e['unfiled'].get(x['kind']):
                         k = (x['pipeline_id'], x['module_id'])
                         pr = next((p for p in out['parts'] if (p['pipeline_id'], p['module_id']) == k), None)
                         if pr is None:
