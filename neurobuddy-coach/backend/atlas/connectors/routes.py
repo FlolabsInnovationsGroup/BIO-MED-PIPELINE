@@ -518,6 +518,10 @@ def install(app, router, ctx):
     # someone SEND files to the coach, never read anything back. Files are read by exports.py and deleted; the sessions
     # wait in the coach's Incoming tray (DROP_TTL_H) until filed.
     DROP_TTL_H = 30 * 24
+    # Over a season the coach imports now and then (owner 2026-12-08): what the athlete sends waits up to a year,
+    # and the raw copy goes 30 days after it is imported (the data then lives on the athlete's shelves).
+    WAIT_TTL_H = 366 * 24
+    IMPORTED_TTL_H = 30 * 24
     DROP_MAX_BYTES = 2 * 1024 ** 3        # per request (Apple export.zip of several years can pass 1 GB)
     DROP_MAX_FILES = 5                    # per request
     DROP_DAILY = 30                       # files per link per 24 h
@@ -604,13 +608,15 @@ def install(app, router, ctx):
         out = []
         for r in rows:
             items = export_items(r).values()
-            counts, filed = {}, 0
+            counts, filed, unfiled = {}, 0, {}
             for i in items:
                 counts[i.kind] = counts.get(i.kind, 0) + 1
                 filed += i.id in done
+                if i.id not in done:
+                    unfiled[i.kind] = unfiled.get(i.kind, 0) + 1
             dates = sorted(i.date for i in items)
             out.append({'export_id': r['id'], 'source': r['source'], 'source_name': r['source_name'], 'filename': r['filename'],
-                        'received_at': r['created_at'], 'expires_at': r['expires_at'], 'counts': counts, 'filed': filed,
+                        'received_at': r['created_at'], 'expires_at': r['expires_at'], 'counts': counts, 'filed': filed, 'unfiled': unfiled,
                         'from': dates[0] if dates else None, 'to': dates[-1] if dates else None,
                         'fits': {k: FITS[k] for k in counts}, 'ai_allowed': bool(r['ai_allowed']),
                         'synthetic': bool(r['synthetic']), 'notes': json.loads(r['notes'] or '[]')})
@@ -676,7 +682,7 @@ def install(app, router, ctx):
                             headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
 
     def keep_file(aid, part, stream, name, trial=None):
-        """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent, 30 days."""
+        """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent until imported (up to a year)."""
         iid = str(uuid4())
         folder = inbox_dir() / iid
         folder.mkdir()
@@ -701,7 +707,7 @@ def install(app, router, ctx):
             db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
                        'sha256, export_id, received_at, expires_at, role, trial_id, trial_date) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)',
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
-                        now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat(),
+                        now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
                         trial.get('role'), trial.get('id') or iid, trial.get('date')))
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}}
 
@@ -709,19 +715,19 @@ def install(app, router, ctx):
         if part is None:
             if not name.lower().endswith(DROP_EXT):
                 return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
-            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
         else:
             if not name.lower().endswith(tuple(part['accept'].split(','))):
                 return {'filename': name, 'error': f"{part['name']} takes {part['accept'].replace(',', ', ')} files."}
             if part['mode'] == 'file' or (part['mode'] == 'mixed' and athlete_folder.is_video(name)):
                 return keep_file(r['athlete_id'], part, f.file, name, trial)
-            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', DROP_TTL_H, DROP_MAX_BYTES)
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
             now = utc()
             with LOCK, database() as db:
                 db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
                            'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
                            (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
-                            got['export_id'], now.isoformat(), (now + dt.timedelta(hours=DROP_TTL_H)).isoformat()))
+                            got['export_id'], now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()))
         return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
 
     async def receive(token, request, part_key=None):
@@ -936,9 +942,64 @@ def install(app, router, ctx):
     def inbox_imported(aid: str, iid: str, body: InboxDone):
         with LOCK, database() as db:
             x = inbox_row(db, aid, iid)
-            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=? WHERE athlete_id=? AND (id=? OR trial_id=?)',
-                       (ctx.now(), body.role, aid, iid, x['trial_id'] or iid))
-        return {'imported': True}
+            if x['imported_at']:
+                return {'imported': True, 'already': True, 'imported_at': x['imported_at'], 'role': x['imported_role']}
+            keep = (utc() + dt.timedelta(hours=IMPORTED_TTL_H)).isoformat()
+            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, expires_at=MIN(expires_at, ?) '
+                       'WHERE athlete_id=? AND (id=? OR trial_id=?)', (ctx.now(), body.role, keep, aid, iid, x['trial_id'] or iid))
+        return {'imported': True, 'already': False}
+
+    def new_files(db, aid):
+        """What the athlete sent that the coach has not imported yet, per part, and when the coach last imported."""
+        now = utc().isoformat()
+        rows = [dict(x) for x in db.execute('SELECT * FROM athlete_inbox WHERE athlete_id=? AND deleted_at IS NULL AND expires_at>=?',
+                                            (aid, now))]
+        last = max((x['imported_at'] for x in rows if x['imported_at']), default=None)
+        parts = {}
+        for t in trials_of([x for x in rows if x['kind'] == 'file']):
+            if t['imported_at']:
+                continue
+            k = (t['pipeline_id'], t['module_id'])
+            pr = parts.setdefault(k, {'pipeline_id': k[0], 'module_id': k[1], 'name': (athlete_folder.part(*k) or {}).get('name', k[1]),
+                                      'baseline': [], 'testing': [], 'exports': []})
+            pr['testing' if t['role'] == 'testing' else 'baseline'].append(t['date'] or t['received_at'][:10])
+        return {'last_import_at': last, 'parts': sorted(parts.values(), key=lambda p: (p['pipeline_id'], p['module_id']))}
+
+    @router.get('/connectors/athletes/{aid}/new')
+    def athlete_new(aid: str):
+        """Trials the athlete added since the coach's last import (never the ones already imported), plus app exports
+        with sessions not filed yet."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            inbox_sweep(db)
+            out = new_files(db, aid)
+        # weight only pre-fills the P07 form and HRV is never taken from an app, so neither counts as waiting
+        exports = [e for e in incoming(aid)['incoming'] if any(n for k, n in e['unfiled'].items() if k in ('sleep', 'activity'))]
+        out['exports'] = [{k: e[k] for k in ('export_id', 'source_name', 'received_at', 'counts', 'filed', 'from', 'to')} for e in exports]
+        # an export's nights/sessions go to the parts that read that kind (sleep -> P05, activity -> P11, weight -> P07)
+        for e in exports:
+            for sh in athlete_folder.shelves():
+                for x in sh['parts']:
+                    if x.get('kind') in ('sleep', 'activity') and e['unfiled'].get(x['kind']):
+                        k = (x['pipeline_id'], x['module_id'])
+                        pr = next((p for p in out['parts'] if (p['pipeline_id'], p['module_id']) == k), None)
+                        if pr is None:
+                            pr = {'pipeline_id': k[0], 'module_id': k[1], 'name': x['name'], 'baseline': [], 'testing': [], 'exports': []}
+                            out['parts'].append(pr)
+                        pr['exports'].append({'source_name': e['source_name'], 'n': e['unfiled'][x['kind']], 'kind': x['kind']})
+        out['parts'].sort(key=lambda p: (p['pipeline_id'], p['module_id']))
+        trials = sum(len(p['baseline']) + len(p['testing']) for p in out['parts'])
+        out['total'] = trials + len(exports)
+        return out
+
+    @router.get('/connectors/new')
+    def all_new():
+        """Per athlete: how many trials wait to be imported (for the team menu)."""
+        now = utc().isoformat()
+        with database() as db:
+            rows = db.execute('SELECT athlete_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox WHERE kind=\'file\' '
+                              'AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
+        return {'athletes': {x['athlete_id']: x['n'] for x in rows}}
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}')
     def inbox_delete(aid: str, iid: str):

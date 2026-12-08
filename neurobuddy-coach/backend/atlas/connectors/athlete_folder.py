@@ -1,7 +1,7 @@
 """The athlete's folder (owner 2026-12-08): one shelf per pipeline, each data type with where to get it and a +.
 
 Modes per part:
-  file    the file is kept as sent (30 days) until the coach imports it into that part (the part's own reader checks it)
+  file    the file is kept as sent until the coach imports it (up to a year; deleted 30 days after the import) into that part (the part's own reader checks it)
   export  a watch / ring app export: exports.py reads the nights / sessions / weigh-ins, the file is deleted
   mixed   P11 Event: a video is kept as a file, anything else is read as an export
   typed   no file: the coach types it (the athlete sees what it is and where it comes from)

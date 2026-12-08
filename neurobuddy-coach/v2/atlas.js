@@ -1714,13 +1714,14 @@
   }
   // The sliding team menu (top right of the Input tab): teams, with their athletes as nested folders.
   async function renderConvoMenu() {
-    const dir = await api('/v3/directory?pipeline_id=P01');
+    const [dir, fresh] = await Promise.all([api('/v3/directory?pipeline_id=P01'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
     const c = convoStore(), cur = c.current;
+    const nw = id => fresh.athletes[id] ? ` <span class="convo-new" title="Trials the athlete added that are not imported yet">${fresh.athletes[id]} new</span>` : '';
     const has = k => c.convos[k]?.log?.length ? ' <span class="convo-dot" title="Conversation started">●</span>' : '';
     $('convo-menu-body').innerHTML = `<button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
       + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
           <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span aria-hidden="true">▱</span> ${esc(t.name)}<small>${t.athletes.length} athlete(s)${has('team:' + t.id)}</small></button>
-          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${has('ath:' + a.id)}</button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
+          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${has('ath:' + a.id)}${nw(a.id)}</button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
         : '<p class="helper">No teams yet.</p>');
     st.convoDir = dir;
   }
@@ -1872,8 +1873,12 @@
     try {
       if (step === 'team') await teamStep();
       else if (step === 'athlete') await athleteStep();
-      else if (step === 'plan') { $('intake-actions').innerHTML = analyzeBtn(); await planStep(); }
-      else if (step === 'done') return intakeDone(announce);
+      else if (step === 'plan') {
+        $('intake-actions').innerHTML = analyzeBtn();
+        if (await newFilesStep(false)) return intakeGo('done', true);
+        await planStep();
+      }
+      else if (step === 'done') { if (await newFilesStep(false) && tok !== st.intakeTok) return; return intakeDone(announce); }
       else {
         const p = st.pipelines.find(x => x.id === step);
         st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id;
@@ -1894,6 +1899,7 @@
   }
   $('intake-actions').addEventListener('click', e => {
     if (e.target.closest('[data-intake="analyze"]')) { say('coach', 'Analyze'); safe(analyzeAll); return; }
+    if (e.target.closest('[data-intake="new"]')) { newFromAthlete(); return; }
     const b = e.target.closest('[data-intake="skip"]'); if (!b) return;
     const id = st.intake.step;
     say('coach', `Skip ${id}`); st.intake.done[id] = 'skipped';
@@ -1934,7 +1940,7 @@
     }
     say('bot', `When ${name} has uploaded, go through the pipelines here: at each part choose "Import athlete data". Press Analyze when everything is in.`);
   }
-  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
+  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="Trials the athlete added since your last import">New from the athlete</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
   async function analyzeAll() {
     cancelAsk();
     st.intakeTok = (st.intakeTok || 0) + 1;
@@ -2012,7 +2018,7 @@
     const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
     const inbox = r && ['file', 'export', 'mixed'].includes(r.athlete_mode)
       ? await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`).catch(() => null) : null;
-    const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.fits_here > x.filed).length : 0) : 0;
+    const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.unfiled?.[r.export_kind]).length : 0) : 0;
     if (!waiting && (!r || !(r.signin.length || r.file.length || r.look.length))) return 'here';
     const names = r ? [...r.signin.map(x => x.name), ...r.file.map(x => x.name), ...r.look.map(x => x.name)].filter((x, i, a) => a.indexOf(x) === i).slice(0, 5).join(', ') : '';
     const sent = waiting ? `${athleteName()} put ${waiting} file(s) on the ${p.id} ${m.name} shelf of their folder. ` : '';
@@ -2032,6 +2038,56 @@
     else say('bot', `${m.name}: nothing was added from the window.`);
     return more ? 'here' : 'done';
   }
+  // ---- over the season (owner 2026-12-08): the athlete keeps sending trials; the chat offers only what is new
+  // since the coach's last import. The server keeps "imported" per trial, so this holds in any browser.
+  const newSeen = {};      // athlete id -> what the coach said "Not now" to (this page load only)
+  const newSig = n => JSON.stringify(n.parts.map(x => [x.pipeline_id, x.module_id, x.baseline, x.testing, x.exports.length]));
+  const newLine = x => [x.baseline.length ? `${x.baseline.length} baseline trial${x.baseline.length > 1 ? 's' : ''} (${x.baseline.join(', ')})` : '',
+    x.testing.length ? `${x.testing.length} testing trial${x.testing.length > 1 ? 's' : ''} (${x.testing.join(', ')})` : '',
+    ...x.exports.map(e => `${e.n} ${EXPORT_KINDS[e.kind] || 'entries'} in ${e.source_name}`)].filter(Boolean).join(', ');
+  function newFromAthlete() {
+    say('coach', 'New from the athlete'); cancelAsk(); const tok = st.intakeTok = (st.intakeTok || 0) + 1;
+    safe(async () => { try { await newFilesStep(true); } catch (err) { if (!(err instanceof Cancelled)) throw err; return; } if (tok === st.intakeTok) await intakeGo('done', false); });
+  }
+  async function newFilesStep(force) {
+    const aid = st.intake.athlete_id; if (!aid) return false;
+    const n = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
+    if (!n || !n.total) { if (force) say('bot', `Nothing new from ${athleteName()}: everything in their folder is already imported.`); return false; }
+    const sig = newSig(n);
+    if (!force && newSeen[aid] === sig) return false;
+    const when = n.last_import_at ? ` (your last import was on ${n.last_import_at.slice(0, 10)})` : '';
+    const go = await ask({text: `Not imported yet from ${athleteName()}'s folder${when}:\n${n.parts.map(x => `• ${x.pipeline_id} ${x.name}: ${newLine(x)}`).join('\n')}\nImport only these? What you imported before stays as it is and is not filed again.`,
+      chips: [{label: `Import the new files (${n.total})`, value: true, primary: true}, {label: 'Not now', value: false}]});
+    if (!go) { newSeen[aid] = sig; say('bot', 'OK. They stay in the folder; "New from the athlete" brings them back.'); return false; }
+    let eeg = false;
+    for (const x of n.parts) {
+      const p = st.pipelines.find(q => q.id === x.pipeline_id), m = p?.modules.find(q => q.id === x.module_id);
+      if (!p || !m) continue;
+      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id; renderRail();
+      if (p.id !== 'P02') await loadDirectory();
+      const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
+      let before = Infinity;
+      for (;;) {
+        const inbox = await api(`/v3/connectors/athletes/${aid}/inbox?pipeline_id=${p.id}&module_id=${m.id}`);
+        const left = inbox.trials.filter(t => !t.imported_at).length;
+        const exp = EXPORT_KINDS[r?.export_kind] ? inbox.exports.filter(e => e.unfiled?.[r.export_kind]).length : 0;
+        if (!(left + exp) || left >= before) break;            // done, or the coach imported nothing this round
+        if (before !== Infinity) {
+          const more = await ask({text: `${m.name}: ${left} new trial(s) still waiting (one test per round). Import the next round?`,
+            chips: [{label: 'Next round', value: true, primary: true}, {label: `Leave them for now`, value: false}]});
+          if (!more) break;
+        }
+        before = left;
+        await fromAthlete(p, m, inbox, r?.export_kind);
+        if (p.id === 'P02') eeg = true; else await runParts(p, [m]);
+        if (!left) break;
+      }
+    }
+    if (eeg) await continueEEG();
+    st.intake.pid = null; saveIntake(); renderRail();
+    say('bot', `The new files from ${athleteName()} are in. Press Analyze for anything not analysed yet, then run the AI analysis.`);
+    return true;
+  }
   // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
   const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions'};
   let presetFile = null;           // a file from the athlete's folder, used by the next file question of a form
@@ -2048,9 +2104,11 @@
       const cur = sh.id === pid && x.module_id === mid, ts = mine(sh.id, x.module_id);
       const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · emailed check-in' : ''}</span></div>`;
       if (!cur) return `<div class="af-part other">${head}</div>`;
-      const rows = ts.map(t => `<label class="af-trial${t.imported_at ? ' done' : ''}"><input type="checkbox" data-af-trial="${esc(t.trial_id)}" ${t.imported_at ? '' : 'checked'}>
+      const fresh = ts.filter(t => !t.imported_at), old = ts.filter(t => t.imported_at);
+      const rows = (fresh.length ? `<p class="af-new-head">New since your last import: ${fresh.length}</p>` : old.length ? '<p class="helper">Nothing new: every trial here is already imported.</p>' : '') + fresh.map(t => `<label class="af-trial"><input type="checkbox" data-af-trial="${esc(t.trial_id)}" checked>
           <span><strong class="af-role-${esc(t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))}${t.imported_at ? ` · already imported as ${esc(t.imported_role)}` : ''}</span></span>
-          <select data-af-role="${esc(t.trial_id)}" aria-label="File as"><option value="baseline" ${t.role !== 'testing' ? 'selected' : ''}>Baseline</option><option value="testing" ${t.role === 'testing' ? 'selected' : ''}>The test</option></select></label>`).join('');
+          <select data-af-role="${esc(t.trial_id)}" aria-label="File as"><option value="baseline" ${t.role !== 'testing' ? 'selected' : ''}>Baseline</option><option value="testing" ${t.role === 'testing' ? 'selected' : ''}>The test</option></select></label>`).join('')
+        + (old.length ? `<details class="af-old"><summary>Imported earlier: ${old.length} (not imported again)</summary>${old.map(t => `<div class="af-trial done"><span><strong class="af-role-${esc(t.imported_role || t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · imported ${esc((t.imported_at || '').slice(0, 10))} as ${esc(t.imported_role)}</span></span></div>`).join('')}</details>` : '');
       const exps = expFits.map(e => `<label class="af-trial"><input type="checkbox" data-af-export="${esc(e.export_id)}" ${e.filed >= e.n ? '' : 'checked'}>
           <span><strong>${esc(e.source_name)}</strong><br><span class="helper">${e.n} ${esc(EXPORT_KINDS[exportKind] || 'items')}, ${esc(e.from || '')} to ${esc(e.to || '')}${e.filed ? ` · ${e.filed} filed` : ''}${e.ai_allowed ? '' : ' · no AI'}</span></span><span class="helper">the chat picks</span></label>`).join('');
       return `<div class="af-part">${head}${rows || exps ? rows + exps : '<p class="helper">The athlete has not added anything here yet.</p>'}</div>`;
@@ -2071,7 +2129,9 @@
         const trials = [...body.querySelectorAll('[data-af-trial]:checked')].map(c => ({t: inbox.trials.find(t => t.trial_id === c.dataset.afTrial), role: body.querySelector(`[data-af-role="${c.dataset.afTrial}"]`).value}));
         const exportsSel = [...body.querySelectorAll('[data-af-export]:checked')].map(c => expFits.find(e => e.export_id === c.dataset.afExport));
         const tests = trials.filter(x => x.role === 'testing').length;
-        if (tests > 1) { $('af-status').textContent = 'One test per round: choose the test for one trial only.'; $('af-status').className = 'import-status error'; return; }
+        if (tests > 1) { $('af-status').textContent = 'One test per round: choose the test for one trial only, then import the next one in the next round.'; $('af-status').className = 'import-status error'; return; }
+        const had = (st.directory?.teams || []).flatMap(t => t.athletes).find(x => x.id === aid)?.shelves?.filter(s2 => s2.module_id === mid && s2.role === 'baseline').length || 0;
+        if (tests && pid !== 'P02' && had + trials.filter(x => x.role === 'baseline').length < 2) { $('af-status').textContent = `A test needs at least 2 baselines: ${had} on file, ${trials.filter(x => x.role === 'baseline').length} ticked.`; $('af-status').className = 'import-status error'; return; }
         out = {trials, exports: exportsSel}; dlg.close();
       };
       dlg.showModal();
@@ -2085,6 +2145,8 @@
     const plan = [...pick.trials].sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.t.date).localeCompare(String(b.t.date)));
     for (const {t, role} of plan) {
       try {
+        const now = (await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`)).trials.find(x => x.trial_id === t.trial_id);
+        if (!now || now.imported_at) { say('bot', `${trialName(t)}: already imported${now?.imported_at ? ` on ${now.imported_at.slice(0, 10)}` : ''}, skipped.`); continue; }
         const files = await trialFiles(st.intake.athlete_id, t);
         const ok = await chatImport(p, m, role, files, t.date);
         if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${t.files[0].id}/imported`, {role}); }
@@ -2417,6 +2479,7 @@
   $('intake-panel').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.intakeAi) { safe(intakeAI); return; }
+    if (b.dataset.intakeNew) { newFromAthlete(); return; }
     if (b.dataset.intakeAnother) { say('coach', 'Start another athlete'); switchConvo(`team:${st.intake.team_id}`, freshConvo({id: st.intake.team_id, name: st.intake.team_name}, null)); return; }
     if (st.intake.pid) treeClick(e);
   });
@@ -2448,7 +2511,7 @@
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish you can generate the AI report across all pipelines.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
-      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
       ${busy ? '<p class="helper">The AI report unlocks when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
     renderRail();
   }

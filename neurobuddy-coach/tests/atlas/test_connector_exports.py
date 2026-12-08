@@ -345,6 +345,43 @@ def test_athlete_trials_baseline_and_testing_with_dates(acli):
     assert tr[0]['imported_at'] and all(f['imported_at'] for f in tr[0]['files']) and not tr[1]['imported_at']
 
 
+
+def test_new_files_over_the_season_only_lists_what_was_not_imported(acli):
+    """Owner 2026-12-08: the athlete keeps sending trials through the year; the coach is offered only the new ones."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    send = lambda role, date, name: acli.post(path + '/P02/eeg', data={'role': role, 'date': date},
+                                              files=[('upload', (name, b'x'))]).status_code
+    for role, date, name in [('baseline', '2026-01-10', 'SYNTHETIC_b1.edf'), ('baseline', '2026-01-17', 'SYNTHETIC_b2.edf'),
+                             ('testing', '2026-02-01', 'SYNTHETIC_t1.edf')]:
+        send(role, date, name)
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 3 and new['last_import_at'] is None
+    assert [(p['pipeline_id'], p['baseline'], p['testing']) for p in new['parts']] == [('P02', ['2026-01-10', '2026-01-17'], ['2026-02-01'])]
+    assert acli.get('/api/v3/connectors/new').json()['athletes'] == {aid: 3}
+    trials = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['trials']
+    for t in trials:
+        r = acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{t["files"][0]["id"]}/imported', json={'role': t['role']}).json()
+        assert r == {'imported': True, 'already': False}
+    # importing again is refused as a no-op, so a trial is never filed twice
+    again = acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{trials[0]["files"][0]["id"]}/imported', json={'role': 'testing'}).json()
+    assert again['already'] is True and again['role'] == 'baseline'
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 0 and new['parts'] == [] and new['last_import_at']
+    assert acli.get('/api/v3/connectors/new').json()['athletes'] == {}
+    # months later: one more baseline and the next test; only those two are new
+    send('baseline', '2026-05-02', 'SYNTHETIC_b3.edf')
+    send('testing', '2026-05-20', 'SYNTHETIC_t2.edf')
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 2 and new['parts'][0]['baseline'] == ['2026-05-02'] and new['parts'][0]['testing'] == ['2026-05-20']
+    rows = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['files']
+    wait = {f['filename']: f for f in rows}
+    # a waiting file is kept up to a year; an imported one 30 days after the import
+    import datetime as dt
+    left = lambda f: (dt.datetime.fromisoformat(f['expires_at']) - dt.datetime.fromisoformat(f['received_at'])).days
+    assert left(wait['SYNTHETIC_b3.edf']) >= 365 and left(wait['SYNTHETIC_b1.edf']) <= 30
+
+
 def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
     aid = _athlete(acli)
     body = {'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 3, 'conditions': 'Same ergometer and step protocol'},

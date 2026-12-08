@@ -192,7 +192,7 @@ nights, sessions and weigh-ins in it.</p>{_platforms([{'name': a['name'], 'url':
 <p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></div>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
 <li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
-recordings) wait in your folder for 30 days until your coach imports them, then they are deleted from it.</li>
+recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
 <li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
 <li>{escape(ai_note)}</li>
 <li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
