@@ -88,6 +88,36 @@ A shelf uses a stable UUID in the existing `recordings` table (added `task_type`
 
 FastAPI's own API documentation is at `/docs`.
 
+## Connected apps (Garmin, Polar, Withings, Concept2)
+
+Try it without any account: start the server with `ATLAS_CONNECTORS_DEMO=1`. Every app then answers with SYNTHETIC
+data and the sign-in page is skipped.
+
+For real accounts FloLabs registers one developer app per provider and sets, on the server:
+
+| Variable | Purpose |
+|---|---|
+| `ATLAS_PUBLIC_BASE_URL` | public https address of the Atlas (also used by P06 check-ins) |
+| `ATLAS_CONNECTOR_KEY` | base64 of 32 random bytes (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Without it a key file is written next to the data, which is weaker. Losing it means every athlete reconnects. |
+| `ATLAS_POLAR_CLIENT_ID` / `_SECRET` | https://admin.polaraccesslink.com |
+| `ATLAS_GARMIN_CLIENT_ID` / `_SECRET` | Garmin Connect Developer Program (approval) |
+| `ATLAS_WITHINGS_CLIENT_ID` / `_SECRET` | https://developer.withings.com |
+| `ATLAS_CONCEPT2_CLIENT_ID` / `_SECRET` | Concept2 Logbook API (`ATLAS_CONCEPT2_BASE` defaults to the live log) |
+
+Redirect / callback URL to register with each provider: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/<app>/callback`
+(`garmin`, `polar`, `withings`, `concept2`). Garmin push and ping URL: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/garmin/push`
+(checked against the `garmin-client-id` header).
+
+## App exports and the athlete's drop page
+
+No approval needed: the athlete (or coach) downloads the file their app already offers (Apple Health export.zip,
+Garmin Connect export or a single activity's .fit, Polar Flow .fit, Fitbit Google Takeout, WHOOP CSV, Oura CSV).
+The coach drops it in "From an app or file" under P05 Sleep, P11 Event or P07, or makes the athlete's personal link
+there (`/drop/<token>`). The link opens the athlete's folder: one shelf per pipeline, each data type with where to get
+it and a + to add the file. The coach imports it with "Import athlete data" in the window or in the Guided intake chat. What they send waits in "Incoming from the athlete"
+for 30 days; the coach ticks and files it. Readers are tested on SYNTHETIC files only (`connectors/synthetic_exports.py`).
+Oura data is never sent to the AI analysis. Set `ATLAS_PUBLIC_BASE_URL` so the link uses the public address.
+
 ## Testing
 
 ```bash

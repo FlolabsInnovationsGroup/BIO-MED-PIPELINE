@@ -333,7 +333,7 @@ def call_anthropic(payload: dict) -> dict:
     try:
         with client.beta.messages.stream(
             model=model,
-            max_tokens=32000,
+            max_tokens=128000,   # Opus 5.5 maximum; adaptive thinking shares it, 32000 cut off the all-pipeline report
             system=payload['instructions'],
             thinking={'type': 'adaptive'},
             output_config={'effort': cfg['effort']},
@@ -363,6 +363,46 @@ def call_anthropic(payload: dict) -> dict:
         raise AIRequestFailed('Claude returned no analysis text.', 502)
     return {'analysis_markdown': text, 'model': message.model,
             'truncated': message.stop_reason == 'max_tokens', 'provider_response_id': message.id}
+
+
+def call_anthropic_json(system: list, messages: list, schema: dict, max_tokens: int = 16000) -> dict:
+    """One chat turn with a JSON-schema answer (Atlas coach chat). Same key, model and error messages as call_anthropic."""
+    if settings()['provider'] != 'anthropic':
+        raise AINotConfigured('The coach chat needs NEUROBUDDY_AI_PROVIDER=anthropic with NEUROBUDDY_AI_API_KEY.')
+    import anthropic
+    cfg = settings()
+    model = cfg['model'] or ANTHROPIC_DEFAULT_MODEL
+    client = anthropic.Anthropic(api_key=cfg['api_key'], timeout=cfg['timeout'], max_retries=2)
+    try:
+        with client.beta.messages.stream(
+            model=model, max_tokens=max_tokens, system=system, messages=messages,
+            thinking={'type': 'adaptive'},
+            output_config={'effort': cfg['effort'], 'format': {'type': 'json_schema', 'schema': schema}},
+            betas=['server-side-fallback-2026-07-01'], fallbacks='default',
+        ) as stream:
+            message = stream.get_final_message()
+    except anthropic.AuthenticationError as exc:
+        raise AIRequestFailed('The Anthropic API rejected the key. Check NEUROBUDDY_AI_API_KEY.', 502) from exc
+    except anthropic.RateLimitError as exc:
+        raise AIRequestFailed('The Anthropic API is rate limiting requests. Try again in a minute.', 429) from exc
+    except anthropic.APITimeoutError as exc:
+        raise AIRequestFailed(f'Claude did not answer within {cfg["timeout"]:.0f} seconds.', 504) from exc
+    except anthropic.BadRequestError as exc:
+        raise AIRequestFailed(f'The Anthropic API refused the request: {exc.message}', 502) from exc
+    except anthropic.APIStatusError as exc:
+        raise AIRequestFailed(f'The Anthropic API returned HTTP {exc.status_code}.', 502) from exc
+    except anthropic.APIConnectionError as exc:
+        raise AIRequestFailed('Could not reach the Anthropic API.', 502) from exc
+    if message.stop_reason == 'refusal':
+        raise AIRequestFailed('Claude declined to answer.', 502)
+    if message.stop_reason == 'max_tokens':
+        raise AIRequestFailed('The answer was cut off before it finished. Ask a narrower question.', 502)
+    text = next((b.text for b in message.content if b.type == 'text'), '')
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise AIRequestFailed('Claude returned an answer that is not valid JSON.', 502) from exc
+    return {'data': data, 'model': message.model, 'provider_response_id': message.id}
 
 
 def call_api(payload: dict) -> dict:

@@ -18,7 +18,7 @@
       <div class="brand"><figure class="nb-neuron" aria-label="Pipeline Atlas logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Pipeline Atlas</strong><small>ATHLETIC PERFORMANCE INTELLIGENCE</small></div></div>
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
-        <button type="button" data-view="atlas" class="nav-button active"><span aria-hidden="true">▦</span> Pipeline Atlas</button>
+        <button type="button" data-view="intake" class="nav-button active"><span aria-hidden="true">✚</span> Input</button>
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
         <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
@@ -37,9 +37,23 @@
       </div>
 
       <section id="view-atlas" class="view atlas-view">
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / PIPELINE ATLAS</div><h1>Pipeline Atlas</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><div class="intake-cta"><a class="primary-button" href="#intake">✚ Guided intake: fill every pipeline in one chat</a><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></div></header>
         <div class="atlas-legend" aria-label="Sub-pipeline status legend"><span class="atlas-module atlas-implemented">Real data and calculations</span><span class="atlas-module atlas-fixture">Calculations ready, synthetic fixture data only</span><span class="atlas-module atlas-reference">Reference to another pipeline (not recalculated)</span><span class="atlas-module atlas-planned">Planned</span></div>
         <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
+      </section>
+
+      <section id="view-intake" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><div class="convo-head"><button type="button" class="secondary-button convo-toggle" id="convo-toggle" aria-expanded="false" aria-controls="convo-menu"><span aria-hidden="true">☰</span> Teams</button><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
+        <div class="intake-layout">
+          <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
+          <section class="panel intake-chat" aria-label="Guided intake conversation">
+            <div class="intake-scroll" id="intake-scroll"><div class="intake-log" id="intake-log" aria-live="polite"></div><div class="intake-ask" id="intake-ask"></div></div>
+            <form class="intake-form" id="intake-form" autocomplete="off" hidden><input id="intake-input" maxlength="300" aria-label="Your answer"><button type="submit" class="primary-button" id="intake-send">Send</button></form>
+            <div class="intake-actions" id="intake-actions"></div>
+            <div class="intake-panel" id="intake-panel"></div>
+          </section>
+        </div>
       </section>
 
       <section id="view-pipeline" class="view atlas-view" hidden>
@@ -76,7 +90,7 @@
       </section>
 
       <section id="view-ai" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. The evidence package is built deterministically from the reports; the AI explains it and cannot change the numbers.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
         <div class="workspace-grid"><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
           <section class="panel"><div class="eyebrow">AI REPORT PROCESSING</div><h2>Evidence selection</h2>
             <label class="field">Date range<select id="ai-range"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
@@ -88,6 +102,36 @@
             <div id="ai-progress" class="atlas-progress" aria-live="polite"></div>
             <pre class="json-preview" id="ai-json" hidden tabindex="0"></pre>
           </section></div>
+        <section class="panel" id="ai-reports-panel" aria-labelledby="ai-reports-title">
+          <h2 id="ai-reports-title">AI analysis reports and coach chat</h2>
+          <p class="helper">Newest AI report first. The report opens on the left; the coach chat beside it reads the same evidence.</p>
+          <div id="ai-reports-list" class="actions"></div>
+          <div class="ai-workspace" id="ai-workspace" hidden>
+            <aside class="ai-report-drawer" id="ai-report-drawer" aria-label="AI report">
+              <button type="button" class="ai-drawer-toggle" id="ai-drawer-toggle" aria-expanded="false" aria-controls="ai-report-frame">📄 Open AI report</button>
+              <iframe id="ai-report-frame" title="AI analysis report" sandbox="allow-scripts allow-popups" hidden></iframe>
+            </aside>
+            <section class="ai-chat" aria-labelledby="ai-chat-title">
+              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
+                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div>
+              <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>
+              <div class="ai-chat-options" id="ai-chat-options"></div>
+              <form class="ai-chat-form" id="ai-chat-form">
+                <label class="sr-only" for="ai-chat-input">Message</label>
+                <textarea id="ai-chat-input" rows="2" maxlength="2000" placeholder="Ask about this athlete's findings…"></textarea>
+                <button type="submit" class="primary-button" id="ai-chat-send">Send</button>
+              </form>
+              <div class="ai-chat-questions" id="ai-chat-questions"></div>
+              <p class="helper">Ideas for the coach to consider, not medical advice. Athlete numbers come from the evidence only.</p>
+            </section>
+          </div>
+          <section class="ai-protocol" id="ai-protocol" aria-labelledby="ai-protocol-title" hidden>
+            <div class="ai-chat-head"><h3 id="ai-protocol-title">Ideal training protocol</h3>
+              <button type="button" class="primary-button small-btn" id="ai-protocol-create">🏋 Create ideal training protocol</button></div>
+            <p class="helper">Written by Claude from every pipeline's latest findings for this athlete: where the athlete is now, phases, a template week with doses, daily routine, conditions, monitoring and re-tests. Saved with this AI report.</p>
+            <div class="ai-protocol-body" id="ai-protocol-body" aria-live="polite"></div>
+          </section>
+        </section>
       </section>
 
       <section id="view-library" class="view" hidden>
@@ -193,6 +237,27 @@
       <p class="helper">Teams and athletes are shared by every pipeline. Two athletes may have the same name; they stay separate.</p>
       <div class="dialog-actions"><button type="button" id="atlas-name-cancel" class="secondary-button">Cancel</button><button class="primary-button" type="submit">Create</button></div>
     </form>
+  </dialog>
+  <dialog id="atlas-entry-dialog" class="coach-dialog import-dialog" aria-labelledby="atlas-entry-title">
+    <form id="atlas-entry-form" method="dialog" novalidate><div class="dialog-title"><div><div class="eyebrow" id="atlas-entry-context">ENTER SESSION</div><h2 id="atlas-entry-title">Enter session</h2></div><button type="button" class="icon-button" id="atlas-entry-close" aria-label="Close">×</button></div>
+      <div id="atlas-entry-body"></div>
+      <p id="atlas-entry-status" class="import-status" role="status"></p>
+      <div class="dialog-actions"><button type="button" id="atlas-entry-cancel" class="secondary-button">Cancel</button><button class="primary-button" type="submit" id="atlas-entry-save">Save session</button></div>
+    </form>
+  </dialog>
+  <dialog id="atlas-connect-dialog" class="coach-dialog import-dialog atlas-connect-dialog" aria-labelledby="atlas-connect-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="atlas-connect-context">CONNECTED APPS</div><h2 id="atlas-connect-title">From a connected app</h2></div><button type="button" class="icon-button" id="atlas-connect-close" aria-label="Close">×</button></div>
+    <div id="atlas-connect-body"></div>
+    <p id="atlas-connect-status" class="import-status" role="status"></p>
+  </dialog>
+  <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
+    <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="athlete-folder-dialog" class="coach-dialog import-dialog athlete-folder-dialog" aria-labelledby="af-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="af-context">THE ATHLETE'S FOLDER</div><h2 id="af-title">Athlete folder</h2></div><button type="button" class="icon-button" id="af-close" aria-label="Close">×</button></div>
+    <div id="af-body"></div>
+    <p id="af-status" class="import-status" role="status"></p>
   </dialog>
   <dialog id="atlas-import-dialog" class="coach-dialog import-dialog" aria-labelledby="atlas-import-title">
     <div class="dialog-title"><div><div class="eyebrow" id="atlas-import-context">IMPORT</div><h2 id="atlas-import-title">Import into shelf</h2></div><button type="button" class="icon-button" id="atlas-import-close" aria-label="Close">×</button></div>

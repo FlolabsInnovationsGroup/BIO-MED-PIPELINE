@@ -321,3 +321,127 @@ def analyze(folder: Path, names: list[str], params: dict) -> dict:
     feats = features(seg, params)
     return {'engine_version': ENGINE_VERSION, 'params': params, 'source': loaded['source'], 'features': feats,
             'tachogram': [(t, rr, ok) for t, rr, ok in seg]}
+
+
+# ------------------------------------------------------------------ app and strap RR exports (P05 morning check, owner 2026-12-05)
+# Layouts documented by RRational's data-format guide (rrational.readthedocs.io, user-guide/data-formats) and the apps' help
+# pages: Polar Sensor Logger "Phone timestamp,RR-interval [ms]"; Polar Flow two tab-separated columns (elapsed s, RR ms);
+# Elite HRV and Kubios series export: one RR per line; Kubios report: values after "RR Intervals (ms)"; HRV Logger
+# "date,rr,since start". Anything that is not a number is skipped and listed, never guessed.
+import re as _re
+
+_RR_HEAD = _re.compile(r'(^|[^a-z])(rr|ibi|nn)([^a-z]|$)|rr[-_ ]?interval|inter[- ]?beat|^interval', _re.I)
+_NOT_RR_HEAD = _re.compile(r'since start|timestamp|time|date|elapsed', _re.I)
+_DATE_RE = _re.compile(r'(20\d{2})[-_.](\d{2})[-_.](\d{2})')
+_MON = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
+
+
+def _num_cell(s: str):
+    try:
+        v = float(s.strip().replace(',', '.') if s.count(',') == 1 and '.' not in s else s.strip())
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _iso(y, m, d):
+    import datetime as _dt
+    try:
+        return _dt.date(int(y), int(m), int(d)).isoformat()
+    except ValueError:
+        return None
+
+
+def read_rr_export(text: str, file_name: str) -> dict:
+    """RR intervals from a strap/app export. -> {rr_ms, format, unit, date, date_from, skipped, notes, meta}."""
+    meta, skipped, notes = {}, [], []
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    data = []
+    for no, ln in enumerate(lines, 1):
+        s = ln.strip().lstrip('﻿')
+        if not s:
+            continue
+        if s.startswith('#'):
+            m = _re.match(r'#\s*([A-Za-z_]\w{0,40})\s*:\s*(.*)$', s)
+            if m:
+                meta[m.group(1).lower()] = m.group(2).strip()
+            continue
+        data.append((no, s))
+    if not data:
+        raise HRVInputError(f'{file_name}: the file has no data lines.')
+    fmt, unit, col, tcol, date, date_from = None, 'auto', 0, None, None, None
+    if any('kubios hrv analysis report' in s.lower() for _, s in data[:5]):
+        fmt = 'Kubios HRV report (RR section)'
+        for _, s in data:
+            m = _re.match(r'date:\s*,?\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})', s, _re.I)
+            if m and m.group(2).lower() in _MON:
+                date, date_from = _iso(m.group(3), _MON[m.group(2).lower()], m.group(1)), 'the report\'s Date line'
+                break
+        start = next((i for i, (_, s) in enumerate(data) if s.lower().startswith('rr interval')), None)
+        if start is None:
+            raise HRVInputError(f'{file_name}: a Kubios report without an "RR Intervals" section (export the RR data).')
+        unit = 's' if '(s)' in data[start][1].lower() else 'ms'
+        rows = []
+        for no, s in data[start + 1:]:
+            if set(s) <= set('-= '):
+                continue
+            if _num_cell(s.split(',')[0]) is None:
+                break
+            rows.append((no, [s.split(',')[0]]))
+    else:
+        first = data[0][1]
+        delim = '\t' if '\t' in first else (';' if ';' in first else (',' if ',' in first else None))
+        split = (lambda s: [c.strip() for c in s.split(delim)]) if delim else (lambda s: [s.strip()])
+        head = split(first)
+        rows = [(no, split(s)) for no, s in data]
+        if any(_num_cell(c) is None for c in head):        # a header row
+            rows = rows[1:]
+            pick = [i for i, c in enumerate(head) if _RR_HEAD.search(c) and not _NOT_RR_HEAD.search(c)]
+            if not pick:
+                raise HRVInputError(f'{file_name}: no RR / IBI column in the header {first[:80]!r}.')
+            col = pick[0]
+            h = head[col].lower()
+            unit = 'ms' if _re.search(r'\[ms\]|\(ms\)|_ms\b|\bms\b', h) else ('s' if _re.search(r'\[s\]|\(s\)|_s\b', h) else 'auto')
+            tcol = next((i for i, c in enumerate(head) if _re.search(r'timestamp|date', c, _re.I) and i != col), None)
+            fmt = ('Polar Sensor Logger RR file' if 'rr-interval [ms]' in first.lower() else
+                   'HRV Logger RR file' if head[:2] == ['date', 'rr'] else f'RR table (column "{head[col]}")')
+        elif len(head) == 1:
+            fmt = 'one RR interval per line (Elite HRV, Kubios series export and similar)'
+        elif len(head) == 2:
+            c0 = [_num_cell(r[0]) for _, r in rows[:50] if len(r) > 1]
+            if all(v is not None for v in c0) and all(b > a for a, b in zip(c0, c0[1:])):
+                col, fmt = 1, 'two columns: elapsed time, RR interval (Polar Flow export)'
+                unit = 'ms' if statistics.median([_num_cell(r[1]) or 0 for _, r in rows[:50]]) > 10 else 's'
+            else:
+                raise HRVInputError(f'{file_name}: two number columns, and the first is not a running time: '
+                                    'Atlas cannot tell which one is the RR interval.')
+        else:
+            raise HRVInputError(f'{file_name}: {len(head)} columns without a header: Atlas cannot tell which one is the RR interval.')
+    rr, after_gap = [], set()
+    for no, r in rows:
+        v = _num_cell(r[col]) if col < len(r) else None
+        if v is None or v <= 0:
+            skipped.append(f'line {no}: "{" ".join(r)[:60]}"')
+            after_gap.add(len(rr))      # the next interval does not follow a known beat: never paired across the gap
+            continue
+        rr.append(v)
+        if tcol is not None and date is None and tcol < len(r):
+            m = _DATE_RE.search(r[tcol])
+            if m:
+                date, date_from = _iso(*m.groups()), 'the first timestamp in the file'
+    if not rr:
+        raise HRVInputError(f'{file_name}: no RR interval could be read.')
+    if unit == 'auto':
+        unit = 's' if statistics.median(rr) < 10 else 'ms'
+        notes.append(f'RR unit not stated in the file: read as {"seconds" if unit == "s" else "milliseconds"} from the typical value.')
+    rr = [v * 1000.0 if unit == 's' else v for v in rr]
+    if date is None and meta.get('date'):
+        m = _DATE_RE.search(meta['date'])
+        if m:
+            date, date_from = _iso(*m.groups()), 'the "# date" line'
+    if date is None:
+        m = _DATE_RE.search(file_name) or _re.search(r'(20\d{2})(\d{2})(\d{2})', file_name)
+        if m:
+            date, date_from = _iso(*m.groups()), 'the file name'
+    return {'rr_ms': rr, 'after_gap': sorted(i for i in after_gap if 0 < i < len(rr)), 'format': fmt, 'unit': unit, 'date': date, 'date_from': date_from, 'skipped': skipped,
+            'notes': notes, 'meta': meta}

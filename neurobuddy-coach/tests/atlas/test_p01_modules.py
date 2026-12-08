@@ -88,12 +88,35 @@ def test_hr_short_recovery_and_phase_order(tmp_path):
 
 
 # ------------------------------------------------------------------ biomarkers
-def test_biomarker_metrics_keep_unit_and_method_apart():
+def test_biomarker_units_are_standardised_but_methods_stay_apart():
     r = one(biomarkers.ADAPTER, 'biomarkers', 'lab_panel_test_fixture.csv')
     ids = {m['metric_id'] for m in r['detail']['metric_defs']}
-    assert 'bio.25_oh_vitamin_d.nmol_l.lc_ms_ms' in ids and 'bio.25_oh_vitamin_d.ng_ml.immunoassay' in ids
+    # 31 ng/mL (immunoassay) -> 77.376 nmol/L, still a different metric from LC-MS/MS
+    assert 'bio.25_oh_vitamin_d.nmol_l.lc_ms_ms' in ids and 'bio.25_oh_vitamin_d.nmol_l.immunoassay' in ids
     s = r['sessions'][0]
-    assert s['values']['bio.crp.mg_l.immunoturbidimetric'] is None        # "<1" is censored, never 0 or 1
+    assert s['values']['bio.25_oh_vitamin_d.nmol_l.immunoassay'] == pytest.approx(31 * 2.496)
+    row = next(x for x in r['detail']['rows'] if x['method'] == 'immunoassay' and x['marker'] == '25-OH vitamin D')
+    assert row['original'] == '31 ng/mL' and row['ref_low'] == pytest.approx(20 * 2.496) and row['ref_source'] == 'lab'
+    assert s['values']['bio.c_reactive_protein.mg_l.immunoturbidimetric'] is None   # "<1" is censored, never 0 or 1
+
+
+def test_biomarker_standard_units_and_ranges():
+    text = ('# sex: female\n# age: 30\ndate,marker,value,unit,method\n2026-01-01,Hemoglobin,128,g/L,photometric\n'
+            '2026-01-01,CK,250,IU/L,enzymatic\n2026-01-01,Ferritin,40,ug/L,immunoassay\n2026-01-01,CRP,<0.1,mg/dL,turbidimetric\n'
+            '2026-01-01,Cortisol,400,nmol/L,immunoassay\n')
+    _, rows = biomarkers.parse(text)
+    by = {r['marker']: r for r in rows}
+    hb, ck, fer, crp = by['Haemoglobin'], by['Creatine kinase'], by['Ferritin'], by['C-reactive protein']
+    assert hb['value'] == pytest.approx(12.8) and hb['unit'] == 'g/dL' and (hb['ref_low'], hb['ref_high']) == (11.6, 15.0)
+    assert hb['ref_source'].startswith('Standard adult range') and 'mayocliniclabs' in hb['ref_source']
+    assert ck['unit'] == 'U/L' and ck['metric_id'] == 'bio.creatine_kinase.u_l.enzymatic' and ck['ref_high'] == 192
+    assert fer['unit'] == 'ng/mL' and (fer['ref_low'], fer['ref_high']) == (6, 175)
+    assert crp['censored'] == '<1' and crp['value'] is None and crp['ref_high'] == 5.0
+    assert by['Cortisol']['unit'] == 'nmol/L' and by['Cortisol']['ref_source'] == '' and not by['Cortisol']['standardised']
+    _, rows = biomarkers.parse('date,marker,value,unit\n2026-01-01,Ferritin,40,ng/mL\n')
+    assert rows[0]['ref_low'] is None            # sex-specific range is not applied when sex is not given
+    with pytest.raises(biomarkers.AdapterInputError):
+        biomarkers.parse('date,marker,value,unit\n2026-01-01,Hb,150,g/L\n2026-01-01,Haemoglobin,15,g/dL\n')
     assert biomarkers.lab_range_flag(900, 39, 308) == 'above_lab_range'
     assert biomarkers.lab_range_flag(None, 39, 308) == 'not_available'
 
@@ -134,12 +157,12 @@ def test_biomarkers_end_to_end_personal_and_lab_flags(cli):
     assert ck['z'] == pytest.approx((900 - 200) / 20) and ck['lab_range_flag'] == 'above_lab_range'
     hb = by['bio.haemoglobin.g_dl.photometric']
     assert hb['flag'] == 'within_range_lower' and hb['z'] == pytest.approx((14.9 - 15.0) / 0.2)  # mean 15.0, SD 0.2
-    vd_other = by['bio.25_oh_vitamin_d.ng_ml.immunoassay']
-    assert vd_other['flag'] == 'not_established' and vd_other['baseline_n'] == 0     # other unit/method: no pooling
-    crp = by['bio.crp.mg_l.immunoturbidimetric']
+    vd_other = by['bio.25_oh_vitamin_d.nmol_l.immunoassay']
+    assert vd_other['flag'] == 'not_established' and vd_other['baseline_n'] == 0     # other method: no pooling
+    crp = by['bio.c_reactive_protein.mg_l.immunoturbidimetric']
     assert crp['value'] is None and crp['censored'] == '<1' and crp['flag'] in ('not_established', 'not_available')
     html = cli.get(f'/api/v3/reports/{rid}/html').text
-    assert 'Above lab reference range' in html and 'SYNTHETIC FIXTURE' in html and 'diagnos' in html
+    assert 'Above reference range' in html and 'SYNTHETIC FIXTURE' in html and '&lt;1 mg/L' in html and 'diagnos' in html
 
 
 def test_lactate_and_hr_end_to_end(cli):
@@ -246,6 +269,8 @@ def test_end_of_exercise_dropout_refuses_hr_recovery(tmp_path):
     assert v['hr.end_exercise_bpm'] is None and v['hr.hrr60_bpm'] is None and v['hr.hrr30_bpm'] is None
     assert v['hr.exercise_peak_bpm'] is not None
     assert any('strap dropout' in n for n in r['notes'])
+    html = c.ADAPTER.values_html(r)                    # the report renders without an end-exercise marker
+    assert 'HR recovery is not measured' in html and 'HRR60 =' not in html
 
 
 def test_end_dropout_counts_only_sustained_artifacts_near_the_end():

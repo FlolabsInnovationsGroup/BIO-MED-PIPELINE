@@ -1,0 +1,1126 @@
+"""HTTP routes for the connectors (/api/v3/connectors/..., /connect/<token>).
+
+Coach side (the import window in the pipeline view):
+  GET    /connectors                                   providers, whether each is set up, where its data lands
+  GET    /connectors/parts/{pipeline}/{part}           the window's routes for one part (sign in, open + file, read)
+  GET    /connectors/athletes/{aid}                    this athlete's connections
+  POST   /connectors/athletes/{aid}/{pid}/start        -> authorize_url for the sign-in window (athlete present, consents)
+  POST   /connectors/athletes/{aid}/{pid}/invite       -> a single-use link for the athlete (emailed when SMTP is set)
+  GET    /connectors/athletes/{aid}/{pid}/items        sessions in the account (sleep | activity | weight)
+  POST   /connectors/athletes/{aid}/{pid}/import       file chosen sessions as baseline or testing shelves
+  DELETE /connectors/athletes/{aid}/{pid}              disconnect: tell the provider, delete tokens and cached data
+Provider side:
+  GET    /connectors/{pid}/callback                    OAuth redirect target (the sign-in window lands here)
+  POST   /connectors/garmin/push                       Garmin push / ping notifications
+Athlete side:
+  GET    /connect/{token}, /connect/{token}/go         the emailed link: what is shared, then the provider sign-in
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import secrets
+import shutil
+from email.message import EmailMessage
+from uuid import uuid4
+
+from fastapi import File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+from .. import mailer
+from . import athlete_folder, demo, drop_page, exports, mapping, pages, vault
+from .base import ConnectorError, Item, TokenSet
+from .registry import PROVIDERS, get as get_provider
+
+STATE_TTL_MIN = 15
+CONSENT_VERSION = 'atlas-connector-consent/1'
+PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+                'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff'}
+# The drop page posts its form to itself and links its Web Share Target manifest; still no script.
+DROP_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+
+
+class StartBody(BaseModel):
+    consent: bool = False             # the coach confirms the athlete is present and agreed to the listed terms
+
+
+class InviteBody(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
+    days: int = Field(default=7, ge=1, le=14)
+
+
+class DropBody(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
+    tz: str | None = Field(default='UTC', max_length=64)
+
+
+class PlanItem(BaseModel):
+    pipeline_id: str = Field(max_length=8)
+    module_id: str = Field(max_length=40)
+    baselines: int = Field(ge=2, le=30)                 # owner rule: at least 2 baselines
+    conditions: str | None = Field(default='', max_length=300)
+
+
+class PlanBody(BaseModel):
+    items: list[PlanItem] = Field(min_length=1, max_length=40)
+    note: str | None = Field(default='', max_length=1000)
+    email: str | None = Field(default=None, max_length=254)
+    tz: str | None = Field(default='UTC', max_length=64)
+
+
+class InboxDone(BaseModel):
+    role: str = Field(pattern='^(baseline|testing)$')
+
+
+class ImportBody(BaseModel):
+    kind: str = Field(pattern='^(sleep|activity)$')
+    role: str = Field(pattern='^(baseline|testing)$')
+    item_ids: list[str] = Field(min_length=1, max_length=40)
+    event: str | None = Field(default=None, max_length=60)
+    setting: str | None = Field(default='home', max_length=20)
+    days: int = Field(default=30, ge=1, le=90)
+
+
+def install(app, router, ctx):
+    """ctx: database, LOCK, must, now, data_root, shelf_dir, accept_files."""
+    database, LOCK, must = ctx.database, ctx.LOCK, ctx.must
+    vault.init(ctx.data_root)
+
+    with LOCK, database() as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS connector_accounts (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), provider TEXT NOT NULL,
+          external_user_id TEXT, tokens TEXT, status TEXT NOT NULL, consent TEXT, connected_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL, last_error TEXT, UNIQUE(athlete_id, provider));
+        CREATE INDEX IF NOT EXISTS ix_connector_accounts_ext ON connector_accounts(provider, external_user_id);
+        CREATE TABLE IF NOT EXISTS connector_states (
+          state TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, provider TEXT NOT NULL, verifier TEXT, via TEXT NOT NULL,
+          invite_token TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS connector_invites (
+          token TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, provider TEXT NOT NULL, email TEXT, created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL, status TEXT NOT NULL, delivery TEXT);
+        CREATE TABLE IF NOT EXISTS connector_cache (
+          id TEXT PRIMARY KEY, account_id TEXT NOT NULL, kind TEXT NOT NULL, record TEXT NOT NULL, received_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_connector_cache ON connector_cache(account_id, kind);
+        CREATE TABLE IF NOT EXISTS connector_imports (
+          id TEXT PRIMARY KEY, account_id TEXT NOT NULL, athlete_id TEXT NOT NULL, provider TEXT NOT NULL, item_id TEXT NOT NULL,
+          kind TEXT NOT NULL, shelf_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_connector_imports ON connector_imports(account_id, item_id);
+        CREATE TABLE IF NOT EXISTS connector_exports (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, filename TEXT,
+          items TEXT NOT NULL, notes TEXT, ai_allowed INTEGER NOT NULL, synthetic INTEGER NOT NULL,
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS connector_drop_links (
+          token_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), token TEXT NOT NULL, tz TEXT NOT NULL,
+          email TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, delivery TEXT);
+        CREATE INDEX IF NOT EXISTS ix_connector_drop_links ON connector_drop_links(athlete_id);
+        CREATE TABLE IF NOT EXISTS athlete_inbox (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT, module_id TEXT,
+          kind TEXT NOT NULL, filename TEXT NOT NULL, stored_name TEXT, size INTEGER, sha256 TEXT, export_id TEXT,
+          received_at TEXT NOT NULL, expires_at TEXT NOT NULL, imported_at TEXT, imported_role TEXT, deleted_at TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_inbox ON athlete_inbox(athlete_id, pipeline_id, module_id);
+        CREATE TABLE IF NOT EXISTS athlete_instructions (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), plan TEXT NOT NULL, note TEXT,
+          created_at TEXT NOT NULL, sent_at TEXT, delivery TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_instructions ON athlete_instructions(athlete_id, created_at);
+        CREATE TABLE IF NOT EXISTS connector_drop_log (
+          id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
+        ''')
+        icols = {r[1] for r in db.execute('PRAGMA table_info(athlete_inbox)')}
+        for col in ('role', 'trial_id', 'trial_date'):
+            if col not in icols:
+                db.execute(f'ALTER TABLE athlete_inbox ADD COLUMN {col} TEXT')
+        cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
+        if 'via' not in cols:
+            db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
+
+    # ------------------------------------------------------------------ helpers
+    def utc():
+        return dt.datetime.now(dt.timezone.utc)
+
+    def provider(pid: str):
+        if pid not in PROVIDERS:
+            raise HTTPException(404, 'Unknown app.')
+        return get_provider(pid, demo.transport(pid) if demo.enabled() else None)
+
+    def ready(p) -> bool:
+        return demo.enabled() or p.configured()
+
+    def base_url(request: Request) -> str:
+        return mailer.config()['base_url'] or str(request.base_url).rstrip('/')
+
+    def redirect_uri(request: Request, pid: str) -> str:
+        return f'{base_url(request)}/api/v3/connectors/{pid}/callback'
+
+    def page(html, code=200):
+        return HTMLResponse(html, status_code=code, headers=PAGE_HEADERS)
+
+    def account(db, aid, pid):
+        row = db.execute('SELECT * FROM connector_accounts WHERE athlete_id=? AND provider=?', (aid, pid)).fetchone()
+        return dict(row) if row else None
+
+    def account_out(a):
+        consent = json.loads(a['consent'] or '{}')
+        return {'provider': a['provider'], 'status': a['status'], 'connected_at': a['connected_at'], 'updated_at': a['updated_at'],
+                'last_error': a['last_error'], 'via': consent.get('via'), 'consented_at': consent.get('at'),
+                'demo': consent.get('demo', False)}
+
+    def tokens_of(p, a) -> TokenSet:
+        if not a or a['status'] != 'connected' or not a['tokens']:
+            raise HTTPException(409, f'{p.name} is not connected for this athlete.')
+        t = TokenSet.from_dict(vault.open_(a['tokens'], a['id']))
+        if t.expired():
+            try:
+                t = p.refresh(t)
+            except ConnectorError as exc:
+                with LOCK, database() as db:
+                    db.execute("UPDATE connector_accounts SET status='expired', last_error=?, updated_at=? WHERE id=?",
+                               (str(exc), ctx.now(), a['id']))
+                raise HTTPException(409, str(exc)) from None
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_accounts SET tokens=?, updated_at=? WHERE id=?',
+                           (vault.seal(t.to_dict(), a['id']), ctx.now(), a['id']))
+        return t
+
+    def cached(db, account_id, kind):
+        rows = db.execute('SELECT * FROM connector_cache WHERE account_id=? AND kind=?', (account_id, kind)).fetchall()
+        return [vault.open_(r['record'], r['id']) for r in rows]
+
+    def store_cache(db, account_id, kind, rec):
+        key = f'{account_id}:{kind}:{rec.get("summaryId") or rec.get("activityId") or secrets.token_hex(8)}'
+        db.execute('INSERT OR REPLACE INTO connector_cache VALUES(?,?,?,?,?)',
+                   (key, account_id, kind, vault.seal(rec, key), ctx.now()))
+
+    def new_state(db, aid, pid, via, invite_token=None):
+        p = provider(pid)
+        state = secrets.token_urlsafe(32)
+        verifier, challenge = (None, None)
+        if p.uses_pkce:
+            from .base import pkce_pair
+            verifier, challenge = pkce_pair()
+        now = utc()
+        db.execute('INSERT INTO connector_states VALUES(?,?,?,?,?,?,?,?,0)',
+                   (state, aid, pid, verifier, via, invite_token, now.isoformat(),
+                    (now + dt.timedelta(minutes=STATE_TTL_MIN)).isoformat()))
+        return state, challenge
+
+    def auth_url(request, pid, state, challenge):
+        p = provider(pid)
+        if demo.enabled():       # SYNTHETIC: no provider page, straight back to the callback
+            return f'{redirect_uri(request, pid)}?code={demo.DEMO_CODE}&state={state}'
+        return p.authorize_url(redirect_uri(request, pid), state, challenge)
+
+    def file_items(aid, ath, src_id, src_name, account_key, found, body, ai_allowed=True, via='connector'):
+        """File chosen Items as baseline / testing shelves: the same entry file a typed session makes."""
+        pipeline_id, module_id = mapping.TARGET[body.kind]
+        family = f'{pipeline_id.lower()}.{module_id}'
+        created, errors = [], []
+        for item_id in body.item_ids:
+            item: Item | None = found.get(item_id)
+            if item is None:
+                errors.append({'item_id': item_id, 'error': f'Not found in {src_name} any more.'})
+                continue
+            try:
+                src = mapping.source_block(src_id, src_name, item, ctx.now())
+                entry, protocol, label = mapping.build(body.kind, item, {'event': body.event, 'setting': body.setting}, src, family)
+                ai_ok = ai_allowed and not item.summary.get('no_ai')
+                if not ai_ok:
+                    label = (label[:110] + ' · no AI')[:120]
+            except (ValueError, KeyError) as exc:
+                errors.append({'item_id': item_id, 'error': str(exc)})
+                continue
+            sid = str(uuid4())
+            with LOCK, database() as db:
+                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, aid, pipeline_id, module_id, body.role, protocol, label, item.date, ctx.now()))
+                ctx.shelf_dir(sid).mkdir(parents=True, exist_ok=True)
+                shelf = must(db, 'atlas_shelves', sid, 'Shelf')
+            name = f'{module_id}_entry_{item.date.replace("-", "")}.json'
+            try:
+                ctx.accept_files(shelf, [(name, json.dumps(entry, indent=1).encode())], f'connector:{src_id}',
+                                 {'provider': src_id, 'item_id': item.id, 'device': item.summary.get('device'),
+                                  'fetched_at': src['fetched_at'], 'synthetic': item.synthetic, 'via': via,
+                                  'ai_allowed': ai_ok, **({'ai_note': exports.OURA_NOTE} if not ai_ok else {})})
+            except HTTPException as exc:
+                ctx.drop_shelf(sid)
+                errors.append({'item_id': item_id, 'error': str(exc.detail)})
+                continue
+            with LOCK, database() as db:
+                db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
+                           (str(uuid4()), account_key, aid, src_id, item.id, body.kind, sid, body.role, ctx.now()))
+            created.append({'shelf_id': sid, 'label': label, 'protocol': protocol, 'pipeline_id': pipeline_id,
+                            'module_id': module_id, 'date': item.date, 'item_id': item.id})
+        if not created and errors:
+            raise HTTPException(422, '; '.join(e['error'] for e in errors[:3]))
+        return {'created': created, 'errors': errors, 'athlete': ath['id']}
+
+
+    # ------------------------------------------------------------------ coach side
+    @router.get('/connectors')
+    def list_providers():
+        out = []
+        for pid in PROVIDERS:
+            p = provider(pid)
+            out.append({**p.describe(), 'configured': ready(p), 'consent': pages.consent_text(p)})
+        return {'providers': out, 'demo': demo.enabled(), 'key_source': vault.source(),
+                'base_url_set': bool(mailer.config()['base_url']), 'mail': mailer.status()['mode']}
+
+    @router.get('/connectors/parts/{pipeline_id}/{module_id}')
+    def part_routes(pipeline_id: str, module_id: str):
+        """The routes of the "From an app or file" window for one part (catalog.py)."""
+        from . import catalog
+        ap = athlete_folder.part(pipeline_id, module_id)
+        return {**catalog.for_part(pipeline_id, module_id), 'athlete_mode': ap['mode'] if ap else None}
+
+    @router.get('/connectors/athletes/{aid}')
+    def athlete_accounts(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            rows = db.execute('SELECT * FROM connector_accounts WHERE athlete_id=?', (aid,)).fetchall()
+        return {'accounts': [account_out(dict(r)) for r in rows]}
+
+    @router.post('/connectors/athletes/{aid}/{pid}/start')
+    def start(aid: str, pid: str, body: StartBody, request: Request):
+        p = provider(pid)
+        if not ready(p):
+            raise HTTPException(422, f'{p.name} is not set up yet: FloLabs needs a {p.name} developer app '
+                                     f'({", ".join(p.describe()["env"])}).')
+        if not body.consent:
+            raise HTTPException(422, 'Tick that the athlete has read what is shared and agrees.')
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            state, challenge = new_state(db, aid, pid, 'coach_window')
+        return {'authorize_url': auth_url(request, pid, state, challenge), 'expires_in_s': STATE_TTL_MIN * 60}
+
+    @router.post('/connectors/athletes/{aid}/{pid}/invite', status_code=201)
+    def invite(aid: str, pid: str, body: InviteBody, request: Request):
+        p = provider(pid)
+        if not ready(p):
+            raise HTTPException(422, f'{p.name} is not set up yet.')
+        email = (body.email or '').strip() or None
+        if email and ('@' not in email or any(c in email for c in ' <>,;"\'')):
+            raise HTTPException(422, 'That email address does not look right.')
+        token = secrets.token_urlsafe(32)
+        now = utc()
+        exp = (now + dt.timedelta(days=body.days)).isoformat()
+        with LOCK, database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            db.execute('INSERT INTO connector_invites VALUES(?,?,?,?,?,?,?,NULL)',
+                       (token, aid, pid, email, now.isoformat(), exp, 'sent'))
+        link = f'{base_url(request)}/connect/{token}'
+        delivery = {'mode': 'none', 'sent': False}
+        if email:
+            msg = EmailMessage()
+            msg['Subject'] = f'Connect your {p.name} account for your coach'
+            msg['To'] = email
+            first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
+            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach asks to connect your {p.name} account to the '
+                            f'Bio-Med Pipeline Atlas. The page explains what is shared before you sign in on {p.name}:\n\n{link}\n\n'
+                            f'The link works once, until {exp[:16].replace("T", " ")} UTC.\n')
+            delivery = mailer.send(msg)
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_invites SET delivery=? WHERE token=?', (json.dumps(delivery), token))
+        return {'link': link, 'expires_at': exp, 'delivery': delivery}
+
+    @router.delete('/connectors/athletes/{aid}/{pid}')
+    def disconnect(aid: str, pid: str):
+        p = provider(pid)
+        with database() as db:
+            a = account(db, aid, pid)
+        if not a:
+            raise HTTPException(404, f'{p.name} is not connected for this athlete.')
+        note = None
+        notified = False
+        if a['tokens']:
+            try:
+                p.revoke(TokenSet.from_dict(vault.open_(a['tokens'], a['id'])))
+                notified = pid in ('polar', 'garmin')
+            except (ConnectorError, Exception) as exc:   # never keep the tokens because the provider call failed
+                note = f'{p.name} could not be told ({exc}); the Atlas deleted its key anyway.'
+        if pid in ('withings', 'concept2'):
+            note = f'The Atlas deleted its key. The athlete can also remove the Atlas in their {p.name} account settings.'
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+            db.execute('DELETE FROM connector_accounts WHERE id=?', (a['id'],))
+        return {'disconnected': True, 'provider_notified': notified, 'note': note, 'shelves_kept': True}
+
+    @router.get('/connectors/athletes/{aid}/{pid}/items')
+    def items(aid: str, pid: str, kind: str = Query(pattern='^(sleep|activity|weight)$'), days: int = Query(30, ge=1, le=90)):
+        p = provider(pid)
+        if kind not in p.kinds:
+            raise HTTPException(422, f'{p.name} does not provide {kind} data.')
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            a = account(db, aid, pid)
+        t = tokens_of(p, a)
+        end = utc().date()
+        start = end - dt.timedelta(days=days)
+        try:
+            with database() as db:
+                rec = cached(db, a['id'], kind) if p.push_only else None
+            found = p.list_items(t, kind, start, end, rec)
+        except ConnectorError as exc:
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_accounts SET last_error=?, updated_at=? WHERE id=?', (str(exc), ctx.now(), a['id']))
+            raise HTTPException(502, str(exc)) from None
+        with database() as db:
+            done = {r['item_id']: dict(r) for r in db.execute(
+                'SELECT i.* FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.account_id=?', (a['id'],))}
+        out = []
+        for i in sorted(found, key=lambda x: x.date, reverse=True):
+            row = i.public()
+            if i.synthetic:
+                row['title'] = 'SYNTHETIC ' + row['title']
+            if kind == 'activity':
+                row['suggested_event'] = mapping.suggested_event(i)
+            imp = done.get(i.id)
+            row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
+            out.append(row)
+        return {'provider': pid, 'kind': kind, 'items': out, 'from': start.isoformat(), 'to': end.isoformat(),
+                'target': p.pipelines.get(kind), 'history_note': p.history_note, 'push_only': p.push_only}
+
+    @router.post('/connectors/athletes/{aid}/{pid}/import', status_code=201)
+    def import_items(aid: str, pid: str, body: ImportBody):
+        p = provider(pid)
+        if body.kind not in p.kinds:
+            raise HTTPException(422, f'{p.name} does not provide {body.kind} data.')
+        if body.role == 'testing' and len(body.item_ids) != 1:
+            raise HTTPException(422, 'File exactly one testing session per round (owner rule: 1 testing file per round).')
+        if body.kind == 'activity' and not (body.event or '').strip():
+            raise HTTPException(422, 'Name the event, the same name for the baselines and the testing session.')
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            a = account(db, aid, pid)
+        t = tokens_of(p, a)
+        end = utc().date()
+        try:
+            with database() as db:
+                rec = cached(db, a['id'], body.kind) if p.push_only else None
+            found = {i.id: i for i in p.list_items(t, body.kind, end - dt.timedelta(days=body.days), end, rec)}
+        except ConnectorError as exc:
+            raise HTTPException(502, str(exc)) from None
+        return file_items(aid, ath, pid, p.name, a['id'], found, body, p.ai_allowed)
+
+    # ------------------------------------------------------------------ whole-account exports (exports.py)
+    EXPORT_TTL_H = 24
+    KIND_PART = {'sleep': 'P05/sleep', 'activity': 'P11/event', 'weight': 'P07/intake', 'hrv': None}
+
+    def export_row(db, aid, eid):
+        r = db.execute('SELECT * FROM connector_exports WHERE id=? AND athlete_id=?', (eid, aid)).fetchone()
+        if r is None or r['expires_at'] < utc().isoformat():
+            raise HTTPException(404, 'This file is no longer here (a file you add is kept 24 hours, one the athlete sends 30 days). Add it again.')
+        return dict(r)
+
+    def export_items(r):
+        return {i['id']: Item(**i) for i in vault.open_(r['items'], r['id'])}
+
+    def ingest(aid, stream, name, tz, via='coach', ttl_h=EXPORT_TTL_H, max_bytes=None):
+        """Read a whole-account export once; keep only the sessions it holds (sealed), never the file."""
+        tmp_dir = ctx.data_root / '_export_tmp'
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / f'{uuid4()}.upload'
+        name = (name or 'export')[:200]
+        try:
+            size = 0
+            with open(tmp, 'wb') as fh:
+                while chunk := stream.read(8 * 1024 * 1024):
+                    size += len(chunk)
+                    if max_bytes and size > max_bytes:
+                        raise HTTPException(413, f'The file is larger than {max_bytes // 1024 ** 2} MB.')
+                    fh.write(chunk)
+            try:
+                res = exports.read(tmp, name, tz[:64])
+            except exports.ExportError as exc:
+                raise HTTPException(422, str(exc)) from None
+            except Exception as exc:  # noqa: BLE001 - malformed archives must not 500
+                raise HTTPException(422, f'Could not read this file: {type(exc).__name__}.') from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        eid = str(uuid4())
+        items = [i.__dict__ | {'raw': None} for i in res['items']]
+        now = utc()
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_exports WHERE expires_at < ?', (now.isoformat(),))
+            db.execute('INSERT INTO connector_exports(id, athlete_id, source, source_name, filename, items, notes, ai_allowed, '
+                       'synthetic, created_at, expires_at, via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
+                        int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
+                        (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        counts = {}
+        for i in res['items']:
+            counts[i.kind] = counts.get(i.kind, 0) + 1
+        dates = sorted(i.date for i in res['items'])
+        return {'export_id': eid, 'source': res['source'], 'source_name': res['source_name'], 'filename': name, 'counts': counts,
+                'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
+                'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
+                'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
+
+    @router.post('/connectors/athletes/{aid}/exports', status_code=201)
+    def upload_export(aid: str, upload: UploadFile = File(...), tz: str = Form('UTC')):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        return ingest(aid, upload.file, upload.filename, tz)
+
+    @router.get('/connectors/athletes/{aid}/exports/{eid}/items')
+    def export_list(aid: str, eid: str, kind: str = Query(pattern='^(sleep|activity|weight|hrv)$'), days: int = Query(90, ge=1, le=3650)):
+        with database() as db:
+            r = export_row(db, aid, eid)
+            done = {x['item_id']: dict(x) for x in db.execute(
+                'SELECT i.* FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.account_id LIKE ?',
+                (aid, 'export:%'))}
+        found = [i for i in export_items(r).values() if i.kind == kind]
+        last = max((i.date for i in found), default=None)
+        start = (dt.date.fromisoformat(last) - dt.timedelta(days=days)).isoformat() if last else None
+        out = []
+        for i in sorted(found, key=lambda x: x.date, reverse=True):
+            if start and i.date <= start:
+                continue
+            row = i.public()
+            if i.synthetic and not row['title'].startswith('SYNTHETIC'):
+                row['title'] = 'SYNTHETIC ' + row['title']
+            if kind == 'activity':
+                row['suggested_event'] = mapping.suggested_event(i)
+            imp = done.get(i.id)
+            row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
+            out.append(row)
+        return {'export_id': eid, 'source_name': r['source_name'], 'kind': kind, 'items': out, 'from': start or '', 'to': last or '',
+                'target': KIND_PART.get(kind), 'notes': json.loads(r['notes'] or '[]'), 'ai_allowed': bool(r['ai_allowed']),
+                'filable': kind in mapping.TARGET,
+                'why_not': None if kind in mapping.TARGET else
+                ('Listed only: the Atlas computes HRV from a recording, not from app scores (owner rule).' if kind == 'hrv'
+                 else 'A P07 day also needs the foods: a weigh-in fills the day form instead.')}
+
+    @router.post('/connectors/athletes/{aid}/exports/{eid}/import', status_code=201)
+    def export_import(aid: str, eid: str, body: ImportBody):
+        if body.role == 'testing' and len(body.item_ids) != 1:
+            raise HTTPException(422, 'File exactly one testing session per round (owner rule: 1 testing file per round).')
+        if body.kind == 'activity' and not (body.event or '').strip():
+            raise HTTPException(422, 'Name the event, the same name for the baselines and the testing session.')
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            r = export_row(db, aid, eid)
+        return file_items(aid, ath, r['source'], r['source_name'], f'export:{r["source"]}', export_items(r), body,
+                          True, via='export')          # no-AI is decided per session (Oura nights, also via Apple Health)
+
+    @router.delete('/connectors/athletes/{aid}/exports/{eid}')
+    def export_drop(aid: str, eid: str):
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_exports WHERE id=? AND athlete_id=?', (eid, aid))
+        return {'deleted': True}
+
+    # ------------------------------------------------------------------ athlete drop link (drop_page.py)
+    # A personal, revocable link per athlete. No login (owner rule): the unguessable token is the only key, it lets
+    # someone SEND files to the coach, never read anything back. Files are read by exports.py and deleted; the sessions
+    # wait in the coach's Incoming tray (DROP_TTL_H) until filed.
+    DROP_TTL_H = 30 * 24
+    # Over a season the coach imports now and then (owner 2026-12-08): what the athlete sends waits up to a year,
+    # and the raw copy goes 30 days after it is imported (the data then lives on the athlete's shelves).
+    WAIT_TTL_H = 366 * 24
+    IMPORTED_TTL_H = 30 * 24
+    DROP_MAX_BYTES = 2 * 1024 ** 3        # per request (Apple export.zip of several years can pass 1 GB)
+    DROP_MAX_FILES = 5                    # per request
+    DROP_DAILY = 30                       # files per link per 24 h
+    DROP_EXT = tuple(drop_page.ACCEPT.split(','))
+    FITS = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 (fills the day form)', 'hrv': 'listed only'}
+
+    def _hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def drop_link(db, aid):
+        r = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
+                       (aid,)).fetchone()
+        return dict(r) if r else None
+
+    def drop_out(r, request):
+        if not r:
+            return {'link': None}
+        token = vault.open_(r['token'], r['token_hash'])['t']
+        return {'link': f'{base_url(request)}/drop/{token}', 'created_at': r['created_at'], 'last_used_at': r['last_used_at'],
+                'email': r['email'], 'delivery': json.loads(r['delivery']) if r['delivery'] else None}
+
+    def drop_limits():
+        return {'max_mb': DROP_MAX_BYTES // 1024 ** 2, 'max_files': DROP_MAX_FILES, 'per_day': DROP_DAILY,
+                'types': list(DROP_EXT), 'kept_days': DROP_TTL_H // 24}
+
+    @router.get('/connectors/droplinks/{aid}')
+    def drop_get(aid: str, request: Request):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            r = drop_link(db, aid)
+        return {**drop_out(r, request), 'mail': mailer.status(), 'limits': drop_limits()}
+
+    @router.post('/connectors/droplinks/{aid}', status_code=201)
+    def drop_new(aid: str, body: DropBody, request: Request):
+        """A new link; the previous one stops working."""
+        email = (body.email or '').strip() or None
+        if email and ('@' not in email or any(c in email for c in ' <>,;"\'')):
+            raise HTTPException(422, 'That email address does not look right.')
+        token = secrets.token_urlsafe(32)
+        h = _hash(token)
+        now = ctx.now()
+        with LOCK, database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            db.execute('UPDATE connector_drop_links SET revoked_at=? WHERE athlete_id=? AND revoked_at IS NULL', (now, aid))
+            db.execute('INSERT INTO connector_drop_links VALUES(?,?,?,?,?,?,NULL,NULL,NULL)',
+                       (h, aid, vault.seal({'t': token}, h), (body.tz or 'UTC')[:64], email, now))
+        link = f'{base_url(request)}/drop/{token}'
+        delivery = {'mode': 'none', 'sent': False}
+        if email:
+            msg = EmailMessage()
+            msg['Subject'] = 'Your link to send training data to your coach'
+            msg['To'] = email
+            first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
+            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses the Bio-Med Pipeline Atlas. This is your '
+                            f'personal page to send files from Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit. It explains '
+                            f'how to download each file and what happens to it:\n\n{link}\n\nKeep the link to yourself. It works '
+                            f'until your coach replaces it, and it cannot show your data to anyone.\n')
+            delivery = mailer.send(msg)
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_drop_links SET delivery=? WHERE token_hash=?', (json.dumps(delivery), h))
+        with database() as db:
+            r = drop_link(db, aid)
+        return {**drop_out(r, request), 'delivery': delivery, 'mail': mailer.status(), 'limits': drop_limits()}
+
+    @router.delete('/connectors/droplinks/{aid}')
+    def drop_revoke(aid: str):
+        with LOCK, database() as db:
+            n = db.execute('UPDATE connector_drop_links SET revoked_at=? WHERE athlete_id=? AND revoked_at IS NULL',
+                           (ctx.now(), aid)).rowcount
+        return {'revoked': n}
+
+    @router.get('/connectors/athletes/{aid}/incoming')
+    def incoming(aid: str):
+        """Files the athlete sent through the drop link, newest first, with what each holds."""
+        now = utc().isoformat()
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            rows = [dict(r) for r in db.execute(
+                "SELECT * FROM connector_exports WHERE athlete_id=? AND via='athlete' AND expires_at>=? ORDER BY created_at DESC",
+                (aid, now))]
+            done = {x['item_id'] for x in db.execute(
+                'SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? '
+                'AND i.account_id LIKE ?', (aid, 'export:%'))}
+        out = []
+        for r in rows:
+            items = export_items(r).values()
+            counts, filed, unfiled = {}, 0, {}
+            for i in items:
+                counts[i.kind] = counts.get(i.kind, 0) + 1
+                filed += i.id in done
+                if i.id not in done:
+                    unfiled[i.kind] = unfiled.get(i.kind, 0) + 1
+            dates = sorted(i.date for i in items)
+            out.append({'export_id': r['id'], 'source': r['source'], 'source_name': r['source_name'], 'filename': r['filename'],
+                        'received_at': r['created_at'], 'expires_at': r['expires_at'], 'counts': counts, 'filed': filed, 'unfiled': unfiled,
+                        'from': dates[0] if dates else None, 'to': dates[-1] if dates else None,
+                        'fits': {k: FITS[k] for k in counts}, 'ai_allowed': bool(r['ai_allowed']),
+                        'synthetic': bool(r['synthetic']), 'notes': json.loads(r['notes'] or '[]')})
+        return {'incoming': out}
+
+    def drop_row(token):
+        if not token or len(token) > 100:
+            return None
+        with database() as db:
+            r = db.execute('SELECT * FROM connector_drop_links WHERE token_hash=?', (_hash(token),)).fetchone()
+            if r is None or r['revoked_at']:
+                return None
+            r = dict(r)
+            r['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (r['athlete_id'],)).fetchone() or {'name': ''})['name']
+        return r
+
+    def drop_ai_note(aid):
+        return ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider. '
+                'Oura data never is (Oura\'s terms).')
+
+    def inbox_dir():
+        d = ctx.data_root / '_athlete_inbox'
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def inbox_sweep(db):
+        now = utc().isoformat()
+        for x in db.execute('SELECT id FROM athlete_inbox WHERE expires_at < ? AND deleted_at IS NULL', (now,)).fetchall():
+            shutil.rmtree(inbox_dir() / x['id'], ignore_errors=True)
+            db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (now, x['id']))
+
+    def drop_form(r, token):
+        since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
+        with database() as db:
+            sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
+                'SELECT pipeline_id, module_id, COUNT(*) n FROM athlete_inbox WHERE athlete_id=? AND received_at>=? '
+                'AND pipeline_id IS NOT NULL GROUP BY pipeline_id, module_id', (r['athlete_id'], since))}
+            team = db.execute('SELECT t.name FROM athletes a JOIN teams t ON t.id=a.team_id WHERE a.id=?',
+                              (r['athlete_id'],)).fetchone()
+            rows = [dict(x) for x in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL "
+                                                'AND received_at>=?', (r['athlete_id'], since))]
+        trials = {}
+        for t in trials_of(rows):
+            trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
+        with database() as db:
+            plan = latest_plan(db, r['athlete_id'])
+        return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
+                              athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan)
+
+    @app.get('/drop/{token}', include_in_schema=False)
+    def drop_landing(token: str):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        return HTMLResponse(drop_form(r, token), headers=DROP_HEADERS)
+
+    @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
+    def drop_manifest(token: str):
+        r = drop_row(token)
+        if r is None:
+            raise HTTPException(404, 'Not found.')
+        return JSONResponse(drop_page.manifest(token, r['athlete_name']), media_type='application/manifest+json',
+                            headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
+
+    def keep_file(aid, part, stream, name, trial=None):
+        """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent until imported (up to a year)."""
+        iid = str(uuid4())
+        folder = inbox_dir() / iid
+        folder.mkdir()
+        safe = ''.join(c if c.isalnum() or c in '._-' else '_' for c in name)[-120:] or 'file'
+        h, size = hashlib.sha256(), 0
+        try:
+            with open(folder / safe, 'wb') as fh:
+                while chunk := stream.read(8 * 1024 * 1024):
+                    size += len(chunk)
+                    if size > DROP_MAX_BYTES:
+                        raise HTTPException(413, f'The file is larger than {DROP_MAX_BYTES // 1024 ** 2} MB.')
+                    h.update(chunk)
+                    fh.write(chunk)
+            if not size:
+                raise HTTPException(422, 'The file is empty.')
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        now = utc()
+        with LOCK, database() as db:
+            trial = trial or {}
+            db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
+                       'sha256, export_id, received_at, expires_at, role, trial_id, trial_date) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)',
+                       (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
+                        now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
+                        trial.get('role'), trial.get('id') or iid, trial.get('date')))
+        return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}}
+
+    def one_file(r, part, f, name, trial=None):
+        if part is None:
+            if not name.lower().endswith(DROP_EXT):
+                return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
+        else:
+            if not name.lower().endswith(tuple(part['accept'].split(','))):
+                return {'filename': name, 'error': f"{part['name']} takes {part['accept'].replace(',', ', ')} files."}
+            if part['mode'] == 'file' or (part['mode'] == 'mixed' and athlete_folder.is_video(name)):
+                return keep_file(r['athlete_id'], part, f.file, name, trial)
+            got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
+            now = utc()
+            with LOCK, database() as db:
+                db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
+                           'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
+                           (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
+                            got['export_id'], now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()))
+        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
+
+    async def receive(token, request, part_key=None):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        part = None
+        if part_key:
+            part = athlete_folder.part(*part_key)
+            if part is None or part['mode'] not in ('file', 'export', 'mixed'):
+                return page(drop_page.received(token, [{'filename': 'upload', 'error': 'This shelf does not take files.'}]), 404)
+        try:
+            length = int(request.headers.get('content-length') or -1)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return page(drop_page.received(token, [{'filename': 'upload', 'error': 'The upload had no size. Try again from a browser.'}]), 411)
+        if length > DROP_MAX_BYTES:
+            return page(drop_page.received(token, [{'filename': 'upload', 'error':
+                        f'Too large: up to {DROP_MAX_BYTES // 1024 ** 2} MB per send. Send fewer files at a time.'}]), 413)
+        since = (utc() - dt.timedelta(hours=24)).isoformat()
+        with LOCK, database() as db:
+            used = db.execute('SELECT COUNT(*) FROM connector_drop_log WHERE token_hash=? AND at>=?', (r['token_hash'], since)).fetchone()[0]
+            inbox_sweep(db)
+        try:
+            form = await request.form(max_files=DROP_MAX_FILES, max_fields=4)
+        except Exception:  # noqa: BLE001 - starlette raises on too many files / malformed bodies
+            return page(drop_page.received(token, [{'filename': 'upload', 'error':
+                        f'Up to {DROP_MAX_FILES} files at a time, and only files.'}]), 400)
+        files = [f for f in form.getlist('upload') if hasattr(f, 'filename') and f.filename]
+        role, tdate = str(form.get('role') or ''), str(form.get('date') or '')
+        trial = None
+        if part is not None and part['mode'] in ('file', 'mixed') and (role or tdate):
+            try:
+                d = dt.date.fromisoformat(tdate)
+            except ValueError:
+                d = None
+            if role not in ('baseline', 'testing') or d is None or not (dt.date(2000, 1, 1) <= d <= dt.date.today() + dt.timedelta(days=1)):
+                await form.close()
+                return page(drop_page.received(token, [{'filename': 'upload', 'error': 'Choose baseline or testing and the date of the trial (not in the future).'}]), 422)
+            trial = {'id': str(uuid4()), 'role': role, 'date': d.isoformat()}
+        if not files:
+            await form.close()
+            return page(drop_page.received(token, [{'filename': 'upload', 'error': 'No file was chosen.'}]), 400)
+        results = []
+        try:
+            for f in files:
+                name = (f.filename or 'file').replace('\\', '/').split('/')[-1][:200]
+                if used >= DROP_DAILY:
+                    results.append({'filename': name, 'error': f'This link takes {DROP_DAILY} files a day. Try again tomorrow.'})
+                    continue
+                used += 1
+                try:
+                    res = await run_in_threadpool(one_file, r, part, f, name, trial)
+                except HTTPException as exc:
+                    res = {'filename': name, 'error': str(exc.detail)}
+                results.append(res)
+                with LOCK, database() as db:
+                    db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
+                               (str(uuid4()), r['token_hash'], utc().isoformat(), name, int(bool(res.get('ok'))),
+                                res.get('source_name') or res.get('error')))
+                    if res.get('ok'):
+                        db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
+        finally:
+            await form.close()
+        code = 201 if any(x.get('ok') for x in results) else 422
+        return HTMLResponse(drop_page.received(token, results), status_code=code, headers=PAGE_HEADERS)
+
+    @app.post('/drop/{token}', include_in_schema=False)
+    async def drop_receive(token: str, request: Request):
+        return await receive(token, request)
+
+    @app.post('/drop/{token}/{pipeline_id}/{module_id}', include_in_schema=False)
+    async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
+        return await receive(token, request, (pipeline_id, module_id))
+
+    # ------------------------------------------------------------------ the coach's instructions to the athlete
+    def latest_plan(db, aid):
+        r = db.execute('SELECT * FROM athlete_instructions WHERE athlete_id=? ORDER BY created_at DESC LIMIT 1', (aid,)).fetchone()
+        if r is None:
+            return None
+        r = dict(r)
+        r['items'] = json.loads(r.pop('plan'))
+        r['delivery'] = json.loads(r['delivery']) if r['delivery'] else None
+        return r
+
+    def plan_text(name, items, note, link):
+        lines = [f'Hi{" " + name.split()[0] if (name or "").strip() else ""},', '',
+                 'Your coach asks you to send the following through your athlete folder. For each one: the baseline trials '
+                 '(your normal state, at least 2) and 1 testing trial, each with its date.', '']
+        for it in items:
+            lines.append(f"- {it['pipeline_id']} {it['name']}: {it['baselines']} baseline trials + 1 testing trial"
+                         + (f". Conditions: {it['conditions']}" if it.get('conditions') else ''))
+        if note:
+            lines += ['', note]
+        lines += ['', f'Your folder: {link}', '', 'Keep the link to yourself. It cannot show your data to anyone.']
+        return '\n'.join(lines)
+
+    @router.get('/connectors/athletes/{aid}/instructions')
+    def plan_get(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            return {'instructions': latest_plan(db, aid)}
+
+    @router.post('/connectors/athletes/{aid}/instructions', status_code=201)
+    def plan_send(aid: str, body: PlanBody, request: Request):
+        """Save the coach's instructions (what to send, how many baselines, conditions) and send them with the folder link."""
+        items = []
+        for it in body.items:
+            part = athlete_folder.part(it.pipeline_id, it.module_id)
+            if part is None or part['mode'] not in ('file', 'export', 'mixed'):
+                raise HTTPException(422, f'{it.pipeline_id} {it.module_id} is not something the athlete sends.')
+            items.append({'pipeline_id': it.pipeline_id, 'module_id': it.module_id, 'name': part['name'], 'mode': part['mode'],
+                          'baselines': it.baselines, 'tests': 1, 'conditions': (it.conditions or '').strip()})
+        email = (body.email or '').strip() or None
+        if email and ('@' not in email or any(c in email for c in ' <>,;"\'')):
+            raise HTTPException(422, 'That email address does not look right.')
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            link_row = drop_link(db, aid)
+        if link_row is None:
+            drop_new(aid, DropBody(email=None, tz=body.tz), request)
+            with database() as db:
+                link_row = drop_link(db, aid)
+        link = drop_out(link_row, request)['link']
+        text = plan_text(ath['name'], items, (body.note or '').strip(), link)
+        delivery = {'mode': 'none', 'sent': False}
+        if email:
+            msg = EmailMessage()
+            msg['Subject'] = 'What your coach asks you to send'
+            msg['To'] = email
+            msg.set_content(text)
+            delivery = mailer.send(msg)
+        pid = str(uuid4())
+        with LOCK, database() as db:
+            db.execute('INSERT INTO athlete_instructions VALUES(?,?,?,?,?,?,?)',
+                       (pid, aid, json.dumps(items), (body.note or '').strip(), ctx.now(), ctx.now(), json.dumps({**delivery, 'email': email})))
+        return {'id': pid, 'items': items, 'link': link, 'text': text, 'delivery': delivery, 'mail': mailer.status()}
+
+    # ------------------------------------------------------------------ coach: the athlete's folder
+    @router.get('/connectors/folder')
+    def folder_shelves():
+        return {'shelves': athlete_folder.shelves()}
+
+    def inbox_out(x):
+        return {k: x[k] for k in ('id', 'pipeline_id', 'module_id', 'kind', 'filename', 'size', 'sha256', 'export_id',
+                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date')}
+
+    def trials_of(rows):
+        """Files grouped into the athlete's trials (one send = one trial), oldest first, numbered per role."""
+        out = {}
+        for x in sorted(rows, key=lambda x: x['received_at']):
+            t = out.setdefault(x['trial_id'] or x['id'], {'trial_id': x['trial_id'] or x['id'], 'pipeline_id': x['pipeline_id'],
+                                                         'module_id': x['module_id'], 'role': x['role'], 'date': x['trial_date'],
+                                                         'received_at': x['received_at'], 'files': [], 'imported_at': x['imported_at'],
+                                                         'imported_role': x['imported_role']})
+            t['files'].append(inbox_out(x))
+        n = {}
+        for t in out.values():
+            k = (t['pipeline_id'], t['module_id'], t['role'])
+            n[k] = n.get(k, 0) + 1
+            t['number'] = n[k]
+        return list(out.values())
+
+    @router.get('/connectors/athletes/{aid}/inbox')
+    def inbox(aid: str, pipeline_id: str | None = None, module_id: str | None = None):
+        """What the athlete put in their folder: files waiting per part, and the exports whose sessions fit it."""
+        now = utc().isoformat()
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            inbox_sweep(db)
+            q = 'SELECT * FROM athlete_inbox WHERE athlete_id=? AND deleted_at IS NULL AND expires_at>=?'
+            args = [aid, now]
+            if pipeline_id:
+                q += ' AND pipeline_id=? AND module_id=?'
+                args += [pipeline_id, module_id or '']
+            rows = [dict(x) for x in db.execute(q + ' ORDER BY received_at DESC', args)]
+        files = [inbox_out(x) for x in rows if x['kind'] == 'file']
+        counts = {}
+        for t in trials_of([x for x in rows if x['kind'] == 'file']):
+            if not t['imported_at']:
+                k = f"{t['pipeline_id']}/{t['module_id']}"
+                counts[k] = counts.get(k, 0) + 1
+        part = athlete_folder.part(pipeline_id, module_id) if pipeline_id else None
+        sessions = []
+        if part and part.get('kind') or not pipeline_id:
+            for e in incoming(aid)['incoming']:
+                kinds = [part['kind']] if part else list(e['counts'])
+                n = sum(e['counts'].get(k, 0) for k in kinds if k != 'hrv')
+                if n:
+                    sessions.append({**e, 'fits_here': n})
+        return {'files': files, 'trials': trials_of([x for x in rows if x['kind'] == 'file']), 'exports': sessions, 'waiting': counts,
+                'waiting_total': sum(counts.values()) + sum(1 for e in sessions if not e['filed'])}
+
+    def inbox_row(db, aid, iid):
+        x = db.execute('SELECT * FROM athlete_inbox WHERE id=? AND athlete_id=? AND deleted_at IS NULL', (iid, aid)).fetchone()
+        if x is None or x['kind'] != 'file':
+            raise HTTPException(404, 'This file is no longer in the athlete\'s folder.')
+        return dict(x)
+
+    @router.get('/connectors/athletes/{aid}/inbox/{iid}/file')
+    def inbox_file(aid: str, iid: str):
+        with database() as db:
+            x = inbox_row(db, aid, iid)
+        path = inbox_dir() / x['id'] / x['stored_name']
+        if not path.is_file():
+            raise HTTPException(404, 'The file is missing.')
+        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream',
+                            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @router.post('/connectors/athletes/{aid}/inbox/{iid}/imported')
+    def inbox_imported(aid: str, iid: str, body: InboxDone):
+        with LOCK, database() as db:
+            x = inbox_row(db, aid, iid)
+            if x['imported_at']:
+                return {'imported': True, 'already': True, 'imported_at': x['imported_at'], 'role': x['imported_role']}
+            keep = (utc() + dt.timedelta(hours=IMPORTED_TTL_H)).isoformat()
+            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, expires_at=MIN(expires_at, ?) '
+                       'WHERE athlete_id=? AND (id=? OR trial_id=?)', (ctx.now(), body.role, keep, aid, iid, x['trial_id'] or iid))
+        return {'imported': True, 'already': False}
+
+    def new_files(db, aid):
+        """What the athlete sent that the coach has not imported yet, per part, and when the coach last imported."""
+        now = utc().isoformat()
+        rows = [dict(x) for x in db.execute('SELECT * FROM athlete_inbox WHERE athlete_id=? AND deleted_at IS NULL AND expires_at>=?',
+                                            (aid, now))]
+        last = max((x['imported_at'] for x in rows if x['imported_at']), default=None)
+        parts = {}
+        for t in trials_of([x for x in rows if x['kind'] == 'file']):
+            if t['imported_at']:
+                continue
+            k = (t['pipeline_id'], t['module_id'])
+            pr = parts.setdefault(k, {'pipeline_id': k[0], 'module_id': k[1], 'name': (athlete_folder.part(*k) or {}).get('name', k[1]),
+                                      'baseline': [], 'testing': [], 'exports': []})
+            pr['testing' if t['role'] == 'testing' else 'baseline'].append(t['date'] or t['received_at'][:10])
+        return {'last_import_at': last, 'parts': sorted(parts.values(), key=lambda p: (p['pipeline_id'], p['module_id']))}
+
+    @router.get('/connectors/athletes/{aid}/new')
+    def athlete_new(aid: str):
+        """Trials the athlete added since the coach's last import (never the ones already imported), plus app exports
+        with sessions not filed yet."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            inbox_sweep(db)
+            out = new_files(db, aid)
+        # weight only pre-fills the P07 form and HRV is never taken from an app, so neither counts as waiting
+        exports = [e for e in incoming(aid)['incoming'] if any(n for k, n in e['unfiled'].items() if k in ('sleep', 'activity'))]
+        out['exports'] = [{k: e[k] for k in ('export_id', 'source_name', 'received_at', 'counts', 'filed', 'from', 'to')} for e in exports]
+        # an export's nights/sessions go to the parts that read that kind (sleep -> P05, activity -> P11, weight -> P07)
+        for e in exports:
+            for sh in athlete_folder.shelves():
+                for x in sh['parts']:
+                    if x.get('kind') in ('sleep', 'activity') and e['unfiled'].get(x['kind']):
+                        k = (x['pipeline_id'], x['module_id'])
+                        pr = next((p for p in out['parts'] if (p['pipeline_id'], p['module_id']) == k), None)
+                        if pr is None:
+                            pr = {'pipeline_id': k[0], 'module_id': k[1], 'name': x['name'], 'baseline': [], 'testing': [], 'exports': []}
+                            out['parts'].append(pr)
+                        pr['exports'].append({'source_name': e['source_name'], 'n': e['unfiled'][x['kind']], 'kind': x['kind']})
+        out['parts'].sort(key=lambda p: (p['pipeline_id'], p['module_id']))
+        trials = sum(len(p['baseline']) + len(p['testing']) for p in out['parts'])
+        out['total'] = trials + len(exports)
+        return out
+
+    @router.get('/connectors/new')
+    def all_new():
+        """Per athlete: how many trials wait to be imported (for the team menu)."""
+        now = utc().isoformat()
+        with database() as db:
+            rows = db.execute('SELECT athlete_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox WHERE kind=\'file\' '
+                              'AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
+        return {'athletes': {x['athlete_id']: x['n'] for x in rows}}
+
+    @router.delete('/connectors/athletes/{aid}/inbox/{iid}')
+    def inbox_delete(aid: str, iid: str):
+        with LOCK, database() as db:
+            inbox_row(db, aid, iid)
+            shutil.rmtree(inbox_dir() / iid, ignore_errors=True)
+            db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (ctx.now(), iid))
+        return {'deleted': True}
+
+    # ------------------------------------------------------------------ provider side
+    def finish(request, pid, code, state, error):
+        p = provider(pid)
+        with LOCK, database() as db:
+            row = db.execute('SELECT * FROM connector_states WHERE state=?', (state or '',)).fetchone()
+            if row is None or row['provider'] != pid or row['used'] or row['expires_at'] < utc().isoformat():
+                return page(pages.result(False, p.name, 'This sign-in link is not valid any more. Start again from the Atlas.'), 400)
+            db.execute('UPDATE connector_states SET used=1 WHERE state=?', (state,))
+            row = dict(row)
+        if error or not code:
+            return page(pages.result(False, p.name, f'{p.name} did not grant access ({(error or "no code")[:60]}). Nothing was connected.'), 400)
+        with database() as db:
+            existing = account(db, row['athlete_id'], pid)
+        acc_id = existing['id'] if existing else str(uuid4())
+        try:
+            tokens = p.exchange_code(code, redirect_uri(request, pid), row['verifier'])
+            tokens = p.after_connect(tokens, acc_id)
+        except ConnectorError as exc:
+            return page(pages.result(False, p.name, str(exc)), 502)
+        consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': pages.consent_text(p),
+                   'demo': demo.enabled()}
+        with LOCK, database() as db:
+            if tokens.user_id:   # one provider account belongs to one athlete
+                other = db.execute('SELECT athlete_id FROM connector_accounts WHERE provider=? AND external_user_id=? AND athlete_id<>?',
+                                   (pid, tokens.user_id, row['athlete_id'])).fetchone()
+                if other and not demo.enabled():
+                    return page(pages.result(False, p.name, f'This {p.name} account is already connected to another athlete.'), 409)
+            sealed = vault.seal(tokens.to_dict(), acc_id)
+            if existing:
+                db.execute("UPDATE connector_accounts SET external_user_id=?, tokens=?, status='connected', consent=?, updated_at=?, last_error=NULL WHERE id=?",
+                           (tokens.user_id, sealed, json.dumps(consent), ctx.now(), acc_id))
+            else:
+                db.execute("INSERT INTO connector_accounts VALUES(?,?,?,?,?,'connected',?,?,?,NULL)",
+                           (acc_id, row['athlete_id'], pid, tokens.user_id, sealed, json.dumps(consent), ctx.now(), ctx.now()))
+            if row['invite_token']:
+                db.execute("UPDATE connector_invites SET status='used' WHERE token=?", (row['invite_token'],))
+            if pid == 'garmin' and demo.enabled():      # SYNTHETIC: what Garmin would push after the next syncs
+                payload = demo.garmin_push(user_id=tokens.user_id)
+                for key, kind in (('sleeps', 'sleep'), ('activities', 'activity'), ('bodyComps', 'weight')):
+                    for rec in payload[key]:
+                        store_cache(db, acc_id, kind, rec)
+        return page(pages.result(True, p.name, f'{p.name} is connected. Your coach can now choose which sessions to file.'))
+
+    @router.get('/connectors/{pid}/callback', include_in_schema=False)
+    def callback(pid: str, request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
+        return finish(request, pid, code, state, error)
+
+    @router.post('/connectors/garmin/push', include_in_schema=False)
+    async def garmin_push(request: Request):
+        p = provider('garmin')
+        cid, _ = p.credentials()
+        if not cid or request.headers.get('garmin-client-id') != cid:
+            raise HTTPException(401, 'Not from Garmin.')
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        stored = 0
+        with database() as db:
+            accounts = {r['external_user_id']: dict(r) for r in
+                        db.execute("SELECT * FROM connector_accounts WHERE provider='garmin' AND status='connected'")}
+        from .garmin import PUSH_KINDS
+        for key, kind in PUSH_KINDS.items():
+            for rec in body.get(key) or []:
+                a = accounts.get(str(rec.get('userId')))
+                if not a:
+                    continue
+                recs = [rec]
+                if rec.get('callbackURL'):          # PING: fetch what was announced
+                    try:
+                        recs = p.fetch_callback(tokens_of(p, a), rec['callbackURL'])
+                    except (ConnectorError, HTTPException):
+                        continue
+                with LOCK, database() as db:
+                    for r in recs:
+                        store_cache(db, a['id'], kind, r)
+                        stored += 1
+        for d in body.get('deregistrations') or []:
+            a = accounts.get(str(d.get('userId')))
+            if a:
+                with LOCK, database() as db:
+                    db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+                    db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, "
+                               "last_error='The athlete removed the Atlas in Garmin Connect.' WHERE id=?", (ctx.now(), a['id']))
+        return {'stored': stored}
+
+    # ------------------------------------------------------------------ athlete link
+    def invite_row(token):
+        if not token or len(token) > 100:
+            return None
+        with database() as db:
+            r = db.execute('SELECT * FROM connector_invites WHERE token=?', (token,)).fetchone()
+            if r is None:
+                return None
+            r = dict(r)
+            r['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (r['athlete_id'],)).fetchone() or {'name': ''})['name']
+        return r
+
+    @app.get('/connect/{token}', include_in_schema=False)
+    def connect_landing(token: str, request: Request):
+        r = invite_row(token)
+        if r is None or r['status'] != 'sent' or r['expires_at'] < utc().isoformat():
+            return page(pages.result(False, 'App', 'This link has expired or was already used. Ask your coach for a new one.'), 410)
+        p = provider(r['provider'])
+        first = (r['athlete_name'] or '').split()[0] if (r['athlete_name'] or '').strip() else ''
+        return page(pages.landing(p, first, f'/connect/{token}/go', r['expires_at'][:16].replace('T', ' ')))
+
+    @app.get('/connect/{token}/go', include_in_schema=False)
+    def connect_go(token: str, request: Request):
+        r = invite_row(token)
+        if r is None or r['status'] != 'sent' or r['expires_at'] < utc().isoformat():
+            return page(pages.result(False, 'App', 'This link has expired or was already used. Ask your coach for a new one.'), 410)
+        with LOCK, database() as db:
+            state, challenge = new_state(db, r['athlete_id'], r['provider'], 'athlete_link', token)
+        return RedirectResponse(auth_url(request, r['provider'], state, challenge), status_code=303)

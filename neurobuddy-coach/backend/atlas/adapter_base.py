@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from . import render
+from . import baseline, render
 from .baseline import MetricConfig
 from .render import esc, num
 
@@ -42,7 +42,7 @@ class Adapter:
     settings: list[dict] = []          # UI schema: {id,label,type:text|number|select,options,default,help,min,max,step}
     default_params: dict = {}
     min_baseline_shelves: int = 1
-    min_baseline_sessions: int = 3
+    min_baseline_sessions: int = baseline.MIN_BASELINE_SESSIONS
     synthetic_only: bool = False       # true when the spec says no real data source exists yet
     fixtures: list[dict] = []          # {id,label,note,files:[relative paths under fixtures/]}
     limitations: list[str] = []
@@ -52,6 +52,10 @@ class Adapter:
     # ---- contract
     def all_settings(self) -> list[dict]:
         return list(self.settings) + [THRESHOLD_FIELD]
+
+    def report_settings(self, analysis: dict) -> list[dict]:
+        """Settings shown in a report's section 2 (an adapter can leave out ones that did not apply)."""
+        return self.settings
 
     def clean_params(self, raw: dict | None) -> dict:
         defaults = {**self.default_params, 'threshold_sd': THRESHOLD_FIELD['default']}
@@ -121,6 +125,8 @@ class Adapter:
     def catalogue(self) -> dict:
         return {'engine': self.engine_version, 'settings': self.all_settings(), 'accept': ','.join(self.suffixes),
                 'intake_note': self.intake_note, 'synthetic_only': self.synthetic_only,
+                'reference_footage': bool(getattr(self, 'reference_footage', False)),
+                'entry_form': getattr(self, 'entry_form', None), 'entry_keeps_upload': getattr(self, 'entry_keeps_upload', False), 'entry_options': getattr(self, 'entry_options', {}),
                 'min_baseline_shelves': self.min_baseline_shelves, 'min_baseline_sessions': self.min_baseline_sessions,
                 'fixtures': [{'id': f['id'], 'label': f['label'], 'note': f.get('note', '')} for f in self.fixtures],
                 'metrics': [{'id': m.metric_id, 'label': m.label, 'unit': m.unit, 'min_sessions': m.min_sessions,
@@ -185,12 +191,15 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
             f'<p class="note">Report <code>{esc(ctx["report_id"])}</code> · revision {ctx["revision"]} · quality '
             f'<strong>{esc(quality)}</strong></p>']
     if ctx.get('synthetic'):
-        body.append(SYNTHETIC_BANNER)
+        note = prov.get('synthetic_note')
+        body.append(SYNTHETIC_BANNER if not note else
+                    '<div class="card" style="border-color:#b8860b;background:#2a2410"><strong>SYNTHETIC DATA.</strong> '
+                    f'{esc(note)}</div>')
     if prov.get('research_only'):
         body.append('<div class="card" style="border-color:#a65365;background:#2a1820"><strong>RESEARCH USE ONLY.</strong> '
                     f'Made from {esc(prov.get("provider_name"))} under the {esc(prov.get("license"))}. '
                     'Do not share this report or its data outside your research team.</div>')
-    elif prov.get('dataset') and prov.get('provider', '').startswith('dataset:'):
+    elif prov.get('dataset') and prov.get('provider', '').startswith('dataset:') and not prov.get('synthetic'):
         body.append(f'<div class="card"><strong>Public dataset.</strong> {esc(prov.get("provider_name"))} '
                     f'({esc(prov.get("version"))}), record {esc(prov.get("record"))}. Real measurements of a study '
                     f'participant, not of your athlete. Licence: {esc(prov.get("license"))}.</div>')
@@ -206,7 +215,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     body.append('<h2>2. Protocol, parameters and quality control</h2>')
     params = a.get('params') or {}
     pairs = [('Protocol / compatibility key', adapter.protocol_label(params))]
-    pairs += [(f['label'], params.get(f['id'])) for f in adapter.settings if f['id'] in params and f['id'] != 'protocol']
+    pairs += [(f['label'], params.get(f['id'])) for f in adapter.report_settings(a) if f['id'] in params and f['id'] != 'protocol']
     pairs += adapter.qc_rows(a)
     pairs.append(('Sessions in this shelf', len(a.get('sessions') or [])))
     body.append(render.kv(pairs))
@@ -225,15 +234,17 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
                         f'available; at least {need} needed. No deviation is computed for those metrics.</p>')
         body.append(render.table(
             ['Date', 'Metric', 'Test', 'Baseline reference', 'Personal range (±SD threshold)', 'n', 'Model', 'Version'],
-            [[esc(c.get('date') or ''), esc(c['label']), f'{num(c["value"])} {esc(c["unit"])}', num(c.get('baseline')),
+            [[esc(c.get('date') or ''), esc(c['label']), f'{esc((c.get("extra") or {}).get("censored") or num(c["value"]))} {esc(c["unit"])}', num(c.get('baseline')),
               f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
               esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
               f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
         for tr in ctx.get('trends') or []:
             body.append(render.trend_chart(tr))
+    if 'cross_refs' in ctx:
+        body.append(render.cross_reference_block(ctx['cross_refs']))
     metrics = ctx.get('metrics') or adapter.metrics
     body.append(render.stats_block(threshold_sd=(a.get('params') or {}).get('threshold_sd', 3.0),
-                                   min_sessions=max((m.min_sessions for m in metrics), default=3),
+                                   min_sessions=max((m.min_sessions for m in metrics), default=baseline.MIN_BASELINE_SESSIONS),
                                    log_metrics=[m.label for m in metrics if m.transform == 'log'],
                                    excluded=ctx.get('excluded'), mode=ctx['mode']))
     body.append('<h2>5. Elevated, reduced and otherwise abnormal metrics</h2>')
@@ -256,7 +267,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     body.append('</ul>')
     body.append('<h2>7. Method and artifact provenance</h2>')
     body.append(adapter.method_html + f'<p class="note">Engine {esc(adapter.engine_version)}. Baseline service '
-                'atlas-baseline/1: sample SD (ddof = 1), test sessions excluded from their own reference, '
+                f'{esc(baseline.METHOD_VERSION)}: sample SD (ddof = 1), test sessions excluded from their own reference, '
                 'flags at ±threshold SD (a configurable working hypothesis).</p>')
     files = ctx['shelf'].get('files') or []
     body.append(render.table(['File', 'Bytes', 'SHA-256'],

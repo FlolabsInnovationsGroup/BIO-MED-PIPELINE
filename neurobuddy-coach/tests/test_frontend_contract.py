@@ -63,3 +63,41 @@ def test_team_result_shows_one_separate_report_per_athlete():
     assert "function showTeamResults(" in script
     assert "data-download-report-html" in script and "data-download-report-md" in script
     assert "separate athlete report(s)" in script
+
+
+def test_guided_intake_is_an_extra_front_door():
+    """Owner 2026-12-06: one chat fills every pipeline; the manual pipeline pages stay unchanged."""
+    import re
+    page, script = source("Index.html"), source("v2/atlas.js")
+    assert 'data-view="intake"' in page and 'id="view-intake"' in page
+    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];" in script
+    # Every intake element the script uses exists in the page.
+    for el in set(re.findall(r"\$\('(intake-[a-z-]+)'\)", script)):
+        assert f'id="{el}"' in page or f'id="{el}"' in script, el   # static, or rendered by the script
+    # Same click handler and endpoints as the pipeline directory; the manual page keeps its own listener.
+    assert "$('atlas-tree').addEventListener('click', treeClick);" in script
+    assert "if (st.intake.pid) treeClick(e);" in script
+    # Answers fill the same entry forms and are saved with the same functions as the pipeline pages.
+    for call in ("post('/v3/jobs/validate', body)", "post('/v3/jobs', body)", "post('/v2/jobs', {mode: 'athlete'",
+                 "`/v2/athletes/${st.intake.athlete_id}/recordings`", "post('/v3/teams', {name:", "post('/v3/athletes', {team_id: team.id",
+                 "post('/v3/ai/jobs'", "body.innerHTML = entryForm(part, m); wireEntry(part, m);",
+                 "await saveEntry(st.intake.athlete_id, m, part, role)", "await saveFileEntry(st.intake.athlete_id, m, part, role)",
+                 "await sendCheckin(st.intake.athlete_id, role)", "post(`/v3/shelves/${shelf.id}/fixture`"):
+        assert call in script, call
+    # Manual entry dialog uses the same extracted wiring.
+    assert "$('atlas-entry-body').innerHTML = entryForm(part, m);" in script and script.count("wireEntry(part, m)") == 3
+    # Uploads in the intake are "+" buttons, not bare "Choose file" inputs.
+    assert 'class="intake-plus-btn" aria-hidden="true">+</span>' in script
+    # Owner examples: P02 asks how many baselines; P08 asks about a flight; HRV asks for heart rate data.
+    assert "How many baseline EEG recordings will you add" in script
+    assert "Did the athlete fly before this day?" in script
+    assert "please upload the heart rate data" in script
+
+
+def test_ai_tab_offers_ideal_training_protocol():
+    """Owner 2026-12-07 02:39Z: an option in AI analysis to create an ideal training protocol."""
+    page = (ROOT / 'Index.html').read_text(encoding='utf-8')
+    script = (ROOT / 'v2' / 'atlas.js').read_text(encoding='utf-8')
+    for el in ('ai-protocol', 'ai-protocol-create', 'ai-protocol-body'):
+        assert f'id="{el}"' in page
+    assert 'Create ideal training protocol' in page and "'/v3/ai/protocol/'" in script

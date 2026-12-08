@@ -15,7 +15,10 @@ import json
 import math
 import statistics
 
-METHOD_VERSION = 'atlas-baseline/1'
+METHOD_VERSION = 'atlas-baseline/2'
+# Owner decision 2026-12-05: at least 2 earlier sessions (any number more is used), exactly 1 test per comparison.
+# With n = 2 the sample SD has 1 degree of freedom, so the personal range is wide and imprecise; reports say so.
+MIN_BASELINE_SESSIONS = 2
 
 
 @dataclass(frozen=True)
@@ -23,7 +26,7 @@ class MetricConfig:
     metric_id: str
     label: str
     unit: str
-    min_sessions: int = 3
+    min_sessions: int = MIN_BASELINE_SESSIONS
     transform: str | None = None          # 'log' models ln(value); the reference is reported back in the original unit
     threshold_sd: float = 3.0             # flag when |z| >= threshold (configurable hypothesis, not a validated cut-off)
     pct_meaningful: bool = True           # False for metrics where % of the mean is not meaningful

@@ -188,8 +188,9 @@ class CardioAdapter(Adapter):
                                                   if v[m.metric_id] is not None])
         pts = [(t, h) for t, h, _ in a['detail']['samples']]
         out += render.line_svg(pts, title='Heart rate', x_label='Time (s)', y_label='HR (bpm)',
-                               markers=[(a['detail']['t_end'], v['hr.end_exercise_bpm'])])
-        out += '<p class="note">Red dot: end of exercise; HRR is measured from this point.</p>'
+                               markers=[(a['detail']['t_end'], v['hr.end_exercise_bpm'])] if v['hr.end_exercise_bpm'] is not None else [])
+        out += ('<p class="note">Red dot: end of exercise; HRR is measured from this point.</p>' if v['hr.end_exercise_bpm'] is not None
+                else '<p class="note">No end-of-exercise HR (see quality notes), so HR recovery is not measured. The curve shows the raw samples.</p>')
         t_end = a['detail']['t_end']
         rec = [(t - t_end, h) for t, h, _ in a['detail']['samples'] if t >= t_end]
         marks = [(lag, v['hr.end_exercise_bpm'] - v[k]) for lag, k in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm'))
@@ -197,7 +198,7 @@ class CardioAdapter(Adapter):
         if len(rec) > 1:
             out += render.line_svg(rec, title='Heart-rate recovery', x_label='Time after end of exercise (s)', y_label='HR (bpm)',
                                    markers=marks)
-            out += ('<p class="note">Red dots: HR at +30, +60 and +120 s. '
+            out += '' if not marks else ('<p class="note">Red dots: HR at +30, +60 and +120 s. '
                     + '; '.join(f'HRR{lag} = {num(v["hr.end_exercise_bpm"] - y)} bpm' for lag, y in marks) + '.</p>')
         return out
 

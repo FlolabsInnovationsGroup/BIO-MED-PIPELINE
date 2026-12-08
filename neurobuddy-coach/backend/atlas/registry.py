@@ -35,38 +35,67 @@ PIPELINES = [
                  _m('neurofeedback', 'Neurofeedback', DEFERRED)]},
     {'id': 'P03', 'slug': 'biomechanical', 'name': 'Biomechanical',
      'scope': 'Gait, running, joint kinematics, force, EMG and symmetry.',
-     'modules': [_m('gait', 'Gait / running'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
+     'modules': [_m('gait', 'Gait / running', IMPLEMENTED, engine='atlas.gait'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
                  _m('emg', 'EMG'), _m('symmetry', 'Symmetry')]},
-    {'id': 'P04', 'slug': 'performance', 'name': 'Performance & endurance',
-     'scope': 'Strength, power, sprint, acceleration, endurance, workload, agility and VO2 max.',
-     'modules': [_m('strength_power', 'Strength / power'), _m('sprint', 'Sprint / acceleration'),
-                 _m('endurance', 'Endurance'), _m('workload', 'Workload'), _m('agility', 'Agility'),
+    {'id': 'P04', 'slug': 'performance', 'name': 'Endurance and performance',
+     'scope': 'Strength (exercise + weight per session), sprints (distance, time and a video of the athlete sprinting) and '
+              'endurance (distance, time and a running video; running economy only with oxygen uptake, otherwise labelled proxies).',
+     'modules': [_m('strength', 'Strength', IMPLEMENTED, engine='atlas.strength'),
+                 _m('sprint', 'Sprints', IMPLEMENTED, engine='atlas.sprint'),
+                 _m('endurance', 'Endurance', IMPLEMENTED, engine='atlas.endurance'),
+                 _m('workload', 'Workload'), _m('agility', 'Agility'),
                  _m('vo2max_ref', 'VO2 max (from P01, not recomputed)', REFERENCE, references='P01/vo2max')]},
-    {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery & readiness',
-     'scope': 'Sleep, HRV and RHR trends, wellness, recovery and readiness.',
-     'modules': [_m('sleep', 'Sleep'), _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'), _m('wellness', 'Wellness'),
+    {'id': 'P05', 'slug': 'recovery', 'name': 'Recovery and readiness',
+     'scope': 'Typed morning check-ins (sleep, a five-item wellness questionnaire, muscle soreness, perceived recovery, '
+              'resting heart rate with HRV), overnight sleep studies (PSG EDF + hypnogram, sleep EEG with the Neuro-Buddy '
+              'method) and recovery blood markers, each against the athlete\'s own baseline; P01 resting HRV and RHR shown '
+              'alongside. No composite readiness score (none is validated).',
+     'modules': [_m('sleep', 'Sleep', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('wellness', 'Wellness', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('soreness', 'Muscle soreness', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('perceived_recovery', 'Perceived recovery', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('morning_hr', 'Morning heart rate and HRV', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('sleep_study', 'Sleep study (PSG / EDF, sleep EEG)', IMPLEMENTED, engine='atlas.sleep_study'),
+                 _m('recovery_blood', 'Recovery blood markers', IMPLEMENTED, engine='atlas.recovery'),
+                 _m('hrv_trend', 'HRV / RHR trends (from P01)', REFERENCE, references='P01/hrv'),
                  _m('readiness', 'Recovery / readiness')]},
     {'id': 'P06', 'slug': 'psychological', 'name': 'Psychological & behavioral',
-     'scope': 'Mood, motivation, RPE, stress, consistency and competitive psychology.',
-     'modules': [_m('checkin', 'Mood / motivation / stress check-in'), _m('rpe', 'RPE'),
+     'scope': 'Emailed mood / motivation / stress check-in (BRUMS, DASS-21 stress items, WHO-5, Atlas motivation, mindset '
+              'and workload items, open questions) against the athlete\'s own baseline; RPE and consistency planned. '
+              'Monitoring only, never a diagnosis.',
+     'modules': [_m('checkin', 'Mood / motivation / stress check-in', IMPLEMENTED, engine='atlas.checkin'), _m('rpe', 'RPE'),
                  _m('consistency', 'Consistency')]},
     {'id': 'P07', 'slug': 'nutrition', 'name': 'Nutrition & metabolic',
-     'scope': 'Food, hydration, energy balance and metabolic markers.',
-     'modules': [_m('intake', 'Food intake'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
+     'scope': 'Body weight, body fat % (per method) and the day\'s food intake: coach types foods and grams, Atlas computes '
+              'energy, carbohydrate, protein, fat, fibre, vitamins and minerals from USDA FoodData Central, against the '
+              'athlete\'s own baseline days. Hydration, energy balance and metabolic markers planned.',
+     'modules': [_m('intake', 'Body composition and daily food intake', IMPLEMENTED, engine='atlas.nutrition'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
                  _m('metabolic', 'Metabolic markers')]},
     {'id': 'P08', 'slug': 'environment', 'name': 'Environment & context',
-     'scope': 'Weather, altitude, travel, surface and routine.',
-     'modules': [_m('weather', 'Weather / altitude'), _m('travel', 'Travel'), _m('surface', 'Surface / routine')]},
+     'scope': 'Weather where the athlete trains (temperature, humidity, heat index, estimated WBGT, wind, altitude) sourced '
+              'from MET Norway or typed, and the last flight (start and end city, local times) for time zones crossed and '
+              'jet lag, against the athlete\'s own baseline days. Surface and routine planned.',
+     'modules': [_m('conditions', 'Weather, heat and travel', IMPLEMENTED, engine='atlas.environment'),
+                 _m('surface', 'Surface / routine')]},
     {'id': 'P09', 'slug': 'injury', 'name': 'Injury prevention',
-     'scope': 'Workload, movement deviations, asymmetry and return to performance.',
-     'modules': [_m('load', 'Acute / chronic load'), _m('asymmetry', 'Asymmetry'),
-                 _m('return', 'Return to performance')]},
-    {'id': 'P10', 'slug': 'intelligence', 'name': 'Personalized intelligence',
-     'scope': 'Cross-pipeline evidence selection, correlations, anomaly flags and AI interpretation. Uses reports, not raw data.',
+     'scope': 'Blood markers linked to injury risk (25-OH vitamin D, ferritin, haemoglobin, CK, CRP, testosterone) from the '
+              'lab report PDF, resting EEG against the athlete\'s own baseline, and screening tests with published links to '
+              'injury (Nordic hamstring force, hip adduction : abduction, single-leg hop symmetry, Y-balance, reaction '
+              'time). Changes from baseline and associations only: no injury-risk score (Bahr 2016).',
+     'modules': [_m('injury_blood', 'Blood markers linked to injury risk', IMPLEMENTED, engine='atlas.injury'),
+                 _m('injury_eeg', 'Resting EEG vs own baseline', IMPLEMENTED, engine='atlas.injury'),
+                 _m('injury_screen', 'Injury screening tests', IMPLEMENTED, engine='atlas.injury'),
+                 _m('load', 'Acute / chronic load'), _m('return', 'Return to performance')]},
+    # Owner 2026-12-06: P10 is no longer a pipeline card; the AI Analysis section does this job. The id stays so AI
+    # reports already filed under P10 keep loading.
+    {'id': 'P10', 'slug': 'intelligence', 'name': 'AI analysis', 'hidden': True,
+     'scope': 'AI analysis of selected reports (AI Analysis section). Uses reports, not raw data.',
      'modules': [_m('ai_analysis', 'AI evidence analysis', IMPLEMENTED, engine='atlas.ai')]},
     {'id': 'P11', 'slug': 'competition', 'name': 'Competition',
-     'scope': 'Pre-event, in-event, post-event and historical comparison.',
-     'modules': [_m('pre_event', 'Pre-event'), _m('in_event', 'In-event'), _m('post_event', 'Post-event'),
+     'scope': 'Athletic comparison per sport and event: time over a distance (running, cycling, swimming, rowing) or weight '
+              'lifted, with an optional side-view video of the movement (running, cycling and lifting analysed with the '
+              'P03 pose engine), against the athlete\'s own baselines of the same event.',
+     'modules': [_m('event', 'Sport and event performance', IMPLEMENTED, engine='atlas.competition'),
                  _m('history', 'Historical comparison')]},
 ]
 
@@ -148,7 +177,7 @@ PROVIDERS = {
     'oura': {'id': 'oura', 'name': 'Oura v2', 'kind': 'app', 'status': PLANNED, 'modules': ['P05/sleep', 'P05/readiness'],
              'requirements': 'Registered app and OAuth with sleep/readiness scopes.'},
     'sleep_edf': {'id': 'sleep_edf', 'name': 'PhysioNet Sleep-EDF Expanded', 'kind': 'public_dataset',
-                  'status': PLANNED, 'modules': ['P05/sleep'], 'dataset_url': 'https://physionet.org/content/sleep-edfx/1.0.0/'},
+                  'status': IMPLEMENTED, 'modules': ['P05/sleep_study'], 'dataset_url': 'https://physionet.org/content/sleep-edfx/1.0.0/'},
     'soccermon': {'id': 'soccermon', 'name': 'SoccerMon', 'kind': 'public_dataset', 'status': PLANNED,
                   'modules': ['P04/workload', 'P06/checkin', 'P09/load', 'P11/history'],
                   'dataset_url': 'https://datasets.simula.no/soccermon/'},
@@ -177,3 +206,8 @@ def referencing_modules(pipeline_id: str, module_id: str) -> list[tuple[str, str
     """Reference modules that show this module's observations (for example P04/vo2max_ref for P01/vo2max)."""
     key = f'{pipeline_id}/{module_id}'
     return [(p['id'], m['id']) for p in PIPELINES for m in p['modules'] if m.get('references') == key]
+
+
+def pipeline_of(module_id: str) -> str | None:
+    """The pipeline that owns a module ID (module IDs are unique across pipelines)."""
+    return next((p['id'] for p in PIPELINES for m in p['modules'] if m['id'] == module_id and m.get('status') != REFERENCE), None)

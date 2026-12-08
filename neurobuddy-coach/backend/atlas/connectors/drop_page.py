@@ -1,0 +1,236 @@
+"""The athlete's personal drop page (/drop/<token>): plain HTML form, no script, no tracking, no login (owner rule).
+
+The athlete downloads a file from their own app (Garmin, WHOOP, Oura, Apple Health, Polar Flow, Google Takeout) and
+drops it here. The export readers (exports.py) list what it holds in the coach's Incoming tray; the coach files it.
+The page never shows the athlete any of their data back, only what was received.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from html import escape
+
+from ..checkin_page import _shell
+
+ACCEPT = '.zip,.xml,.fit,.csv,.json'
+VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
+WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
+         'hrv': ('day of HRV / resting heart rate', 'days of HRV / resting heart rate')}
+
+# How to get each app's file. Checked against the providers' help pages on 2026-12-08 (see docs/ATLAS_STATUS.md).
+HOW = [
+    {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com/modern/activities',
+     'steps': 'One session: open the activity, the gear (or ... ) menu, Export Original. You get a .zip with the .fit file '
+              'inside: drop the .zip as it is. Everything: Account settings, Data Management, Export Your Data (emailed).'},
+    {'name': 'Polar Flow', 'url': 'https://flow.polar.com/diary',
+     'steps': 'Diary, open the session, Export (top right), FIT.'},
+    {'name': 'WHOOP', 'url': 'https://app.whoop.com',
+     'steps': 'In the app: menu (bottom right), Data Export, pick the dates, Export. WHOOP emails a link to the file.'},
+    {'name': 'Oura', 'url': 'https://membership.ouraring.com',
+     'steps': 'Membership Hub, Export data, Request your data. It can take days; Oura emails you when it is ready. '
+              'Oura data is never sent to the AI analysis (Oura\'s terms).'},
+    {'name': 'Apple Health', 'url': None,
+     'steps': 'iPhone Health app: your picture (top right), Export All Health Data, then share export.zip to this page '
+              'or save it to Files first. Garmin, WHOOP, Oura, Polar and most scales can sync into Apple Health.'},
+    {'name': 'Fitbit (Google Takeout)', 'url': 'https://takeout.google.com',
+     'steps': 'Deselect all, tick Fitbit only, export once as a .zip.'},
+]
+
+EXTRA_STYLE = """
+.plus{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:2px dashed #1f6feb;border-radius:16px;
+background:#f3f7ff;padding:28px 12px;cursor:pointer;text-align:center}
+.plus b{display:flex;align-items:center;justify-content:center;width:72px;height:72px;border-radius:50%;background:#1f6feb;color:#fff;
+font-size:44px;line-height:1;font-weight:400}
+.plus input{position:absolute;width:1px;height:1px;opacity:0}
+.plus:focus-within{outline:3px solid #9ec1ff}
+.chosen{display:none;color:#136c2e;font-weight:600}.plus:has(input:valid) .chosen{display:block}
+.plus:has(input:valid) .pick{display:none}
+.apps details{border-top:1px solid #eef1f4;padding:10px 0}.apps summary{font-weight:600;cursor:pointer}
+.apps a.open{display:inline-block;margin-top:6px;border:1px solid #1f6feb;color:#1f6feb;border-radius:8px;padding:6px 12px;text-decoration:none;font-weight:600}
+ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
+.folder{background:#fff;border:1px solid #dde3ea;border-radius:14px;padding:16px;margin:12px 0}
+.folder-head{display:flex;gap:12px;align-items:center}.folder-head h1{margin:0}.ficon{font-size:2.2rem}
+.badge{display:inline-block;background:#e7f0ff;color:#1f4fb3;border:1px solid #b9cff7;border-radius:999px;padding:1px 10px;font-size:.8rem;font-weight:700}
+.shelf{border:1px solid #dde3ea;border-radius:10px;margin:10px 0;background:#fafbfc}
+.shelf>summary{padding:12px;font-weight:700;cursor:pointer}.pid{display:inline-block;min-width:38px;color:#1f6feb}
+.item{border-top:1px solid #eef1f4;padding:10px 12px;background:#fff}.item-head{display:flex;justify-content:space-between;gap:8px}
+.sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
+.from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
+form.send{margin:8px 0 2px}form.send.small .plus{flex-direction:row;padding:8px 12px;justify-content:flex-start}
+form.send.small .plus b{width:36px;height:36px;font-size:26px}
+form.send button{display:none;margin-top:8px}form.send:has(input[type=file]:valid) button{display:inline-block}
+form.trial button{display:none!important}form.trial:has(input[type=file]:valid):has(input[type=date]:valid) button{display:inline-block!important}
+form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(input[type=file]:valid) .date{display:block}
+.date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
+.trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
+.trials-head{font-weight:700;font-size:.92rem}
+.plan{background:#fff8e6;border:1px solid #f0d58a;border-radius:12px;padding:12px 14px;margin:12px 0}.plan h2{margin:0 0 4px;font-size:1.05rem}
+.shelf.requested{border-color:#f0b429;background:#fffdf5}.req{font-size:.72rem;font-weight:700;color:#8a5a00;background:#fff1c2;border-radius:999px;padding:1px 8px}
+.item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
+"""
+
+
+def _page(title, body, manifest=None):
+    html = _shell(title, body).replace('</style>', EXTRA_STYLE + '</style>', 1)
+    if manifest:
+        html = html.replace('</head>', f'<link rel="manifest" href="{escape(manifest)}"></head>', 1)
+    return html
+
+
+def _first(name):
+    return (name or '').split()[0] if (name or '').strip() else ''
+
+
+def _plus(action: str, accept: str, label: str, small=False) -> str:
+    return (f'<form class="send{" small" if small else ""}" method="post" enctype="multipart/form-data" action="{escape(action)}">'
+            f'<label class="plus"><b aria-hidden="true">+</b><span class="pick">{escape(label)}</span>'
+            f'<span class="chosen">File chosen. Now tap Send.</span>'
+            f'<input type="file" name="upload" multiple required accept="{escape(accept)}" aria-label="{escape(label)}"></label>'
+            f'<button type="submit">Send</button></form>')
+
+
+def _trial_form(action: str, accept: str, role: str, n: int) -> str:
+    what = f'baseline trial {n + 1}' if role == 'baseline' else 'testing trial'
+    return (f'<form class="send small trial" method="post" enctype="multipart/form-data" action="{escape(action)}">'
+            f'<input type="hidden" name="role" value="{role}">'
+            f'<label class="plus"><b aria-hidden="true">+</b><span class="pick">Add {what}</span>'
+            f'<span class="chosen">File(s) chosen. Set the date, then tap Send.</span>'
+            f'<input type="file" name="upload" multiple required accept="{escape(accept)}" aria-label="Add {what}"></label>'
+            f'<label class="date">Date of this trial <input type="date" name="date" required max="{dt.date.today().isoformat()}"></label>'
+            f'<button type="submit">Send {what}</button></form>')
+
+
+def _trials(action: str, accept: str, trials: list[dict]) -> str:
+    out = []
+    for role, title, need in (('baseline', 'Baseline trials', 'at least 2'), ('testing', 'Testing trials', '1 per round')):
+        mine = [t for t in trials if t['role'] == role]
+        rows = ''.join(f'<li><b>{"Baseline" if role == "baseline" else "Testing"} {t["number"]}</b> · {escape(t["date"] or "no date")} · '
+                       f'{escape(", ".join(f["filename"] for f in t["files"]))}{" · imported by your coach" if t["imported_at"] else ""}</li>'
+                       for t in mine)
+        out.append(f'<div class="trials {role}"><div class="trials-head">{title} <span class="small">({len(mine)}, {need})</span></div>'
+                   f'{f"<ul class=small>{rows}</ul>" if rows else ""}{_trial_form(action, accept, role, len(mine))}</div>')
+    old = [t for t in trials if t['role'] not in ('baseline', 'testing')]
+    if old:
+        out.append('<ul class="small">' + ''.join(f'<li>{escape(", ".join(f["filename"] for f in t["files"]))} (no trial label)</li>' for t in old) + '</ul>')
+    return ''.join(out)
+
+
+def _plan_card(plan, asked) -> str:
+    if not plan:
+        return ''
+    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {i["baselines"]} baseline trials + 1 testing trial'
+                   f'{(". " + escape(i["conditions"])) if i.get("conditions") else ""}</li>' for i in asked.values())
+    return (f'<div class="plan"><h2>What your coach asks you to send</h2><ul class="small">{rows}</ul>'
+            f'{("<p class=small>" + escape(plan["note"]) + "</p>") if plan.get("note") else ""}'
+            f'<p class="small">Sent {escape((plan.get("sent_at") or plan.get("created_at") or "")[:10])}. The shelves below are opened for you.</p></div>')
+
+
+def _platforms(ps: list[dict]) -> str:
+    if not ps:
+        return ''
+    rows = ''.join(
+        f'<li><b>{escape(x["name"])}</b>{(": " + escape(x["how"])) if x.get("how") else ""}'
+        + (f' <a class="open" href="{escape(x["url"])}" target="_blank" rel="noopener noreferrer">Open</a>' if x.get('url') else '')
+        + '</li>' for x in ps)
+    return f'<details class="from"><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+
+
+def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
+         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None) -> str:
+    sent, trials = sent or {}, trials or {}
+    asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
+    asked_pipes = {k.split('/')[0] for k in asked}
+    first = _first(athlete_name)
+    parts_html = []
+    for sh in shelves or []:
+        rows = []
+        n_sent = 0
+        for x in sh['parts']:
+            key = f"{x['pipeline_id']}/{x['module_id']}"
+            got = sent.get(key, 0)
+            n_sent += got
+            action = f'/drop/{token}/{x["pipeline_id"]}/{x["module_id"]}'
+            if x['mode'] == 'file':
+                act = _trials(action, x['accept'], trials.get(key, []))
+            elif x['mode'] == 'mixed':
+                vid = ','.join(a for a in x['accept'].split(',') if a in VIDEO_EXT)
+                act = ('<p class="small">A watch export: the Atlas finds the sessions in it.</p>'
+                       + _plus(action, ','.join(a for a in x['accept'].split(',') if a not in VIDEO_EXT), 'Add a watch export', small=True)
+                       + '<p class="small">Or a video of the event, one trial at a time:</p>' + _trials(action, vid, trials.get(key, [])))
+            elif x['mode'] == 'export':
+                act = _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
+            elif x['mode'] == 'checkin':
+                act = '<p class="small">Your coach emails you a short check-in for this.</p>'
+            else:
+                act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
+            ask = asked.get(key)
+            if ask:
+                mine = trials.get(key, [])
+                nb = sum(1 for t in mine if t['role'] == 'baseline')
+                nt = sum(1 for t in mine if t['role'] == 'testing')
+                act = (f'<p class="asked"><b>Your coach asks:</b> {ask["baselines"]} baseline trials + 1 testing trial'
+                       f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
+                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
+                       + '</p>' + act)
+            rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
+                        f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
+                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
+        req = sh['id'] in asked_pipes
+        parts_html.append(f'<details class="shelf{" requested" if req else ""}"{" open" if req else ""}><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
+                          f'{" <span class=req>asked by your coach</span>" if req else ""}'
+                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
+    return _page('My athlete folder', f"""
+<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}</div></div>
+{_plan_card(plan, asked)}
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
+testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
+{''.join(parts_html)}
+<details class="shelf"><summary><span class="pid">Any</span> A whole export from your app (the Atlas sorts it)</summary>
+<div class="item"><p class="small">Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit: send the export as it comes. The Atlas finds the
+nights, sessions and weigh-ins in it.</p>{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW])}
+{_plus(f'/drop/{token}', ACCEPT, 'Add an export')}</div></details>
+<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></div>
+<section class="card"><h2>What happens to your files</h2><ul class="small">
+<li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
+recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
+<li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
+<li>{escape(ai_note)}</li>
+<li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
+has it can send files to your coach (they cannot see your data).</li></ul></section>""",
+                 manifest=f'/drop/{token}/manifest.webmanifest')
+
+
+def received(token: str, results: list[dict]) -> str:
+    rows = []
+    for r in results:
+        if r.get('ok'):
+            what = ', '.join(f'{n} {WORDS[k][n != 1] if k in WORDS else k}' for k, n in r['counts'].items()) or 'nothing the Atlas can use'
+            rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})</li>')
+        else:
+            rows.append(f'<li class="no"><b>Not received</b>: {escape(r["filename"])}. {escape(r["error"])}</li>')
+    any_ok = any(r.get('ok') for r in results)
+    title = 'Received' if any_ok else 'Not received'
+    return _page(title, f"""
+<h1>{title}</h1>
+<div class="card{'' if any_ok else ' err'}"><ul class="got">{''.join(rows)}</ul>
+<p class="small">{'Your coach will see it in the Atlas.' if any_ok else 'Nothing was sent to your coach.'}</p>
+<p><a href="/drop/{escape(token)}">Back to my folder</a></p></div>""")
+
+
+def gone() -> str:
+    return _page('Link not active', '<h1>This link is not active</h1><div class="card err"><p>Your coach has replaced or '
+                                    'switched off this link. Ask your coach for the new one.</p></div>')
+
+
+def manifest(token: str, athlete_name: str) -> dict:
+    """Lets an Android phone add the page to the home screen and share files to it (Web Share Target).
+    Not tested on a phone yet."""
+    return {
+        'name': 'Send to my coach (Atlas)', 'short_name': 'Atlas drop',
+        'start_url': f'/drop/{token}', 'scope': f'/drop/{token}', 'display': 'standalone',
+        'background_color': '#f4f6f8', 'theme_color': '#1f6feb',
+        'icons': [{'src': '/v2/assets/atlas-hand-logo.png', 'sizes': '512x512', 'type': 'image/png'}],
+        'share_target': {'action': f'/drop/{token}', 'method': 'POST', 'enctype': 'multipart/form-data',
+                         'params': {'files': [{'name': 'upload', 'accept': ACCEPT.split(',') + [
+                             'application/zip', 'application/octet-stream', 'text/csv', 'application/json', 'text/xml']}]}},
+    }

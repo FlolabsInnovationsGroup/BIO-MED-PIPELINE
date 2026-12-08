@@ -204,6 +204,79 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     prev2 = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert any(e['report_id'] == child['report_id'] for e in prev2['excluded'])
 
+    # Coach chat beside the AI report (owner 2026-12-06 22:14Z): briefing first, then steer options + coach questions
+    rid = child['report_id']
+    asked = []
+
+    def fake_chat(system, messages, schema):
+        asked.append(messages)
+        assert 'EVIDENCE PACKAGE' in system[1]['text'] and system[1]['cache_control'] == {'type': 'ephemeral'}
+        first = len(messages) == 1
+        opts = [{'category': c, 'label': c, 'prompt': f'Ask about {c}'} for c in
+                ['niche_techniques', 'training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'training_protocol']]
+        return {'model': 'test-model', 'data': {
+            'pipelines': [{'pipeline_id': 'P01', 'name': 'Physiological', 'abnormal': f'RMSSD {rmssd["value"]:.1f} ms, also 777.7.',
+                           'interpretation': 'May relate to recovery.'}],
+            'combined': 'Only P01 has data.', 'reply': 'Briefing for **SYNTHETIC** data.' if first else 'Do *this*.',
+            'options': opts, 'coach_questions': ['Q1?', ' ', 'Q2?']}}
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_chat)
+    assert cli.get(f'/api/v3/ai/chat/{rid}').json()['turns'] == []
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={}).status_code == 202
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert c['status'] == 'idle' and len(c['turns']) == 2 and asked[0] == [{'role': 'user', 'content': 'Start the briefing.'}]
+    b = c['turns'][1]
+    assert [o['category'] for o in b['options']] == ['training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'niche_techniques']
+    assert b['coach_questions'] == ['Q1?', 'Q2?'] and b['numeric_warnings'] == ['777.7']
+    assert '<strong>SYNTHETIC</strong>' in b['reply_html'] and b['combined'] == 'Only P01 has data.'
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={}).status_code == 422          # follow-up needs text
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'Ideal training week?'}).status_code == 202
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert len(c['turns']) == 4 and c['turns'][3]['pipelines'] == [] and c['turns'][3]['combined'] == ''
+    assert c['turns'][3]['numeric_warnings'] == []
+    assert [m['role'] for m in asked[1]] == ['user', 'assistant', 'user'] and asked[1][2]['content'] == 'Ideal training week?'
+
+    def broken(system, messages, schema):
+        raise ai_analysis.AIRequestFailed('boom', 502)
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', broken)
+    cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'again'})
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert c['status'] == 'failed' and c['error'] == 'boom' and len(c['turns']) == 4   # unanswered message dropped
+    pipeline_report = next(r for r in index if r['pipeline_id'] == 'P01' and not r.get('reference'))
+    assert cli.post(f'/api/v3/ai/chat/{pipeline_report["report_id"]}', json={}).status_code == 422
+    assert cli.delete(f'/api/v3/ai/chat/{rid}').json() == {'deleted': True}
+    assert cli.get(f'/api/v3/ai/chat/{rid}').json()['turns'] == []
+
+    # Ideal training protocol (owner 2026-12-07 02:39Z): one saved protocol per AI report, numbers checked, no IDs shown
+    from backend.atlas import protocol as protocol_mod
+    got = {}
+
+    def fake_protocol(system, messages, schema, max_tokens=16000):
+        got.update(system=system, messages=messages, schema=schema, max_tokens=max_tokens)
+        row = {'day': 'Mon', 'session': 'Zone 2 | run', 'dose': '40 min', 'intensity': 'RPE 3', 'why': f'RMSSD low [{rmssd["evidence_id"]}]'}
+        return {'model': 'test-model', 'data': {
+            'title': '4-week protocol', 'where_now': [f'RMSSD {rmssd["value"]:.1f} ms, below range; also 555.5.'],
+            'goal': 'Restore RMSSD.', 'phases': [{'name': 'Base', 'weeks': 'Weeks 1-2', 'aim': 'Aerobic', 'key_sessions': ['3 x 10 min tempo'],
+                                                  'progression': '+10% per week', 'move_on_when': 'RMSSD in range'}],
+            'week': [row] * 9, 'daily_routine': ['Bed by 22:30', ' '], 'recovery_and_nutrition': ['Protein 1.6 g/kg (general guidance)'],
+            'conditions_and_travel': [], 'monitoring': [{'measure': 'RMSSD', 'how_often': 'daily', 'act_when': '2 days low'}],
+            'retest': [{'test': 'P01 HRV', 'when': 'week 4', 'worked_if': 'in range'}], 'cautions': ['Not medical advice.']}}
+    assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_protocol)
+    assert cli.post(f'/api/v3/ai/protocol/{rid}').status_code == 202
+    pr = wait(cli, f'/api/v3/ai/protocol/{rid}', done=('ready', 'failed'))
+    assert pr['status'] == 'ready' and pr['numeric_warnings'] == ['555.5'], pr
+    assert got['max_tokens'] == 32000 and got['schema'] is protocol_mod.SCHEMA and 'EVIDENCE PACKAGE' in got['system'][1]['text']
+    assert len(pr['protocol']['week']) == 7 and pr['protocol']['daily_routine'] == ['Bed by 22:30']
+    assert rmssd['evidence_id'] not in pr['html'] and rmssd['evidence_id'] not in pr['markdown']
+    assert '<table' in pr['html'] and 'Zone 2 / run' in pr['markdown'] and 'Weather, heat and travel' not in pr['markdown']
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', lambda *a, **k: (_ for _ in ()).throw(ai_analysis.AIRequestFailed('boom', 502)))
+    cli.post(f'/api/v3/ai/protocol/{rid}')
+    pr = wait(cli, f'/api/v3/ai/protocol/{rid}', done=('ready', 'failed'))
+    assert pr['status'] == 'failed' and pr['error'] == 'boom' and pr['protocol']['title'] == '4-week protocol'   # old one kept
+    assert cli.post(f'/api/v3/ai/protocol/{pipeline_report["report_id"]}').status_code == 422
+    cli.delete(f'/api/v3/reports/{rid}')
+    assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'   # deleted with the report
+
 
 def test_checksum_mismatch_never_marks_ready(cli, fake_physionet):
     files, _ = fake_physionet
@@ -286,3 +359,14 @@ def test_neurobuddy_eeg_reports_appear_under_p02(cli, tmp_path):
     assert page.status_code == 307 and page.headers['location'] == f'/api/v2/artifacts/{job}/report.html'
     prev = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert prev['packages'][0]['sections'][1]['reports'][0]['report_id'] == f'eeg-{job}'
+
+
+def test_ai_text_has_no_evidence_or_report_ids():
+    """Owner 2026-12-06 22:50Z: no [3f2a1b9c-ev001] tags or report IDs in AI text the coach reads; numbers and dates stay."""
+    from backend.atlas.evidence import markdown_html, strip_citations
+    assert strip_citations('RMSSD 57.8 vs 86.8 ms (z −9.60) [e44a2f36-ev001] and HR rose.') == 'RMSSD 57.8 vs 86.8 ms (z −9.60) and HR rose.'
+    assert strip_citations('4.9 h [9d69bad3-ev001, 9d69bad3-ev004], so') == '4.9 h, so'
+    assert strip_citations('5000 m on 2026-11-01 (report fdd753d0-447f-4b86-9925-1b6eee0df123).') == '5000 m on 2026-11-01.'
+    assert strip_citations('theta 0.379 [a5a24bd6-eeg0028]; range 31–409') == 'theta 0.379; range 31–409'
+    html = markdown_html('- CK 1450 U/L [9f9afee9-ev004]')
+    assert 'ev004' not in html and '1450' in html

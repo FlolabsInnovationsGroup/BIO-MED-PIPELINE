@@ -33,6 +33,7 @@
 .atlas-validation p{margin:6px 0;font-size:12px}
 .atlas-progress{margin-top:12px}
 .atlas-progress ul{margin:6px 0;padding-left:18px;font-size:12px}
+.atlas-role-ref{background:#1f4a3a!important;color:#9ff0c8!important}
 .atlas-role{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;background:#29284e;color:#d2cfff;font-size:10px;margin-right:4px}
 .atlas-filters{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
 .atlas-filters .field{margin:0}
@@ -74,3 +75,218 @@
 .atlas-license-warning p{color:#ffd6d6;font-size:11px}
 .atlas-license-warning label{display:flex;gap:8px;align-items:flex-start;color:#ffe3e3}
 #ds-record{width:100%;margin-top:6px}
+#ds-info a,.atlas-license-warning a{color:#7fe3d2;text-decoration:underline}
+#ds-pick{width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
+
+/* Report folders: longitudinal report with its baseline/testing file reports in a folder below it */
+.report-row{display:flex;align-items:stretch;gap:6px}.report-row .run-item{flex:1;min-width:0}.report-row .danger-icon{margin-left:0;align-self:center;flex:0 0 auto}
+.team-folder>summary .danger-icon{margin-left:auto}
+.longitudinal{display:grid;gap:6px;border-left:3px solid var(--accent);padding-left:8px}
+.folder.file-folder{margin-left:14px;background:#121a2e!important;border-style:dashed}
+.folder.file-folder>summary{font-size:12px;padding:9px 12px}
+.pipeline-folder>summary{font-size:12px}
+.link-button{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;font-size:inherit}
+#view-reports .analysis-grid{grid-template-columns:minmax(420px,1fr) minmax(0,1.55fr)}
+#reports-tree .folder .folder-inner{padding:8px 8px 10px;gap:7px}#reports-tree .folder>summary{padding:11px 12px}
+#reports-tree .run-item{padding:9px 11px}#reports-tree .run-item small{margin-top:4px}
+.pipeline-folder>summary{font-size:13px;background:#1d2747}.part-folder-r>summary{font-size:12px}
+
+/* P04 entry form */
+.atlas-entry-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:0 14px}
+.atlas-entry-grid .field{margin:9px 0;min-width:0}
+.atlas-entry-unit>*{min-width:0;width:100%}
+.atlas-entry-row{display:grid;grid-template-columns:56px repeat(3,minmax(0,1fr));gap:8px;align-items:center;margin:6px 0;font-size:12px;color:var(--muted)}
+.atlas-entry-unit{display:grid;grid-template-columns:minmax(0,1fr) minmax(96px,auto);gap:6px;margin-top:6px}
+.atlas-entry-actions{margin-top:4px}
+#atlas-entry-status:empty{display:none}
+.atlas-entry-more{margin:10px 0;border:1px solid var(--border,#d8dde3);border-radius:8px;padding:6px 10px}
+.atlas-entry-more>summary{cursor:pointer;font-weight:600}
+.atlas-pdf-pick{border:1px dashed var(--border,#3a4566);border-radius:8px;padding:8px 12px;margin-bottom:8px}
+.atlas-pdf-h{margin:12px 0 0;font-size:14px}
+.atlas-entry-unit.atlas-ref{margin-top:4px;grid-template-columns:1fr 1fr}.atlas-ref input{font-size:12px}
+.atlas-pdf-note{display:block;margin-top:4px;color:var(--muted,#8b95b5);font-size:12px}
+.atlas-pdf-ok{border-left:3px solid #3fb27f;padding-left:8px}
+.atlas-pdf-check{border-left:3px solid #e0a43a;padding-left:8px}
+.atlas-pdf-issues{margin:4px 0 0 16px;padding:0;font-size:12px;color:#e0b25a}
+.atlas-check{display:flex;gap:8px;align-items:center;margin:10px 0;font-weight:600}
+.atlas-pdf-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+.atlas-pdf-table th,.atlas-pdf-table td{padding:4px;border-bottom:1px solid var(--border,#2a3350);vertical-align:top;text-align:left}
+.atlas-pdf-table input[type=text]{width:100%;min-width:52px;font-size:12px}
+.atlas-pdf-table tr.atlas-pdf-check td:first-child{border-left:3px solid #e0a43a}
+.atlas-pdf-table input[data-k=marker]{min-width:170px}
+/* P06 check-in response window */
+.atlas-ci-window{margin-top:10px}.atlas-ci-window .group-heading{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.atlas-ci-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.atlas-ci-row{border:1px solid var(--line,#dde3ea);border-radius:10px;padding:8px 10px;display:grid;gap:4px}
+.atlas-ci-row small{overflow-wrap:anywhere}.atlas-ci-status{font-size:.8rem;padding:1px 8px;border-radius:999px;background:#eef1f4;margin-left:4px}
+.atlas-ci-answered .atlas-ci-status{background:#e3f5e8;color:#155d2b}.atlas-ci-sent .atlas-ci-status{background:#fff4d6;color:#7a5400}
+.atlas-ci-expired,.atlas-ci-cancelled{opacity:.7}
+.atlas-ci-answers h3{margin:14px 0 6px;font-size:1rem}.atlas-ci-open{border-left:3px solid #9db7e0;padding:4px 10px;margin:8px 0}
+.atlas-ci-open p{margin:4px 0;white-space:normal}
+/* P07 food rows */
+.atlas-food-rows{display:grid;gap:8px;margin:6px 0}
+.atlas-food-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 80px 32px;gap:8px;align-items:center}
+.atlas-food-pick{position:relative;min-width:0}.atlas-food-pick input{width:100%}
+.atlas-food-row input[data-k=grams]{width:100%}
+.atlas-food-list{position:absolute;z-index:20;left:0;right:0;top:100%;margin:2px 0 0;padding:4px;list-style:none;max-height:260px;overflow:auto;
+  background:var(--panel,#141a2b);border:1px solid var(--line,#33405c);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.atlas-food-list button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:6px 8px;border-radius:6px;cursor:pointer;font:inherit;font-size:.9rem}
+.atlas-food-list button:hover,.atlas-food-list button:focus{background:rgba(127,140,255,.18)}
+.atlas-food-list small{opacity:.7;margin-left:6px}
+
+/* AI report drawer (left, opens on request) + coach chat (owner 2026-12-06 22:14Z) */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ai-workspace{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;margin-top:14px;align-items:stretch}
+.ai-workspace.drawer-open{grid-template-columns:minmax(0,1.15fr) minmax(360px,1fr)}
+.ai-report-drawer{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ai-drawer-toggle{writing-mode:vertical-rl;transform:rotate(180deg);background:#272f49;color:#e1e7f7;border:1px solid #4b5472;border-radius:10px;padding:14px 8px;font-size:12px;font-weight:720}
+.drawer-open .ai-drawer-toggle{writing-mode:horizontal-tb;transform:none;align-self:flex-start}
+#ai-report-frame{width:100%;height:78vh;border:1px solid #334;border-radius:8px;background:#0b1020}
+.ai-chat{display:flex;flex-direction:column;gap:10px;min-width:0;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;max-height:84vh}
+.ai-chat-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ai-chat-log{flex:1;overflow-y:auto;display:grid;gap:10px;align-content:start;min-height:200px;padding-right:4px}
+.ai-msg{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.ai-msg p,.ai-msg li{font-size:13px;color:var(--text)}
+.ai-msg.user{background:#2c2a56;justify-self:end;max-width:85%}
+.ai-msg.assistant{background:#18223a;border:1px solid #303f59}
+.ai-pipe{border-left:3px solid #655d99;padding:4px 0 4px 10px;margin:8px 0}
+.ai-pipe strong{font-size:12px;color:#c9c5ff}
+.ai-pipe .abn{margin:3px 0;color:var(--text)}
+.ai-combined{border-left:3px solid var(--teal);padding:6px 0 6px 10px;margin-top:10px}
+.ai-chat-options,.ai-chat-questions{display:flex;flex-wrap:wrap;gap:6px}
+.ai-chat-options button{background:#1d3340;border:1px solid #3b7381;color:#bfeee5;border-radius:16px;padding:6px 11px;font-size:11px;font-weight:680}
+.ai-chat-questions button{background:transparent;border:1px dashed #4b5472;color:#c8d0e6;border-radius:8px;padding:6px 9px;font-size:11px;text-align:left}
+.ai-chat-questions .q-head,.ai-chat-options .q-head{width:100%;font-size:10px;letter-spacing:1.2px;color:#8f9bbb;font-weight:800}
+.ai-chat-form{display:flex;gap:8px;align-items:flex-end}
+.ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
+.ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
+@media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}}
+/* Ideal training protocol (owner 2026-12-07 02:39Z) */
+.ai-protocol{margin-top:14px;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;display:grid;gap:8px}
+.ai-protocol-doc{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.ai-protocol-doc h2{font-size:17px;margin:4px 0 8px}
+.ai-protocol-doc h3{font-size:13px;letter-spacing:.6px;text-transform:uppercase;color:#bfeee5;margin:14px 0 6px;border-bottom:1px solid #2c3854;padding-bottom:4px}
+.ai-protocol-doc p,.ai-protocol-doc li{font-size:13px;color:var(--text)}
+.ai-protocol-doc ul{margin:4px 0 6px 18px;padding:0}
+.ai-protocol-doc table{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0 8px}
+.ai-protocol-doc th,.ai-protocol-doc td{border:1px solid #2c3854;padding:6px 8px;text-align:left;vertical-align:top}
+.ai-protocol-doc th{background:#1a2440;color:#c8d0e6}
+/* Guided intake: a scripted conversation that fills every pipeline for one athlete. */
+.intake-cta{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.intake-cta .primary-button{text-decoration:none;white-space:nowrap}
+.intake-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:16px;align-items:start}
+.intake-rail{display:flex;flex-direction:column;gap:6px;position:sticky;top:12px}
+.intake-step{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;font-size:12px;padding:8px 10px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--text);cursor:pointer}
+.intake-step:disabled{opacity:.45;cursor:default}
+.intake-step.current{border-color:var(--accent);background:#2c2a56}
+.intake-step .status{font-size:10px}
+.intake-restart{margin-top:8px}
+.intake-chat{display:flex;flex-direction:column;gap:12px;min-width:0}
+.intake-scroll{max-height:64vh;min-height:320px;overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;gap:8px}
+.intake-log{display:flex;flex-direction:column;gap:8px}
+.intake-msg{border-radius:12px;padding:9px 12px;font-size:13px;line-height:1.5;max-width:82%;overflow-wrap:anywhere}
+.intake-msg.bot{background:#18223a;border:1px solid #303f59;align-self:flex-start;border-bottom-left-radius:4px}
+.intake-msg.coach{background:#2c2a56;align-self:flex-end;border-bottom-right-radius:4px}
+.intake-ask{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding-left:4px}
+.intake-ask:empty{display:none}
+.intake-ask .import-status:empty{display:none}
+.intake-chips{display:flex;flex-wrap:wrap;gap:6px}
+.intake-chip{font:inherit;font-size:12px;padding:7px 12px;border-radius:999px;border:1px solid #4a4f85;background:#1b2240;color:var(--text);cursor:pointer}
+.intake-chip:hover{border-color:var(--accent)}
+.intake-chip.primary{background:#3b3580;border-color:var(--accent)}
+.intake-chip.toggle[aria-pressed="true"]{background:#15322f;border-color:#2a5854;color:#9de8da}
+.intake-chip.toggle[aria-pressed="true"]::before{content:"✓ "}
+.intake-plus{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;color:var(--text)}
+.intake-plus input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.intake-plus-btn{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:700;line-height:1;background:linear-gradient(135deg,#887dff,#56d5d0);color:#0b1025}
+.intake-plus:hover .intake-plus-btn,.intake-plus:focus-within .intake-plus-btn{outline:2px solid var(--accent);outline-offset:2px}
+.intake-slots{display:flex;flex-direction:column;gap:6px;min-width:min(420px,100%)}
+.intake-slot{display:flex;align-items:center;gap:10px;border:1px dashed #3c4770;border-radius:10px;padding:6px 10px}
+.intake-slot-name{min-width:84px;font-size:12px;font-weight:600}
+.intake-slot-state{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.intake-slot-state.ok{color:#9de8da}.intake-slot-state.error{color:#ff9aa6}
+.intake-form{display:flex;gap:8px}
+.intake-form[hidden]{display:none}
+.intake-form input{flex:1;min-width:0}
+.intake-actions{display:flex;justify-content:flex-end;gap:8px}
+.intake-actions:empty{display:none}
+.intake-panel{min-width:0}
+.intake-saved summary{cursor:pointer;font-size:12px;color:var(--muted);padding:6px 0}
+/* Selection and per-part processing belong to the pipeline pages. */
+.intake-tree [data-select],.intake-tree [data-process-part],.intake-tree .atlas-part-processing{display:none}
+@media (max-width:900px){.intake-layout{grid-template-columns:1fr}.intake-rail{position:static}.intake-msg{max-width:94%}}
+/* "Open in a new tab" links look like the app's other secondary buttons (owner 2026-12-07). */
+a.atlas-newtab{display:inline-flex;align-items:center;gap:6px;text-decoration:none;vertical-align:middle;white-space:nowrap}
+a.atlas-newtab span{font-size:13px;line-height:1}
+a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Connected apps window (owner 2026-12-08) */
+.atlas-connect-dialog{width:min(760px,94vw)}
+.atlas-connect-row{border:1px solid var(--outline);border-radius:10px;padding:10px 12px;margin:8px 0}
+.atlas-connect-head{display:flex;gap:8px;align-items:center;margin-bottom:4px}
+.atlas-connect-consent summary{cursor:pointer;font-weight:700;color:var(--accent)}
+.atlas-connect-consent ul{margin:6px 0 8px 18px;padding:0;font-size:12px;color:var(--muted)}
+.atlas-connect-consent .check{display:flex;gap:6px;align-items:flex-start;font-size:12px;margin:6px 0}
+.atlas-connect-email{flex:1;min-width:200px}
+.atlas-connect-err{color:var(--danger,#c0392b)}
+.atlas-connect-demo{display:block;margin-bottom:8px}
+.atlas-connect-items{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}
+.atlas-connect-items td{padding:4px 6px;border-bottom:1px solid var(--outline)}
+.atlas-connect-items tr.done td{color:var(--muted)}
+.atlas-connect-items td:first-child{width:24px}
+.atlas-connect-dialog .import-status:empty{display:none}
+.atlas-connect-apps{display:grid;gap:6px;margin:6px 0}
+.atlas-connect-app{border:1px solid var(--outline);border-radius:10px;padding:8px 10px}
+.atlas-connect-app .helper{margin:4px 0 0}
+.atlas-connect-drop{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;border:1px dashed var(--outline);border-radius:12px;padding:12px;margin:8px 0}
+.atlas-connect-drop.drag-over{border-color:var(--accent);background:rgba(136,125,255,.08)}
+.atlas-connect-planned{margin-top:10px;font-size:12px}
+.atlas-connect-planned summary{cursor:pointer;color:var(--muted)}
+.atlas-connect-planned ul{margin:6px 0 0 18px;padding:0;color:var(--muted)}
+.atlas-connect-open{border-color:var(--primary,#1f6feb);box-shadow:0 0 0 1px var(--primary,#1f6feb)}
+.atlas-connect-head .status{white-space:nowrap}
+
+/* The athlete's folder seen by the coach (owner 2026-12-08): only the pipeline being filled can be used */
+.athlete-folder-dialog{width:min(820px,94vw)}
+.af-head{display:flex;align-items:center;gap:12px;margin:4px 0 10px}.af-head .af-icon{font-size:2rem}
+.af-badge{display:inline-block;border:1px solid var(--primary,#8b7cf6);color:var(--primary,#8b7cf6);border-radius:999px;padding:0 10px;font-size:.75rem;font-weight:700;margin-left:6px}
+.af-shelf{border:1px solid var(--outline);border-radius:10px;margin:8px 0;padding:10px 12px;transition:opacity .2s}
+.af-shelf.locked{opacity:.38;filter:saturate(.3) hue-rotate(200deg);pointer-events:none;user-select:none;background:rgba(120,130,160,.08)}
+.af-shelf.current{border-color:var(--primary,#8b7cf6);box-shadow:0 0 0 2px rgba(139,124,246,.45),0 0 24px rgba(139,124,246,.25);background:rgba(139,124,246,.08)}
+.af-shelf-head{display:flex;justify-content:space-between;gap:8px;font-weight:700}.af-pid{color:var(--primary,#8b7cf6);margin-right:6px}
+.af-part{border-top:1px solid var(--outline);margin-top:8px;padding-top:8px}.af-part.other{opacity:.6}
+.af-trial{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--outline)}
+.af-trial select{min-width:120px}.af-trial.done{opacity:.55}
+.af-role-baseline{color:#7aa2ff}.af-role-testing{color:#f0a24a}
+
+/* Input tab: pipeline folders open a check window with the pipeline page (owner 2026-12-08) */
+body.embed .sidebar,body.embed .atlas-crumbbar,body.embed #pipeline-crumbs{display:none!important}
+body.embed .main{max-width:none;padding:18px 22px}
+.pipeline-check-dialog{width:min(1500px,97vw);height:min(94vh,1100px);padding:14px 18px}
+.pipeline-check-dialog[open]{display:flex;flex-direction:column}
+#pc-frame{flex:1;width:100%;border:1px solid var(--outline);border-radius:12px;background:#0b1222;margin-top:8px}
+.intake-folder{display:flex;gap:4px;align-items:stretch}.intake-folder .intake-step{flex:1}
+.intake-folder .intake-step .fi{margin-right:6px}
+.intake-ask-btn{font-size:11px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--muted);padding:0 8px;cursor:pointer}
+.intake-ask-btn:disabled{opacity:.4}
+
+/* Team / athlete conversations: sliding menu from the top right (owner 2026-12-08) */
+.convo-head{display:flex;gap:10px;align-items:center}
+.convo-menu{position:fixed;top:0;right:0;height:100vh;width:min(360px,92vw);z-index:40;background:#10182d;border-left:1px solid var(--outline);box-shadow:-20px 0 60px #0008;padding:20px 18px;overflow-y:auto;transform:translateX(105%);transition:transform .25s ease}
+.convo-menu.open{transform:none}
+.convo-menu-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px}
+#convo-menu-body{display:grid;gap:10px;margin-top:10px}
+.convo-team{border:1px solid #303c59;border-radius:11px;background:#161f35;overflow:hidden}
+.convo-team-btn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:transparent;border:0;color:var(--text);padding:10px 12px;font-weight:700;font-size:13px;cursor:pointer}
+.convo-team-btn small{font-weight:500;color:var(--muted);font-size:11px}
+.convo-team-btn.current,.convo-ath.current{background:#2c2a56}
+.convo-athletes{display:grid;gap:4px;padding:4px 8px 10px 18px;border-top:1px solid #303c59}
+.convo-ath{text-align:left;border:1px solid transparent;border-radius:8px;background:#1a2440;color:var(--text);padding:7px 10px;font-size:12px;cursor:pointer}
+.convo-ath:hover,.convo-team-btn:hover{border-color:var(--accent)}
+.convo-dot{color:var(--teal,#4fd1c5);font-size:9px;margin-left:4px}
+
+/* new files over the season */
+.af-new-head { margin: 6px 0 4px; font-weight: 600; font-size: 13px; }
+.af-old { margin-top: 6px; }
+.af-old > summary { cursor: pointer; font-size: 12px; color: var(--muted, #8a8f98); }
+.convo-new { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: rgba(80, 160, 255, .18); color: #7fb6ff; }
