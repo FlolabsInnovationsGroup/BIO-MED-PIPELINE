@@ -1940,7 +1940,7 @@
       chips: [{label: 'Copy the text and link', value: '', primary: true}, {label: 'Change the instructions', value: null}]});
     if (email === null) return planStep();
     const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: items.map(({name: _, exp: _e, ...i}) => i), note: '', email: email || null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
-    if (r.delivery?.sent) say('bot', `Emailed to ${email}, with the link to ${name}'s folder.`);
+    if (r.delivery?.sent) say('bot', `Emailed to ${email}, with the link to ${name}'s folder (folder ID ${r.folder_id}).`);
     else {
       await navigator.clipboard?.writeText(r.text).catch(() => null);
       say('bot', `${email ? 'No email provider is set up, so nothing was emailed. ' : ''}Copied. Send this to ${name}:\n\n${r.text}`);

@@ -581,7 +581,7 @@ def install(app, router, ctx):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
             r = drop_link(db, aid)
-        return {**drop_out(r, request), 'mail': mailer.status(), 'limits': drop_limits()}
+        return {**drop_out(r, request), 'folder_id': folder_id(aid), 'mail': mailer.status(), 'limits': drop_limits()}
 
     @router.post('/connectors/droplinks/{aid}', status_code=201)
     def drop_new(aid: str, body: DropBody, request: Request):
@@ -694,7 +694,8 @@ def install(app, router, ctx):
         with database() as db:
             plan = latest_plan(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
-                              athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan)
+                              athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
+                              folder_id=folder_id(r['athlete_id']))
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -844,7 +845,13 @@ def install(app, router, ctx):
         r['delivery'] = json.loads(r['delivery']) if r['delivery'] else None
         return r
 
-    def plan_text(name, items, note, link):
+    def folder_id(aid):
+        # Each athlete's own folder (owner 2026-12-08: "every unique athlete receives their own copy", "an ID ... where the
+        # connector can access it"). The ID is the athlete's record id: unique, stable across new links, and what the coach's
+        # connector routes (/connectors/athletes/{id}/inbox, /new) read. It is not a key: only the coach's app can read with it.
+        return aid
+
+    def plan_text(name, items, note, link, fid=None):
         lines = [f'Hi{" " + name.split()[0] if (name or "").strip() else ""},', '',
                  'Your coach asks you to send the following through your athlete folder. For each one: the baseline trials '
                  '(your normal state, at least 2) and 1 testing trial, each with its date.', '']
@@ -853,7 +860,10 @@ def install(app, router, ctx):
                          + (f". Conditions: {it['conditions']}" if it.get('conditions') else ''))
         if note:
             lines += ['', note]
-        lines += ['', f'Your folder: {link}', '', 'Keep the link to yourself. It cannot show your data to anyone.']
+        lines += ['', f'Your folder: {link}']
+        if fid:
+            lines += [f'Your folder ID: {fid} (your coach\'s connector reads your folder by this ID)']
+        lines += ['', 'Keep the link to yourself. It cannot show your data to anyone.']
         return '\n'.join(lines)
 
     @router.get('/connectors/athletes/{aid}/instructions')
@@ -883,7 +893,8 @@ def install(app, router, ctx):
             with database() as db:
                 link_row = drop_link(db, aid)
         link = drop_out(link_row, request)['link']
-        text = plan_text(ath['name'], items, (body.note or '').strip(), link)
+        fid = folder_id(aid)
+        text = plan_text(ath['name'], items, (body.note or '').strip(), link, fid)
         delivery = {'mode': 'none', 'sent': False}
         if email:
             msg = EmailMessage()
@@ -895,7 +906,8 @@ def install(app, router, ctx):
         with LOCK, database() as db:
             db.execute('INSERT INTO athlete_instructions VALUES(?,?,?,?,?,?,?)',
                        (pid, aid, json.dumps(items), (body.note or '').strip(), ctx.now(), ctx.now(), json.dumps({**delivery, 'email': email})))
-        return {'id': pid, 'items': items, 'link': link, 'text': text, 'delivery': delivery, 'mail': mailer.status()}
+        return {'id': pid, 'items': items, 'link': link, 'folder_id': fid,
+                'connector': f'/api/v3/connectors/athletes/{fid}/inbox', 'text': text, 'delivery': delivery, 'mail': mailer.status()}
 
     # ------------------------------------------------------------------ coach: the athlete's folder
     @router.get('/connectors/folder')

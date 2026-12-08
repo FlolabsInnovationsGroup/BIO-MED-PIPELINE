@@ -136,7 +136,8 @@ def _platforms(ps: list[dict]) -> str:
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
-         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None) -> str:
+         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
+         folder_id: str = '') -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -181,7 +182,8 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                           f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
 <div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
-<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}</div></div>
+<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
+{('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
 {_plan_card(plan, asked)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>

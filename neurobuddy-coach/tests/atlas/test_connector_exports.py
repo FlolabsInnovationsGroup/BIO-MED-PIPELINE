@@ -401,6 +401,21 @@ def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
     assert again['link'] == out['link']                                       # the same folder link, not a new one
 
 
+def test_instructions_carry_each_athletes_own_folder_link_and_id(acli):
+    """Owner 2026-12-08: the instructions include the athlete's own folder link and an ID the connector reads it by;
+    every athlete gets their own."""
+    a1, a2 = _athlete(acli), _athlete(acli)
+    body = {'items': [{'pipeline_id': 'P05', 'module_id': 'sleep', 'baselines': 2}], 'note': ''}
+    o1 = acli.post(f'/api/v3/connectors/athletes/{a1}/instructions', json=body).json()
+    o2 = acli.post(f'/api/v3/connectors/athletes/{a2}/instructions', json=body).json()
+    assert o1['folder_id'] == a1 and o2['folder_id'] == a2 and o1['link'] != o2['link']
+    assert f'Your folder: {o1["link"]}' in o1['text'] and f'Your folder ID: {a1}' in o1['text']
+    assert o1['connector'] == f'/api/v3/connectors/athletes/{a1}/inbox' and acli.get(o1['connector']).status_code == 200
+    assert acli.get(f'/api/v3/connectors/droplinks/{a1}').json()['folder_id'] == a1
+    page = acli.get(o1['link'][o1['link'].index('/drop/'):]).text
+    assert f'Folder ID: <code>{a1}</code>' in page and a2 not in page
+
+
 def test_athlete_weigh_ins_fill_p07_days_and_are_recorded_once(acli):
     """Walkthrough 2026-12-08: the athlete's scale / watch export is asked for on the P07 shelf, so the chat must offer
     its weigh-ins; a weigh-in used for a saved P07 day is recorded and not offered again."""
