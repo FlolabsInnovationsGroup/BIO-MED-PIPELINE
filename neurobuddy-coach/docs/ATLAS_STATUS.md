@@ -253,6 +253,9 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | Garmin Health/Activity API: push + ping receiver, sleep/activities/body comp | fixture-only (needs Garmin program approval; field names to re-check after approval) |
 | Withings: weight + body fat -> P07 form prefill, sleep summary -> P05 | fixture-only (needs Withings developer app) |
 | Concept2 Logbook: rowing/SkiErg/BikeErg results -> P11 | fixture-only (needs Concept2 API key) |
+| "From an app or file" window on every part (pipeline page, P02 EEG workspace, Guided intake chat): 1 sign in and allow, 2 open the app's real site and drop its export in the + box (filed as baseline / testing like any upload), 3 open the app and read values for typed parts; planned sources listed with the reason. Directory `connectors/catalog.py`, `GET /api/v3/connectors/parts/{pipeline}/{part}` | implemented/tested (browser, SYNTHETIC) |
+| Exports the parts read as they come: lab PDFs, EEG EDF/BDF/FIF, videos, Polar Flow / Elite HRV / Kubios RR for P05 morning; VO2 / HR / RR exports need the CSV template columns | as listed in each part's inputs |
+| Planned sources: Oura (no-AI terms), WHOOP, COROS, Suunto, TrainingPeaks (approval), Strava (terms), Hawkin / VALD / Smartabase / Kitman (club's own key), Google Forms (OAuth verification), Muse / Neurosity, OpenCap / Kinovea readers | deferred |
 | Demo mode `ATLAS_CONNECTORS_DEMO=1`: every provider answered by SYNTHETIC data, sign-in page skipped | implemented/tested |
 | P07 filed directly from a weigh-in | blocked by design: a P07 day needs the foods, so weight only prefills the form |
 | Oura (terms forbid AI use of API data), WHOOP (manual approval), Strava (2026 terms: data shown only to that user), Fitbit/Google Health (restricted scopes, review), Apple Health / Health Connect (no cloud API) | deferred |

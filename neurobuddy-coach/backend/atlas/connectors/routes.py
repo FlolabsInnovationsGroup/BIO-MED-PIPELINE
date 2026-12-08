@@ -2,6 +2,7 @@
 
 Coach side (the import window in the pipeline view):
   GET    /connectors                                   providers, whether each is set up, where its data lands
+  GET    /connectors/parts/{pipeline}/{part}           the window's routes for one part (sign in, open + file, read)
   GET    /connectors/athletes/{aid}                    this athlete's connections
   POST   /connectors/athletes/{aid}/{pid}/start        -> authorize_url for the sign-in window (athlete present, consents)
   POST   /connectors/athletes/{aid}/{pid}/invite       -> a single-use link for the athlete (emailed when SMTP is set)
@@ -168,6 +169,12 @@ def install(app, router, ctx):
             out.append({**p.describe(), 'configured': ready(p), 'consent': pages.consent_text(p)})
         return {'providers': out, 'demo': demo.enabled(), 'key_source': vault.source(),
                 'base_url_set': bool(mailer.config()['base_url']), 'mail': mailer.status()['mode']}
+
+    @router.get('/connectors/parts/{pipeline_id}/{module_id}')
+    def part_routes(pipeline_id: str, module_id: str):
+        """The routes of the "From an app or file" window for one part (catalog.py)."""
+        from . import catalog
+        return catalog.for_part(pipeline_id, module_id)
 
     @router.get('/connectors/athletes/{aid}')
     def athlete_accounts(aid: str):

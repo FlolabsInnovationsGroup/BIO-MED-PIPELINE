@@ -319,3 +319,41 @@ def test_sleep_setting_matches_the_p05_form(dcli):
     bad = dcli.post(f'/api/v3/connectors/athletes/{aid}/withings/import',
                     json={'kind': 'sleep', 'role': 'baseline', 'item_ids': [items[1]['id']], 'setting': 'camp'})
     assert bad.status_code == 422
+
+
+# ---------------------------------------------------------------- "From an app or file" window: the routes per part
+def test_every_part_has_a_route_and_file_routes_only_where_files_are_read(dcli):
+    from backend.atlas.connectors import catalog
+    from backend.atlas.connectors.registry import PROVIDERS
+    pipes = dcli.get('/api/v3/pipelines').json()['pipelines']
+    seen = set()
+    for p in pipes:
+        for m in p['modules']:
+            if m['status'] not in ('implemented', 'existing') or m['id'] == 'ai_analysis':
+                continue
+            seen.add(f"{p['id']}/{m['id']}")
+            r = dcli.get(f"/api/v3/connectors/parts/{p['id']}/{m['id']}").json()
+            assert r['signin'] or r['file'] or r['look'] or r['planned'], m['id']
+            accept = (m.get('adapter') or {}).get('accept') or ''
+            reads_files = p['id'] == 'P02' or any(x.strip() not in ('', '.json') for x in accept.split(','))
+            if r['file']:
+                assert reads_files, f"{m['id']} offers a file route but reads no files"
+            for e in r['file']:
+                assert e['fit'] in ('native', 'template') and e['export']
+            for e in r['signin']:
+                assert e['provider'] in PROVIDERS
+            for e in r['planned']:
+                assert e['why']
+    for key, entries in catalog.CATALOG.items():
+        assert key in seen, f'{key} is not an implemented part'
+        for e in entries:
+            assert e.get('url') is None or e['url'].startswith('https://'), e
+
+
+def test_signin_routes_match_the_built_connectors(dcli):
+    r = dcli.get('/api/v3/connectors/parts/P05/sleep').json()
+    assert {e['provider'] for e in r['signin']} == {'garmin', 'polar', 'withings'}
+    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P11/event').json()['signin']} == {'garmin', 'polar', 'concept2'}
+    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P07/intake').json()['signin']} == {'garmin', 'withings'}
+    assert any(e['name'] == 'Oura' and 'AI' in e['why'] for e in r['planned'])
+    assert dcli.get('/api/v3/connectors/parts/P01/vo2max').json()['file'][0]['fit'] == 'template'

@@ -235,3 +235,11 @@ a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .atlas-connect-items tr.done td{color:var(--muted)}
 .atlas-connect-items td:first-child{width:24px}
 .atlas-connect-dialog .import-status:empty{display:none}
+.atlas-connect-apps{display:grid;gap:6px;margin:6px 0}
+.atlas-connect-app{border:1px solid var(--outline);border-radius:10px;padding:8px 10px}
+.atlas-connect-app .helper{margin:4px 0 0}
+.atlas-connect-drop{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;border:1px dashed var(--outline);border-radius:12px;padding:12px;margin:8px 0}
+.atlas-connect-drop.drag-over{border-color:var(--accent);background:rgba(136,125,255,.08)}
+.atlas-connect-planned{margin-top:10px;font-size:12px}
+.atlas-connect-planned summary{cursor:pointer;color:var(--muted)}
+.atlas-connect-planned ul{margin:6px 0 0 18px;padding:0;color:var(--muted)}

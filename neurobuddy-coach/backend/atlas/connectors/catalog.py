@@ -1,0 +1,139 @@
+"""Where each pipeline part can get its data from: the "From an app or file" window (owner 2026-12-08).
+
+Every part gets one window with up to three routes. The Atlas never sees a password on any of them.
+
+  signin   Sign in and allow (OAuth). The athlete signs in on the provider's page, the window lists the sessions and the
+           coach files them. Built providers come from registry.PROVIDERS; this file adds the PLANNED ones with the
+           reason they are not built (approval, the club's own key, terms).
+  file     Open the app and bring the file. "Open <app>" opens the provider's real site in a new window (sites refuse
+           to be framed), the coach or athlete signs in there, downloads the export and drops it in the window's + box.
+           `fit` says how honest the match is:
+             native    the Atlas reads this export as it comes (the part's own input list names it, or it is a plain
+                       video / EDF / PDF the part already reads)
+             template  export the values, then save them with the Atlas template's column names
+  look     Open the app and read the values. For parts that are typed in the app (no file reader): the app opens in a
+           new window next to the Atlas form.
+
+Nothing here is fetched or parsed; it is a directory. Research and sources: the proposal doc, section "Platforms for
+the pipelines without a connector" (2026-12-08).
+"""
+from __future__ import annotations
+
+from .registry import PROVIDERS
+
+# ---------------------------------------------------------------- shared entries
+LABS = [
+    {'name': 'MyQuest (Quest Diagnostics)', 'url': 'https://myquest.questdiagnostics.com', 'export': 'the result report as PDF'},
+    {'name': 'Labcorp Patient', 'url': 'https://patient.labcorp.com', 'export': 'the result report as PDF'},
+    {'name': 'Synlab', 'url': 'https://www.synlab.com', 'export': 'the result report as PDF from your country\'s Synlab portal'},
+    {'name': 'Unilabs', 'url': 'https://unilabs.com', 'export': 'the result report as PDF from your country\'s Unilabs portal'},
+    {'name': 'Hospital or clinic patient portal', 'url': None, 'export': 'the lab report as PDF'},
+]
+LAB_NOTE = 'PDF with a text layer (not a scan or photo).'
+VIDEO_APPS = [
+    {'name': 'Phone or camera', 'url': None, 'export': 'the clip as MP4 or MOV'},
+    {'name': 'Dartfish', 'url': 'https://www.dartfish.com', 'export': 'the clip as MP4'},
+    {'name': 'Hudl', 'url': 'https://www.hudl.com', 'export': 'the clip as MP4'},
+]
+EEG_FILES = [
+    {'name': 'EmotivPRO', 'url': 'https://www.emotiv.com/emotivpro', 'export': 'the recording as EDF'},
+    {'name': 'OpenBCI GUI', 'url': 'https://openbci.com', 'export': 'the recording as BDF'},
+    {'name': 'Lab EEG system', 'url': None, 'export': 'the recording as EDF or BDF'},
+]
+WATCH_LOOK = [
+    {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com'},
+    {'name': 'Polar Flow', 'url': 'https://flow.polar.com'},
+    {'name': 'Strava', 'url': 'https://www.strava.com'},
+]
+AMS_PLANNED = [
+    {'name': 'Teamworks AMS (Smartabase)', 'url': 'https://www.teamworks.com',
+     'why': "Needs the club's own API access, switched on by Teamworks for a club that uses it."},
+    {'name': 'Kitman Labs', 'url': 'https://www.kitmanlabs.com', 'why': "Needs the club's own API access (Kitman customers only)."},
+]
+WEAR_PLANNED = [
+    {'name': 'Oura', 'url': 'https://cloud.ouraring.com',
+     'why': 'Oura terms forbid using API data in AI; would need a no-AI setting for this source first.'},
+    {'name': 'WHOOP', 'url': 'https://app.whoop.com', 'why': 'Needs WHOOP developer approval (manual review).'},
+    {'name': 'COROS', 'url': 'https://training.coros.com', 'why': 'Needs an approved COROS API application.'},
+    {'name': 'Suunto', 'url': 'https://www.suunto.com', 'why': 'Needs an approved Suunto API application.'},
+]
+
+
+def _f(entries, fit, note=None, extra=None):
+    return [{'route': 'file', 'fit': fit, **e, **({'note': note} if note else {}), **(extra or {})} for e in entries]
+
+
+def _l(entries, what):
+    return [{'route': 'look', 'what': what, **e} for e in entries]
+
+
+def _p(entries):
+    return [{'route': 'planned', **e} for e in entries]
+
+
+# ---------------------------------------------------------------- per part: "<pipeline>/<part>"
+CATALOG: dict[str, list[dict]] = {
+    'P01/hrv': _f([{'name': 'Elite HRV', 'url': 'https://elitehrv.com', 'export': 'the RR-interval export'},
+                   {'name': 'Kubios HRV', 'url': 'https://www.kubios.com', 'export': 'the RR-interval export'},
+                   {'name': 'Polar Flow', 'url': 'https://flow.polar.com', 'export': 'the RR data of a session recorded with a chest strap'}],
+                  'template', 'Save the RR intervals as CSV with an rr_ms column (one row per beat).'),
+    'P01/cardio_response': _f([{'name': 'Polar Flow', 'url': 'https://flow.polar.com', 'export': 'the session as CSV'},
+                               {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com', 'export': 'the activity'}],
+                              'template', 'Save heart rate per second as CSV with time_s, hr_bpm and phase (rest, exercise, recovery). FIT files are not read yet.'),
+    'P01/vo2max': _f([{'name': 'COSMED Omnia', 'url': 'https://www.cosmed.com', 'export': 'the CPET test'},
+                      {'name': 'CORTEX MetaSoft', 'url': 'https://cortex-medical.com', 'export': 'the CPET test'},
+                      {'name': 'Vyntus CPX (Vyaire)', 'url': None, 'export': 'the CPET test'}],
+                     'template', 'Save it as CSV with the template columns (time_s, phase, vo2_...). Native cart files are not read yet.'),
+    'P01/lactate': _f([{'name': 'Lactate meter or lab sheet', 'url': None, 'export': 'the step results'}],
+                      'template', 'One row per stage: stage, workload_w or speed_kmh, lactate_mmol_l.'),
+    'P01/biomarkers': _f(LABS, 'native', LAB_NOTE),
+    'P02/eeg': _f(EEG_FILES + [{'name': 'BrainVision or EEGLAB', 'url': None, 'export': '.vhdr with .eeg and .vmrk, or .set with .fdt'}], 'native')
+               + _p([{'name': 'Muse', 'url': 'https://choosemuse.com', 'why': 'Muse exports (for example Mind Monitor CSV) are not read yet; commercial SDK use needs a Muse licence.'},
+                     {'name': 'Neurosity Crown', 'url': 'https://neurosity.co', 'why': 'Raw EEG only through its SDK; needs a small helper app.'}]),
+    'P03/gait': _f(VIDEO_APPS, 'native', 'Side view, whole body in frame, camera still at hip height.')
+                + _p([{'name': 'OpenCap', 'url': 'https://app.opencap.ai', 'why': 'Its kinematics files (.mot) are not read yet; its videos are stored by Stanford in the US.'},
+                      {'name': 'Kinovea', 'url': 'https://www.kinovea.org', 'why': 'Its trajectory CSV is not the pose-landmark CSV this part reads yet.'},
+                      {'name': 'Stryd / RunScribe', 'url': None, 'why': 'Foot-pod files need device samples and validation first.'}]),
+    'P04/strength': _l([{'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com'}], 'the exercise, weight and reps')
+                    + _p([{'name': 'Hawkin Dynamics', 'url': 'https://www.hawkindynamics.com', 'why': "Needs the club's own API token and a jump-test part (planned)."}]),
+    'P04/sprint': _f(VIDEO_APPS, 'native', 'Side-on, camera still, 60 frames/s or more; the time is typed in the form.'),
+    'P04/endurance': _f(VIDEO_APPS, 'native', 'Side view; distance, time and heart rate are typed in the form.')
+                     + _l(WATCH_LOOK, 'distance, time and mean heart rate'),
+    'P05/sleep': _l([WEAR_PLANNED[0], WEAR_PLANNED[1]], 'bedtime, wake time and hours asleep') + _p(WEAR_PLANNED),
+    'P05/wellness': _p(AMS_PLANNED), 'P05/soreness': _p(AMS_PLANNED), 'P05/perceived_recovery': _p(AMS_PLANNED),
+    'P05/morning_hr': _f([{'name': 'Polar Flow', 'url': 'https://flow.polar.com', 'export': 'the RR export of the morning recording'},
+                          {'name': 'Polar Sensor Logger (Android app)', 'url': None, 'export': 'the RR or ECG text file'},
+                          {'name': 'Elite HRV', 'url': 'https://elitehrv.com', 'export': 'the RR export'},
+                          {'name': 'Kubios HRV', 'url': 'https://www.kubios.com', 'export': 'the RR export'}], 'native'),
+    'P05/sleep_study': _f([{'name': 'Sleep lab', 'url': None, 'export': 'the signal EDF and the scored hypnogram'}], 'native'),
+    'P05/recovery_blood': _f(LABS, 'native', LAB_NOTE),
+    'P06/checkin': _p([{'name': 'Google Forms', 'url': 'https://forms.google.com', 'why': 'Needs Google OAuth verification; the Atlas check-in already covers it.'},
+                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Needs TrainingPeaks developer approval (commercial apps only).'}]
+                      + AMS_PLANNED),
+    'P07/intake': _l([{'name': 'MyFitnessPal', 'url': 'https://www.myfitnesspal.com'}, {'name': 'Cronometer', 'url': 'https://cronometer.com'}],
+                     'the foods and grams of the day')
+                  + _p([{'name': 'Cronometer / MyFitnessPal', 'url': None, 'why': 'No public API: partner contracts only.'}]),
+    'P08/conditions': _l([{'name': 'FlightAware', 'url': 'https://www.flightaware.com'}], 'the flight\'s departure and arrival times')
+                      + _p([{'name': 'Flight lookup (AeroDataBox)', 'url': None, 'why': 'Needs a paid key (commercial use is not allowed on the free plan).'}]),
+    'P09/injury_blood': _f(LABS, 'native', LAB_NOTE),
+    'P09/injury_eeg': _f(EEG_FILES, 'native', 'Resting EEG, eyes closed or open.'),
+    'P09/injury_screen': _l([{'name': 'VALD Hub', 'url': 'https://valdperformance.com'}], 'Nordic hamstring and hip forces')
+                         + _p([{'name': 'VALD (NordBord, ForceFrame)', 'url': 'https://valdperformance.com', 'why': "Needs the club's own VALD API key."}]),
+    'P11/event': _f(VIDEO_APPS, 'native', 'Optional side-view video; the time is typed or comes from a signed-in app.')
+                 + _l([WATCH_LOOK[2], {'name': 'Race results site', 'url': None}], 'the event, distance and time')
+                 + _p([WEAR_PLANNED[2], WEAR_PLANNED[3],
+                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Needs TrainingPeaks developer approval.'},
+                       {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Strava terms (2026) let an app show data only to that athlete, not a coach.'}]),
+}
+
+
+def for_part(pipeline_id: str, module_id: str) -> dict:
+    """The window's routes for one part."""
+    key = f'{pipeline_id}/{module_id}'
+    signin = [{'route': 'signin', 'provider': p.id, 'name': p.name, 'kind': kind}
+              for p in PROVIDERS.values() for kind, target in p.pipelines.items() if target == key]
+    rest = CATALOG.get(key, [])
+    return {'part': key, 'signin': signin,
+            'file': [e for e in rest if e['route'] == 'file'],
+            'look': [e for e in rest if e['route'] == 'look'],
+            'planned': [e for e in rest if e['route'] == 'planned']}
