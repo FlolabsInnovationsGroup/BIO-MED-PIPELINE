@@ -4,6 +4,9 @@
 The model sees the same evidence package and AI report text as the coach chat (coach_chat.system_blocks), so it can only
 use this athlete's numbers from the evidence; the result is number-checked with evidence.unmatched_numbers and never
 shows evidence or report IDs. It is coaching guidance for the coach to adapt, not medical advice.
+
+Owner 2026-12-08 (atlas-protocol/2): the plan is built to BULLETPROOF the athlete. It is organised around eight areas,
+always in this order: injury resistance, recovery, progression, strength, endurance, health, well-being, optimisation.
 """
 from __future__ import annotations
 
@@ -11,7 +14,18 @@ import json
 
 from . import evidence
 
-PROTOCOL_VERSION = 'atlas-protocol/1'
+PROTOCOL_VERSION = 'atlas-protocol/2'
+
+PILLARS = {
+    'injury_resistance': 'Injury resistance',
+    'recovery': 'Recovery',
+    'progression': 'Progression',
+    'strength': 'Strength',
+    'endurance': 'Endurance',
+    'health': 'Health',
+    'well_being': 'Well-being',
+    'optimisation': 'Optimisation',
+}
 
 _str_list = {'type': 'array', 'items': {'type': 'string'}}
 
@@ -21,6 +35,11 @@ SCHEMA = {
         'title': {'type': 'string'},
         'where_now': _str_list,
         'goal': {'type': 'string'},
+        'pillars': {'type': 'array', 'items': {
+            'type': 'object',
+            'properties': {'pillar': {'type': 'string', 'enum': list(PILLARS)}, 'where_now': {'type': 'string'},
+                           'aim': {'type': 'string'}, 'actions': _str_list, 'measure': {'type': 'string'}},
+            'required': ['pillar', 'where_now', 'aim', 'actions', 'measure'], 'additionalProperties': False}},
         'phases': {'type': 'array', 'items': {
             'type': 'object',
             'properties': {'name': {'type': 'string'}, 'weeks': {'type': 'string'}, 'aim': {'type': 'string'},
@@ -47,28 +66,43 @@ SCHEMA = {
             'required': ['test', 'when', 'worked_if'], 'additionalProperties': False}},
         'cautions': _str_list,
     },
-    'required': ['title', 'where_now', 'goal', 'phases', 'week', 'daily_routine', 'recovery_and_nutrition',
+    'required': ['title', 'where_now', 'goal', 'pillars', 'phases', 'week', 'daily_routine', 'recovery_and_nutrition',
                  'conditions_and_travel', 'monitoring', 'retest', 'cautions'],
     'additionalProperties': False,
 }
 
 REQUEST = """Create the ideal training protocol for this athlete, for where the athlete is NOW according to every pipeline's
-latest findings in the evidence package and the AI report.
+latest findings in the evidence package and the AI report. The protocol exists to BULLETPROOF the athlete (owner
+2026-12-08): make them harder to injure, quicker to recover, steadily progressing, stronger, fitter, healthier, mentally
+well and optimised. Every choice in the plan serves one or more of these eight areas, and the plan says which.
 
 Standing rule (owner 2026-12-06): DETAILED AND CONCISE. Every line carries a fact, a number or an action. Name the
 finding each choice answers (pipeline, metric, value vs the athlete's own baseline, date). Doses are concrete: sets,
 reps, load or %1RM, intensity (heart rate zone, RPE, pace or power), duration, rest, frequency, timing in the day.
-No preamble, no generic wellness filler, no evidence or report IDs.
+No preamble, no generic wellness filler, no evidence or report IDs, no em dashes.
 
 Return one JSON object:
-- title: short, e.g. "6-week protocol: rebuild aerobic base while sleep recovers".
+- title: short, e.g. "6-week bulletproofing block: rebuild aerobic base while sleep recovers".
 - where_now: 4-8 bullets, the current status that drives the plan (strengths and limiters), each with its metric, value
   vs baseline and date. Say once if the data are SYNTHETIC.
 - goal: one or two sentences, what this block should achieve and how it will be measured.
-- phases: 2-4 phases in order. weeks like "Weeks 1-2". aim: one sentence. key_sessions: 2-4 sessions with full doses.
-  progression: how load rises week to week (numbers). move_on_when: the objective criterion to start the next phase.
+- pillars: EXACTLY eight entries, one per area, in this order: injury_resistance, recovery, progression, strength,
+  endurance, health, well_being, optimisation. For each:
+  where_now: one sentence with the findings for this area (pipeline, metric, value vs baseline, date), or the inputs that
+  are missing if no pipeline covers it (then keep the actions to safe general practice and say it is general).
+  aim: one sentence, what this block changes in this area.
+  actions: 2-4 concrete actions with full doses and timing. Injury resistance: prehab, tissue capacity, asymmetry and
+  landing or running-mechanics work, load management (for example weekly load change limits). Recovery: sleep, deloads,
+  session spacing, recovery modalities. Progression: how load and intensity rise and when to hold or back off.
+  Strength: lifts, sets, reps, %1RM, frequency. Endurance: zones, durations, intervals, weekly volume. Health: blood,
+  nutrition, body mass, heat and travel. Well-being: stress, mood, motivation, check-ins, mental skills. Optimisation:
+  the small, specific gains that fit this athlete (technique cues, pacing, fuelling, timing, niche techniques).
+  measure: the metric and pipeline that shows this area is improving, and the threshold that changes the plan.
+- phases: 2-4 phases in order. weeks like "Weeks 1-2". aim: one sentence naming the areas it builds first.
+  key_sessions: 2-4 sessions with full doses. progression: how load rises week to week (numbers). move_on_when: the
+  objective criterion to start the next phase.
 - week: the template week for phase 1, Monday to Sunday (7 entries, rest days included), each with session, dose,
-  intensity and why (the finding it answers).
+  intensity and why (the finding it answers and the area it builds, for example "Injury resistance: hop asymmetry").
 - daily_routine: 4-7 bullets (sleep timing, morning measures, mobility or activation, meal timing), concrete times/doses.
 - recovery_and_nutrition: 3-6 bullets tied to the recovery, nutrition and blood findings (general guidance figures allowed,
   say they are general guidance).
@@ -101,10 +135,18 @@ def clean(data: dict) -> dict:
             phases.append({**{k: evidence.strip_citations(str(p.get(k, ''))).strip()[:600]
                               for k in ('name', 'weeks', 'aim', 'progression', 'move_on_when')},
                            'key_sessions': strs(p.get('key_sessions'), 6)})
+    by_pillar = {}
+    for p in data.get('pillars') or []:
+        if isinstance(p, dict) and p.get('pillar') in PILLARS and p['pillar'] not in by_pillar:
+            by_pillar[p['pillar']] = {'pillar': p['pillar'], 'name': PILLARS[p['pillar']],
+                                      **{k: evidence.strip_citations(str(p.get(k, ''))).strip()[:600]
+                                         for k in ('where_now', 'aim', 'measure')},
+                                      'actions': strs(p.get('actions'), 5)}
     return {
         'title': evidence.strip_citations(str(data.get('title') or 'Training protocol')).strip()[:160],
         'where_now': strs(data.get('where_now'), 10),
         'goal': evidence.strip_citations(str(data.get('goal') or '')).strip()[:800],
+        'pillars': [by_pillar[k] for k in PILLARS if k in by_pillar],
         'phases': phases,
         'week': rows(data.get('week'), ('day', 'session', 'dose', 'intensity', 'why'), 7),
         'daily_routine': strs(data.get('daily_routine'), 8),
@@ -122,7 +164,14 @@ def _cell(s: str) -> str:
 
 def to_markdown(p: dict) -> str:
     out = [f'## {p["title"]}', '', '### Where the athlete is now'] + [f'- {x}' for x in p['where_now']]
-    out += ['', f'**Goal.** {p["goal"]}', '', '### Phases']
+    out += ['', f'**Goal.** {p["goal"]}']
+    if p.get('pillars'):
+        out += ['', '### Bulletproofing the athlete, area by area']
+        for pl in p['pillars']:
+            out += ['', f'**{pl["name"]}.** {pl["aim"]}', f'- Now: {pl["where_now"]}']
+            out += [f'- {a}' for a in pl['actions']]
+            out += [f'- Measure: {pl["measure"]}']
+    out += ['', '### Phases']
     for ph in p['phases']:
         out += ['', f'**{ph["name"]}** ({ph["weeks"]}). {ph["aim"]}'] + [f'- {s}' for s in ph['key_sessions']]
         out += [f'- Progression: {ph["progression"]}', f'- Move on when: {ph["move_on_when"]}']
@@ -147,7 +196,7 @@ def to_markdown(p: dict) -> str:
 def warnings(p: dict, package: dict) -> list[str]:
     """Numbers that match no evidence value. In a protocol most are doses or general guidance, so these are a prompt to
     check the 'where now' lines, not an error."""
-    status_text = '\n'.join(p['where_now'] + [p['goal']])
+    status_text = '\n'.join(p['where_now'] + [p['goal']] + [pl['where_now'] for pl in p.get('pillars') or []])
     return evidence.unmatched_numbers(status_text, package)
 
 

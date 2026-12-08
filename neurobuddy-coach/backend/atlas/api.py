@@ -1516,6 +1516,32 @@ def install(app, base):
         path = report_dir(r['report_id']) / 'evidence.json'
         return json.loads(path.read_text(encoding='utf-8')).get('evidence', []) if path.is_file() else []
 
+    def report_graphs_and_progression(db, r, rows, shelves):
+        """Owner 2026-12-08: the AI explains each pipeline's graphs and the progression across baseline and test files.
+        Graph titles and captions come from the report HTML; the series from the stored baseline snapshot (no recalculation)."""
+        try:
+            if r['source'] == 'neurobuddy' and r['pipeline_id'] == 'P02':
+                folder = (base.REPORTS / r['job_id'] / (r.get('_folder') or '')).resolve()
+                if not folder.is_relative_to(base.REPORTS.resolve()):
+                    return {'graphs': [], 'progression': []}
+                page = folder / ('athlete_report.html' if r['role'] == 'comparison' else 'report.html')
+                long_file = folder / 'baseline' / 'longitudinal.json'
+                metrics = json.loads(long_file.read_text(encoding='utf-8')).get('metrics', []) if long_file.is_file() else []
+                return {'graphs': evidence.graphs_from_html(page.read_text(encoding='utf-8', errors='replace')) if page.is_file() else [],
+                        'progression': evidence.progression_from_eeg(metrics, rows)}
+            folder = report_dir(r['report_id'])
+            page = folder / 'report.html'
+            doc_file = folder / 'evidence.json'
+            doc = json.loads(doc_file.read_text(encoding='utf-8')) if doc_file.is_file() else {}
+            row = db.execute('SELECT inputs FROM atlas_reports WHERE id=?', (r['report_id'],)).fetchone()
+            inputs = json.loads(row[0]) if row and row[0] else {}
+            test_label = (shelves.get(inputs.get('test_shelf_id')) or {}).get('label') if isinstance(inputs, dict) else None
+            rows = [{**x, 'test_file': test_label} for x in rows]
+            return {'graphs': evidence.graphs_from_html(page.read_text(encoding='utf-8', errors='replace')) if page.is_file() else [],
+                    'progression': evidence.progression_from_snapshots(doc.get('baselines') or [], rows, shelves)}
+        except (OSError, ValueError, HTTPException):
+            return {'graphs': [], 'progression': []}
+
     @router.get('/reports/{report_id}/evidence')
     def report_evidence(report_id: str):
         with database() as db:
@@ -1637,8 +1663,11 @@ def install(app, base):
             athlete = must(db, 'athletes', aid, 'Athlete')
             team = must(db, 'teams', athlete['team_id'], 'Team')
             reports = []
+            shelves = {row['id']: dict(row) for row in db.execute(
+                'SELECT id, label, measurement_date FROM atlas_shelves WHERE athlete_id=?', (aid,))}
             for r in reps.values():
-                reports.append({**r, 'evidence': report_evidence_rows(db, r)})
+                rows = report_evidence_rows(db, r)
+                reports.append({**r, 'evidence': rows, **report_graphs_and_progression(db, r, rows, shelves)})
             mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid, include_references=False))]
             packages.append(evidence.build_athlete_package(athlete, team, reports, mine, scope=scope))
         return packages, excluded
@@ -1807,7 +1836,7 @@ def install(app, base):
     def _protocol_run(report_id, package, report_md):
         try:
             ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md), protocol_mod.messages(),
-                                                  protocol_mod.SCHEMA, max_tokens=32000)
+                                                  protocol_mod.SCHEMA, max_tokens=64000)
             data = protocol_mod.clean(ans['data'])
             vals = (json.dumps(data), 'ready', None, json.dumps(protocol_mod.warnings(data, package)), ans['model'])
         except Exception as exc:

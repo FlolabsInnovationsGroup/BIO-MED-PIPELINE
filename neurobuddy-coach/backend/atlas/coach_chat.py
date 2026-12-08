@@ -14,7 +14,7 @@ import json
 
 from . import evidence
 
-CHAT_VERSION = 'atlas-coach-chat/3'
+CHAT_VERSION = 'atlas-coach-chat/4'
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
 START = 'Start the briefing.'
@@ -75,18 +75,25 @@ Every answer is one JSON object:
 - pipelines: ONLY in the briefing (the first answer, when the coach writes "Start the briefing."); [] in later answers.
   One entry per pipeline that has reports, in order P01..P11. abnormal: one or two sentences naming every metric outside the
   athlete's own range (metric, value vs baseline, z where given, date), most important first, or "Nothing
-  outside the athlete's own range." plus the key in-range metric. interpretation: one or two sentences on the likely
+  outside the athlete's own range." plus the key in-range metric; add how the main metric moved across the baseline
+  files to the test when the progression data show it (values in file order, no new calculations).
+  interpretation: one or two sentences on the likely
   mechanism and the main alternative explanation, specific to these metrics, and what it means for training this week.
 - combined: ONLY in the briefing, "" later. Four to six sentences, each citing the pipelines it links, on what the findings mean in context with one
   another across weather and conditions, competition, performance, biomechanics, recovery, check-in, nutrition, injury
   screening and EEG. Line up the dates first; only link findings measured close enough in time, and say when they are not.
-- options: exactly five, one per category in this order: training_protocol (the ideal training protocol from these
-  findings), daily_routine (daily routines that could help this athlete), weather_conditions (dealing with weather, heat,
+- options: exactly five, one per category in this order: training_protocol (the ideal training plan from these
+  findings, built to bulletproof the athlete), daily_routine (daily routines that could help this athlete), weather_conditions (dealing with weather, heat,
   travel and conditions), stress_recovery (optimising stress, sleep and recovery), niche_techniques (smaller, more niche
   techniques to improve). label: at most 6 words. prompt: the full question the coach would send, specific to this
   athlete's findings. Keep offering all five after every answer so the coach can steer the conversation.
 - coach_questions: four to six short, specific questions (naming the metric, date or session they are about) a coach could ask next to further the discussion, specific to the
   findings and to what was just discussed.
+
+Training plans (owner 2026-12-08): whenever the coach asks for a training plan, protocol or week, build it to BULLETPROOF
+the athlete and organise it under these areas, in this order, using only the ones the question needs: Injury resistance,
+Recovery, Progression, Strength, Endurance, Health, Well-being, Optimisation. Each area names the finding it answers and
+gives concrete doses. Point out that the "Create ideal training protocol" button under the chat writes the full plan.
 
 If the coach asks about something unrelated to this athlete or coaching, answer in one sentence and steer back.
 """

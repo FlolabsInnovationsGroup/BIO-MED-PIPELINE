@@ -179,6 +179,11 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     p01 = pkg['sections'][0]
     assert any(r['metric_id'] == 'hrv.rmssd_ms' for r in p01['deviations'])
     assert 'P02' in pkg['missing_pipelines'] and pkg['evidence_hash']
+    # owner 2026-12-08: each pipeline carries its graphs and the baseline-file-to-test series behind them
+    prog = next(p for p in p01['progression'] if p['metric_id'] == 'hrv.rmssd_ms')
+    assert len(prog['baseline_files']) == 4 and all(f[0] != 'Baseline file (deleted)' for f in prog['baseline_files'])
+    assert abs(prog['test']['value'] - rmssd['value']) < 1e-3 * abs(rmssd['value'])
+    assert p01['graphs'] and all(g['title'] for g in p01['graphs'])
     assert cli.post('/api/v3/ai/jobs', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).status_code == 503
 
     from backend import ai_analysis
@@ -259,13 +264,22 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
                                                   'progression': '+10% per week', 'move_on_when': 'RMSSD in range'}],
             'week': [row] * 9, 'daily_routine': ['Bed by 22:30', ' '], 'recovery_and_nutrition': ['Protein 1.6 g/kg (general guidance)'],
             'conditions_and_travel': [], 'monitoring': [{'measure': 'RMSSD', 'how_often': 'daily', 'act_when': '2 days low'}],
-            'retest': [{'test': 'P01 HRV', 'when': 'week 4', 'worked_if': 'in range'}], 'cautions': ['Not medical advice.']}}
+            'retest': [{'test': 'P01 HRV', 'when': 'week 4', 'worked_if': 'in range'}], 'cautions': ['Not medical advice.'],
+            'pillars': [{'pillar': p, 'where_now': f'{p} now; 444.4' if p == 'recovery' else f'{p} now', 'aim': f'{p} aim',
+                         'actions': ['Do one', ' '], 'measure': 'P01 HRV'}
+                        for p in ['strength', 'injury_resistance', 'recovery', 'progression', 'made_up', 'endurance',
+                                  'health', 'well_being', 'optimisation', 'strength']]}}
     assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_protocol)
     assert cli.post(f'/api/v3/ai/protocol/{rid}').status_code == 202
     pr = wait(cli, f'/api/v3/ai/protocol/{rid}', done=('ready', 'failed'))
-    assert pr['status'] == 'ready' and pr['numeric_warnings'] == ['555.5'], pr
-    assert got['max_tokens'] == 32000 and got['schema'] is protocol_mod.SCHEMA and 'EVIDENCE PACKAGE' in got['system'][1]['text']
+    assert pr['status'] == 'ready' and pr['numeric_warnings'] == ['444.4', '555.5'], pr
+    # owner 2026-12-08: the plan bulletproofs the athlete, eight areas in a fixed order, unknown or repeated areas dropped
+    assert [x['pillar'] for x in pr['protocol']['pillars']] == list(protocol_mod.PILLARS)
+    assert pr['protocol']['pillars'][0]['actions'] == ['Do one']
+    md = pr['markdown']
+    assert md.index('Bulletproofing the athlete') < md.index('**Injury resistance.**') < md.index('**Optimisation.**') < md.index('### Phases')
+    assert got['max_tokens'] == 64000 and got['schema'] is protocol_mod.SCHEMA and 'EVIDENCE PACKAGE' in got['system'][1]['text']
     assert len(pr['protocol']['week']) == 7 and pr['protocol']['daily_routine'] == ['Bed by 22:30']
     assert rmssd['evidence_id'] not in pr['html'] and rmssd['evidence_id'] not in pr['markdown']
     assert '<table' in pr['html'] and 'Zone 2 / run' in pr['markdown'] and 'Weather, heat and travel' not in pr['markdown']
