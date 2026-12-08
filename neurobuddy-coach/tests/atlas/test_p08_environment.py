@@ -173,7 +173,7 @@ def test_past_session_uses_station_observation():
     assert (w['source'], w['kind'], w['temp_c'], w['rh_pct']) == ('meteostat', 'observed', 31.7, 34.0)
     assert w['wind_ms'] == pytest.approx(13.7 / 3.6, abs=0.05) and w['cloud_pct'] == 100   # km/h -> m/s, 8 oktas -> 100 %
     assert w['station']['id'] == first[2]['id'] and w['forecast_time'] == '2025-07-01T14:00:00Z'
-    assert w['local_time'] == '15:00' and 'measured at' in w['summary'] and 'CC BY 4.0' in w['credit']
+    assert w['local_time'] == '15:00' and 'Measured at' in w['summary'] and 'CC BY 4.0' in w['credit']
     assert all(ua.startswith('AtlasWeatherClient') for _, ua in log) and not any('api.met.no' in u for u, _ in log)
 
 
@@ -187,7 +187,7 @@ def test_past_session_model_value_then_nasa_power_fallback():
     # only a model value at a station: kept (station-specific) and labelled as a model value
     w = env.weather_at(LON, '2025-07-01', '15:00', now=now, opener=_fake(
         {f'/2025/{first[0]["id"]}.csv.gz': _gz(HEAD + ROW_MODEL), 'power.larc.nasa.gov': json.dumps(power).encode()}))
-    assert (w['source'], w['kind'], w['temp_c']) == ('meteostat', 'model', 30.9) and 'model value' in w['summary']
+    assert (w['source'], w['kind'], w['temp_c']) == ('meteostat', 'model', 30.9) and 'Model value' in w['summary']
     # no station has the hour: NASA POWER reanalysis, UTC hour requested
     env._HOURLY_CACHE.clear()
     log = []

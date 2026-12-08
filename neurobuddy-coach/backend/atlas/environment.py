@@ -348,7 +348,7 @@ def _describe(w: dict, place_label: str, local: datetime) -> str:
     else:
         step = w.get('forecast_step_h')
         where = 'MET Norway forecast' + (f' ({step} h steps this far ahead)' if step and step > 1 else '')
-    return f'{place_label}, {when} local: {vals}. {where}, for {vt}. {SOURCE_CREDIT[w["source"]]}.'
+    return f'{place_label}, {when} local: {vals}. {where[0].upper() + where[1:]}, for {vt}. {SOURCE_CREDIT[w["source"]]}.'
 
 
 def weather_at(place_id, day: str, hhmm: str | None, opener=None, now: datetime | None = None) -> dict:
