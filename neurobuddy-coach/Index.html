@@ -18,8 +18,7 @@
       <div class="brand"><figure class="nb-neuron" aria-label="Pipeline Atlas logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Pipeline Atlas</strong><small>ATHLETIC PERFORMANCE INTELLIGENCE</small></div></div>
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
-        <button type="button" data-view="atlas" class="nav-button active"><span aria-hidden="true">▦</span> Pipeline Atlas</button>
-        <button type="button" data-view="intake" class="nav-button"><span aria-hidden="true">✚</span> Guided intake</button>
+        <button type="button" data-view="intake" class="nav-button active"><span aria-hidden="true">✚</span> Input</button>
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
         <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
@@ -44,7 +43,7 @@
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / GUIDED INTAKE</div><h1>Guided intake</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><span class="header-chip" id="intake-chip">Not started</span></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><span class="header-chip" id="intake-chip">Not started</span></header>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
           <section class="panel intake-chat" aria-label="Guided intake conversation">
@@ -249,6 +248,10 @@
     <div class="dialog-title"><div><div class="eyebrow" id="atlas-connect-context">CONNECTED APPS</div><h2 id="atlas-connect-title">From a connected app</h2></div><button type="button" class="icon-button" id="atlas-connect-close" aria-label="Close">×</button></div>
     <div id="atlas-connect-body"></div>
     <p id="atlas-connect-status" class="import-status" role="status"></p>
+  </dialog>
+  <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
+    <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
   </dialog>
   <dialog id="athlete-folder-dialog" class="coach-dialog import-dialog athlete-folder-dialog" aria-labelledby="af-title">
     <div class="dialog-title"><div><div class="eyebrow" id="af-context">THE ATHLETE'S FOLDER</div><h2 id="af-title">Athlete folder</h2></div><button type="button" class="icon-button" id="af-close" aria-label="Close">×</button></div>

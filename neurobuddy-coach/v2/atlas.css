@@ -258,3 +258,14 @@ a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .af-trial{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--outline)}
 .af-trial select{min-width:120px}.af-trial.done{opacity:.55}
 .af-role-baseline{color:#7aa2ff}.af-role-testing{color:#f0a24a}
+
+/* Input tab: pipeline folders open a check window with the pipeline page (owner 2026-12-08) */
+body.embed .sidebar,body.embed .atlas-crumbbar,body.embed #pipeline-crumbs{display:none!important}
+body.embed .main{max-width:none;padding:18px 22px}
+.pipeline-check-dialog{width:min(1500px,97vw);height:min(94vh,1100px);padding:14px 18px}
+.pipeline-check-dialog[open]{display:flex;flex-direction:column}
+#pc-frame{flex:1;width:100%;border:1px solid var(--outline);border-radius:12px;background:#0b1222;margin-top:8px}
+.intake-folder{display:flex;gap:4px;align-items:stretch}.intake-folder .intake-step{flex:1}
+.intake-folder .intake-step .fi{margin-right:6px}
+.intake-ask-btn{font-size:11px;border-radius:9px;border:1px solid #303c59;background:#161f35;color:var(--muted);padding:0 8px;cursor:pointer}
+.intake-ask-btn:disabled{opacity:.4}

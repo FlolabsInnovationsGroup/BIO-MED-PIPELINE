@@ -50,8 +50,18 @@
     $('eeg-subnav').hidden = false; setNav('atlas');
     remember({pipeline: 'P02', module: 'eeg'});
   }
+  // Embedded in the Input tab's check window: the pipeline page alone, filtered to the athlete being entered.
+  const QS = new URLSearchParams(location.search), EMBED = QS.get('embed') === '1';
+  if (EMBED) {
+    document.body.classList.add('embed');
+    const q = QS.get('q') || '';
+    if (q) {
+      if ($('atlas-search')) $('atlas-search').value = q;
+      setTimeout(() => { const ls = $('library-search'); if (ls) { ls.value = q; ls.dispatchEvent(new Event('input')); } }, 600);
+    }
+  }
   function route() {
-    const h = location.hash.slice(1) || 'atlas';
+    const h = location.hash.slice(1) || (EMBED ? 'atlas' : 'intake');
     if (EEG_TABS.includes(h)) return;  // app.js owns these
     const [view, pid, mid] = h.split('/');
     hideAll();
@@ -64,6 +74,7 @@
       if (p) safe(() => openPipeline(p, m));
       return;
     }
+    if (view === 'atlas' && !EMBED) { location.hash = '#intake'; return; }    // the Pipeline Atlas tab is merged into Input (owner 2026-12-08)
     if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
     if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; safe(loadReports); return; }
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
@@ -1755,7 +1766,11 @@
       if (runs.some(r => r.status === 'completed')) return '<span class="status ready">report</span>';
       return st.intake.done[id] ? `<span class="status">${esc(st.intake.done[id])}</span>` : '';
     };
-    $('intake-rail').innerHTML = `<div class="eyebrow">STEPS</div>` + steps.map(id => `<button type="button" class="intake-step${id === cur ? ' current' : ''}" data-go="${esc(id)}" ${id === 'team' || id === 'athlete' && st.intake.team_id || ready ? '' : 'disabled'}><span>${esc(label(id))}</span>${mark(id)}</button>`).join('')
+    const isPipe = id => /^P\d\d$/.test(id);
+    const off = id => id === 'team' || id === 'athlete' && st.intake.team_id || ready ? '' : 'disabled';
+    $('intake-rail').innerHTML = `<div class="eyebrow">STEPS · PIPELINE FOLDERS</div>` + steps.map(id => isPipe(id)
+        ? `<div class="intake-folder"><button type="button" class="intake-step${id === cur ? ' current' : ''}" data-check="${esc(id)}" title="Open the ${esc(id)} folder: the pipeline page, to check what was entered"><span><span class="fi" aria-hidden="true">📁</span>${esc(label(id))}</span>${mark(id)}</button><button type="button" class="intake-ask-btn" data-go="${esc(id)}" ${off(id)} title="Ask about ${esc(id)} in the chat now">ask</button></div>`
+        : `<button type="button" class="intake-step${id === cur ? ' current' : ''}" data-go="${esc(id)}" ${off(id)}><span>${esc(label(id))}</span>${mark(id)}</button>`).join('')
       + `<button type="button" class="secondary-button small-btn intake-restart" id="intake-restart">Start over</button>`;
     $('intake-chip').textContent = athleteName() ? `${st.intake.team_name} · ${athleteName()}` : st.intake.team_name || 'Not started';
   }
@@ -1763,7 +1778,22 @@
     const b = e.target.closest('button'); if (!b) return;
     if (b.id === 'intake-restart') { if (!confirm('Start a new intake? Nothing already saved is deleted.')) return; cancelAsk(); localStorage.removeItem(INTAKE_STORE); st.intake = null; safe(loadIntake); return; }
     if (b.dataset.go) safe(() => intakeGo(b.dataset.go, true));
+    if (b.dataset.check) openCheck(b.dataset.check);
   });
+  // The pipeline's own page in a window, filtered to this athlete: for checking (and, if needed, correcting) what was entered.
+  function openCheck(pid) {
+    const p = st.pipelines.find(x => x.id === pid); if (!p) return;
+    const dlg = $('pipeline-check-dialog');
+    $('pc-context').textContent = `CHECK WHAT WAS ENTERED${athleteName() ? ' · ' + athleteName().toUpperCase() : ''}`;
+    $('pc-title').textContent = `${p.id} ${p.name}`;
+    const q = encodeURIComponent(athleteName() || '');
+    const mine = new Set((st.directory?.teams || []).flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.shelves?.map(x => x.module_id) || []);
+    const mid = p.modules.find(m => mine.has(m.id))?.id;     // open on the first part that already has this athlete's data
+    $('pc-frame').src = `${location.pathname}?embed=1&q=${q}#${pid === 'P02' ? 'library' : `pipeline/${pid}${mid ? '/' + mid : ''}`}`;
+    $('pc-close').onclick = () => dlg.close();
+    dlg.onclose = () => { $('pc-frame').src = 'about:blank'; safe(async () => { await loadDirectory(); renderRail(); }); };
+    dlg.showModal();
+  }
   const nextStep = step => { const s = intakeSteps(); return s[Math.min(s.indexOf(step) + 1, s.length - 1)]; };
 
   async function intakeGo(step, announce) {
