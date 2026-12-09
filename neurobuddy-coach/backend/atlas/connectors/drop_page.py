@@ -64,6 +64,9 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
 .trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
 .trials-head{font-weight:700;font-size:.92rem}
+.msgs{background:#f4f7ff;border:1px solid #c9d6f5;border-radius:12px;padding:12px 14px;margin:12px 0}.msgs h2{margin:0 0 6px;font-size:1.05rem}
+.msg{border-radius:10px;padding:8px 10px;margin:6px 0;max-width:92%}.msg p{margin:2px 0 0;white-space:normal}.msg.coach{background:#fff;border:1px solid #dde4f3}
+.msg.me{background:#e3f6ec;border:1px solid #b8e3c9;margin-left:auto}.reply{display:grid;gap:6px;margin-top:8px}.reply textarea{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:8px;border:1px solid #c9d6f5}
 .plan{background:#fff8e6;border:1px solid #f0d58a;border-radius:12px;padding:12px 14px;margin:12px 0}.plan h2{margin:0 0 4px;font-size:1.05rem}
 .shelf.requested{border-color:#f0b429;background:#fffdf5}.req{font-size:.72rem;font-weight:700;color:#8a5a00;background:#fff1c2;border-radius:999px;padding:1px 8px}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
@@ -115,6 +118,16 @@ def _trials(action: str, accept: str, trials: list[dict]) -> str:
     return ''.join(out)
 
 
+def _messages(msgs, token) -> str:
+    """The coach's messages (the instructions arrive here, no email) and the athlete's replies, newest at the bottom."""
+    rows = ''.join(f'<div class="msg {"me" if m["sender"] == "athlete" else "coach"}"><span class="small">'
+                   f'{"You" if m["sender"] == "athlete" else "Your coach"} · {escape(m["created_at"][:16].replace("T", " "))} UTC</span>'
+                   f'<p>{escape(m["body"]).replace(chr(10), "<br>")}</p></div>' for m in msgs[-30:])
+    return (f'<section class="msgs" id="messages"><h2>Messages</h2>{rows or "<p class=small>No messages from your coach yet.</p>"}'
+            f'<form method="post" action="/drop/{escape(token)}/message" class="reply"><label class="small" for="msg-body">Write to your coach</label>'
+            f'<textarea id="msg-body" name="body" rows="2" maxlength="4000" required></textarea><button type="submit">Send</button></form></section>')
+
+
 def _plan_card(plan, asked) -> str:
     if not plan:
         return ''
@@ -137,7 +150,7 @@ def _platforms(ps: list[dict]) -> str:
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
-         folder_id: str = '') -> str:
+         folder_id: str = '', messages: list | None = None, token_for_msg: str = '') -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -184,6 +197,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 <div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
+{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>

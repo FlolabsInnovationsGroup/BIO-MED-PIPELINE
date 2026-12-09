@@ -1713,7 +1713,7 @@
     if (st.intake.log.at(-1)?.ask) st.intake.log.pop();   // the unanswered question is asked again below
     c.current = convoKey(st.intake); c.convos[c.current] = st.intake; writeStore(c);
     renderIntakeLog();
-    if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). I will go through the pipelines one by one.`
+    if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). First the instructions for ${athleteName()}, then I import what they send.`
       : st.intake.team_id ? `This is the conversation of team ${st.intake.team_name}. Add its athletes here; each athlete gets a conversation of their own.` : 'A new team: give it a name, then add its athletes.');
     closeConvoMenu();
     safe(() => intakeGo(st.intake.step, true));
@@ -1745,7 +1745,7 @@
     if (key === 'new') { const c = convoStore(); delete c.convos.new; writeStore(c); return switchConvo('new', freshConvo(null, null)); }
     switchConvo(key, freshConvo(team, ath));
   });
-  const intakeSteps = () => ['team', 'athlete', 'plan', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
+  const intakeSteps = () => ['team', 'athlete', 'plan', 'folder', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
   const intakeParts = p => p.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
   const athleteName = () => st.intake.athlete_name;
   const UPLOAD_ASK = {
@@ -1819,14 +1819,14 @@
     st.intake.runs ||= {}; st.intake.done ||= {};
     if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
     renderIntakeLog();
-    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation: switch with Teams at the top right. For an athlete, I ask for each pipeline\'s data one question at a time and save it exactly as if it were entered on the pipeline page.');
+    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation: switch with Teams at the top right. For an athlete, I ask how many baseline files to collect, put the instructions on the athlete\'s own page, and import everything they add there into the pipelines in one step.');
     else if (st.intake.step !== 'team') say('bot', `Picking up where we left off: ${st.intake.step === 'athlete' ? 'the athlete' : st.intake.step === 'done' ? 'the summary' : st.intake.step}.`);
     await intakeGo(st.intake.step, true);
     watchIntake();
   }
   function renderRail() {
     const steps = intakeSteps(), cur = st.intake.step, ready = !!st.intake.athlete_id;
-    const label = id => id === 'team' ? `Team${st.intake.team_name ? ': ' + st.intake.team_name : ''}` : id === 'athlete' ? `Athlete${athleteName() ? ': ' + athleteName() : ''}` : id === 'plan' ? 'Instructions for the athlete' : id === 'done' ? 'Analyze, summary and AI report' : `${id} ${st.pipelines.find(x => x.id === id)?.name || ''}`;
+    const label = id => id === 'team' ? `Team${st.intake.team_name ? ': ' + st.intake.team_name : ''}` : id === 'athlete' ? `Athlete${athleteName() ? ': ' + athleteName() : ''}` : id === 'plan' ? 'Instructions for the athlete' : id === 'folder' ? 'Import from the athlete\'s folder' : id === 'done' ? 'Analyze, summary and AI report' : `${id} ${st.pipelines.find(x => x.id === id)?.name || ''}`;
     const mark = id => {
       const runs = st.intake.runs[id] || [];
       if (runs.some(r => INTAKE_ACTIVE.includes(r.status))) return '<span class="status">running</span>';
@@ -1879,10 +1879,13 @@
     try {
       if (step === 'team') await teamStep();
       else if (step === 'athlete') await athleteStep();
-      else if (step === 'plan') {
+      else if (step === 'plan') { $('intake-actions').innerHTML = analyzeBtn(); await planStep(); }
+      else if (step === 'folder') {
         $('intake-actions').innerHTML = analyzeBtn();
-        if (await newFilesStep(false)) return intakeGo('done', true);
-        await planStep();
+        const how = await folderStep();
+        if (tok !== st.intakeTok) return;
+        if (how === 'manual') return intakeGo(st.pipelines.filter(p => !p.hidden)[0].id, true);
+        return intakeGo('done', true);
       }
       else if (step === 'done') { $('intake-actions').innerHTML = analyzeBtn(); if (await newFilesStep(false) && tok !== st.intakeTok) return; return intakeDone(announce); }
       else {
@@ -1912,40 +1915,125 @@
     safe(() => intakeGo(nextStep(id), true));
   });
 
-  // ---- the athlete's instructions (owner 2026-12-08): what to send, how many baselines, under which conditions
+  // ---- the athlete's instructions (owner 2026-12-09): one question, the number of baseline files; the instructions for
+  // every part the athlete sends are made from it and posted on the athlete's own page as a message (no email).
   async function planStep() {
     const aid = st.intake.athlete_id, name = athleteName();
     const prev = (await api(`/v3/connectors/athletes/${aid}/instructions`)).instructions;
-    const go = await ask({text: `Before ${name} sends anything: shall I draft their instructions? I ask you, pipeline by pipeline, what they should send, how many baselines (at least 2, then 1 test) and under which conditions; then you send them with ${name}'s folder link.${prev ? `\nInstructions were last sent on ${prev.created_at.slice(0, 10)} (${prev.items.length} item(s)).` : ''}`,
-      chips: [{label: prev ? 'Draft new instructions' : 'Draft the instructions', value: 'draft', primary: !prev}, ...(prev ? [{label: 'Keep the ones sent', value: 'keep', primary: true}] : []), {label: 'Skip: enter the data now', value: 'skip'}]});
-    if (go !== 'draft') return;
+    if (prev) {
+      const keep = await ask({text: `${name}'s instructions were sent on ${prev.created_at.slice(0, 10)}: ${prev.items[0]?.baselines ?? '?'} baseline files and 1 test for each of ${prev.items.length} parts.`,
+        chips: [{label: 'Keep them', value: true, primary: true}, {label: 'Send new ones', value: false}]});
+      if (keep) return;
+    }
+    const n = await ask({text: `How many baseline files should ${name} send before each test? At least 2. After the baselines, ${name} sends 1 testing file per round. I make the instructions for every pipeline from this number and post them on ${name}'s page.`,
+      input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baseline files', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
     const folder = await api('/v3/connectors/folder');
-    const items = [];
-    for (const sh of folder.shelves) {
-      const parts = sh.parts.filter(x => ['file', 'export', 'mixed'].includes(x.mode));
-      if (!parts.length) continue;
-      const chosen = await ask({text: `${sh.id} ${sh.name}: what should ${name} send? Pick any, then Done (none skips ${sh.id}).`, multi: parts.map(x => ({label: x.name, value: x}))});
-      for (const x of chosen) {
-        const exp = x.mode === 'export';      // an app export holds the baselines and the test itself
-        const n = await ask({text: exp ? `${x.name} comes as one export from the athlete's app. How many baseline ${x.kind === 'weight' ? 'weigh-ins' : x.kind === 'sleep' ? 'nights' : 'days'} should it hold before the newest (the test)? At least 2.` : `${x.name}: how many baseline trials? At least 2; then 1 testing trial.`, input: 'number', min: 2, max: 30, step: 1, integer: true,
-          placeholder: 'Number of baselines', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
-        const cond = await ask({text: `${x.name}: under which conditions? Type your own, or use the usual one.`, input: 'text', placeholder: 'Conditions',
-          chips: [...(x.condition ? [{label: x.condition, value: x.condition, primary: true}] : []), {label: 'No conditions', value: ''}]});
-        items.push({pipeline_id: sh.id, module_id: x.module_id, name: x.name, baselines: n, conditions: cond, exp});
+    const items = folder.shelves.flatMap(sh => sh.parts.filter(x => ['file', 'export', 'mixed'].includes(x.mode))
+      .map(x => ({pipeline_id: sh.id, module_id: x.module_id, baselines: n, conditions: x.condition || ''})));
+    const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+    say('bot', `Done: ${name}'s instructions (${n} baseline files + 1 test, for ${items.length} parts) are posted as a message on ${name}'s page. No email is sent.\n${name}'s page: ${r.link}\nFolder ID: ${r.folder_id}\n${name} needs this link once: give it to them and they keep it. Everything you send later appears there as a message.`);
+    const c = await ask({text: `Copy ${name}'s link?`, chips: [{label: `Copy ${name}'s link`, value: true, primary: true}, {label: 'Continue', value: false}]});
+    if (c) { await navigator.clipboard?.writeText(r.link).catch(() => null); say('bot', 'Copied.'); }
+  }
+  // ---- the athlete's folder (owner 2026-12-09): the coach sees what is in it and imports everything new in one step;
+  // every file goes to its pipeline, then the pipelines run. Typed-only parts (forms) stay for "Enter data myself".
+  async function folderStep() {
+    const aid = st.intake.athlete_id, name = athleteName();
+    for (;;) {
+      const [n, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
+      if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
+      const what = n.total ? `${name}'s folder has ${n.total} new item(s) not imported yet:\n${n.parts.map(x => `• ${x.pipeline_id} ${x.name}: ${newLine(x)}`).join('\n')}`
+        : `${name}'s folder has nothing new yet. When ${name} adds files on their page, press Check again.`;
+      const how = await ask({text: what,
+        chips: [...(n.total ? [{label: `Import everything (${n.total})`, value: 'import', primary: true}] : []), {label: 'Check again', value: 'again', primary: !n.total},
+                {label: `Message ${name}`, value: 'msg'}, {label: `Copy ${name}'s link`, value: 'copy'}, {label: 'Enter data myself', value: 'manual'}, {label: 'Go to the summary', value: 'done'}]});
+      if (how === 'manual' || how === 'done') return how;
+      if (how === 'copy') { const d = await folderLink(aid); await navigator.clipboard?.writeText(d.link).catch(() => null); say('bot', `Copied: ${d.link}`); continue; }
+      if (how === 'msg') {
+        const text = await ask({text: `Message to ${name} (it appears on their page):`, input: 'text', placeholder: 'Your message', chips: [{label: 'Cancel', value: ''}]});
+        if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s page.`); }
+        continue;
       }
+      if (how === 'import') { await importAll(aid); return 'done'; }
     }
-    if (!items.length) { say('bot', `Nothing to ask ${name} for. You can still enter the data here.`); return; }
-    say('bot', `Instructions for ${name}:\n${items.map(i => `• ${i.pipeline_id} ${i.name}: ${i.exp ? `one app export with ${i.baselines} baselines + the newest as the test` : `${i.baselines} baseline trials + 1 testing trial`}${i.conditions ? `. ${i.conditions}` : ''}`).join('\n')}`);
-    const email = await ask({text: `Send them now? Type ${name}'s email, or copy the text with the folder link and send it yourself.`, input: 'email', placeholder: 'athlete@email',
-      chips: [{label: 'Copy the text and link', value: '', primary: true}, {label: 'Change the instructions', value: null}]});
-    if (email === null) return planStep();
-    const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: items.map(({name: _, exp: _e, ...i}) => i), note: '', email: email || null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
-    if (r.delivery?.sent) say('bot', `Emailed to ${email}, with the link to ${name}'s folder (folder ID ${r.folder_id}).`);
-    else {
-      await navigator.clipboard?.writeText(r.text).catch(() => null);
-      say('bot', `${email ? 'No email provider is set up, so nothing was emailed. ' : ''}Copied. Send this to ${name}:\n\n${r.text}`);
+  }
+  async function autoFileEntry(aid, p, m, role, f, date) {
+    const part = m.adapter.entry_form;
+    let d = date, protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report', label;
+    if (part === 'injury_eeg') { protocol = 'rest_eyes_closed'; label = `Resting EEG ${d || ''} (eyes closed)`; }
+    else if (part === 'morning_hr') { d = dateInName(f.name) || date; protocol = 'supine_waking'; label = `Morning recording ${d || ''}`; }
+    else label = `Lab report ${d || ''}`;
+    const shelf = await post('/v3/shelves', {athlete_id: aid, pipeline_id: p.id, module_id: m.id, role, protocol, label, measurement_date: d});
+    try { const fd = new FormData(); fd.append('uploads', f); await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd}); }
+    catch (e) { await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null); throw e; }
+    say('bot', `Saved ${f.name} (${role}).`);
+    return true;
+  }
+  async function autoExport(aid, m, e, kind, nb) {
+    const base = `/v3/connectors/athletes/${aid}/exports/${e.export_id}`;
+    let items = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
+    let event = null;
+    if (kind === 'activity') {
+      const byEvent = {};
+      items.forEach(i => { (byEvent[i.suggested_event || ''] ||= []).push(i); });
+      const best = Object.entries(byEvent).filter(([ev]) => ev).sort((x, y) => y[1].length - x[1].length)[0];
+      event = best ? best[0] : null; items = best ? best[1] : [];
     }
-    say('bot', `When ${name} has uploaded, go through the pipelines here: at each part choose "Import athlete data". Press Analyze when everything is in.`);
+    const word = EXPORT_KINDS[kind];
+    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} ${word}, not enough for 2 baselines and a test.`); return 0; }
+    const k = Math.min(nb, items.length - 1);
+    const setting = kind === 'sleep' ? (m.adapter?.entry_options?.settings || ['home'])[0] : null;
+    const b = await post(`${base}/import`, {kind, role: 'baseline', item_ids: items.slice(1, k + 1).map(i => i.id), event, setting});
+    const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [items[0].id], event, setting});
+    say('bot', `${m.name}: filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${event ? ` (${event})` : ''}.`);
+    return b.created.length + t.created.length;
+  }
+  async function importAll(aid) {
+    const name = athleteName();
+    say('coach', 'Import everything');
+    const [n, plan] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/instructions`)]);
+    const nb = (pid, mid) => plan.instructions?.items.find(i => i.pipeline_id === pid && i.module_id === mid)?.baselines || 3;
+    const later = [], done = [];
+    let eeg = false;
+    for (const x of n.parts) {
+      const p = st.pipelines.find(q => q.id === x.pipeline_id), m = p?.modules.find(q => q.id === x.module_id);
+      if (!p || !m) continue;
+      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id; renderRail();
+      const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
+      const inbox = await api(`/v3/connectors/athletes/${aid}/inbox?pipeline_id=${p.id}&module_id=${m.id}`);
+      const form = m.adapter?.entry_form, auto = p.id === 'P02' || !form || FILE_ONLY[form];
+      // baselines first (oldest first), then the test(s)
+      const trials = inbox.trials.filter(t => !t.imported_at).sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.date).localeCompare(String(b.date)));
+      let k = 0;
+      if (trials.length && !auto) later.push(`${p.id} ${m.name} (${trials.length} file(s): the form needs values you type)`);
+      for (const t of auto ? trials : []) {
+        const role = t.role === 'testing' ? 'testing' : 'baseline';
+        try {
+          const files = await trialFiles(aid, t);
+          const ok = form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
+          if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role}); if (p.id === 'P02') eeg = true; }
+        } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
+      }
+      const kind = r?.export_kind;
+      // one app export per part per round: it brings its own test (the others stay in the folder for the next round)
+      for (const e of EXPORT_KINDS[kind] ? inbox.exports.filter(e => e.unfiled?.[kind]).slice(0, 1) : []) {
+        if (kind === 'weight') { later.push(`${p.id} ${m.name} (weigh-ins from ${e.source_name}: you add the foods)`); continue; }
+        k += await autoExport(aid, m, e, kind, nb(p.id, m.id));
+      }
+      if (k) { st.intake.done[p.id] = 'added'; done.push(`${p.id} ${m.name}: ${k}`); }
+    }
+    st.intake.pid = null; saveIntake(); renderRail();
+    // what is still in the folder now (older nights of an export, a second export, weigh-ins) is not asked again
+    // at the summary; "New from the athlete" still offers it
+    const left = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
+    if (left?.total) newSeen[aid] = newSig(left);
+    say('bot', `Imported from ${name}'s folder:\n${done.map(x => `• ${x}`).join('\n') || '• nothing'}${later.length ? `\nLeft in the folder for you (open the pipeline in the chat with "ask"):\n${later.map(x => `• ${x}`).join('\n')}` : ''}\nNow analysing everything.`);
+    if (eeg) await continueEEG();
+    for (const p of st.pipelines.filter(x => !x.hidden && x.id !== 'P02')) {
+      if (!intakeParts(p).length) continue;
+      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null};
+      await runParts(p, intakeParts(p));
+    }
   }
   const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="Trials the athlete added since your last import">New from the athlete</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
   async function analyzeAll() {
@@ -2078,7 +2166,8 @@
   }
   // ---- over the season (owner 2026-12-08): the athlete keeps sending trials; the chat offers only what is new
   // since the coach's last import. The server keeps "imported" per trial, so this holds in any browser.
-  const newSeen = {};      // athlete id -> what the coach said "Not now" to (this page load only)
+  // athlete id -> what the coach already saw (said "Not now" to, or left after "Import everything"); kept with the conversation
+  const newSeen = new Proxy({}, {get: (_, k) => (st.intake.seenNew || {})[k], set: (_, k, v) => { (st.intake.seenNew ||= {})[k] = v; saveIntake(); return true; }});
   const newSig = n => JSON.stringify(n.parts.map(x => [x.pipeline_id, x.module_id, x.baseline, x.testing, x.exports.length]));
   const newLine = x => [x.baseline.length ? `${x.baseline.length} baseline trial${x.baseline.length > 1 ? 's' : ''} (${x.baseline.join(', ')})` : '',
     x.testing.length ? `${x.testing.length} testing trial${x.testing.length > 1 ? 's' : ''} (${x.testing.join(', ')})` : '',

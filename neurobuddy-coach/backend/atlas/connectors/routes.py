@@ -71,7 +71,12 @@ class PlanBody(BaseModel):
     items: list[PlanItem] = Field(min_length=1, max_length=40)
     note: str | None = Field(default='', max_length=1000)
     email: str | None = Field(default=None, max_length=254)
+    message: bool = True          # also post the instructions as a message on the athlete's page (owner 2026-12-09: no email)
     tz: str | None = Field(default='UTC', max_length=64)
+
+
+class MessageBody(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
 
 
 class InboxDone(BaseModel):
@@ -135,6 +140,10 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), plan TEXT NOT NULL, note TEXT,
           created_at TEXT NOT NULL, sent_at TEXT, delivery TEXT);
         CREATE INDEX IF NOT EXISTS ix_athlete_instructions ON athlete_instructions(athlete_id, created_at);
+        CREATE TABLE IF NOT EXISTS athlete_messages (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), sender TEXT NOT NULL, body TEXT NOT NULL,
+          created_at TEXT NOT NULL, read_at TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_messages ON athlete_messages(athlete_id, created_at);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -693,9 +702,10 @@ def install(app, router, ctx):
             trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
         with database() as db:
             plan = latest_plan(db, r['athlete_id'])
+            msgs = messages_of(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
-                              folder_id=folder_id(r['athlete_id']))
+                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token)
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -835,6 +845,52 @@ def install(app, router, ctx):
     async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
         return await receive(token, request, (pipeline_id, module_id))
 
+    # ------------------------------------------------------------------ direct messages coach <-> athlete
+    # Owner 2026-12-09: the athlete receives the instructions on their own page, not by email. No login (owner rule):
+    # the athlete's side is their folder link; the coach's side is the app.
+    def add_message(db, aid, sender, body):
+        mid = str(uuid4())
+        db.execute('INSERT INTO athlete_messages VALUES(?,?,?,?,?,NULL)', (mid, aid, sender, body.strip()[:4000], ctx.now()))
+        return mid
+
+    def messages_of(db, aid):
+        return [dict(x) for x in db.execute('SELECT * FROM athlete_messages WHERE athlete_id=? ORDER BY created_at', (aid,))]
+
+    @router.get('/connectors/athletes/{aid}/messages')
+    def messages_get(aid: str, mark_read: bool = False):
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            out = messages_of(db, aid)
+            unread = sum(1 for m in out if m['sender'] == 'athlete' and not m['read_at'])
+            if mark_read and unread:
+                db.execute("UPDATE athlete_messages SET read_at=? WHERE athlete_id=? AND sender='athlete' AND read_at IS NULL", (ctx.now(), aid))
+        return {'messages': out, 'unread': unread}
+
+    @router.post('/connectors/athletes/{aid}/messages', status_code=201)
+    def messages_post(aid: str, body: MessageBody, request: Request):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            has_link = drop_link(db, aid) is not None
+        if not has_link:
+            drop_new(aid, DropBody(email=None, tz='UTC'), request)
+        with LOCK, database() as db:
+            mid = add_message(db, aid, 'coach', body.body)
+        with database() as db:
+            return {'id': mid, 'link': drop_out(drop_link(db, aid), request)['link'], 'folder_id': folder_id(aid)}
+
+    @app.post('/drop/{token}/message', include_in_schema=False)
+    async def drop_message(token: str, request: Request):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        form = await request.form()
+        text = str(form.get('body') or '').strip()
+        if text:
+            with LOCK, database() as db:
+                add_message(db, r['athlete_id'], 'athlete', text)
+                db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
+        return RedirectResponse(f'/drop/{token}#messages', status_code=303)
+
     # ------------------------------------------------------------------ the coach's instructions to the athlete
     def latest_plan(db, aid):
         r = db.execute('SELECT * FROM athlete_instructions WHERE athlete_id=? ORDER BY created_at DESC LIMIT 1', (aid,)).fetchone()
@@ -860,10 +916,13 @@ def install(app, router, ctx):
                          + (f". Conditions: {it['conditions']}" if it.get('conditions') else ''))
         if note:
             lines += ['', note]
-        lines += ['', f'Your folder: {link}']
-        if fid:
-            lines += [f'Your folder ID: {fid} (your coach\'s connector reads your folder by this ID)']
-        lines += ['', 'Keep the link to yourself. It cannot show your data to anyone.']
+        if link:
+            lines += ['', f'Your folder: {link}']
+            if fid:
+                lines += [f'Your folder ID: {fid} (your coach\'s connector reads your folder by this ID)']
+            lines += ['', 'Keep the link to yourself. It cannot show your data to anyone.']
+        else:
+            lines += ['', 'Add each one on its shelf below with + and its date. Your coach imports them from here.']
         return '\n'.join(lines)
 
     @router.get('/connectors/athletes/{aid}/instructions')
@@ -904,6 +963,8 @@ def install(app, router, ctx):
             delivery = mailer.send(msg)
         pid = str(uuid4())
         with LOCK, database() as db:
+            if body.message:          # the athlete is already on their page: the message has no link to itself
+                add_message(db, aid, 'coach', plan_text(ath['name'], items, (body.note or '').strip(), None))
             db.execute('INSERT INTO athlete_instructions VALUES(?,?,?,?,?,?,?)',
                        (pid, aid, json.dumps(items), (body.note or '').strip(), ctx.now(), ctx.now(), json.dumps({**delivery, 'email': email})))
         return {'id': pid, 'items': items, 'link': link, 'folder_id': fid,

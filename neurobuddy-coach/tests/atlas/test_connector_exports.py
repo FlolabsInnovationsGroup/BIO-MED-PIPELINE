@@ -455,3 +455,25 @@ def test_same_export_sent_twice_waits_once(acli):
     new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
     sleep = next(p for p in new['parts'] if p['module_id'] == 'sleep')
     assert len(sleep['exports']) == 1 and new['total'] == 1
+
+
+def test_instructions_arrive_as_a_message_on_the_athletes_page_and_the_athlete_can_reply(acli):
+    """Owner 2026-12-09: no email; the athlete receives the instructions on their own page and the two can message."""
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 3}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    m = acli.get(f'/api/v3/connectors/athletes/{aid}/messages').json()
+    assert len(m['messages']) == 1 and m['messages'][0]['sender'] == 'coach' and 'P01 Lactate: 3 baseline trials' in m['messages'][0]['body']
+    assert '/drop/' not in m['messages'][0]['body']                           # no link to the page the athlete is on
+    page = acli.get(path).text
+    assert 'id="messages"' in page and 'P01 Lactate: 3 baseline trials' in page and f'action="{path}/message"' in page
+    r = acli.post(path + '/message', data={'body': 'Got it, <b>thanks</b>'}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers['location'].endswith('#messages')
+    m = acli.get(f'/api/v3/connectors/athletes/{aid}/messages?mark_read=true').json()
+    assert m['unread'] == 1 and m['messages'][-1]['sender'] == 'athlete'
+    assert acli.get(f'/api/v3/connectors/athletes/{aid}/messages').json()['unread'] == 0
+    assert '&lt;b&gt;thanks&lt;/b&gt;' in acli.get(path).text                 # escaped on the page
+    assert acli.post(f'/api/v3/connectors/athletes/{aid}/messages', json={'body': 'Send the test by Friday'}).status_code == 201
+    assert 'Send the test by Friday' in acli.get(path).text
+    assert acli.post('/drop/nope/message', data={'body': 'x'}).status_code == 410
