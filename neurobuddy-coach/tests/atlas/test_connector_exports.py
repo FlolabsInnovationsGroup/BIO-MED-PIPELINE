@@ -412,6 +412,7 @@ def test_instructions_carry_each_athletes_own_folder_link_and_id(acli):
     assert f'Your folder: {o1["link"]}' in o1['text'] and f'Your folder ID: {a1}' in o1['text']
     assert o1['connector'] == f'/api/v3/connectors/athletes/{a1}/inbox' and acli.get(o1['connector']).status_code == 200
     assert acli.get(f'/api/v3/connectors/droplinks/{a1}').json()['folder_id'] == a1
+    assert acli.post(f'/api/v3/connectors/droplinks/{a2}', json={}).json()['folder_id'] == a2
     page = acli.get(o1['link'][o1['link'].index('/drop/'):]).text
     assert f'Folder ID: <code>{a1}</code>' in page and a2 not in page
 

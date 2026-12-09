@@ -613,7 +613,7 @@ def install(app, router, ctx):
                 db.execute('UPDATE connector_drop_links SET delivery=? WHERE token_hash=?', (json.dumps(delivery), h))
         with database() as db:
             r = drop_link(db, aid)
-        return {**drop_out(r, request), 'delivery': delivery, 'mail': mailer.status(), 'limits': drop_limits()}
+        return {**drop_out(r, request), 'folder_id': folder_id(aid), 'delivery': delivery, 'mail': mailer.status(), 'limits': drop_limits()}
 
     @router.delete('/connectors/droplinks/{aid}')
     def drop_revoke(aid: str):

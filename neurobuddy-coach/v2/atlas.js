@@ -1982,7 +1982,15 @@
     const v = await ask({text: `Team ${team.name}. Now the athlete: type a new athlete name, or pick one from this team.`, input: 'text', placeholder: 'New athlete name',
       chips: team.athletes.map(a => ({label: a.name, value: a}))});
     let a = v;
-    if (typeof v === 'string') { a = await post('/v3/athletes', {team_id: team.id, name: v.trim().slice(0, 80)}); a = {id: a.id, name: a.name || v}; say('bot', `Created athlete ${a.name}. Opening ${a.name}'s own conversation (team ${team.name} keeps this one for adding athletes).`); }
+    // two athletes with the same name in one team split their data (owner test 2026-12-09: two "Jack"s in Baseball).
+    // Never merge by name: ask.
+    const same = typeof v === 'string' ? team.athletes.find(x => x.name.trim().toLowerCase() === v.trim().toLowerCase()) : null;
+    if (same) {
+      const pick = await ask({text: `Team ${team.name} already has an athlete called ${same.name}. Open that ${same.name}, or create a second athlete with the same name?`,
+        chips: [{label: `Open the existing ${same.name}`, value: 'open', primary: true}, {label: 'Create a second one', value: 'new'}]});
+      if (pick === 'open') a = same;
+    }
+    if (typeof a === 'string') { a = await post('/v3/athletes', {team_id: team.id, name: v.trim().slice(0, 80)}); a = {id: a.id, name: a.name || v}; say('bot', `Created athlete ${a.name}. Opening ${a.name}'s own conversation (team ${team.name} keeps this one for adding athletes).`); }
     else say('bot', `Opening ${a.name}'s conversation.`);
     st.intake.step = 'athlete'; saveIntake();                     // the team conversation waits for the next athlete
     switchConvo(`ath:${a.id}`, freshConvo({id: team.id, name: team.name}, a));
@@ -2021,18 +2029,41 @@
   }
   // "From an app or file" in the chat (owner 2026-12-08): the same window as on the pipeline page, then back to the chat.
   const shelfCount = (mid) => (st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.shelves || []).filter(s => s.module_id === mid).length;
+  // The athlete's folder is the main way data comes in (owner 2026-12-09): for every part the athlete sends, "Import
+  // athlete data" is offered first, also while the shelf is still empty, and says plainly what is (not) there.
+  async function folderLink(aid) {
+    const d = await api(`/v3/connectors/droplinks/${aid}`).catch(() => null);
+    if (d?.link) return d;
+    return post(`/v3/connectors/droplinks/${aid}`, {email: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+  }
   async function viaApps(p, m) {
     const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
-    const inbox = r && ['file', 'export', 'mixed'].includes(r.athlete_mode)
-      ? await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`).catch(() => null) : null;
-    const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.unfiled?.[r.export_kind]).length : 0) : 0;
-    if (!waiting && (!r || !(r.signin.length || r.file.length || r.look.length))) return 'here';
+    const athletePart = !!r && ['file', 'export', 'mixed'].includes(r.athlete_mode);
     const names = r ? [...r.signin.map(x => x.name), ...r.file.map(x => x.name), ...r.look.map(x => x.name)].filter((x, i, a) => a.indexOf(x) === i).slice(0, 5).join(', ') : '';
-    const sent = waiting ? `${athleteName()} put ${waiting} file(s) on the ${p.id} ${m.name} shelf of their folder. ` : '';
-    const how = await ask({text: `${sent}${m.name}: ${waiting ? 'import the athlete\'s data, ' : ''}add it here in the chat${names ? `, or bring it from an app or a file (${names})` : ''}?`,
-      chips: [...(waiting ? [{label: `Import athlete data (${waiting})`, value: 'athlete', primary: true}] : []),
-              {label: 'Here in the chat', value: 'here', primary: !waiting}, ...(names ? [{label: 'From an app or file', value: 'apps'}] : []), {label: `Skip ${m.name}`, value: 'skip'}]});
-    if (how === 'athlete') return fromAthlete(p, m, inbox, r.export_kind);
+    let how;
+    for (;;) {
+      const inbox = athletePart ? await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`).catch(() => null) : null;
+      const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.unfiled?.[r.export_kind]).length : 0) : 0;
+      const done = inbox ? inbox.trials.filter(x => x.imported_at).length : 0;
+      if (!athletePart && !names) return 'here';
+      const sent = !athletePart ? '' : waiting ? `${athleteName()} put ${waiting} trial(s) or export(s) on the ${p.id} ${m.name} shelf of their folder that are not imported yet. `
+        : `${athleteName()}'s ${p.id} ${m.name} shelf has nothing new${done ? ` (${done} trial(s) already imported)` : ''}. `;
+      how = await ask({text: `${sent}${m.name}: ${athletePart ? 'import from the athlete\'s folder, ' : ''}add it here in the chat${names ? `, or bring it from an app or a file (${names})` : ''}?`,
+        chips: [...(athletePart ? [{label: waiting ? `Import athlete data (${waiting})` : 'Import athlete data (nothing yet)', value: 'athlete', primary: true}] : []),
+                {label: 'Here in the chat', value: 'here', primary: !athletePart}, ...(names ? [{label: 'From an app or file', value: 'apps'}] : []), {label: `Skip ${m.name}`, value: 'skip'}]});
+      if (how !== 'athlete') break;
+      if (waiting) return fromAthlete(p, m, inbox, r.export_kind);
+      const d = await folderLink(st.intake.athlete_id).catch(() => null);
+      const used = d?.last_used_at ? `The folder link last received a file on ${d.last_used_at.slice(0, 10)}, but nothing for this shelf.` : 'No file has come in through the folder link yet.';
+      const next = await ask({text: `${athleteName()} has not added anything to the ${p.id} ${m.name} shelf yet. ${used}\nThe athlete opens their folder link, opens the ${p.id} shelf, taps + on ${m.name} and adds each trial with its date (baseline or test). Then press Check again.`,
+        chips: [{label: 'Check again', value: 'again', primary: true}, {label: `Copy ${athleteName()}'s folder link`, value: 'copy'}, {label: 'Enter it here instead', value: 'here'}, {label: `Skip ${m.name}`, value: 'skip'}]});
+      if (next === 'copy') {
+        if (d?.link) { await navigator.clipboard?.writeText(d.link).catch(() => null); say('bot', `Copied. ${athleteName()}'s folder: ${d.link}${d.folder_id ? `\nFolder ID: ${d.folder_id}` : ''}`); }
+        else say('bot', 'The folder link could not be made. Open the athlete page to make one.');
+        continue;
+      }
+      if (next !== 'again') return next;
+    }
     if (how !== 'apps') return how;
     if (p.id !== 'P02') await loadDirectory();
     const before = p.id === 'P02' ? 0 : shelfCount(m.id);
