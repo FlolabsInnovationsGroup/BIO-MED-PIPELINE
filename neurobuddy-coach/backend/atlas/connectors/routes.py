@@ -703,9 +703,10 @@ def install(app, router, ctx):
         with database() as db:
             plan = latest_plan(db, r['athlete_id'])
             msgs = messages_of(db, r['athlete_id'])
+            cstate = checkin_state(db, r['athlete_id'], plan)
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
-                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token)
+                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate)
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str):
@@ -845,6 +846,45 @@ def install(app, router, ctx):
     async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
         return await receive(token, request, (pipeline_id, module_id))
 
+    # ------------------------------------------------------------------ P06 wellness check-in from the athlete's page
+    # Owner 2026-12-09: the survey is linked in the athlete's Atlas, no email. One check-in a day; baselines until the
+    # instructed number is reached (since the last test), then the test. Answers are filed in P06 by the check-in form
+    # itself (atlas_checkin_requests, /checkin/<token>), and an answered test runs P06 straight away.
+    def checkin_state(db, aid, plan=None):
+        item = next((i for i in (plan or {}).get('items', []) if i['pipeline_id'] == 'P06' and i['module_id'] == 'checkin'), None)
+        need = (item or {}).get('baselines') or ((plan or {}).get('items') or [{}])[0].get('baselines') or 2
+        roles = [x['role'] for x in db.execute("SELECT role FROM atlas_shelves WHERE athlete_id=? AND module_id='checkin' ORDER BY created_at", (aid,))]
+        last_test = max((k for k, x in enumerate(roles) if x == 'testing'), default=-1)
+        done = sum(1 for x in roles[last_test + 1:] if x == 'baseline')
+        today = utc().date().isoformat()
+        filled = db.execute("SELECT 1 FROM atlas_checkin_requests WHERE athlete_id=? AND module_id='checkin' AND status IN ('answered','filing') "
+                            'AND substr(answered_at,1,10)=?', (aid, today)).fetchone() is not None
+        return {'need': need, 'done': done, 'next': 'baseline' if done < need else 'testing', 'today': filled}
+
+    @app.get('/drop/{token}/checkin', include_in_schema=False)
+    def drop_checkin(token: str):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        aid, now = r['athlete_id'], utc()
+        with LOCK, database() as db:
+            st_ = checkin_state(db, aid, latest_plan(db, aid))
+            if st_['today']:
+                return RedirectResponse(f'/drop/{token}#P06-checkin', status_code=303)
+            open_ = db.execute("SELECT token FROM atlas_checkin_requests WHERE athlete_id=? AND module_id='checkin' AND status='sent' "
+                               "AND role=? AND expires_at>? AND delivery LIKE '%\"mode\": \"page\"%' ORDER BY created_at DESC",
+                               (aid, st_['next'], now.isoformat())).fetchone()
+            if open_:
+                tok = open_['token']
+            else:
+                tok = secrets.token_urlsafe(32)
+                db.execute('INSERT INTO atlas_checkin_requests(id,token,job_id,athlete_id,pipeline_id,module_id,role,protocol,email,'
+                           'created_at,expires_at,status,delivery,answered_at,shelf_id,note) VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)',
+                           (str(uuid4()), tok, aid, 'P06', 'checkin', st_['next'], 'atlas_checkin_v1', '', now.isoformat(),
+                            (now + dt.timedelta(days=1)).isoformat(), 'sent', json.dumps({'mode': 'page', 'sent': True, 'at': ctx.now()})))
+            db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
+        return RedirectResponse(f'/checkin/{tok}', status_code=303)
+
     # ------------------------------------------------------------------ direct messages coach <-> athlete
     # Owner 2026-12-09: the athlete receives the instructions on their own page, not by email. No login (owner rule):
     # the athlete's side is their folder link; the coach's side is the app.
@@ -937,7 +977,7 @@ def install(app, router, ctx):
         items = []
         for it in body.items:
             part = athlete_folder.part(it.pipeline_id, it.module_id)
-            if part is None or part['mode'] not in ('file', 'export', 'mixed'):
+            if part is None or part['mode'] not in ('file', 'export', 'mixed', 'checkin'):
                 raise HTTPException(422, f'{it.pipeline_id} {it.module_id} is not something the athlete sends.')
             items.append({'pipeline_id': it.pipeline_id, 'module_id': it.module_id, 'name': part['name'], 'mode': part['mode'],
                           'baselines': it.baselines, 'tests': 1, 'conditions': (it.conditions or '').strip()})

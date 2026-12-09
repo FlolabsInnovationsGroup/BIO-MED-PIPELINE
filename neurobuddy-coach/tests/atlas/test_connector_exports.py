@@ -477,3 +477,45 @@ def test_instructions_arrive_as_a_message_on_the_athletes_page_and_the_athlete_c
     assert acli.post(f'/api/v3/connectors/athletes/{aid}/messages', json={'body': 'Send the test by Friday'}).status_code == 201
     assert 'Send the test by Friday' in acli.get(path).text
     assert acli.post('/drop/nope/message', data={'body': 'x'}).status_code == 410
+
+
+def test_wellness_check_in_is_linked_on_the_athletes_page_and_files_in_p06(acli):
+    """Owner 2026-12-09: the P06 wellness survey is in the athlete's Atlas page, no email; answers land in P06."""
+    from backend.atlas import checkin
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P06', 'module_id': 'checkin', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    assert '2 baseline check-ins on different days, then 1 testing check-in' in out['text']
+    page = acli.get(path).text
+    assert f'href="{path}/checkin"' in page and 'baseline check-in 1 of 2' in page
+    r = acli.get(path + '/checkin', follow_redirects=False)
+    assert r.status_code == 303 and r.headers['location'].startswith('/checkin/')
+    again = acli.get(path + '/checkin', follow_redirects=False).headers['location']
+    assert again == r.headers['location']                                     # the same open check-in, not a new one
+    form = acli.get(r.headers['location'])
+    assert form.status_code == 200 and 'check-in' in form.text.lower()
+    answers = {**{k: '1' for k in checkin.ALL_SCALED}, 'open_workload': 'Busy but fine (SYNTHETIC).', 'open_coach': ''}
+    assert acli.post(r.headers['location'], data=answers).status_code == 200
+    req = acli.get(f'/api/v3/checkins?athlete_id={aid}').json()['checkins'][0]
+    assert req['status'] == 'answered' and req['role'] == 'baseline' and req['email'] == '' and req['shelf_id']
+    shelves = acli.get(f'/api/v3/shelves?athlete_id={aid}&module_id=checkin').json()['shelves']
+    assert len(shelves) == 1 and shelves[0]['pipeline_id'] == 'P06' and shelves[0]['role'] == 'baseline'
+    page = acli.get(path).text
+    assert "You filled in today's check-in" in page and f'href="{path}/checkin"' not in page
+    assert acli.get(path + '/checkin', follow_redirects=False).headers['location'].startswith(path)   # one a day
+    # after the instructed baselines, the next one is the test
+    acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P06', 'module_id': 'checkin', 'role': 'baseline', 'protocol': 'atlas_checkin_v1'})
+    assert acli.get('/drop/nope/checkin').status_code == 410
+
+
+def test_wellness_check_in_turns_into_the_test_after_the_instructed_baselines(acli):
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P06', 'module_id': 'checkin', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    for _ in range(2):
+        acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P06', 'module_id': 'checkin', 'role': 'baseline', 'protocol': 'atlas_checkin_v1'})
+    assert 'Next: the testing check-in' in acli.get(path).text
+    acli.get(path + '/checkin', follow_redirects=False)
+    assert acli.get(f'/api/v3/checkins?athlete_id={aid}').json()['checkins'][0]['role'] == 'testing'

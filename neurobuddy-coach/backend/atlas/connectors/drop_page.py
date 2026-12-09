@@ -64,6 +64,7 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
 .trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
 .trials-head{font-weight:700;font-size:.92rem}
+.btn.checkin{display:inline-block;background:#2f5bd3;color:#fff;border-radius:10px;padding:10px 14px;text-decoration:none;font-weight:600;margin:4px 0}
 .msgs{background:#f4f7ff;border:1px solid #c9d6f5;border-radius:12px;padding:12px 14px;margin:12px 0}.msgs h2{margin:0 0 6px;font-size:1.05rem}
 .msg{border-radius:10px;padding:8px 10px;margin:6px 0;max-width:92%}.msg p{margin:2px 0 0;white-space:normal}.msg.coach{background:#fff;border:1px solid #dde4f3}
 .msg.me{background:#e3f6ec;border:1px solid #b8e3c9;margin-left:auto}.reply{display:grid;gap:6px;margin-top:8px}.reply textarea{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:8px;border:1px solid #c9d6f5}
@@ -150,7 +151,7 @@ def _platforms(ps: list[dict]) -> str:
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
-         folder_id: str = '', messages: list | None = None, token_for_msg: str = '') -> str:
+         folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -174,7 +175,14 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
             elif x['mode'] == 'export':
                 act = _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
             elif x['mode'] == 'checkin':
-                act = '<p class="small">Your coach emails you a short check-in for this.</p>'
+                cs = checkin_state or {}
+                so_far = f'<p class="small">Baseline check-ins done this round: {cs.get("done", 0)} of {cs.get("need", 2)}.</p>'
+                if cs.get('today'):
+                    act = so_far + '<p class="small">You filled in today\'s check-in. Thank you. The next one can be filled in tomorrow.</p>'
+                else:
+                    nxt = 'the testing check-in' if cs.get('next') == 'testing' else f'baseline check-in {cs.get("done", 0) + 1} of {cs.get("need", 2)}'
+                    act = so_far + (f'<p class="small">Next: {escape(nxt)}. About 8 minutes; your answers go to your coach only.</p>'
+                           f'<a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a>')
             else:
                 act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
             ask = asked.get(key)
@@ -184,7 +192,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                 nt = sum(1 for t in mine if t['role'] == 'testing')
                 act = (f'<p class="asked"><b>Your coach asks:</b> {escape(athlete_folder.ask_text(ask))}'
                        f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
-                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
+                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] not in ('export', 'checkin') else '')
                        + '</p>' + act)
             rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'

@@ -35,7 +35,7 @@ PARTS: dict[str, dict] = {
     'P05/morning_hr': {'mode': 'file', 'accept': RR, 'what': 'Morning heart rate and HRV: the RR export of the morning recording'},
     'P05/sleep_study': {'mode': 'file', 'accept': '.edf,.csv,.txt', 'what': 'Sleep lab study: signal EDF and the scored hypnogram'},
     'P05/recovery_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Recovery blood markers (PDF from the lab)'},
-    'P06/checkin': {'mode': 'checkin', 'what': 'Mood, motivation and stress: your coach emails you a check-in'},
+    'P06/checkin': {'mode': 'checkin', 'what': 'Mood, motivation and stress: a short wellness check-in you fill in on this page'},
     'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app (foods are added with your coach)'},
     'P08/conditions': {'mode': 'typed', 'what': 'Weather, heat and travel (looked up or typed by the coach)'},
     'P09/injury_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Blood markers linked to injury risk (PDF from the lab)'},
@@ -121,6 +121,9 @@ def ask_text(item: dict) -> str:
     if spec.get('mode') == 'export':
         unit = UNIT.get(spec.get('kind'), 'entries')
         return f'the whole export from your app, with at least {n + 1} {unit} ({n} baselines, the newest is the test)'
+    if spec.get('mode') == 'checkin':
+        return (f'{n} baseline check-ins on different days, then 1 testing check-in: tap "Fill in today\'s check-in" '
+                'on the P06 shelf (about 8 minutes)')
     if spec.get('mode') == 'mixed':
         return (f'{n} baseline trials + 1 testing trial (videos), or the whole export from your watch app with at least '
                 f'{n + 1} {UNIT.get(spec.get("kind"), "entries")}')

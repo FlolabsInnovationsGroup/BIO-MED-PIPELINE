@@ -1928,7 +1928,7 @@
     const n = await ask({text: `How many baseline files should ${name} send before each test? At least 2. After the baselines, ${name} sends 1 testing file per round. I make the instructions for every pipeline from this number and post them on ${name}'s page.`,
       input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baseline files', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
     const folder = await api('/v3/connectors/folder');
-    const items = folder.shelves.flatMap(sh => sh.parts.filter(x => ['file', 'export', 'mixed'].includes(x.mode))
+    const items = folder.shelves.flatMap(sh => sh.parts.filter(x => ['file', 'export', 'mixed', 'checkin'].includes(x.mode))
       .map(x => ({pipeline_id: sh.id, module_id: x.module_id, baselines: n, conditions: x.condition || ''})));
     const r = await post(`/v3/connectors/athletes/${aid}/instructions`, {items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
     say('bot', `Done: ${name}'s instructions (${n} baseline files + 1 test, for ${items.length} parts) are posted as a message on ${name}'s page. No email is sent.\n${name}'s page: ${r.link}\nFolder ID: ${r.folder_id}\n${name} needs this link once: give it to them and they keep it. Everything you send later appears there as a message.`);
@@ -2231,7 +2231,7 @@
     const firstExp = expFits.find(e => e.unfiled?.[exportKind])?.export_id;     // one export per round (it brings its own test)
     const partHTML = (sh, x) => {
       const cur = sh.id === pid && x.module_id === mid, ts = mine(sh.id, x.module_id);
-      const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · emailed check-in' : ''}</span></div>`;
+      const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · wellness check-in on the athlete\'s page' : ''}</span></div>`;
       if (!cur) return `<div class="af-part other">${head}</div>`;
       const fresh = ts.filter(t => !t.imported_at), old = ts.filter(t => t.imported_at);
       const rows = (fresh.length ? `<p class="af-new-head">New since your last import: ${fresh.length}</p>` : old.length ? '<p class="helper">Nothing new: every trial here is already imported.</p>' : '') + fresh.map(t => `<label class="af-trial"><input type="checkbox" data-af-trial="${esc(t.trial_id)}" checked>
