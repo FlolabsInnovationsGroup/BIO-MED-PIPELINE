@@ -2285,7 +2285,7 @@
       (ath.log ||= []).push({who: 'bot', text: `Imported from the team conversation (${team.name}) on ${new Date().toISOString().slice(0, 10)}. The reports are being made.`, at: Date.now()});
       c.convos[key] = ath;
       // the team conversation keeps watching the runs it started and says when each report is ready
-      for (const [p, rs] of Object.entries(me.runs)) { const live = rs.filter(r => INTAKE_ACTIVE.includes(r.status)); if (live.length) (keep.runs[p] ||= []).push(...live); }
+      for (const [p, rs] of Object.entries(me.runs)) { const live = rs.filter(r => INTAKE_ACTIVE.includes(r.status) && !(keep.runs[p] || []).some(k => k.id === r.id)); if (live.length) (keep.runs[p] ||= []).push(...live); }
       Object.assign(me, keep);
       const {pid, ...t} = me; c.convos['team:' + team.id] = t;
       writeStore(c);
@@ -2621,6 +2621,22 @@
     };
     for (const m of parts) {
       if (!(a?.shelves || []).some(s => s.module_id === m.id)) continue;
+      // Later rounds (owner 2026-12-09): when several new tests arrived since the last import, each one gets its own
+      // report against the baselines, oldest first, so no round is skipped (also a new test dated before an older one).
+      const fresh = (a.shelves || []).filter(s => s.module_id === m.id && s.role === 'testing' && s.status === 'Ready')
+        .sort((x, y) => String(x.measurement_date || x.created_at).localeCompare(String(y.measurement_date || y.created_at)));
+      if (fresh.length) {
+        for (const t of fresh) {
+          await idle();
+          const b = {mode: 'athlete', target_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, test_shelf_id: t.id, params: {}};
+          const v = await post('/v3/jobs/validate', b);
+          if (!v.eligible) { notRun.push(`${m.name} (${t.label}): ${[...(v.reasons || []), ...(v.blocked || []).flatMap(x => x.reasons || [])].join(' ') || 'not enough data yet.'}`); continue; }
+          const r = await post('/v3/jobs', b);
+          (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: r.id, module: `${m.name} (${t.label})`, status: r.status || 'queued', pid: p.id, who: athleteName()});
+          started.push(`${m.name} (${t.label})`);
+        }
+        continue;
+      }
       await idle();
       const body = {mode: 'athlete', target_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, params: {}};
       const v = await post('/v3/jobs/validate', body);
@@ -2874,13 +2890,14 @@
   // Background status of every run started from the intake (survives moving between steps).
   function watchIntake() {
     clearTimeout(st.intakeTimer);
-    const live = Object.values(st.intake?.runs || {}).flat().filter(r => INTAKE_ACTIVE.includes(r.status));
+    const all = Object.values(st.intake?.runs || {}).flat();
+    const live = all.filter((r, i) => INTAKE_ACTIVE.includes(r.status) && all.findIndex(x => x.id === r.id && INTAKE_ACTIVE.includes(x.status)) === i);
     if (!live.length) return;
     st.intakeTimer = setTimeout(() => safe(async () => {
       for (const r of live) {
         const j = await api((r.kind === 'v2' ? '/v2/jobs/' : '/v3/jobs/') + r.id).catch(() => null);
         if (!j || j.status === r.status) continue;
-        r.status = j.status;
+        all.filter(x => x.id === r.id).forEach(x => { x.status = j.status; });   // one line per run, even if listed twice
         if (!INTAKE_ACTIVE.includes(j.status)) {
           const pid = r.pid || Object.keys(st.intake.runs).find(k => st.intake.runs[k].includes(r));
           const who = r.who && r.who !== athleteName() ? `${r.who}, ` : '';          // the team conversation names the athlete
