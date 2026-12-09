@@ -862,6 +862,29 @@ def install(app, router, ctx):
         html = drop_page.coach_view(html)
         return HTMLResponse(html, headers=VIEW_HEADERS)
 
+    @router.get('/connectors/teams/{tid}/atlas-view', include_in_schema=False)
+    def team_atlas_view(tid: str):
+        with database() as db:
+            team = must(db, 'teams', tid, 'Team')
+            aths = [dict(a) for a in db.execute('SELECT id, name FROM athletes WHERE team_id=? ORDER BY created_at', (tid,))]
+        out = []
+        for a in aths:
+            with database() as db:
+                rows = [dict(x) for x in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL", (a['id'],))]
+            trials = trials_of(rows)
+            exps = incoming(a['id'])['incoming']
+            n_new = sum(1 for t in trials if not t['imported_at']) + sum(1 for e in exps if e['unfiled'])
+            pipes = []
+            for sh in athlete_folder.shelves():
+                parts = []
+                for x in sh['parts']:
+                    ts = [t for t in trials if t['pipeline_id'] == sh['id'] and t['module_id'] == x['module_id']]
+                    es = [e for e in exps if x.get('kind') and x['kind'] in e['counts']] if x['mode'] in ('export', 'mixed') else []
+                    parts.append({'name': x['name'], 'trials': ts, 'exports': es})
+                pipes.append({'id': sh['id'], 'name': sh['name'], 'parts': parts})
+            out.append({'name': a['name'], 'pipelines': pipes, 'new': n_new})
+        return HTMLResponse(drop_page.team_view(team['name'], out), headers=VIEW_HEADERS)
+
     # ------------------------------------------------------------------ P06 wellness check-in from the athlete's page
     # Owner 2026-12-09: the survey is linked in the athlete's Atlas, no email. One check-in a day; baselines until the
     # instructed number is reached (since the last test), then the test. Answers are filed in P06 by the check-in form

@@ -270,3 +270,38 @@ def coach_view(html: str) -> str:
     html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
     html = html.replace('<details class="shelf', '<details open class="shelf')
     return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)
+
+
+def team_view(team: str, athletes: list) -> str:
+    """The connector for a whole team (owner 2026-12-09): Team > each athlete > what they sent, pipeline by pipeline.
+    athletes: [{'name', 'pipelines': [{'id', 'name', 'parts': [{'name', 'trials': [...], 'exports': [...]}]}], 'new'}]"""
+    blocks = []
+    for a in athletes:
+        pipes, empty = [], []
+        for p in a['pipelines']:
+            rows = []
+            for x in p['parts']:
+                items = [f'<li><span class="role {escape(t["role"] or "baseline")}">{escape("Test" if t["role"] == "testing" else "Baseline")} '
+                         f'{escape(t["date"] or "")}</span> {escape(", ".join(f["filename"] for f in t["files"]))}'
+                         f'{" <span class=small>(imported)</span>" if t.get("imported_at") else " <b class=new>new</b>"}</li>' for t in x['trials']]
+                items += [f'<li><span class="role export">App export</span> {escape(e["source_name"])}: '
+                          f'{escape(", ".join(f"{v} {k}" for k, v in e["counts"].items()))}'
+                          f'{" <b class=new>new</b>" if e.get("unfiled") else " <span class=small>(imported)</span>"}</li>' for e in x['exports']]
+                if items:
+                    rows.append(f'<div class="tv-part"><b>{escape(x["name"])}</b><ul>{"".join(items)}</ul></div>')
+            if rows:
+                pipes.append(f'<details open class="shelf"><summary><span class="pid">{escape(p["id"])}</span> {escape(p["name"])}</summary>{"".join(rows)}</details>')
+            else:
+                empty.append(f'{p["id"]} {p["name"]}')
+        n_new = a.get('new') or 0
+        badge = f' <span class="new">{n_new} new</span>' if n_new else ''
+        rest = f'<p class="small">Nothing yet in: {escape(", ".join(empty))}.</p>' if empty and pipes else ''
+        blocks.append(f'<section class="tv-athlete"><h2>&#128193; {escape(a["name"])} <span class="badge">Athlete</span>{badge}</h2>'
+                      f'{"".join(pipes) or "<p class=small>Nothing sent yet.</p>"}{rest}</section>')
+    style = ('<style>.tv-athlete{border:1px solid #dde4f3;border-radius:12px;padding:10px 14px;margin:12px 0;background:#fff}'
+             '.tv-athlete h2{font-size:1.1rem;margin:4px 0 8px}.tv-part{margin:6px 0 6px 8px}.tv-part ul{margin:4px 0;padding-left:18px}'
+             '.role{font-size:.8rem;border-radius:6px;padding:1px 6px;background:#e8eefc}.role.testing{background:#fde7c8}.role.export{background:#e3f6ec}'
+             '.new{color:#1f7a3f;font-size:.8rem}</style>')
+    body = (f'<p class="small" style="text-align:center">Coach view of the team\'s Atlas (read only)</p><h1>&#9649; {escape(team)}</h1>'
+            + (''.join(blocks) or '<p>No athletes in this team yet.</p>'))
+    return _page(f'{team}: athletes\' Atlas', body).replace('</head>', style + '</head>', 1)

@@ -1697,7 +1697,7 @@
   const writeStore = c => { try { localStorage.setItem(CONVO_STORE, JSON.stringify(c)); } catch {} };
   const loadIntakeState = () => { const c = convoStore(); return c.convos[c.current] || null; };
   const saveIntake = () => {
-    if (!st.intake) return;
+    if (!st.intake || st.noSave) return;              // noSave: the team conversation is importing for one of its athletes
     const {pid, ...keep} = st.intake, c = convoStore(), key = convoKey(keep);
     if (key !== c.current) delete c.convos[c.current];          // 'new' became a team, or a team picked its athlete
     c.convos[key] = keep; c.current = key; writeStore(c);
@@ -1714,7 +1714,7 @@
     c.current = convoKey(st.intake); c.convos[c.current] = st.intake; writeStore(c);
     renderIntakeLog();
     if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). First the instructions for ${athleteName()}, then I import what they send.`
-      : st.intake.team_id ? `This is the conversation of team ${st.intake.team_name}. Add its athletes here; each athlete gets a conversation of their own.` : 'A new team: give it a name, then add its athletes.');
+      : st.intake.team_id ? `This is the conversation of team ${st.intake.team_name}. Add its athletes here; then I ask how many baselines will be needed and send the instructions to all of them. Each athlete also has a conversation of their own.` : 'A new team: give it a name, then add its athletes.');
     closeConvoMenu();
     safe(() => intakeGo(st.intake.step, true));
   }
@@ -1846,7 +1846,7 @@
     st.intake.runs ||= {}; st.intake.done ||= {};
     if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
     renderIntakeLog();
-    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. For an athlete, you choose how many baseline files to collect and press Send instructions; when the athlete has added files to their Atlas, you open the connector and press Import.');
+    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. I ask one thing: how many baselines will be needed. Then you press Send instructions and the athlete gets them as a message in their Atlas. When they have added files, press Connector to see their Atlas and Import to send everything into the pipelines. In the team conversation the same steps cover every athlete of the team at once.');
     else if (st.intake.step !== 'team') say('bot', `Picking up where we left off: ${st.intake.step === 'athlete' ? 'the athlete' : st.intake.step === 'done' ? 'the summary' : st.intake.step}.`);
     await intakeGo(st.intake.step, true);
     watchIntake();
@@ -1967,17 +1967,21 @@
 
   // ---- the athlete's instructions (owner 2026-12-09): one question, the number of baseline files; the instructions for
   // every part the athlete sends are made from it and sent, with the Send instructions button, to the athlete's Atlas.
-  async function instructionsFor(who, whom, sendLabel) {
+  const BASELINE_Q = 'How many baselines will be needed?';
+  const BASELINE_HELP = 'At least 2. After the baselines comes 1 testing file per round.';
+  async function planItems(n) {
+    const folder = await api('/v3/connectors/folder');
+    return folder.shelves.flatMap(sh => sh.parts.filter(x => ['file', 'export', 'mixed', 'checkin'].includes(x.mode))
+      .map(x => ({pipeline_id: sh.id, module_id: x.module_id, baselines: n, conditions: x.condition || ''})));
+  }
+  const instructionsSummary = (n, items, whom) => `The instructions for ${whom} are ready: ${n} baseline files and then 1 testing file for each of ${items.length} parts in ${[...new Set(items.map(i => i.pipeline_id))].join(', ')}, each with its usual conditions (same protocol, same time of day). They arrive as a message in the athlete's Atlas; no email.`;
+  async function instructionsFor(whom, sendLabel) {
     for (;;) {
-      const n = await ask({text: `How many baseline files should ${whom} send before each test? At least 2. After the baselines comes 1 testing file per round.`,
-        input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baseline files', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
-      const folder = await api('/v3/connectors/folder');
-      const items = folder.shelves.flatMap(sh => sh.parts.filter(x => ['file', 'export', 'mixed', 'checkin'].includes(x.mode))
-        .map(x => ({pipeline_id: sh.id, module_id: x.module_id, baselines: n, conditions: x.condition || '', _name: x.name})));
-      const pipes = [...new Set(items.map(i => i.pipeline_id))];
-      const go = await ask({text: `The instructions are ready: ${n} baseline files and then 1 testing file for each of ${items.length} parts in ${pipes.join(', ')}, each with its usual conditions (same protocol, same time of day). They arrive as a message in the athlete's Atlas; no email.`,
-        chips: [{label: sendLabel, value: 'send', primary: true}, {label: 'Change the number', value: 'change'}]});
-      if (go === 'send') return {n, items: items.map(({_name, ...i}) => i)};
+      const n = await ask({text: `${BASELINE_Q} ${BASELINE_HELP}`,
+        input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baselines', chips: [2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3}))});
+      const items = await planItems(n);
+      const go = await ask({text: instructionsSummary(n, items, whom), chips: [{label: sendLabel, value: 'send', primary: true}, {label: 'Change the number', value: 'change'}]});
+      if (go === 'send') return {n, items};
     }
   }
   async function planStep() {
@@ -1988,7 +1992,7 @@
         chips: [{label: 'Keep them', value: true, primary: true}, {label: 'Send new ones', value: false}]});
       if (keep) return;
     }
-    const r = await instructionsFor(name, name, 'Send instructions');
+    const r = await instructionsFor(name, 'Send instructions');
     const out = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: r.items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
     say('bot', `Sent. ${name} has the instructions as a message in their Atlas.\nThe first time only, give ${name} the link to their Atlas: ${out.link}\n(Folder ID ${out.folder_id}.) Everything you send later appears there.`);
     const c = await ask({text: `Copy ${name}'s link?`, chips: [{label: 'Continue', value: false, primary: true}, {label: `Copy ${name}'s link`, value: true}]});
@@ -2001,9 +2005,9 @@
     for (;;) {
       const [n, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
-      const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Open the connector to see ${name}'s Atlas and import everything into the pipelines.`
-                                           : `When ${name} has added files to their Atlas, open the connector to see them and import everything into the pipelines.`,
-        chips: [{label: 'Open the connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
+      const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
+                                           : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'msg') {
@@ -2011,19 +2015,22 @@
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
         continue;
       }
-      say('coach', 'Open the connector');
       if (await openAtlasView(aid, name) === 'import') { await importAll(aid); return 'done'; }
     }
   }
   // The connector (owner 2026-12-09): the athlete's Atlas as the athlete sees it, read only, with one Import button.
   async function openAtlasView(aid, name) {
     const n = await api(`/v3/connectors/athletes/${aid}/new`);
+    return openAtlasDialog(`${name}'s Atlas`, `/api/v3/connectors/athletes/${aid}/atlas-view?t=${Date.now()}`,
+      n.total ? `${n.total} item(s) not imported yet${n.parts.length ? ` in ${[...new Set(n.parts.map(x => x.pipeline_id))].join(', ')}` : ''}.` : 'Nothing new to import yet.', n.total);
+  }
+  function openAtlasDialog(title, url, countText, total) {
     const dlg = $('atlas-view-dialog');
-    $('av-title').textContent = `${name}'s Atlas`;
-    $('av-frame').src = `/api/v3/connectors/athletes/${aid}/atlas-view?t=${Date.now()}`;
-    $('av-count').textContent = n.total ? `${n.total} item(s) not imported yet${n.parts.length ? ` in ${[...new Set(n.parts.map(x => x.pipeline_id))].join(', ')}` : ''}.` : 'Nothing new to import yet.';
-    $('av-import').disabled = !n.total;
-    $('av-import').textContent = n.total ? `Import everything (${n.total})` : 'Import';
+    $('av-title').textContent = title;
+    $('av-frame').src = url;
+    $('av-count').textContent = countText;
+    $('av-import').disabled = !total;
+    $('av-import').textContent = total ? `Import everything (${total})` : 'Import';
     return new Promise(resolve => {
       let out = 'close';
       $('av-import').onclick = () => { out = 'import'; dlg.close(); };
@@ -2063,9 +2070,9 @@
     say('bot', `${m.name}: filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${event ? ` (${event})` : ''}.`);
     return b.created.length + t.created.length;
   }
-  async function importAll(aid) {
+  async function importAll(aid, quiet) {
     const name = athleteName();
-    say('coach', 'Import everything');
+    if (!quiet) say('coach', 'Import everything');
     const [n, plan] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/instructions`)]);
     const nb = (pid, mid) => plan.instructions?.items.find(i => i.pipeline_id === pid && i.module_id === mid)?.baselines || 3;
     const later = [], done = [];
@@ -2102,7 +2109,7 @@
     // at the summary; "New from the athlete" still offers it
     const left = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
     if (left?.total) newSeen[aid] = newSig(left);
-    say('bot', `Imported from ${name}'s folder:\n${done.map(x => `• ${x}`).join('\n') || '• nothing'}${later.length ? `\nLeft in the athlete's Atlas for you (they need typed values; use "Enter data myself"):\n${later.map(x => `• ${x}`).join('\n')}` : ''}\nNow analysing everything.`);
+    say('bot', `Imported from ${name}'s Atlas:\n${done.map(x => `• ${x}`).join('\n') || '• nothing'}${later.length ? `\nLeft in the athlete's Atlas for you (they need typed values; use "Enter data myself"):\n${later.map(x => `• ${x}`).join('\n')}` : ''}\nNow analysing everything.`);
     if (eeg) await continueEEG();
     for (const p of st.pipelines.filter(x => !x.hidden && x.id !== 'P02')) {
       if (!intakeParts(p).length) continue;
@@ -2110,7 +2117,7 @@
       await runParts(p, intakeParts(p));
     }
   }
-  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it">Open the connector</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
+  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it">Connector</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
   async function analyzeAll() {
     cancelAsk();
     st.intakeTok = (st.intakeTok || 0) + 1;
@@ -2138,38 +2145,75 @@
     } else Object.assign(st.intake, {team_id: v.id, team_name: v.name, athlete_id: null, athlete_name: ''});
     saveIntake();
   }
-  // The team's conversation (owner 2026-12-09): add a set of athletes, open one, or Automate: answer the instruction
-  // questions once and send them to every athlete of the team.
+  // The team's conversation (owner 2026-12-09): add the athletes, then the same one question as for an athlete (how many
+  // baselines), Send instructions to every athlete of the team, and Connector: every athlete's Atlas in one view
+  // (Team > athlete > data per pipeline), with one Import that files everything exactly as an athlete's Import does.
+  const sendPlan = (aid, items) => post(`/v3/connectors/athletes/${aid}/instructions`, {items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+  async function addAthletes(team, text) {
+    const names = text.split(',').map(x => x.trim().slice(0, 80)).filter(Boolean);
+    const have = new Set(team.athletes.map(x => x.name.trim().toLowerCase())), made = [], skipped = [];
+    for (const nm of names) {
+      // two athletes with the same name in one team split their data (owner test 2026-12-09): never merge by name, ask
+      if (have.has(nm.toLowerCase())) {
+        const pick = await ask({text: `Team ${team.name} already has an athlete called ${nm}. Create a second athlete with the same name?`,
+          chips: [{label: 'No, skip', value: false, primary: true}, {label: 'Create a second one', value: true}]});
+        if (!pick) { skipped.push(nm); continue; }
+      }
+      const a = await post('/v3/athletes', {team_id: team.id, name: nm}); have.add(nm.toLowerCase()); made.push({id: a.id, name: a.name || nm});
+    }
+    say('bot', `Added ${made.length} athlete(s) to ${team.name}: ${made.map(x => x.name).join(', ') || 'none'}.${skipped.length ? ` Not added again: ${skipped.join(', ')}.` : ''}`);
+    const plan = st.intake.teamPlan;
+    if (plan && made.length) {                         // athletes added after the team's instructions get the same ones
+      const items = await planItems(plan.n), links = [];
+      for (const a of made) { try { const o = await sendPlan(a.id, items); links.push(`• ${a.name}: ${o.link}`); } catch (e) { say('bot', `${a.name}: instructions not sent. ${e.message}`); } }
+      say('bot', `Sent the team's instructions (${plan.n} baselines, then 1 test) to ${links.length} new athlete(s) as a message in their Atlas. Give each one their link the first time:\n${links.join('\n')}`);
+    }
+    st.convoDirAt = 0;
+  }
+  async function sendTeamInstructions(team, n) {
+    const items = await planItems(n);
+    const go = await ask({text: instructionsSummary(n, items, `all ${team.athletes.length} athletes of ${team.name}`),
+      chips: [{label: `Send instructions to all ${team.athletes.length}`, value: 'send', primary: true}, {label: 'Change the number', value: 'change'}]});
+    if (go !== 'send') return false;
+    const links = [];
+    for (const a of team.athletes) { try { const o = await sendPlan(a.id, items); links.push(`• ${a.name}: ${o.link}`); } catch (e) { say('bot', `${a.name}: not sent. ${e.message}`); } }
+    st.intake.teamPlan = {n, at: new Date().toISOString()}; saveIntake();
+    say('bot', `Sent to ${links.length} of ${team.athletes.length} athletes: each one has the instructions as a message in their own Atlas.\nThe first time only, give each athlete the link to their Atlas:\n${links.join('\n')}`);
+    return true;
+  }
   async function athleteStep() {
     for (;;) {
       const dir = await api('/v3/directory?pipeline_id=P01'); st.convoDir = dir; saveIntake(); renderRail();
       const team = dir.teams.find(t => t.id === st.intake.team_id);
       if (!team) { say('bot', 'That team no longer exists.'); st.intake.team_id = null; return teamStep(); }
-      const n = team.athletes.length;
-      const v = await ask({text: n ? `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}. Type more names to add (separate several with commas), open an athlete's conversation, or Automate: answer the instructions once and send them to every athlete of the team.`
-                                   : `Team ${team.name}. Type the athletes' names (separate several with commas).`, input: 'text', placeholder: 'Athlete name(s)',
-        chips: [...(n ? [{label: `Automate: instructions for all ${n}`, value: 'automate', primary: true}] : []), ...team.athletes.map(a => ({label: a.name, value: a}))]});
-      if (v === 'automate') { await automateTeam(team); continue; }
-      if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
-      const names = v.split(',').map(x => x.trim().slice(0, 80)).filter(Boolean);
-      if (names.length === 1) {
-        // two athletes with the same name in one team split their data (owner test 2026-12-09): never merge by name, ask
-        const same = team.athletes.find(x => x.name.trim().toLowerCase() === names[0].toLowerCase());
-        if (same) {
-          const pick = await ask({text: `Team ${team.name} already has an athlete called ${same.name}. Open that ${same.name}, or create a second athlete with the same name?`,
-            chips: [{label: `Open the existing ${same.name}`, value: 'open', primary: true}, {label: 'Create a second one', value: 'new'}]});
-          if (pick === 'open') return openAthleteConvo(team, same);
+      const n = team.athletes.length, plan = st.intake.teamPlan;
+      const people = team.athletes.map(a => ({label: a.name, value: a}));
+      if (!n) {
+        const v = await ask({text: `Team ${team.name}. Type the athletes' names (separate several with commas).`, input: 'text', placeholder: 'Athlete name(s)'});
+        await addAthletes(team, v); continue;
+      }
+      if (!plan) {
+        const v = await ask({text: `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}: ${team.athletes.map(a => a.name).join(', ')}. ${BASELINE_Q} ${BASELINE_HELP} (Or type more names to add, separated by commas.)`,
+          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), ...people]});
+        if (typeof v === 'number' || /^\s*\d+\s*$/.test(v)) {
+          const k = Number(v);
+          if (k < 2 || k > 30) { say('bot', 'The number of baselines is from 2 to 30.'); continue; }
+          await sendTeamInstructions(team, k); continue;
         }
-        const a = await post('/v3/athletes', {team_id: team.id, name: names[0]});
-        say('bot', `Created athlete ${a.name || names[0]}. Opening their conversation (team ${team.name} keeps this one).`);
-        return openAthleteConvo(team, {id: a.id, name: a.name || names[0]});
+        if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
+        await addAthletes(team, v); continue;
       }
-      const have = new Set(team.athletes.map(x => x.name.trim().toLowerCase())), made = [], skipped = [];
-      for (const nm of names) {
-        if (have.has(nm.toLowerCase())) { skipped.push(nm); continue; }
-        await post('/v3/athletes', {team_id: team.id, name: nm}); have.add(nm.toLowerCase()); made.push(nm);
+      const v = await ask({text: `Team ${team.name}: the instructions (${plan.n} baselines, then 1 test) went to every athlete on ${plan.at.slice(0, 10)}. When they have added files, press Connector to see the whole team's Atlas, then Import sends everything into the pipelines. You can also type names to add athletes.`,
+        input: 'text', placeholder: 'Athlete name(s) to add',
+        chips: [{label: 'Connector', value: 'connector', primary: true}, {label: 'Change the number of baselines', value: 'change'}, ...people]});
+      if (v === 'connector') { await teamConnector(team); continue; }
+      if (v === 'change') {
+        const k = await ask({text: `${BASELINE_Q} ${BASELINE_HELP}`, input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baselines',
+          chips: [2, 3, 5, 7].map(x => ({label: String(x), value: x, primary: x === plan.n}))});
+        await sendTeamInstructions(team, k); continue;
       }
-      say('bot', `Added ${made.length} athlete(s) to ${team.name}: ${made.join(', ') || 'none'}.${skipped.length ? ` Already in the team, not added again: ${skipped.join(', ')}.` : ''}`);
+      if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
+      await addAthletes(team, v);
     }
   }
   function openAthleteConvo(team, a) {
@@ -2177,15 +2221,43 @@
     switchConvo(`ath:${a.id}`, freshConvo({id: team.id, name: team.name}, a));
     throw new Cancelled();
   }
-  async function automateTeam(team) {
-    const r = await instructionsFor(team.name, `every athlete of ${team.name} (${team.athletes.length})`, `Send instructions to all ${team.athletes.length}`);
-    if (!r) return;
-    let ok = 0;
-    for (const a of team.athletes) {
-      try { await post(`/v3/connectors/athletes/${a.id}/instructions`, {items: r.items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}); ok++; }
-      catch (e) { say('bot', `${a.name}: not sent. ${e.message}`); }
+  // Run fn as if this were the athlete's conversation (the import code reads st.intake.athlete_id), while the lines stay
+  // in the team's conversation. The athlete's runs and parts go to the athlete's own conversation afterwards.
+  async function asAthlete(team, a, fn) {
+    const me = st.intake, key = 'ath:' + a.id, mine = convoStore().convos[key] || {};
+    const keep = {athlete_id: me.athlete_id, athlete_name: me.athlete_name, runs: me.runs, done: me.done, pid: me.pid};
+    Object.assign(me, {athlete_id: a.id, athlete_name: a.name, runs: mine.runs || {}, done: mine.done || {}});
+    st.noSave = true;
+    try { return await fn(); }
+    finally {
+      st.noSave = false;
+      const c = convoStore(), ath = c.convos[key] || freshConvo(team, a);
+      Object.assign(ath, {runs: me.runs, done: me.done});
+      if (['plan', 'folder'].includes(ath.step)) ath.step = 'done';
+      (ath.log ||= []).push({who: 'bot', text: `Imported from the team conversation (${team.name}) on ${new Date().toISOString().slice(0, 10)}. The reports are being made.`, at: Date.now()});
+      c.convos[key] = ath;
+      // the team conversation keeps watching the runs it started and says when each report is ready
+      for (const [p, rs] of Object.entries(me.runs)) { const live = rs.filter(r => INTAKE_ACTIVE.includes(r.status)); if (live.length) (keep.runs[p] ||= []).push(...live); }
+      Object.assign(me, keep);
+      const {pid, ...t} = me; c.convos['team:' + team.id] = t;
+      writeStore(c);
     }
-    say('bot', `Sent to ${ok} of ${team.athletes.length} athletes: each one has the instructions as a message in their own Atlas. Open an athlete's conversation to open the connector and import what they send.`);
+  }
+  async function teamConnector(team) {
+    const counts = await Promise.all(team.athletes.map(a => api(`/v3/connectors/athletes/${a.id}/new`).then(n => ({a, n})).catch(() => ({a, n: {total: 0, parts: []}}))));
+    const withNew = counts.filter(x => x.n.total), total = withNew.reduce((k, x) => k + x.n.total, 0);
+    const r = await openAtlasDialog(`Team ${team.name}: the athletes' Atlas`, `/api/v3/connectors/teams/${team.id}/atlas-view?t=${Date.now()}`,
+      total ? `${total} item(s) not imported yet, from ${withNew.map(x => `${x.a.name} (${x.n.total})`).join(', ')}.` : 'Nothing new to import yet from any athlete of the team.', total);
+    if (r !== 'import') return;
+    say('coach', `Import everything (${total})`);
+    for (const {a} of withNew) {
+      say('bot', `${a.name}:`);
+      try { await asAthlete(team, a, () => importAll(a.id, true)); }
+      catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${a.name}: the import stopped. ${e.message}`); }
+    }
+    st.convoDirAt = 0; renderRail();
+    watchIntake();
+    say('bot', `Done for ${withNew.length} athlete(s). Each athlete's reports appear in Reports and in their own conversation.`);
   }
   // Typed answer for the bottom box
   $('intake-form').addEventListener('submit', e => {
@@ -2276,7 +2348,7 @@
     x.testing.length ? `${x.testing.length} testing trial${x.testing.length > 1 ? 's' : ''} (${x.testing.join(', ')})` : '',
     ...x.exports.map(e => `${e.n} ${EXPORT_KINDS[e.kind] || 'entries'} in ${e.source_name}`)].filter(Boolean).join(', ');
   // "New from the athlete": the connector step again (owner 2026-12-09: imports go through the athlete's Atlas)
-  function newFromAthlete() { say('coach', 'Open the connector'); cancelAsk(); safe(() => intakeGo('folder', true)); }
+  function newFromAthlete() { say('coach', 'Connector'); cancelAsk(); safe(() => intakeGo('folder', true)); }
   async function newFilesStep(force) {
     const aid = st.intake.athlete_id; if (!aid) return false;
     const n = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
@@ -2505,12 +2577,12 @@
       const v = await post('/v3/jobs/validate', body);
       const auto = recent.find(j => j.athlete_id === st.intake.athlete_id && j.pipeline_id === p.id && j.module_id === m.id && !(st.intake.runs[p.id] || []).some(r => r.id === j.id));
       if (!v.eligible && auto) {
-        (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: auto.id, module: m.name, status: auto.status});
+        (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: auto.id, module: m.name, status: auto.status, pid: p.id, who: athleteName()});
         started.push(`${m.name} (started when the testing session was saved${auto.status === 'completed' ? ', report ready' : ''})`); continue;
       }
       if (!v.eligible) { notRun.push(`${m.name}: ${[...(v.reasons || []), ...(v.blocked || []).flatMap(b => b.reasons || [])].join(' ') || 'not enough data yet.'}`); continue; }
       const r = await post('/v3/jobs', body);
-      (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: r.id, module: m.name, status: r.status || 'queued'});
+      (st.intake.runs[p.id] ||= []).push({kind: 'v3', id: r.id, module: m.name, status: r.status || 'queued', pid: p.id, who: athleteName()});
       started.push(r.reused ? `${m.name} (already processed when the testing session was saved)` : m.name);
     }
     if (started.length || notRun.length) say('bot', [started.length ? `${p.id}: analysing ${started.join(', ')}. It keeps running while we move on.` : '', ...notRun.map(x => `Not analysed yet, ${x}`)].filter(Boolean).join('\n'));
@@ -2727,7 +2799,7 @@
     if (!recs.length) { st.intake.done.P02 = 'nothing added'; say('bot', 'P02: no EEG recordings, nothing was run.'); return; }
     try {
       const r = await post('/v2/jobs', {mode: 'athlete', target_id: st.intake.athlete_id});
-      (st.intake.runs.P02 ||= []).push({kind: 'v2', id: r.id, module: 'EEG', status: r.status || 'queued'});
+      (st.intake.runs.P02 ||= []).push({kind: 'v2', id: r.id, module: 'EEG', status: r.status || 'queued', pid: 'P02', who: athleteName()});
       st.intake.done.P02 = 'added';
       say('bot', 'P02: EEG comparison started. It keeps running while we move on.');
       watchIntake();
@@ -2761,8 +2833,9 @@
         if (!j || j.status === r.status) continue;
         r.status = j.status;
         if (!INTAKE_ACTIVE.includes(j.status)) {
-          const pid = Object.keys(st.intake.runs).find(k => st.intake.runs[k].includes(r));
-          const msg = j.status === 'completed' ? `${pid} ${r.module}: report ready.` : `${pid} ${r.module}: ${j.status}. ${j.error || ''}`.trim();
+          const pid = r.pid || Object.keys(st.intake.runs).find(k => st.intake.runs[k].includes(r));
+          const who = r.who && r.who !== athleteName() ? `${r.who}, ` : '';          // the team conversation names the athlete
+          const msg = j.status === 'completed' ? `${who}${pid} ${r.module}: report ready.` : `${who}${pid} ${r.module}: ${j.status}. ${j.error || ''}`.trim();
           if (st.ask) { const a = st.ask; st.intake.log.splice(st.intake.log.length - 1, 0, {who: 'bot', text: msg, at: Date.now()}); saveIntake(); renderIntakeLog(); } else say('bot', msg);
         }
       }

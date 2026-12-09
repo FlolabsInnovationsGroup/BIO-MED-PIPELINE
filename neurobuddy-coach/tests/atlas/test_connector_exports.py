@@ -558,3 +558,24 @@ def test_athletes_and_teams_with_an_atlas_can_be_deleted(acli):
     assert r.status_code == 200, r.text
     assert r.json()['athletes'] == 1 and acli.get(paths[a2]).status_code == 410
     assert acli.delete(f'/api/v3/athletes/{a1}').status_code == 404
+
+
+def test_team_connector_shows_every_athlete_pipeline_by_pipeline(acli):
+    """Owner 2026-12-09: the team conversation's Connector shows Team > each athlete > data for each pipeline."""
+    team = acli.post('/api/v3/teams', json={'name': 'Team view (SYNTHETIC)'}).json()['id']
+    a1 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Ann'}).json()['id']
+    acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Bo'})
+    out = acli.post(f'/api/v3/connectors/athletes/{a1}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    r = acli.post(path + '/P01/lactate', files=[('upload', ('SYNTHETIC_lactate.csv', b'stage,power_w,lactate_mmol\n1,100,1.0\n'))],
+                  data={'role': 'baseline', 'date': '2026-11-01'})
+    assert r.status_code == 201, r.text
+    r = acli.get(f'/api/v3/connectors/teams/{team}/atlas-view')
+    assert r.status_code == 200 and 'Team view (SYNTHETIC)' in r.text
+    t = r.text
+    assert t.index('SYNTHETIC Ann') < t.index('SYNTHETIC_lactate.csv') < t.index('SYNTHETIC Bo')   # each athlete's own data
+    assert '1 new' in t and 'Nothing sent yet' in t and 'P01' in t
+    assert '<form' not in t and path.split('/drop/')[1] not in t                # read only, no private link
+    assert "frame-ancestors 'self'" in r.headers['content-security-policy']
+    assert acli.get('/api/v3/connectors/teams/nope/atlas-view').status_code == 404
