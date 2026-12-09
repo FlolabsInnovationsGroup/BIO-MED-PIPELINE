@@ -1476,7 +1476,12 @@ def install(app, base):
                 else:
                     db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM athletes WHERE id IN ({am})', aids)
+            if 'team_join_log' in have:
+                db.execute(f'DELETE FROM team_join_log WHERE athlete_id IN ({am})', aids)
             if drop_team:
+                for t in ('team_joins', 'team_join_log', 'team_plans'):
+                    if t in have:
+                        db.execute(f'DELETE FROM {t} WHERE team_id=?', (team_id,))
                 db.execute('DELETE FROM teams WHERE id=?', (team_id,))
         for sid in shelves:
             shutil.rmtree(shelf_dir(sid), ignore_errors=True)

@@ -75,6 +75,17 @@ class PlanBody(BaseModel):
     tz: str | None = Field(default='UTC', max_length=64)
 
 
+class TeamPlanBody(BaseModel):
+    baselines: int = Field(ge=2, le=30)                 # owner rule: at least 2 baselines, 1 test per round
+    tz: str | None = Field(default='UTC', max_length=64)
+
+
+class JoinBody(BaseModel):
+    code: str = Field(min_length=4, max_length=20)
+    name: str = Field(min_length=1, max_length=80)
+    tz: str | None = Field(default='UTC', max_length=64)
+
+
 class MessageBody(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
 
@@ -144,6 +155,13 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), sender TEXT NOT NULL, body TEXT NOT NULL,
           created_at TEXT NOT NULL, read_at TEXT);
         CREATE INDEX IF NOT EXISTS ix_athlete_messages ON athlete_messages(athlete_id, created_at);
+        CREATE TABLE IF NOT EXISTS team_joins (
+          code TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id), created_at TEXT NOT NULL, revoked_at TEXT);
+        CREATE INDEX IF NOT EXISTS ix_team_joins ON team_joins(team_id);
+        CREATE TABLE IF NOT EXISTS team_join_log (
+          id TEXT PRIMARY KEY, code TEXT NOT NULL, team_id TEXT NOT NULL, athlete_id TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS team_plans (
+          team_id TEXT PRIMARY KEY REFERENCES teams(id), baselines INTEGER NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -1048,6 +1066,120 @@ def install(app, router, ctx):
                        (pid, aid, json.dumps(items), (body.note or '').strip(), ctx.now(), ctx.now(), json.dumps({**delivery, 'email': email})))
         return {'id': pid, 'items': items, 'link': link, 'folder_id': fid,
                 'connector': f'/api/v3/connectors/athletes/{fid}/inbox', 'text': text, 'delivery': delivery, 'mail': mailer.status()}
+
+    # ------------------------------------------------------------------ team join ID and the team's instructions
+    # Owner 2026-12-09: the coach makes a team in the Input chat and gives its athletes the team ID; an athlete enters it
+    # under "Enter as athlete > Join a team" and is added to the team with their own Atlas. The coach's answer to the team
+    # question (how many baselines) is kept on the server, so athletes who join later get the same instructions at once.
+    # No login (owner decision): the ID only lets someone add themselves to that team; it shows nobody's data. The coach
+    # can replace it (the old one stops working) or switch it off.
+    JOIN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'      # no 0/O, 1/I: easy to read out and type
+    JOIN_DAILY = int(os.environ.get('ATLAS_JOIN_DAILY') or 200)   # joins per team ID per 24 h
+
+    def norm_code(code):
+        return ''.join(c for c in (code or '').upper() if c in JOIN_ALPHABET)
+
+    def show_code(code):
+        return f'{code[:4]}-{code[4:]}'
+
+    def join_row(db, tid):
+        r = db.execute('SELECT * FROM team_joins WHERE team_id=? AND revoked_at IS NULL ORDER BY created_at DESC', (tid,)).fetchone()
+        return dict(r) if r else None
+
+    def new_code(db, tid):
+        db.execute('UPDATE team_joins SET revoked_at=? WHERE team_id=? AND revoked_at IS NULL', (ctx.now(), tid))
+        while True:
+            code = ''.join(secrets.choice(JOIN_ALPHABET) for _ in range(8))
+            if not db.execute('SELECT 1 FROM team_joins WHERE code=?', (code,)).fetchone():
+                break
+        db.execute('INSERT INTO team_joins VALUES(?,?,?,NULL)', (code, tid, ctx.now()))
+        return code
+
+    def join_out(db, tid, row):
+        joined = db.execute('SELECT COUNT(*) FROM team_join_log WHERE team_id=?', (tid,)).fetchone()[0]
+        return {'code': show_code(row['code']) if row else None, 'created_at': row['created_at'] if row else None,
+                'active': bool(row), 'joined': joined}
+
+    @router.get('/teams/{tid}/join-code')
+    def join_get(tid: str):
+        """The team's join ID; made the first time it is asked for."""
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            row = join_row(db, tid)
+            if row is None and not db.execute('SELECT 1 FROM team_joins WHERE team_id=?', (tid,)).fetchone():
+                new_code(db, tid)              # first time; a switched-off ID stays off until the coach makes a new one
+                row = join_row(db, tid)
+            return join_out(db, tid, row)
+
+    @router.post('/teams/{tid}/join-code', status_code=201)
+    def join_renew(tid: str):
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            new_code(db, tid)
+            return join_out(db, tid, join_row(db, tid))
+
+    @router.delete('/teams/{tid}/join-code')
+    def join_off(tid: str):
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            db.execute('UPDATE team_joins SET revoked_at=? WHERE team_id=? AND revoked_at IS NULL', (ctx.now(), tid))
+            return join_out(db, tid, None)
+
+    def team_items(n):
+        return [PlanItem(pipeline_id=sh['id'], module_id=x['module_id'], baselines=n, conditions=x.get('condition') or '')
+                for sh in athlete_folder.shelves() for x in sh['parts'] if x['mode'] in ('file', 'export', 'mixed', 'checkin')]
+
+    def send_team_plan(aid, n, tz, request):
+        return plan_send(aid, PlanBody(items=team_items(n), note='', email=None, message=True, tz=tz or 'UTC'), request)
+
+    @router.get('/teams/{tid}/plan')
+    def team_plan_get(tid: str):
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            r = db.execute('SELECT * FROM team_plans WHERE team_id=?', (tid,)).fetchone()
+        return {'plan': {'baselines': r['baselines'], 'created_at': r['created_at']} if r else None}
+
+    @router.post('/teams/{tid}/plan', status_code=201)
+    def team_plan_send(tid: str, body: TeamPlanBody, request: Request):
+        """Keep the team's answer and send the instructions to every athlete of the team now (and to every athlete who
+        joins later)."""
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            db.execute('INSERT INTO team_plans VALUES(?,?,?) ON CONFLICT(team_id) DO UPDATE SET baselines=excluded.baselines, '
+                       'created_at=excluded.created_at', (tid, body.baselines, ctx.now()))
+            aths = [dict(a) for a in db.execute('SELECT id, name FROM athletes WHERE team_id=? ORDER BY created_at', (tid,))]
+        sent = []
+        for a in aths:
+            out = send_team_plan(a['id'], body.baselines, body.tz, request)
+            sent.append({'athlete_id': a['id'], 'name': a['name'], 'link': out['link']})
+        return {'plan': {'baselines': body.baselines}, 'parts': len(team_items(body.baselines)), 'sent': sent}
+
+    @router.post('/join', status_code=201)
+    def join_team(body: JoinBody, request: Request):
+        """An athlete adds themselves to a team with the team ID. Never merged with an existing athlete by name."""
+        code, name = norm_code(body.code), body.name.strip()
+        if len(code) != 8 or not name:
+            raise HTTPException(422, 'Type the team ID your coach gave you (8 letters and numbers) and your name.')
+        since = (utc() - dt.timedelta(hours=24)).isoformat()
+        aid = str(uuid4())
+        with LOCK, database() as db:
+            row = db.execute('SELECT * FROM team_joins WHERE code=? AND revoked_at IS NULL', (code,)).fetchone()
+            if row is None:
+                raise HTTPException(404, 'This team ID does not work. Check it with your coach; they may have made a new one.')
+            if db.execute('SELECT COUNT(*) FROM team_join_log WHERE code=? AND at>?', (code, since)).fetchone()[0] >= JOIN_DAILY:
+                raise HTTPException(429, 'Too many athletes joined with this team ID today. Try again tomorrow or ask your coach.')
+            team = must(db, 'teams', row['team_id'], 'Team')
+            db.execute('INSERT INTO athletes VALUES(?,?,?,?)', (aid, team['id'], name, ctx.now()))
+            db.execute('INSERT INTO team_join_log VALUES(?,?,?,?,?)', (str(uuid4()), code, team['id'], aid, ctx.now()))
+            plan = db.execute('SELECT baselines FROM team_plans WHERE team_id=?', (team['id'],)).fetchone()
+        if plan:
+            out = send_team_plan(aid, plan['baselines'], body.tz, request)
+            link = out['link']
+        else:
+            drop_new(aid, DropBody(email=None, tz=body.tz), request)
+            with database() as db:
+                link = drop_out(drop_link(db, aid), request)['link']
+        return {'athlete_id': aid, 'name': name, 'team': team['name'], 'link': link, 'instructions': bool(plan)}
 
     # ------------------------------------------------------------------ coach: the athlete's folder
     @router.get('/connectors/folder')

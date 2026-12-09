@@ -1862,7 +1862,7 @@
     st.intake.runs ||= {}; st.intake.done ||= {};
     if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
     renderIntakeLog();
-    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. I ask one thing: how many baselines will be needed. Then you press Send instructions and the athlete gets them as a message in their Atlas. When they have added files, press Connector to see their Atlas and Import to send everything into the pipelines. In the team conversation the same steps cover every athlete of the team at once.');
+    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. I ask one thing: how many baselines will be needed. Then you press Send instructions and the athlete gets them as a message in their Atlas. When they have added files, press Connector to see their Atlas and Import to send everything into the pipelines. In the team conversation the same steps cover every athlete of the team at once, and athletes can add themselves with the team ID.');
     else if (st.intake.step !== 'team') say('bot', `Picking up where we left off: ${st.intake.step === 'athlete' ? 'the athlete' : st.intake.step === 'done' ? 'the summary' : st.intake.step}.`);
     await intakeGo(st.intake.step, true);
     watchIntake();
@@ -2141,7 +2141,7 @@
   async function autoAI(aid, name) {
     const r = await post(`/v3/ai/auto/${aid}`, {}).catch(e => ({status: 'error', error: e.message}));
     if (r.status === 'not_configured') { say('bot', 'The AI report is not made automatically: the AI is not set up on this server.'); return; }
-    if (!['waiting', 'running'].includes(r.status)) { say('bot', `The AI report did not start. ${r.error || ''} You can press Generate AI report on the summary.`.trim()); return; }
+    if (!['waiting', 'running'].includes(r.status)) { say('bot', `The AI report did not start. ${r.error || ''} You can press Make the AI report again on the athlete's summary.`.trim()); return; }
     say('bot', `When every report of ${name} is ready, the AI report is made automatically from all of ${name}'s pipeline reports (usually a few minutes). It appears at the bottom of the AI Analysis tab.`);
     watchAutoAI(aid, name);
   }
@@ -2160,7 +2160,7 @@
       clearInterval(autoWatch[aid]); delete autoWatch[aid];
       tell(a.status === 'completed' ? `AI report for ${name} ready. Open it at the bottom of the AI Analysis tab, next to the coach chat.`
         : a.status === 'nothing' ? `No AI report for ${name}: ${a.error}`
-        : `The AI report for ${name} did not finish. ${a.error || ''} You can press Generate AI report on the summary.`.trim());
+        : `The AI report for ${name} did not finish. ${a.error || ''} You can press Make the AI report again on the athlete's summary.`.trim());
     }), 10000);
   }
   // Owner 2026-12-09: no Analyze step. Import from the athlete's Atlas runs every pipeline and then the AI report by itself.
@@ -2210,23 +2210,37 @@
       const a = await post('/v3/athletes', {team_id: team.id, name: nm}); have.add(nm.toLowerCase()); made.push({id: a.id, name: a.name || nm});
     }
     say('bot', `Added ${made.length} athlete(s) to ${team.name}: ${made.map(x => x.name).join(', ') || 'none'}.${skipped.length ? ` Not added again: ${skipped.join(', ')}.` : ''}`);
-    const plan = st.intake.teamPlan;
+    const plan = (await api(`/v3/teams/${team.id}/plan`)).plan;
     if (plan && made.length) {                         // athletes added after the team's instructions get the same ones
-      const items = await planItems(plan.n), links = [];
+      const items = await planItems(plan.baselines), links = [];
       for (const a of made) { try { const o = await sendPlan(a.id, items); links.push(`• ${a.name}: ${o.link}`); } catch (e) { say('bot', `${a.name}: instructions not sent. ${e.message}`); } }
-      say('bot', `Sent the team's instructions (${plan.n} baselines, then 1 test) to ${links.length} new athlete(s) as a message in their Atlas. Give each one their link the first time:\n${links.join('\n')}`);
+      say('bot', `Sent the team's instructions (${plan.baselines} baselines, then 1 test) to ${links.length} new athlete(s) as a message in their Atlas. Give each one their link the first time:\n${links.join('\n')}`);
     }
     st.convoDirAt = 0;
   }
+  // The team ID (owner 2026-12-09): athletes enter it under "Enter as athlete > Join a team" and are added by themselves.
+  const joinLink = code => `${location.origin}/?join=${encodeURIComponent(code)}`;
+  const joinText = jc => jc.active ? `Team ID for your athletes: ${jc.code}. They open the Atlas, choose Enter as athlete, then Join a team, or open ${joinLink(jc.code)}. Each one is added to the team with their own Atlas.`
+    : 'The team ID is switched off: nobody can join by themselves. Choose Team ID to make a new one.';
+  async function teamIdStep(team) {
+    let jc = await api(`/v3/teams/${team.id}/join-code`);
+    for (;;) {
+      const v = await ask({text: `${joinText(jc)}${jc.joined ? ` ${jc.joined} athlete(s) joined with a team ID so far.` : ''}`,
+        chips: [...(jc.active ? [{label: 'Copy the join link', value: 'copy', primary: true}] : []), {label: jc.active ? 'Make a new ID (the old one stops working)' : 'Make a new ID', value: 'new'},
+                ...(jc.active ? [{label: 'Switch it off', value: 'off'}] : []), {label: 'Back', value: 'back'}]});
+      if (v === 'back') return;
+      if (v === 'copy') { await navigator.clipboard?.writeText(joinLink(jc.code)).catch(() => null); say('bot', 'Copied.'); return; }
+      jc = v === 'new' ? await post(`/v3/teams/${team.id}/join-code`, {}) : await api(`/v3/teams/${team.id}/join-code`, {method: 'DELETE'});
+    }
+  }
   async function sendTeamInstructions(team, n) {
-    const items = await planItems(n);
-    const go = await ask({text: instructionsSummary(n, items, `all ${team.athletes.length} athletes of ${team.name}`),
-      chips: [{label: `Send instructions to all ${team.athletes.length}`, value: 'send', primary: true}, {label: 'Change the number', value: 'change'}]});
+    const items = await planItems(n), k = team.athletes.length;
+    const go = await ask({text: instructionsSummary(n, items, k ? `all ${k} athletes of ${team.name}` : `team ${team.name}`) + ' Athletes who join later with the team ID get them as soon as they join.',
+      chips: [{label: k ? `Send instructions to all ${k}` : 'Save for the team', value: 'send', primary: true}, {label: 'Change the number', value: 'change'}]});
     if (go !== 'send') return false;
-    const links = [];
-    for (const a of team.athletes) { try { const o = await sendPlan(a.id, items); links.push(`• ${a.name}: ${o.link}`); } catch (e) { say('bot', `${a.name}: not sent. ${e.message}`); } }
-    st.intake.teamPlan = {n, at: new Date().toISOString()}; saveIntake();
-    say('bot', `Sent to ${links.length} of ${team.athletes.length} athletes: each one has the instructions as a message in their own Atlas.\nThe first time only, give each athlete the link to their Atlas:\n${links.join('\n')}`);
+    const r = await post(`/v3/teams/${team.id}/plan`, {baselines: n, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+    say('bot', r.sent.length ? `Sent to ${r.sent.length} athlete(s): each one has the instructions as a message in their own Atlas. Athletes who joined with the team ID already have their link; the others need it the first time:\n${r.sent.map(x => `• ${x.name}: ${x.link}`).join('\n')}`
+      : `Saved. Every athlete who joins team ${team.name} gets these instructions in their Atlas at once.`);
     return true;
   }
   async function athleteStep() {
@@ -2234,15 +2248,14 @@
       const dir = await api('/v3/directory?pipeline_id=P01'); st.convoDir = dir; saveIntake(); renderRail();
       const team = dir.teams.find(t => t.id === st.intake.team_id);
       if (!team) { say('bot', 'That team no longer exists.'); st.intake.team_id = null; return teamStep(); }
-      const n = team.athletes.length, plan = st.intake.teamPlan;
+      const [pl, jc] = await Promise.all([api(`/v3/teams/${team.id}/plan`), api(`/v3/teams/${team.id}/join-code`)]);
+      const n = team.athletes.length, plan = pl.plan;
       const people = team.athletes.map(a => ({label: a.name, value: a}));
-      if (!n) {
-        const v = await ask({text: `Team ${team.name}. Type the athletes' names (separate several with commas).`, input: 'text', placeholder: 'Athlete name(s)'});
-        await addAthletes(team, v); continue;
-      }
+      const who = n ? `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}: ${team.athletes.map(a => a.name).join(', ')}.` : `Team ${team.name} has no athletes yet.`;
       if (!plan) {
-        const v = await ask({text: `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}: ${team.athletes.map(a => a.name).join(', ')}. ${BASELINE_Q} ${BASELINE_HELP} (Or type more names to add, separated by commas.)`,
-          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), ...people]});
+        const v = await ask({text: `${who} ${joinText(jc)}\n${BASELINE_Q} ${BASELINE_HELP} (You can also type athletes' names, separated by commas, to add them yourself.)`,
+          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), {label: 'Team ID', value: 'id'}, ...people]});
+        if (v === 'id') { await teamIdStep(team); continue; }
         if (typeof v === 'number' || /^\s*\d+\s*$/.test(v)) {
           const k = Number(v);
           if (k < 2 || k > 30) { say('bot', 'The number of baselines is from 2 to 30.'); continue; }
@@ -2251,13 +2264,15 @@
         if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
         await addAthletes(team, v); continue;
       }
-      const v = await ask({text: `Team ${team.name}: the instructions (${plan.n} baselines, then 1 test) went to every athlete on ${plan.at.slice(0, 10)}. When they have added files, press Connector to see the whole team's Atlas, then Import sends everything into the pipelines. You can also type names to add athletes.`,
+      const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. When they have added files, press Connector to see the whole team's Atlas, then Import sends everything into the pipelines.`,
         input: 'text', placeholder: 'Athlete name(s) to add',
-        chips: [{label: 'Connector', value: 'connector', primary: true}, {label: 'Change the number of baselines', value: 'change'}, ...people]});
+        chips: [{label: 'Connector', value: 'connector', primary: true}, {label: 'Team ID', value: 'id'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
       if (v === 'connector') { await teamConnector(team); continue; }
+      if (v === 'id') { await teamIdStep(team); continue; }
+      if (v === 'refresh') continue;
       if (v === 'change') {
         const k = await ask({text: `${BASELINE_Q} ${BASELINE_HELP}`, input: 'number', min: 2, max: 30, step: 1, integer: true, placeholder: 'Number of baselines',
-          chips: [2, 3, 5, 7].map(x => ({label: String(x), value: x, primary: x === plan.n}))});
+          chips: [2, 3, 5, 7].map(x => ({label: String(x), value: x, primary: x === plan.baselines}))});
         await sendTeamInstructions(team, k); continue;
       }
       if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
@@ -2933,6 +2948,50 @@
       $('intake-ai-status').innerHTML = kid?.report_id ? '<a class="primary-button" href="#ai">Open AI Analysis</a>' : '';
       break;
     }
+  }
+
+  // ---- entry (owner 2026-12-09): "Enter as coach" opens this app; "Enter as athlete" joins a team with the coach's
+  // team ID (or opens the athlete's own Atlas again). No login (owner decision): the choice is kept for this tab only,
+  // and an athlete's own Atlas links are kept on their device so they can come back.
+  const ROLE = 'atlas.role', MINE = 'atlas.athlete.mine';
+  const mine = () => { try { return JSON.parse(localStorage.getItem(MINE) || '[]'); } catch { return []; } };
+  function showEntry(panel) {
+    $('entry').hidden = false;
+    $('entry-choose').hidden = panel === 'athlete'; $('entry-athlete').hidden = panel !== 'athlete';
+    if (panel === 'athlete') {
+      const m = mine();
+      $('entry-mine').innerHTML = m.length ? `<h2>Your Atlas</h2><p>Open the Atlas you joined on this device:</p><div class="entry-mine">${m.map(x =>
+        `<a class="primary-button" href="${esc(x.link)}">${esc(x.name)} · ${esc(x.team)}</a>`).join('')}</div>` : '';
+      $('entry-join').querySelector('h2').textContent = m.length ? 'Join another team' : 'Join a team';
+      setTimeout(() => (m.length ? null : $('entry-code'))?.focus(), 50);
+    }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-entry]'); if (!b) return;
+    const v = b.dataset.entry;
+    if (v === 'coach') { sessionStorage.setItem(ROLE, 'coach'); $('entry').hidden = true; return; }
+    if (v === 'athlete') return showEntry('athlete');
+    if (v === 'back') return showEntry('choose');
+    if (v === 'switch') { sessionStorage.removeItem(ROLE); showEntry('choose'); }
+  });
+  $('entry-join')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const status = $('entry-status');
+    safe(async () => {
+      status.textContent = 'Joining…'; status.className = 'helper';
+      try {
+        const r = await post('/v3/join', {code: $('entry-code').value, name: $('entry-name').value.trim(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
+        const link = '/drop/' + r.link.split('/drop/')[1];          // same site, whatever address the server reports
+        localStorage.setItem(MINE, JSON.stringify([{name: r.name, team: r.team, link}, ...mine()].slice(0, 10)));
+        status.textContent = `You joined ${r.team}. Opening your Atlas…`;
+        location.href = link;
+      } catch (err) { status.textContent = err.message; status.className = 'helper error-text'; }
+    });
+  });
+  {
+    const q = new URLSearchParams(location.search).get('join');
+    if (q) { $('entry-code').value = q; showEntry('athlete'); }
+    else if (sessionStorage.getItem(ROLE) !== 'coach') showEntry('choose');
   }
 
   window.Atlas = {showEEG};

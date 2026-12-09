@@ -579,3 +579,37 @@ def test_team_connector_shows_every_athlete_pipeline_by_pipeline(acli):
     assert '<form' not in t and path.split('/drop/')[1] not in t                # read only, no private link
     assert "frame-ancestors 'self'" in r.headers['content-security-policy']
     assert acli.get('/api/v3/connectors/teams/nope/atlas-view').status_code == 404
+
+
+def test_athletes_join_a_team_with_its_id_and_get_the_team_instructions(acli):
+    """Owner 2026-12-09: the coach gives the team ID; athletes join by themselves; the team's answer (how many
+    baselines) reaches everyone, also athletes who join later."""
+    team = acli.post('/api/v3/teams', json={'name': 'Join (SYNTHETIC)'}).json()['id']
+    j = acli.get(f'/api/v3/teams/{team}/join-code').json()
+    assert j['active'] and len(j['code']) == 9 and j['code'][4] == '-'
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['code'] == j['code']           # stable until replaced
+    early = acli.post('/api/v3/join', json={'code': j['code'].lower().replace('-', ' '), 'name': 'SYNTHETIC Early'})
+    assert early.status_code == 201 and early.json()['team'] == 'Join (SYNTHETIC)' and not early.json()['instructions']
+    eid = early.json()['athlete_id']
+    assert acli.get(early.json()['link'][early.json()['link'].index('/drop/'):]).status_code == 200
+    assert acli.get(f'/api/v3/connectors/athletes/{eid}/instructions').json()['instructions'] is None
+    # the coach answers the team question: every athlete gets the instructions, as a message in their Atlas
+    r = acli.post(f'/api/v3/teams/{team}/plan', json={'baselines': 3}).json()
+    assert [s['name'] for s in r['sent']] == ['SYNTHETIC Early'] and r['parts'] > 5
+    plan = acli.get(f'/api/v3/connectors/athletes/{eid}/instructions').json()['instructions']
+    assert plan and all(i['baselines'] == 3 for i in plan['items'])
+    late = acli.post('/api/v3/join', json={'code': j['code'], 'name': 'SYNTHETIC Early'}).json()   # same name: a new athlete
+    assert late['athlete_id'] != eid and late['instructions'] is True
+    msgs = acli.get(f'/api/v3/connectors/athletes/{late["athlete_id"]}/messages').json()['messages']
+    assert msgs and msgs[0]['sender'] == 'coach' and 'baseline' in msgs[0]['body']
+    names = [a['name'] for t in acli.get('/api/v3/directory?pipeline_id=P01').json()['teams'] if t['id'] == team for a in t['athletes']]
+    assert names == ['SYNTHETIC Early', 'SYNTHETIC Early']
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['joined'] == 2
+    # a new ID replaces the old one; switched off, nobody can join
+    new = acli.post(f'/api/v3/teams/{team}/join-code').json()['code']
+    assert new != j['code'] and acli.post('/api/v3/join', json={'code': j['code'], 'name': 'X'}).status_code == 404
+    acli.delete(f'/api/v3/teams/{team}/join-code')
+    assert acli.post('/api/v3/join', json={'code': new, 'name': 'X'}).status_code == 404
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['active'] is False          # stays off
+    assert acli.post('/api/v3/join', json={'code': 'ab', 'name': 'X'}).status_code == 422
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                           # deletable with its ID and plan

@@ -13,6 +13,30 @@
   <script defer src="v2/atlas.js"></script>
 </head>
 <body>
+  <!-- Entry (owner 2026-12-09): coach dashboard or athlete Atlas. No login (owner decision): a choice, not an account. -->
+  <div id="entry" class="entry" role="dialog" aria-modal="true" aria-labelledby="entry-title" hidden>
+    <div class="entry-card">
+      <div class="entry-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="56" height="56"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE</div><h1 id="entry-title">Pipeline Atlas</h1></div></div>
+      <div id="entry-choose">
+        <p>How are you using the Atlas?</p>
+        <div class="entry-options">
+          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Teams, the Input chat, Reports and AI Analysis.</small></button>
+          <button type="button" class="entry-option" data-entry="athlete"><strong>Enter as athlete</strong><small>Join your team with the team ID from your coach, then send your files from your own Atlas.</small></button>
+        </div>
+      </div>
+      <div id="entry-athlete" hidden>
+        <div id="entry-mine"></div>
+        <form id="entry-join" class="entry-join" autocomplete="off">
+          <h2>Join a team</h2>
+          <p>Type the team ID your coach gave you and your name. You are added to the team and get your own Atlas, with your coach's instructions in it.</p>
+          <label class="field">Team ID<input id="entry-code" name="code" required maxlength="20" placeholder="ABCD-2345" autocapitalize="characters" spellcheck="false"></label>
+          <label class="field">Your name<input id="entry-name" name="name" required maxlength="80" placeholder="First and last name"></label>
+          <p id="entry-status" class="helper" role="status" aria-live="polite"></p>
+          <div class="actions"><button type="submit" class="primary-button">Join the team</button><button type="button" class="secondary-button" data-entry="back">Back</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
   <div class="app">
     <aside class="sidebar" aria-label="Application navigation">
       <div class="brand"><figure class="nb-neuron" aria-label="Pipeline Atlas logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Pipeline Atlas</strong><small>ATHLETIC PERFORMANCE INTELLIGENCE</small></div></div>
@@ -22,6 +46,7 @@
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
         <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
+      <button type="button" class="secondary-button small-btn entry-switch" data-entry="switch" title="Choose coach or athlete again">Coach view · switch</button>
       <div class="sidebar-bottom"><div class="online-dot" id="online-dot"></div><div><strong id="server-status">Checking server</strong><small>Local research workspace</small></div></div>
     </aside>
 

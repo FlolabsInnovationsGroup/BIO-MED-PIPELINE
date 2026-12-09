@@ -300,3 +300,16 @@ body.embed .main{max-width:none;padding:18px 22px}
 .convo-del{margin-left:6px;opacity:.55;cursor:pointer;font-size:11px}.convo-del:hover{opacity:1}
 .convo-ath{display:flex;justify-content:space-between;align-items:center;gap:6px}
 .athlete-folder>summary{display:flex;justify-content:space-between;align-items:center;gap:8px}
+
+/* entry: coach or athlete (owner 2026-12-09) */
+.entry{position:fixed;inset:0;z-index:100;background:radial-gradient(circle at 30% 20%,#1b2350,#0b1020 70%);display:flex;align-items:center;justify-content:center;padding:18px;overflow:auto}
+.entry-card{width:min(720px,100%);background:#121a2e;border:1px solid #3b4668;border-radius:20px;padding:30px;box-shadow:0 30px 100px #000b}
+.entry-brand{display:flex;align-items:center;gap:16px;margin-bottom:8px}.entry-brand h1{margin:4px 0}
+.entry-options{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.entry-option{background:#222c49;color:#e6ecfb;border:1px solid #4e5b85;border-radius:14px;text-align:left;padding:22px;display:grid;gap:8px;min-height:130px}
+.entry-option strong{font-size:18px}.entry-option small{font-size:12px;color:#a0b0d2;line-height:1.5}
+.entry-option:hover{border-color:var(--accent);background:#2e335a}
+.entry-join{border-top:1px solid var(--outline);margin-top:14px;padding-top:6px}.entry-join .field input{width:100%}
+.entry-mine{display:grid;gap:8px;margin-top:14px}.entry-mine a{display:block}
+.entry-switch{margin:10px 6px 0}
+@media(max-width:600px){.entry-options{grid-template-columns:1fr}}
