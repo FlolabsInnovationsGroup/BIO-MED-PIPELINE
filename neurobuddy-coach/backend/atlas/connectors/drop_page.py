@@ -7,6 +7,7 @@ The page never shows the athlete any of their data back, only what was received.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from html import escape
 
 from ..checkin_page import _shell
@@ -259,3 +260,13 @@ def manifest(token: str, athlete_name: str) -> dict:
                          'params': {'files': [{'name': 'upload', 'accept': ACCEPT.split(',') + [
                              'application/zip', 'application/octet-stream', 'text/csv', 'application/json', 'text/xml']}]}},
     }
+
+
+def coach_view(html: str) -> str:
+    """The athlete's page as the coach sees it in the connector: the same shelves, trials and messages, nothing to send
+    (no forms, no check-in button, no links to the athlete's private address)."""
+    html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
+    html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
+    html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = html.replace('<details class="shelf', '<details open class="shelf')
+    return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)

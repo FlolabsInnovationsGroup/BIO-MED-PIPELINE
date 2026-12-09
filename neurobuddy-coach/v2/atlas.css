@@ -290,3 +290,9 @@ body.embed .main{max-width:none;padding:18px 22px}
 .af-old { margin-top: 6px; }
 .af-old > summary { cursor: pointer; font-size: 12px; color: var(--muted, #8a8f98); }
 .convo-new { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: rgba(80, 160, 255, .18); color: #7fb6ff; }
+
+/* Input as a conversation (owner 2026-12-09): conversations on the left, the connector shows the athlete's Atlas */
+.intake-rail .convo-team{margin-top:4px}.intake-rail .convo-team-btn{flex-direction:row;justify-content:space-between;align-items:center}
+.intake-rail .convo-team:not(.open) .convo-athletes{display:block}
+.av-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:8px;padding:10px 12px;border:1px solid var(--outline);border-radius:12px;background:#161f35}
+#av-frame{flex:1;width:100%;border:1px solid var(--outline);border-radius:12px;background:#f4f6f8;margin-top:8px}

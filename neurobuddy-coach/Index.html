@@ -43,7 +43,7 @@
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><div class="convo-head"><button type="button" class="secondary-button convo-toggle" id="convo-toggle" aria-expanded="false" aria-controls="convo-menu"><span aria-hidden="true">☰</span> Teams</button><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. In an athlete's conversation, answer how many baseline files you want and press Send instructions: they arrive in the athlete's Atlas. When the athlete has added files, open the connector and press Import to fill every pipeline. In a team's conversation, Automate sends the instructions to every athlete of the team. The assistant is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
         <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
@@ -253,6 +253,11 @@
   <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
     <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
     <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="atlas-view-dialog" class="coach-dialog pipeline-check-dialog atlas-view-dialog" aria-labelledby="av-title">
+    <div class="dialog-title"><div><div class="eyebrow">CONNECTOR · THE ATHLETE'S ATLAS</div><h2 id="av-title">Athlete's Atlas</h2></div><button type="button" class="icon-button" id="av-close" aria-label="Close">×</button></div>
+    <div class="av-bar"><span id="av-count" class="helper"></span><button type="button" class="primary-button" id="av-import">Import everything</button></div>
+    <iframe id="av-frame" title="The athlete's Atlas, as the athlete sees it" src="about:blank"></iframe>
   </dialog>
   <dialog id="athlete-folder-dialog" class="coach-dialog import-dialog athlete-folder-dialog" aria-labelledby="af-title">
     <div class="dialog-title"><div><div class="eyebrow" id="af-context">THE ATHLETE'S FOLDER</div><h2 id="af-title">Athlete folder</h2></div><button type="button" class="icon-button" id="af-close" aria-label="Close">×</button></div>

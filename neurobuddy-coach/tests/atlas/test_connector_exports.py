@@ -519,3 +519,16 @@ def test_wellness_check_in_turns_into_the_test_after_the_instructed_baselines(ac
     assert 'Next: the testing check-in' in acli.get(path).text
     acli.get(path + '/checkin', follow_redirects=False)
     assert acli.get(f'/api/v3/checkins?athlete_id={aid}').json()['checkins'][0]['role'] == 'testing'
+
+
+def test_coach_sees_the_athletes_atlas_read_only_in_the_connector(acli):
+    """Owner 2026-12-09: the connector shows the athlete's Atlas as the athlete sees it; the coach cannot send from it."""
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+    token = out['link'].split('/drop/')[1]
+    r = acli.get(f'/api/v3/connectors/athletes/{aid}/atlas-view')
+    assert r.status_code == 200 and "Coach view of the athlete's Atlas" in r.text and 'P01 Lactate: 2 baseline trials' in r.text
+    assert '<form' not in r.text and token not in r.text                      # nothing to send, no private link
+    assert "frame-ancestors 'self'" in r.headers['content-security-policy'] and "form-action 'none'" in r.headers['content-security-policy']
+    assert acli.get('/api/v3/connectors/athletes/nope/atlas-view').status_code == 404

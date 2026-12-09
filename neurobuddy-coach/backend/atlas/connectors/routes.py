@@ -846,6 +846,22 @@ def install(app, router, ctx):
     async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
         return await receive(token, request, (pipeline_id, module_id))
 
+    # ------------------------------------------------------------------ the coach's view of the athlete's Atlas
+    # Owner 2026-12-09: the connector shows the athlete's Atlas as the athlete sees it (shelves, trials, messages), read
+    # only, inside the coach's app; the Import button sits on the coach's window around it.
+    VIEW_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                    "form-action 'none'; base-uri 'none'; frame-ancestors 'self'"}
+
+    @router.get('/connectors/athletes/{aid}/atlas-view', include_in_schema=False)
+    def atlas_view(aid: str):
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+            r = drop_link(db, aid)
+        row = {'athlete_id': aid, 'athlete_name': ath['name']}
+        html = drop_form(row, 'coach-view')
+        html = drop_page.coach_view(html)
+        return HTMLResponse(html, headers=VIEW_HEADERS)
+
     # ------------------------------------------------------------------ P06 wellness check-in from the athlete's page
     # Owner 2026-12-09: the survey is linked in the athlete's Atlas, no email. One check-in a day; baselines until the
     # instructed number is reached (since the last test), then the test. Answers are filed in P06 by the check-in form
