@@ -31,6 +31,7 @@
           <p>Type the team ID your coach gave you and your name. You are added to the team and get your own Atlas, with your coach's instructions in it.</p>
           <label class="field">Team ID<input id="entry-code" name="code" required maxlength="20" placeholder="ABCD-2345" autocapitalize="characters" spellcheck="false"></label>
           <label class="field">Your name<input id="entry-name" name="name" required maxlength="80" placeholder="First and last name"></label>
+          <label class="field">Your email (optional, so your coach can write to you)<input id="entry-email" name="email" type="email" maxlength="254" placeholder="you@example.com"></label>
           <p id="entry-status" class="helper" role="status" aria-live="polite"></p>
           <div class="actions"><button type="submit" class="primary-button">Join the team</button><button type="button" class="secondary-button" data-entry="back">Back</button></div>
         </form>
@@ -278,6 +279,17 @@
   <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
     <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
     <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="email-dialog" class="coach-dialog email-dialog" aria-labelledby="em-title">
+    <div class="dialog-title"><div><div class="eyebrow">TEAM EMAIL</div><h2 id="em-title">Email athletes</h2></div><button type="button" class="icon-button" id="em-close" aria-label="Close">×</button></div>
+    <p class="helper">Pick who gets it and press Gmail, Outlook or Email app: the email opens in your own mailbox, ready to send. Add or fix an address in the list; it is saved for next time.</p>
+    <div class="em-bar"><label><input type="checkbox" id="em-all"> All with an email address</label><span id="em-count" class="helper"></span></div>
+    <div id="em-list" class="em-list"></div>
+    <label class="field">Email<select id="em-kind"><option value="invite">Join the team: team ID and what the Pipeline Atlas does</option><option value="reminder">Reminder: send your files</option><option value="custom">Your own text</option></select></label>
+    <label class="field">Subject<input id="em-subject" maxlength="300"></label>
+    <label class="field">Message<textarea id="em-body" rows="9"></textarea></label>
+    <p id="em-status" class="helper" role="status" aria-live="polite"></p>
+    <div class="actions em-send"><button type="button" class="primary-button" data-em="gmail">Gmail</button><button type="button" class="primary-button" data-em="outlook">Outlook</button><button type="button" class="secondary-button" data-em="app">Email app</button><button type="button" class="secondary-button" data-em="copy">Copy addresses</button></div>
   </dialog>
   <dialog id="atlas-view-dialog" class="coach-dialog pipeline-check-dialog atlas-view-dialog" aria-labelledby="av-title">
     <div class="dialog-title"><div><div class="eyebrow">CONNECTOR · READ ONLY</div><h2 id="av-title">Athlete's Atlas</h2></div><button type="button" class="icon-button" id="av-close" aria-label="Close">×</button></div>

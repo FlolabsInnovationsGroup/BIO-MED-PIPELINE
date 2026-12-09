@@ -83,7 +83,19 @@ class TeamPlanBody(BaseModel):
 class JoinBody(BaseModel):
     code: str = Field(min_length=4, max_length=20)
     name: str = Field(min_length=1, max_length=80)
+    email: str | None = Field(default=None, max_length=254)
     tz: str | None = Field(default='UTC', max_length=64)
+
+
+class ContactBody(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
+
+
+class EmailLogBody(BaseModel):
+    athlete_ids: list[str] = Field(min_length=1, max_length=500)
+    subject: str = Field(default='', max_length=300)
+    kind: str = Field(default='custom', max_length=40)
+    via: str = Field(default='app', max_length=20)
 
 
 class MessageBody(BaseModel):
@@ -160,6 +172,12 @@ def install(app, router, ctx):
         CREATE INDEX IF NOT EXISTS ix_team_joins ON team_joins(team_id);
         CREATE TABLE IF NOT EXISTS team_join_log (
           id TEXT PRIMARY KEY, code TEXT NOT NULL, team_id TEXT NOT NULL, athlete_id TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS athlete_contacts (
+          athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), email TEXT, source TEXT, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS athlete_email_log (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), team_id TEXT, subject TEXT, kind TEXT,
+          via TEXT, at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS ix_athlete_email_log ON athlete_email_log(athlete_id, at);
         CREATE TABLE IF NOT EXISTS team_plans (
           team_id TEXT PRIMARY KEY REFERENCES teams(id), baselines INTEGER NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
@@ -1154,10 +1172,62 @@ def install(app, router, ctx):
             sent.append({'athlete_id': a['id'], 'name': a['name'], 'link': out['link']})
         return {'plan': {'baselines': body.baselines}, 'parts': len(team_items(body.baselines)), 'sent': sent}
 
+    # ------------------------------------------------------------------ team email (owner 2026-12-09: "an emailing system
+    # ... he can send it to the athletes kind of like a CRM"). The addresses live here; the email itself is written and
+    # sent from the coach's own mailbox (Gmail, Outlook or their email app), so this server never holds the coach's email
+    # password. The log only records that the coach opened an email to these athletes, with its subject.
+    def clean_email(v):
+        v = (v or '').strip()
+        if not v:
+            return None
+        if len(v) > 254 or v.count('@') != 1 or any(c in v for c in ' <>,;"\'()[]\\') or '.' not in v.split('@')[1]:
+            raise HTTPException(422, 'That email address does not look right.')
+        return v
+
+    @router.get('/teams/{tid}/contacts')
+    def team_contacts(tid: str):
+        with database() as db:
+            team = must(db, 'teams', tid, 'Team')
+            rows = [dict(r) for r in db.execute(
+                'SELECT a.id, a.name, c.email, c.source, '
+                '(SELECT MAX(at) FROM athlete_email_log l WHERE l.athlete_id=a.id) AS last_emailed_at, '
+                '(SELECT subject FROM athlete_email_log l WHERE l.athlete_id=a.id ORDER BY at DESC LIMIT 1) AS last_subject, '
+                '(SELECT COUNT(*) FROM team_join_log j WHERE j.athlete_id=a.id) AS joined, '
+                '(SELECT COUNT(*) FROM athlete_instructions i WHERE i.athlete_id=a.id) AS instructed '
+                'FROM athletes a LEFT JOIN athlete_contacts c ON c.athlete_id=a.id WHERE a.team_id=? ORDER BY a.created_at', (tid,))]
+        return {'team': {'id': team['id'], 'name': team['name']},
+                'athletes': [{'athlete_id': r['id'], 'name': r['name'], 'email': r['email'], 'email_from': r['source'],
+                              'joined_with_team_id': bool(r['joined']), 'instructions_sent': bool(r['instructed']),
+                              'last_emailed_at': r['last_emailed_at'], 'last_subject': r['last_subject']} for r in rows]}
+
+    @router.put('/athletes/{aid}/contact')
+    def set_contact(aid: str, body: ContactBody):
+        email = clean_email(body.email)
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            if email:
+                db.execute('INSERT INTO athlete_contacts VALUES(?,?,?,?) ON CONFLICT(athlete_id) DO UPDATE SET '
+                           'email=excluded.email, source=excluded.source, updated_at=excluded.updated_at', (aid, email, 'coach', ctx.now()))
+            else:
+                db.execute('DELETE FROM athlete_contacts WHERE athlete_id=?', (aid,))
+        return {'athlete_id': aid, 'email': email}
+
+    @router.post('/teams/{tid}/emails', status_code=201)
+    def email_log(tid: str, body: EmailLogBody):
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            ids = [r['id'] for r in db.execute(f'SELECT id FROM athletes WHERE team_id=? AND id IN ({",".join("?" * len(body.athlete_ids))})',
+                                               [tid, *body.athlete_ids])]
+            for aid in ids:
+                db.execute('INSERT INTO athlete_email_log VALUES(?,?,?,?,?,?,?)',
+                           (str(uuid4()), aid, tid, body.subject.strip()[:300], body.kind[:40], body.via[:20], ctx.now()))
+        return {'logged': len(ids)}
+
     @router.post('/join', status_code=201)
     def join_team(body: JoinBody, request: Request):
         """An athlete adds themselves to a team with the team ID. Never merged with an existing athlete by name."""
         code, name = norm_code(body.code), body.name.strip()
+        email = clean_email(body.email)
         if len(code) != 8 or not name:
             raise HTTPException(422, 'Type the team ID your coach gave you (8 letters and numbers) and your name.')
         since = (utc() - dt.timedelta(hours=24)).isoformat()
@@ -1171,6 +1241,8 @@ def install(app, router, ctx):
             team = must(db, 'teams', row['team_id'], 'Team')
             db.execute('INSERT INTO athletes VALUES(?,?,?,?)', (aid, team['id'], name, ctx.now()))
             db.execute('INSERT INTO team_join_log VALUES(?,?,?,?,?)', (str(uuid4()), code, team['id'], aid, ctx.now()))
+            if email:
+                db.execute('INSERT INTO athlete_contacts VALUES(?,?,?,?)', (aid, email, 'athlete', ctx.now()))
             plan = db.execute('SELECT baselines FROM team_plans WHERE team_id=?', (team['id'],)).fetchone()
         if plan:
             out = send_team_plan(aid, plan['baselines'], body.tz, request)

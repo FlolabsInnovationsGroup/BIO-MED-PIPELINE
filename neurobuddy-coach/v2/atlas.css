@@ -313,3 +313,13 @@ body.embed .main{max-width:none;padding:18px 22px}
 .entry-mine{display:grid;gap:8px;margin-top:14px}.entry-mine a{display:block}
 .entry-switch{margin:10px 6px 0}
 @media(max-width:600px){.entry-options{grid-template-columns:1fr}}
+
+/* team email (owner 2026-12-09) */
+.email-dialog{width:min(96vw,760px)}.email-dialog textarea{width:100%;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:10px;font:inherit;font-size:12px;line-height:1.5}
+.email-dialog .field input,.email-dialog .field select{width:100%}
+.em-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px}
+.em-list{display:grid;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--outline);border-radius:10px;padding:8px;margin:8px 0}
+.em-row{display:grid;grid-template-columns:auto 170px minmax(0,1fr) 110px;gap:8px;align-items:center;font-size:12px}
+.em-row input[type=email]{padding:6px 8px;font-size:12px}.em-row small{color:var(--muted);font-size:10px;white-space:nowrap}
+.em-send{justify-content:flex-end}
+@media(max-width:600px){.em-row{grid-template-columns:auto 1fr}.em-row small{grid-column:2}}

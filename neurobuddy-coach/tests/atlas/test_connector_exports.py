@@ -613,3 +613,25 @@ def test_athletes_join_a_team_with_its_id_and_get_the_team_instructions(acli):
     assert acli.get(f'/api/v3/teams/{team}/join-code').json()['active'] is False          # stays off
     assert acli.post('/api/v3/join', json={'code': 'ab', 'name': 'X'}).status_code == 422
     assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                           # deletable with its ID and plan
+
+
+def test_team_email_contacts_and_log(acli):
+    """Owner 2026-12-09: a CRM-like team email. Addresses per athlete (coach or the athlete when joining), a record of
+    who was emailed; the email itself goes from the coach's own mailbox."""
+    team = acli.post('/api/v3/teams', json={'name': 'Email (SYNTHETIC)'}).json()['id']
+    code = acli.get(f'/api/v3/teams/{team}/join-code').json()['code']
+    j = acli.post('/api/v3/join', json={'code': code, 'name': 'SYNTHETIC Mail One', 'email': 'one@example.com'}).json()
+    two = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Mail Two'}).json()['id']
+    c = acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes']
+    assert [(x['name'], x['email'], x['email_from'], x['joined_with_team_id']) for x in c] == [
+        ('SYNTHETIC Mail One', 'one@example.com', 'athlete', True), ('SYNTHETIC Mail Two', None, None, False)]
+    assert acli.put(f'/api/v3/athletes/{two}/contact', json={'email': 'bad address'}).status_code == 422
+    assert acli.post('/api/v3/join', json={'code': code, 'name': 'X', 'email': 'nope'}).status_code == 422
+    assert acli.put(f'/api/v3/athletes/{two}/contact', json={'email': 'two@example.com'}).json()['email'] == 'two@example.com'
+    assert acli.post(f'/api/v3/teams/{team}/emails', json={'athlete_ids': [j['athlete_id'], two, 'other'], 'subject': 'Join',
+                                                          'kind': 'invite', 'via': 'gmail'}).json()['logged'] == 2
+    c = acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes']
+    assert all(x['last_emailed_at'] and x['last_subject'] == 'Join' for x in c)
+    acli.put(f'/api/v3/athletes/{two}/contact', json={'email': ''})
+    assert acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes'][1]['email'] is None
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                     # contacts and log go with the team
