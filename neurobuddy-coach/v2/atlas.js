@@ -1730,6 +1730,7 @@
           <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${has('ath:' + a.id)}${nw(a.id)}</button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
         : '<p class="helper">No teams yet.</p>');
     st.convoDir = dir;
+    if (pruneConvos(dir)) switchConvo('new', freshConvo(null, null));
   }
   function closeConvoMenu() { $('convo-menu')?.classList.remove('open'); $('convo-toggle')?.setAttribute('aria-expanded', 'false'); }
   $('convo-toggle')?.addEventListener('click', () => {
@@ -1749,10 +1750,23 @@
   function forgetConvos(match) {
     const c = convoStore(); let cur = false;
     for (const k of Object.keys(c.convos)) if (match(k)) { delete c.convos[k]; if (k === c.current) cur = true; }
-    if (cur) c.current = 'new';
+    if (cur) { c.current = 'new'; delete c.convos.new; }       // start clean, not on an older 'new' conversation
     writeStore(c);
+    try { localStorage.removeItem(INTAKE_STORE); } catch {}     // the single conversation of earlier versions
     if (cur) { st.intake = null; }
     return cur;
+  }
+  // Conversations live in this browser, so a team or athlete deleted elsewhere (another tab, the Reports or pipeline
+  // page, another browser, a wipe) leaves its chat behind. Owner 2026-12-09: a deleted team's chat must go too, so every
+  // conversation whose team or athlete no longer exists on the server is dropped. Returns true if the open one went.
+  function pruneConvos(dir) {
+    const teams = new Set(dir.teams.map(t => t.id)), aths = new Set(dir.teams.flatMap(t => t.athletes.map(a => a.id)));
+    const c = convoStore();
+    const gone = Object.entries(c.convos).filter(([, x]) => x && ((x.team_id && !teams.has(x.team_id)) || (x.athlete_id && !aths.has(x.athlete_id)))).map(([k]) => k);
+    // no team left at all (everything deleted): an unfinished 'new' conversation is from before, start it over too
+    if (!teams.size && (c.convos.new?.log?.length || 0) > 2) gone.push('new');
+    if (!gone.length) return false;
+    return forgetConvos(k => gone.includes(k));
   }
   async function afterDelete() {
     st.convoDirAt = 0;
@@ -1841,6 +1855,8 @@
 
   async function loadIntake() {
     if (!st.pipelines.length) await loadPipelines();
+    const dir = await api('/v3/directory?pipeline_id=P01').catch(() => null);
+    if (dir) { if (st.intake) saveIntake(); pruneConvos(dir); st.convoDir = dir; st.convoDirAt = Date.now(); }
     const fresh = !loadIntakeState();
     st.intake = loadIntakeState() || {step: 'team', team_id: null, team_name: '', athlete_id: null, athlete_name: '', runs: {}, done: {}, log: []};
     st.intake.runs ||= {}; st.intake.done ||= {};
@@ -1867,7 +1883,9 @@
   }
   async function refreshConvoList() {
     const [dir, fresh] = await Promise.all([api('/v3/directory?pipeline_id=P01'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
-    st.convoDir = dir; st.convoNew = fresh.athletes || {}; st.convoDirAt = Date.now(); renderRail();
+    st.convoDir = dir; st.convoNew = fresh.athletes || {}; st.convoDirAt = Date.now();
+    if (pruneConvos(dir)) { if (!$('view-intake')?.hidden) return switchConvo('new', freshConvo(null, null)); }
+    renderRail();
   }
   $('intake-rail').addEventListener('click', e => {
     const del = e.target.closest('.convo-del');
