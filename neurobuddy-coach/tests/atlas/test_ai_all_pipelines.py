@@ -128,3 +128,20 @@ def test_report_puts_explanation_then_progression_under_each_pipeline_and_integr
     assert '<svg' in html[i('Progression from baseline files to test'):i('P02 Neural')]     # the trend chart is re-drawn
     assert '2026-10-01: 58' in html and 'Baseline file (deleted): 61.5' in html
     assert i('P11 Competition') < i('id="integrated"') < i('One date.') < i('Follow-up and traceability</h2>') < i('Re-test HRV.')
+
+
+def test_coach_chat_is_plain_english_and_drops_statistics_leftovers():
+    """Owner 2026-12-09 05:26Z: the AI report stays as it is; the AI's interpretation in the coach chat is plain English."""
+    from backend.atlas import coach_chat
+    assert 'no statistics jargon' in coach_chat.PROMPT and 'z where given' not in coach_chat.PROMPT
+    assert coach_chat.CHAT_VERSION == 'atlas-coach-chat/5'
+    t = coach_chat.turn_out({'role': 'assistant', 'data': {
+        'pipelines': [{'pipeline_id': 'P01', 'name': 'P', 'abnormal': 'RMSSD fell to 41.5 ms (z = -3.4), lower than usual.',
+                       'interpretation': 'HRV dropped, z -2.1, on 2026-11-20.'}],
+        'combined': 'Outside ±3 SD of normal.', 'reply': '- Squat 3 x 5 at 80%, HRV (z = -2.2) low.',
+        'options': [], 'coach_questions': []}})
+    assert t['pipelines'][0]['abnormal'] == 'RMSSD fell to 41.5 ms, lower than usual.'
+    assert t['pipelines'][0]['interpretation'] == 'HRV dropped, on 2026-11-20.'
+    assert ' SD' not in t['combined'] and 'z =' not in t['reply_html'] and '80%' in t['reply_html']
+    # the AI report keeps its statistics
+    assert 'Statistics explained' in evidence.PROMPT and 'z =' in evidence.markdown_html('z = -3.4')

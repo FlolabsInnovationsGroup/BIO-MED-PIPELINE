@@ -338,6 +338,21 @@ def strip_citations(text: str) -> str:
     return re.sub(r'[ \t]{2,}', ' ', text)
 
 
+# Owner 2026-12-09 (corrected 05:26Z): the AI REPORT keeps its statistics; only the AI's interpretation in the coach chat is
+# plain English. The chat prompt forbids jargon; this removes leftovers ("(z = -3.4)", "z -2.1", "±3 SD") from chat text.
+_STATS = [
+    re.compile(r'\s*[(\[]\s*(?:z|z-score|z score)\s*[=:≈]?\s*[-+−]?\d+(?:\.\d+)?[^()\[\]\n]{0,40}[)\]]', re.I),
+    re.compile(r',?\s*\b(?:z|z-score|z score)\s*(?:of\s*|[=:≈]\s*)?[-+−]\d+(?:\.\d+)?', re.I),
+    re.compile(r'\s*[(\[]?\s*[±+−-]?\s*\d+(?:\.\d+)?\s*SD\b[)\]]?'),
+]
+
+
+def strip_stats(text: str) -> str:
+    for rx in _STATS:
+        text = rx.sub('', text or '')
+    return text
+
+
 def markdown_html(md: str) -> str:
     """Small, escaping Markdown renderer: headings, lists, tables, paragraphs, bold, italics, code. AI text only, IDs removed."""
     md = strip_citations(md)
