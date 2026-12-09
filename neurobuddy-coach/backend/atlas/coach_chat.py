@@ -155,7 +155,7 @@ def turn_out(t: dict) -> dict:
     return {'role': 'assistant', 'at': t.get('at'),
             'pipelines': [{**p, 'abnormal': clean(p.get('abnormal', '')), 'interpretation': clean(p.get('interpretation', ''))}
                           for p in d['pipelines']],
-            'combined': clean(d['combined']), 'reply_html': evidence.markdown_html(d['reply']),
+            'combined': clean(d['combined']), 'reply_html': evidence.markdown_html(evidence.strip_stats(d['reply'])),
             'options': [{**o, 'label': clean(o['label']), 'prompt': clean(o['prompt'])} for o in d['options']],
             'coach_questions': [clean(q) for q in d['coach_questions']], 'numeric_warnings': t.get('numeric_warnings', []),
             'truncated': t.get('truncated', False)}

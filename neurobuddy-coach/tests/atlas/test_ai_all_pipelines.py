@@ -8,7 +8,7 @@ def test_prompt_asks_for_every_pipeline_and_a_combined_analysis():
         assert f'## {pid} {registry.pipeline(pid)["name"]}' in p
     assert '## Integrated analysis: all pipelines together' in p and 'P03-P09' not in p
     assert p.index('## P11') < p.index('## Integrated') < p.index('## Follow-up')
-    assert 'close enough in time' in p
+    assert 'WHEN each finding was measured' in p
 
 
 def test_ai_sections_are_placed_under_their_pipeline():
@@ -28,7 +28,7 @@ def test_ai_sections_are_placed_under_their_pipeline():
     html = evidence.render_ai_report('rid', package, {'analysis_markdown': md, 'model': 'm'}, [])
     assert html.index('P01 Physiological') < html.index('P01 text.') < html.index('P05 Recovery') < html.index('P05 text.')
     assert html.index('P05 text.') < html.index('Integrated analysis: all pipelines together') < html.index('Combined text.')
-    assert html.index('Combined text.') < html.index('Follow-up</h2>') < html.index('Follow text.') < html.index('Technical details')
+    assert html.index('Combined text.') < html.index('Follow-up and traceability') < html.index('Follow text.')
     # unstructured AI text is still shown whole
     html2 = evidence.render_ai_report('rid', package, {'analysis_markdown': 'just text', 'model': 'm'}, [])
     assert 'AI interpretation' in html2 and 'just text' in html2
@@ -36,7 +36,7 @@ def test_ai_sections_are_placed_under_their_pipeline():
 
 def test_cut_off_answer_is_flagged_and_prompt_limits_length():
     from backend.atlas import evidence
-    assert 'You MUST reach and finish the integrated analysis' in evidence.PROMPT
+    assert 'MUST\nreach and complete the integrated analysis' in evidence.PROMPT
     pkg = {'athlete': {'id': 'a', 'name': 'A'}, 'team': {'id': 't', 'name': 'T'}, 'generated_at': 'x', 'reports': [],
            'excluded': [], 'missing_pipelines': [], 'counts': {'deviations': 0, 'within_range': 0, 'descriptive': 0},
            'sections': [], 'evidence_hash': 'h', 'prompt_version': 'p', 'schema_version': 's'}
@@ -47,24 +47,16 @@ def test_cut_off_answer_is_flagged_and_prompt_limits_length():
 
 # ---------------------------------------------------------------- owner 2026-12-08: structured report (prompt 7)
 
-def test_prompt_asks_for_plain_english_trends_per_pipeline_without_statistics_jargon():
-    """Owner 2026-12-09: no z-scores or jargon in the AI report; describe the trends in plain English per pipeline."""
+def test_prompt_asks_each_pipeline_to_explain_graphs_statistics_and_progression():
     p = evidence.PROMPT
     for h in evidence.PIPELINE_SUBHEADINGS + evidence.INTEGRATED_SUBHEADINGS:
         assert f'### {h}' in p
-    order = [p.index(f'### {h}') for h in evidence.PIPELINE_SUBHEADINGS + evidence.INTEGRATED_SUBHEADINGS]
+    order = [p.index(f'### {h}') for h in evidence.PIPELINE_SUBHEADINGS]
     assert order == sorted(order)
+    assert p.index('### What it may mean') < p.index('### Timeline') < p.index('### What to check or re-test next')
     for area in ('Injury resistance', 'Recovery', 'Progression', 'Strength', 'Endurance', 'Health', 'Well-being', 'Optimisation'):
         assert area in p
-    assert 'NO statistics vocabulary' in p and 'No tables' in p and 'Never calculate' in p and 'em dash' in p
-    assert 'Statistics explained' not in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/8'
-
-
-def test_statistics_leftovers_are_removed_from_displayed_ai_text():
-    html = evidence.markdown_html('- RMSSD fell to 41.5 ms (z = -3.4), lower than usual.\n- HRV dropped, z -2.1, on 2026-11-20.\n'
-                                  '- Outside ±3 SD of normal.\n- Squat 3 x 5 at 80%.')
-    assert 'z =' not in html and 'z -2.1' not in html and ' SD' not in html and '±' not in html
-    assert 'RMSSD fell to 41.5 ms, lower than usual.' in html and 'Squat 3 x 5 at 80%' in html
+    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/7'
 
 
 def test_graphs_are_read_from_the_report_html():
@@ -122,19 +114,34 @@ def test_package_carries_graphs_and_progression_and_the_number_check_accepts_the
     assert evidence.unmatched_numbers('Baseline 2 read 61.5 ms, test 40.2 ms, z -3.6; it fell 12.3 ms.', pkg) == ['12.3']
 
 
-def test_report_is_plain_text_per_pipeline_with_no_stat_tables_and_integrated_at_the_bottom():
+def test_report_puts_explanation_then_progression_under_each_pipeline_and_integrated_at_the_bottom():
     pkg = _package_with_progression()
-    md = ('## Athlete and evidence scope\nScope.\n## P01 Physiological\n### What was tested\nHRV, 3 mornings.\n'
-          '### How things changed\n- HRV was steady, then dropped on test day.\n### What it may mean\n- Tiredness.\n'
+    md = ('## Athlete and evidence scope\nScope.\n## P01 Physiological\n### What was measured\nHRV.\n### Graphs explained\n'
+          '- RMSSD trend: blue line.\n### Statistics explained\n| Metric | Result |\n|---|---|\n| RMSSD | Below range |\n'
+          '### Progression from baseline to test\n- Steady, then fell.\n### What it may mean\n- Recovery.\n'
           '## P05 Recovery and readiness\nNo reports in scope.\n'
-          '## Integrated analysis: all pipelines together\n### How the pipelines fit together\n- One date.\n'
-          '## Follow-up and traceability\n- Re-test HRV.')
-    html = evidence.render_ai_report('rid', pkg, {'analysis_markdown': md, 'model': 'm'}, ['12.3'])
+          '## Integrated analysis: all pipelines together\n### Timeline\n- One date.\n## Follow-up and traceability\n- Re-test HRV.')
+    html = evidence.render_ai_report('rid', pkg, {'analysis_markdown': md, 'model': 'm'}, [])
     i = html.index
-    assert i('P01 Physiological') < i('What was tested') < i('How things changed') < i('What it may mean') < i('id="integrated"')
-    assert '<h2>P02' not in html and 'No data yet for:' in html
-    body = html[i('P01 Physiological'):i('id="integrated"')]
-    assert '<svg' not in body and '<table' not in body and 'z score' not in body.lower()
-    assert 'From: HRV comparison' in body
-    assert i('id="integrated"') < i('One date.') < i('Follow-up</h2>') < i('Re-test HRV.') \
-        < i('do not match the pipeline reports') < i('Technical details')
+    assert i('P01 Physiological') < i('Graphs explained') < i('Statistics explained') < i('Progression from baseline to test') \
+        < i('Progression from baseline files to test') < i('Elevated and reduced') < i('P02 Neural')
+    assert '<svg' in html[i('Progression from baseline files to test'):i('P02 Neural')]     # the trend chart is re-drawn
+    assert '2026-10-01: 58' in html and 'Baseline file (deleted): 61.5' in html
+    assert i('P11 Competition') < i('id="integrated"') < i('One date.') < i('Follow-up and traceability</h2>') < i('Re-test HRV.')
+
+
+def test_coach_chat_is_plain_english_and_drops_statistics_leftovers():
+    """Owner 2026-12-09 05:26Z: the AI report stays as it is; the AI's interpretation in the coach chat is plain English."""
+    from backend.atlas import coach_chat
+    assert 'no statistics jargon' in coach_chat.PROMPT and 'z where given' not in coach_chat.PROMPT
+    assert coach_chat.CHAT_VERSION == 'atlas-coach-chat/5'
+    t = coach_chat.turn_out({'role': 'assistant', 'data': {
+        'pipelines': [{'pipeline_id': 'P01', 'name': 'P', 'abnormal': 'RMSSD fell to 41.5 ms (z = -3.4), lower than usual.',
+                       'interpretation': 'HRV dropped, z -2.1, on 2026-11-20.'}],
+        'combined': 'Outside ±3 SD of normal.', 'reply': '- Squat 3 x 5 at 80%, HRV (z = -2.2) low.',
+        'options': [], 'coach_questions': []}})
+    assert t['pipelines'][0]['abnormal'] == 'RMSSD fell to 41.5 ms, lower than usual.'
+    assert t['pipelines'][0]['interpretation'] == 'HRV dropped, on 2026-11-20.'
+    assert ' SD' not in t['combined'] and 'z =' not in t['reply_html'] and '80%' in t['reply_html']
+    # the AI report keeps its statistics
+    assert 'Statistics explained' in evidence.PROMPT and 'z =' in evidence.markdown_html('z = -3.4')
