@@ -2134,6 +2134,34 @@
       st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null};
       await runParts(p, intakeParts(p));
     }
+    await autoAI(aid, name);
+  }
+  // Owner 2026-12-09: the reports go to AI Analysis by themselves. The server waits until every run of the athlete has
+  // finished, then makes the AI report (the same one as the Generate button); this chat only says when it is ready.
+  async function autoAI(aid, name) {
+    const r = await post(`/v3/ai/auto/${aid}`, {}).catch(e => ({status: 'error', error: e.message}));
+    if (r.status === 'not_configured') { say('bot', 'The AI report is not made automatically: the AI is not set up on this server.'); return; }
+    if (!['waiting', 'running'].includes(r.status)) { say('bot', `The AI report did not start. ${r.error || ''} You can press Generate AI report on the summary.`.trim()); return; }
+    say('bot', `When every report of ${name} is ready, the AI report is made automatically from all of ${name}'s pipeline reports (usually a few minutes). It appears at the bottom of the AI Analysis tab.`);
+    watchAutoAI(aid, name);
+  }
+  const autoWatch = {};
+  function watchAutoAI(aid, name) {
+    if (autoWatch[aid]) return;
+    const me = st.intake;                          // the conversation that asked; it is told even if another one is open
+    const tell = text => {
+      if (st.intake === me) return say('bot', text);
+      const c = convoStore(), k = convoKey(me);
+      if (c.convos[k]) { c.convos[k].log.push({who: 'bot', text, at: Date.now()}); writeStore(c); }
+    };
+    autoWatch[aid] = setInterval(() => safe(async () => {
+      const a = await api(`/v3/ai/auto/${aid}`).catch(() => null);
+      if (!a || ['waiting', 'running'].includes(a.status)) return;
+      clearInterval(autoWatch[aid]); delete autoWatch[aid];
+      tell(a.status === 'completed' ? `AI report for ${name} ready. Open it at the bottom of the AI Analysis tab, next to the coach chat.`
+        : a.status === 'nothing' ? `No AI report for ${name}: ${a.error}`
+        : `The AI report for ${name} did not finish. ${a.error || ''} You can press Generate AI report on the summary.`.trim());
+    }), 10000);
   }
   const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it">Connector</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
   async function analyzeAll() {
@@ -2150,6 +2178,7 @@
       st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null};
       await runParts(p, intakeParts(p));
     }
+    await autoAI(st.intake.athlete_id, athleteName());
     await intakeGo('done', true);
   }
   async function teamStep() {
@@ -2866,7 +2895,7 @@
     $('intake-actions').innerHTML = st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data again, then the summary">Analyze</button>' : '';
     const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r}))).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
-    if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish you can generate the AI report across all pipelines.`);
+    if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish, the AI report across all pipelines is made automatically.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
       <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
       ${busy ? '<p class="helper">The AI report unlocks when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;

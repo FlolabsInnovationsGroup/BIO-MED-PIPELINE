@@ -12,7 +12,9 @@ import hashlib
 import json
 import re
 import shutil
+import os
 import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -1778,6 +1780,69 @@ def install(app, base):
             row = must(db, 'atlas_ai_runs', run_id, 'AI run')
         return {'id': row['id'], 'status': row['status'], 'error': row['error'],
                 'result': json.loads(row['result']) if row['result'] else None, 'created_at': row['created_at']}
+
+    # ------------------------------------------------------------------ automatic AI report after an import (owner 2026-12-09)
+    # "make the reports be automatically sent into the AI analysis section, so an AI report is automatically generated".
+    # The Input chat asks for it once the athlete's import has started its pipeline runs; the server waits until none of
+    # the athlete's runs (Atlas and EEG) is still queued or running, then makes one AI report over all their reports,
+    # exactly as the Generate button does. Waiting happens on the server, so closing the browser does not stop it.
+    # The state is kept in memory: a server restart drops a waiting request (the coach can still press Generate).
+    AUTO_AI: dict[str, dict] = {}
+    AUTO_WAIT_S, AUTO_POLL_S = float(os.environ.get('ATLAS_AUTO_AI_WAIT_S', 3 * 3600)), float(os.environ.get('ATLAS_AUTO_AI_POLL_S', 5))
+
+    def _athlete_busy(aid):
+        with database() as db:
+            a = db.execute("SELECT 1 FROM atlas_jobs WHERE status IN ('queued','running','generating_report') AND "
+                           "(athlete_id=? OR target_id=?) LIMIT 1", (aid, aid)).fetchone()
+            b = db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') AND (athlete_id=? OR target_id=?) LIMIT 1",
+                           (aid, aid)).fetchone()
+        return bool(a or b)
+
+    def _auto_ai(aid, state):
+        try:
+            waited = 0.0
+            time.sleep(min(AUTO_POLL_S, 2))
+            while _athlete_busy(aid):
+                if waited > AUTO_WAIT_S:
+                    state.update(status='failed', error='The pipeline runs did not finish in time; press Generate AI report.'); return
+                time.sleep(AUTO_POLL_S); waited += AUTO_POLL_S
+            body = AIBody(items=[{'kind': 'athlete', 'id': aid}], date_range_days=None)
+            with database() as db:
+                packages, _ = _packages(db, body)
+            if not packages:
+                state.update(status='nothing', error='No finished pipeline report to explain yet.'); return
+            run_id = str(uuid4())
+            with LOCK, database() as db:
+                db.execute('INSERT INTO atlas_ai_runs VALUES(?,?,?,?,?,?,?)',
+                           (run_id, json.dumps(body.model_dump()), 'queued', None, None, base.now(), base.now()))
+            state.update(status='running', run_id=run_id)
+            _run_ai(run_id, packages)
+            with database() as db:
+                row = db.execute('SELECT status, result, error FROM atlas_ai_runs WHERE id=?', (run_id,)).fetchone()
+            kid = ((json.loads(row['result']) if row['result'] else {}).get('children') or [{}])[0]
+            state.update(status='completed' if kid.get('report_id') else 'failed', report_id=kid.get('report_id'),
+                         error=None if kid.get('report_id') else (row['error'] or kid.get('error') or 'The AI report failed.'))
+        except Exception as e:      # the coach sees the reason in the chat; the Generate button still works
+            state.update(status='failed', error=str(e)[:500])
+
+    @router.post('/ai/auto/{athlete_id}', status_code=202)
+    def ai_auto(athlete_id: str):
+        with database() as db:
+            must(db, 'athletes', athlete_id, 'Athlete')
+        if not ai_analysis.is_configured():
+            return {'status': 'not_configured'}
+        with LOCK:
+            cur = AUTO_AI.get(athlete_id)
+            if cur and cur['status'] in ('waiting', 'running'):
+                return cur                        # one automatic report at a time per athlete; it covers the new runs too
+            state = AUTO_AI[athlete_id] = {'status': 'waiting', 'athlete_id': athlete_id, 'run_id': None, 'report_id': None,
+                                           'error': None, 'created_at': base.now()}
+        threading.Thread(target=_auto_ai, args=(athlete_id, state), daemon=True, name='atlas-auto-ai').start()
+        return state
+
+    @router.get('/ai/auto/{athlete_id}')
+    def ai_auto_status(athlete_id: str):
+        return AUTO_AI.get(athlete_id) or {'status': 'none', 'athlete_id': athlete_id}
 
     # ------------------------------------------------------------------ coach chat beside the AI report (owner 2026-12-06 22:14Z)
     from . import coach_chat

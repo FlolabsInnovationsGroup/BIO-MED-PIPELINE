@@ -291,6 +291,22 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     cli.delete(f'/api/v3/reports/{rid}')
     assert cli.get(f'/api/v3/ai/protocol/{rid}').json()['status'] == 'none'   # deleted with the report
 
+    # owner 2026-12-09: after an import the AI report is made automatically, once none of the athlete's runs is running
+    assert cli.get(f'/api/v3/ai/auto/{ath["id"]}').json()['status'] == 'none'
+    first = cli.post(f'/api/v3/ai/auto/{ath["id"]}').json()
+    assert first['status'] == 'waiting'
+    assert cli.post(f'/api/v3/ai/auto/{ath["id"]}').json()['created_at'] == first['created_at']   # one at a time
+    for _ in range(200):
+        auto = cli.get(f'/api/v3/ai/auto/{ath["id"]}').json()
+        if auto['status'] not in ('waiting', 'running'):
+            break
+        time.sleep(0.1)
+    assert auto['status'] == 'completed' and auto['report_id'], auto
+    assert cli.get(f'/api/v3/reports/{auto["report_id"]}').json()['pipeline_id'] == 'P10'
+    assert cli.post('/api/v3/ai/auto/nope').status_code == 404
+    monkeypatch.setattr(ai_analysis, 'is_configured', lambda: False)
+    assert cli.post(f'/api/v3/ai/auto/{ath["id"]}').json()['status'] == 'not_configured'
+
 
 def test_checksum_mismatch_never_marks_ready(cli, fake_physionet):
     files, _ = fake_physionet
