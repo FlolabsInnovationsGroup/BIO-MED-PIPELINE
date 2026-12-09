@@ -204,7 +204,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     ai_report = cli.get(f'/api/v3/reports/{child["report_id"]}').json()
     assert ai_report['pipeline_id'] == 'P10'
     ai_html = cli.get(f'/api/v3/reports/{child["report_id"]}/html').text
-    assert 'P03 Biomechanical' in ai_html and 'No reports in scope.' in ai_html and '999.9' in ai_html
+    assert 'No data yet for:' in ai_html and 'P03 Biomechanical' in ai_html and '<h2>P03' not in ai_html and '999.9' in ai_html
     # the AI report is not fed back into AI input by default
     prev2 = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert any(e['report_id'] == child['report_id'] for e in prev2['excluded'])

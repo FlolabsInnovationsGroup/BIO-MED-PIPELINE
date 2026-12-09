@@ -14,7 +14,7 @@ import json
 
 from . import evidence
 
-PROTOCOL_VERSION = 'atlas-protocol/2'
+PROTOCOL_VERSION = 'atlas-protocol/3'
 
 PILLARS = {
     'injury_resistance': 'Injury resistance',
@@ -79,7 +79,9 @@ well and optimised. Every choice in the plan serves one or more of these eight a
 Standing rule (owner 2026-12-06): DETAILED AND CONCISE. Every line carries a fact, a number or an action. Name the
 finding each choice answers (pipeline, metric, value vs the athlete's own baseline, date). Doses are concrete: sets,
 reps, load or %1RM, intensity (heart rate zone, RPE, pace or power), duration, rest, frequency, timing in the day.
-No preamble, no generic wellness filler, no evidence or report IDs, no em dashes.
+No preamble, no generic wellness filler, no evidence or report IDs, no em dashes. Plain English (owner 2026-12-09):
+no statistics jargon (no z-scores, SD, "baseline mean", "delta"); describe findings as "lower than usual for them" with the
+everyday value and unit.
 
 Return one JSON object:
 - title: short, e.g. "6-week bulletproofing block: rebuild aerobic base while sleep recovers".
