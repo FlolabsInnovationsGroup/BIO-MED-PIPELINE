@@ -2163,7 +2163,8 @@
         : `The AI report for ${name} did not finish. ${a.error || ''} You can press Generate AI report on the summary.`.trim());
     }), 10000);
   }
-  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="secondary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it">Connector</button><button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data, then the summary">Analyze</button>' : '';
+  // Owner 2026-12-09: no Analyze step. Import from the athlete's Atlas runs every pipeline and then the AI report by itself.
+  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it; the analysis runs by itself">Connector</button>' : '';
   async function analyzeAll() {
     cancelAsk();
     st.intakeTok = (st.intakeTok || 0) + 1;
@@ -2432,7 +2433,8 @@
     }
     if (eeg) await continueEEG();
     st.intake.pid = null; saveIntake(); renderRail();
-    say('bot', `The new files from ${athleteName()} are in. Press Analyze for anything not analysed yet, then run the AI analysis.`);
+    say('bot', `The new files from ${athleteName()} are in and are being analysed.`);
+    await autoAI(aid, athleteName());
     return true;
   }
   // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
@@ -2892,13 +2894,13 @@
     }), 2500);
   }
   async function intakeDone(announce) {
-    $('intake-actions').innerHTML = st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="analyze" title="Run every part that has enough data again, then the summary">Analyze</button>' : '';
+    $('intake-actions').innerHTML = analyzeBtn();
     const runs = Object.entries(st.intake.runs).flatMap(([pid, rs]) => rs.map(r => ({pid, ...r}))).filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish, the AI report across all pipelines is made automatically.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
-      <div class="actions"><button type="button" class="primary-button" data-intake-ai="1" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Generate AI report</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
-      ${busy ? '<p class="helper">The AI report unlocks when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
+      <div class="actions"><button type="button" class="secondary-button" data-intake-ai="1" title="The AI report is made by itself after an import; this makes a new one now" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Make the AI report again</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      ${busy ? '<p class="helper">The analysis is running by itself; the AI report follows automatically when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
     renderRail();
   }
   async function intakeAI() {

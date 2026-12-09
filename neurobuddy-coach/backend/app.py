@@ -129,6 +129,17 @@ app = FastAPI(title='Neurobuddy Coach Baseline', version='0.2.1')
 app.mount('/v2', StaticFiles(directory=str(ROOT / 'v2')), name='v2')
 
 
+@app.middleware('http')
+async def revalidate_app_files(request, call_next):
+    # The page and its scripts must be checked again on every load (the ETag keeps it cheap): without this, browsers
+    # kept running an older atlas.js for a while after a deploy (owner 2026-12-09).
+    response = await call_next(request)
+    path = request.url.path
+    if path in ('/', '/Index.html', '/index.html') or (path.startswith('/v2/') and path.endswith(('.js', '.css', '.html'))):
+        response.headers['Cache-Control'] = 'no-cache'
+    return response
+
+
 class Named(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
