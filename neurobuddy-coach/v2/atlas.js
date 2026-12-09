@@ -244,7 +244,7 @@
   function athleteHTML(a, pid, mid) {
     const n = a.shelves.length;
     return `<details class="folder athlete-folder" open><summary ${dragAttr({kind: 'athlete', id: a.id, pipeline_id: pid, module_id: mid})}><span>♙ ${esc(a.name)} <small class="small-count">${n} shelf(s) in ${esc(pid)}</small></span>
-      <span class="athlete-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'athlete', id: a.id}))}'>Select athlete</button>${delShelvesBtn({athlete_id: a.id, pipeline_id: pid}, `all shelves of ${a.name} in ${pid}`, n)}</span></summary>
+      <span class="athlete-actions"><button type="button" class="secondary-button small-btn" data-select='${esc(JSON.stringify({kind: 'athlete', id: a.id}))}'>Select athlete</button>${delShelvesBtn({athlete_id: a.id, pipeline_id: pid}, `all shelves of ${a.name} in ${pid}`, n)}<button type="button" class="danger-button small-btn" data-del-athlete="${esc(a.id)}" data-name="${esc(a.name)}" title="Delete this athlete with their files, reports and Atlas" aria-label="Delete athlete ${esc(a.name)}">Delete athlete</button></span></summary>
       <div class="folder-inner">${parts().map(m => partHTML(a, m)).join('')}</div></details>`;
   }
   function protocolFor(mid) {
@@ -1439,7 +1439,7 @@
       const total = athletes.reduce((n, x) => n + x.n, 0);
       return `<details class="folder team-folder" open><summary><span>▱ ${esc(t.name)} <small class="small-count">${athletes.length} athlete(s) · ${total} report(s)</small></span>
         <button type="button" class="danger-icon" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</button></summary><div class="folder-inner">${athletes.map(({a, pipes, n}) => `
-      <details class="folder athlete-folder" ${n ? 'open' : ''}><summary>♙ ${esc(a.name)} <small class="small-count">${n} report(s)</small></summary><div class="folder-inner">
+      <details class="folder athlete-folder" ${n ? 'open' : ''}><summary><span>♙ ${esc(a.name)} <small class="small-count">${n} report(s)</small></span><button type="button" class="danger-icon" data-del-athlete="${esc(a.id)}" data-name="${esc(a.name)}" title="Delete this athlete with their files, reports and Atlas" aria-label="Delete athlete ${esc(a.name)}">🗑</button></summary><div class="folder-inner">
       ${Object.entries(pipes).sort().map(([pid, mods]) => { const n = Object.values(mods).reduce((k, r) => k + r.length, 0);
         return `<details class="folder pipeline-folder" open><summary>📁 ${esc(pipelineName(pid))} <small class="small-count">${esc(pid)} · ${n} report(s)</small></summary><div class="folder-inner">${
         Object.entries(mods).sort(([a], [b]) => moduleName(pid, a).localeCompare(moduleName(pid, b))).map(([mid, reps]) => `<details class="folder part-folder-r" open><summary>📂 ${esc(moduleName(pid, mid))} <small class="small-count">${reps.length}</small></summary><div class="folder-inner">${reportFolderBody(reps, kids)}</div></details>`).join('')}</div></details>`; }).join('')
@@ -1745,6 +1745,33 @@
     if (key === 'new') { const c = convoStore(); delete c.convos.new; writeStore(c); return switchConvo('new', freshConvo(null, null)); }
     switchConvo(key, freshConvo(team, ath));
   });
+  // Delete an athlete from anywhere (owner 2026-12-09: teams, athletes, reports and AI reports must all be deletable).
+  function forgetConvos(match) {
+    const c = convoStore(); let cur = false;
+    for (const k of Object.keys(c.convos)) if (match(k)) { delete c.convos[k]; if (k === c.current) cur = true; }
+    if (cur) c.current = 'new';
+    writeStore(c);
+    if (cur) { st.intake = null; }
+    return cur;
+  }
+  async function afterDelete() {
+    st.convoDirAt = 0;
+    if (!$('view-reports')?.hidden) await loadReports();
+    if (st.pipeline && !$('view-pipeline')?.hidden) await loadDirectory();
+    if (!$('view-intake')?.hidden) {
+      if (!st.intake) switchConvo('new', freshConvo(null, null)); else await refreshConvoList();
+    }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-del-athlete]'); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    safe(async () => {
+      if (!confirm(`Delete athlete "${b.dataset.name}"?\n\nThis permanently deletes their files in every pipeline (EEG included), their reports and AI reports, check-ins and their Atlas (link, files, messages). The team stays. This cannot be undone.`)) return;
+      await api('/v3/athletes/' + b.dataset.delAthlete, {method: 'DELETE'});
+      forgetConvos(k => k === 'ath:' + b.dataset.delAthlete);
+      notify(`Athlete "${b.dataset.name}" deleted.`, 'success'); await afterDelete();
+    });
+  }, true);
   const intakeSteps = () => ['team', 'athlete', 'plan', 'folder', ...st.pipelines.filter(p => !p.hidden).map(p => p.id), 'done'];
   const intakeParts = p => p.modules.filter(x => RUNNABLE.includes(x.status) && x.id !== 'ai_analysis');
   const athleteName = () => st.intake.athlete_name;
@@ -1831,8 +1858,8 @@
     const nw = id => fresh[id] ? ` <span class="convo-new" title="Files the athlete added that are not imported yet">${fresh[id]} new</span>` : '';
     $('intake-rail').innerHTML = `<div class="eyebrow">CONVERSATIONS</div><button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
       + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
-          <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span><span aria-hidden="true">▱</span> ${esc(t.name)}</span><small>${t.athletes.length} athlete(s)</small></button>
-          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${nw(a.id)}</button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
+          <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span><span aria-hidden="true">▱</span> ${esc(t.name)}</span><small>${t.athletes.length} athlete(s) <span class="convo-del" role="button" tabindex="0" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${t.athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</span></small></button>
+          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${nw(a.id)}<span class="convo-del" role="button" tabindex="0" data-del-athlete="${esc(a.id)}" data-name="${esc(a.name)}" title="Delete this athlete" aria-label="Delete athlete ${esc(a.name)}">🗑</span></button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
         : '<p class="helper">No teams yet.</p>')
       + `<button type="button" class="secondary-button small-btn intake-restart" id="intake-restart">Start this conversation over</button>`;
     $('intake-chip').textContent = athleteName() ? `${st.intake.team_name} · ${athleteName()}` : st.intake.team_name || 'Not started';
@@ -1843,6 +1870,17 @@
     st.convoDir = dir; st.convoNew = fresh.athletes || {}; st.convoDirAt = Date.now(); renderRail();
   }
   $('intake-rail').addEventListener('click', e => {
+    const del = e.target.closest('.convo-del');
+    if (del) {
+      e.preventDefault(); e.stopPropagation();
+      if (del.dataset.delAthlete) return;                       // the document handler deletes athletes
+      return safe(async () => {
+        if (!confirm(`Delete team "${del.dataset.name}"?\n\nThis permanently deletes its ${del.dataset.athletes} athlete(s), their files in every pipeline, their Atlas and every report and AI report. This cannot be undone.`)) return;
+        await api('/v3/teams/' + del.dataset.delTeam, {method: 'DELETE'});
+        forgetConvos(k => k === 'team:' + del.dataset.delTeam || (st.convoDir?.teams.find(t => t.id === del.dataset.delTeam)?.athletes || []).some(a => k === 'ath:' + a.id));
+        notify(`Team "${del.dataset.name}" deleted.`, 'success'); await afterDelete();
+      });
+    }
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.convo) {
       const key = b.dataset.convo, dir = st.convoDir || {teams: []};

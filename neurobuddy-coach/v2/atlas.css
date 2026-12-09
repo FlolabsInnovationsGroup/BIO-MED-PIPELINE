@@ -296,3 +296,7 @@ body.embed .main{max-width:none;padding:18px 22px}
 .intake-rail .convo-team:not(.open) .convo-athletes{display:block}
 .av-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:8px;padding:10px 12px;border:1px solid var(--outline);border-radius:12px;background:#161f35}
 #av-frame{flex:1;width:100%;border:1px solid var(--outline);border-radius:12px;background:#f4f6f8;margin-top:8px}
+
+.convo-del{margin-left:6px;opacity:.55;cursor:pointer;font-size:11px}.convo-del:hover{opacity:1}
+.convo-ath{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.athlete-folder>summary{display:flex;justify-content:space-between;align-items:center;gap:8px}

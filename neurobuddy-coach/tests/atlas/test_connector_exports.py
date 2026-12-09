@@ -532,3 +532,29 @@ def test_coach_sees_the_athletes_atlas_read_only_in_the_connector(acli):
     assert '<form' not in r.text and token not in r.text                      # nothing to send, no private link
     assert "frame-ancestors 'self'" in r.headers['content-security-policy'] and "form-action 'none'" in r.headers['content-security-policy']
     assert acli.get('/api/v3/connectors/athletes/nope/atlas-view').status_code == 404
+
+
+def test_athletes_and_teams_with_an_atlas_can_be_deleted(acli):
+    """Owner 2026-12-09: teams, athletes, reports and AI reports must all be deletable. An athlete with instructions,
+    messages and files in their Atlas used to block the team delete (foreign keys)."""
+    team = acli.post('/api/v3/teams', json={'name': 'Delete me (SYNTHETIC)'}).json()['id']
+    a1 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC One'}).json()['id']
+    a2 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Two'}).json()['id']
+    paths = {}
+    for a in (a1, a2):
+        out = acli.post(f'/api/v3/connectors/athletes/{a}/instructions',
+                        json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+        paths[a] = out['link'][out['link'].index('/drop/'):]
+        acli.post(paths[a] + '/message', data={'body': 'hi'})
+        r = acli.post(paths[a] + '/P01/lactate', files=[('upload', ('SYNTHETIC_lactate.csv', b'stage,power_w,lactate_mmol\n1,100,1.0\n'))],
+                      data={'role': 'baseline', 'date': '2026-11-01'})
+        assert r.status_code == 201, r.text
+    r = acli.delete(f'/api/v3/athletes/{a1}')
+    assert r.status_code == 200 and r.json()['athletes'] == 1 and r.json()['athlete_files'] == 1
+    assert acli.get(paths[a1]).status_code == 410                              # their Atlas link stops working
+    assert acli.get(f'/api/v3/connectors/athletes/{a1}/messages').status_code == 404
+    assert acli.get(paths[a2]).status_code == 200                              # the other athlete is untouched
+    r = acli.delete(f'/api/v3/teams/{team}')
+    assert r.status_code == 200, r.text
+    assert r.json()['athletes'] == 1 and acli.get(paths[a2]).status_code == 410
+    assert acli.delete(f'/api/v3/athletes/{a1}').status_code == 404

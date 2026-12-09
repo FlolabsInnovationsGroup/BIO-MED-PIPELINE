@@ -1427,40 +1427,55 @@ def install(app, base):
             shutil.rmtree(report_dir(i), ignore_errors=True)
         return {'deleted': True, 'report_id': report_id, 'removed': ids}
 
-    @router.delete('/teams/{team_id}')
-    def delete_team(team_id: str):
-        """Delete a team with everything under it: athletes, uploaded files (Atlas and EEG), jobs, reports, baselines."""
+    # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
+    # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
+    ATHLETE_TABLES = ('athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+                      'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts')
+
+    def _purge_athletes(team_id, aids, drop_team):
+        """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),
+        jobs, reports and AI reports, baselines, check-ins, the athlete's Atlas (folder link, files, messages,
+        instructions) and app connections."""
         with LOCK, database() as db:
-            must(db, 'teams', team_id, 'Team')
-            aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (team_id,))]
             am = ','.join('?' * len(aids)) or "''"
             shelves = [r['id'] for r in db.execute(f'SELECT id FROM atlas_shelves WHERE athlete_id IN ({am})', aids)]
             sm = ','.join('?' * len(shelves)) or "''"
             recs = [dict(r) for r in db.execute(f'SELECT * FROM recordings WHERE athlete_id IN ({am})', aids)]
             rm = ','.join('?' * len(recs)) or "''"
             rids = [r['id'] for r in recs]
+            tid = team_id if drop_team else '__none__'
             busy = db.execute("SELECT COUNT(*) FROM atlas_jobs WHERE status IN ('queued','running','generating_report') "
-                              f'AND (team_id=? OR athlete_id IN ({am}))', [team_id, *aids]).fetchone()[0]
+                              f'AND (team_id=? OR athlete_id IN ({am}))', [tid, *aids]).fetchone()[0]
             busy += db.execute(f"SELECT COUNT(*) FROM atlas_imports WHERE status='importing' AND shelf_id IN ({sm})", shelves).fetchone()[0]
             v2_where = f'team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am}) OR target_id IN ({rm})'
-            v2_args = [team_id, *aids, team_id, *aids, *rids]
+            v2_args = [tid, *aids, tid, *aids, *rids]
             busy += db.execute(f"SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND ({v2_where})", v2_args).fetchone()[0]
             if busy:
-                raise HTTPException(409, 'Wait until the analyses and imports for this team finish before deleting it.')
-            reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])]
+                raise HTTPException(409, 'Wait until the analyses and imports running for these athletes finish, then delete.')
+            reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])]
             v2_jobs = [r['id'] for r in db.execute(f'SELECT id FROM jobs WHERE {v2_where}', v2_args)]
+            have = {r['name'] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            inbox = [r['id'] for r in db.execute(f'SELECT id FROM athlete_inbox WHERE athlete_id IN ({am})', aids)] if 'athlete_inbox' in have else []
             _drop_shelves(db, shelves)
-            db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
+            db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
             db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in reports])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
-            db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
+            db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am})', [tid, *aids, tid, *aids])
             db.execute(f'DELETE FROM recording_files WHERE recording_id IN ({rm})', rids)
             db.execute(f'DELETE FROM recordings WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM jobs WHERE {v2_where}', v2_args)
-            db.execute('DELETE FROM athletes WHERE team_id=?', (team_id,))
-            db.execute('DELETE FROM teams WHERE id=?', (team_id,))
+            for t in ATHLETE_TABLES:
+                if t not in have:
+                    continue
+                if t == 'connector_cache':
+                    db.execute(f'DELETE FROM connector_cache WHERE account_id IN (SELECT id FROM connector_accounts WHERE athlete_id IN ({am}))', aids)
+                else:
+                    db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM athletes WHERE id IN ({am})', aids)
+            if drop_team:
+                db.execute('DELETE FROM teams WHERE id=?', (team_id,))
         for sid in shelves:
             shutil.rmtree(shelf_dir(sid), ignore_errors=True)
         for rid in reports:
@@ -1470,8 +1485,25 @@ def install(app, base):
         for jid in v2_jobs:
             if UUID.fullmatch(jid):
                 shutil.rmtree(base.REPORTS / jid, ignore_errors=True)
-        return {'deleted': True, 'team_id': team_id, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
-                'atlas_shelves': len(shelves), 'eeg_recordings': len(recs)}
+        for iid in inbox:
+            shutil.rmtree(ROOT / '_athlete_inbox' / iid, ignore_errors=True)
+        return {'deleted': True, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
+                'atlas_shelves': len(shelves), 'eeg_recordings': len(recs), 'athlete_files': len(inbox)}
+
+    @router.delete('/teams/{team_id}')
+    def delete_team(team_id: str):
+        """Delete a team with everything under it (see _purge_athletes)."""
+        with database() as db:
+            must(db, 'teams', team_id, 'Team')
+            aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (team_id,))]
+        return {**_purge_athletes(team_id, aids, True), 'team_id': team_id}
+
+    @router.delete('/athletes/{athlete_id}')
+    def delete_athlete(athlete_id: str):
+        """Delete one athlete with everything under them; the team stays."""
+        with database() as db:
+            a = must(db, 'athletes', athlete_id, 'Athlete')
+        return {**_purge_athletes(a['team_id'], [athlete_id], False), 'athlete_id': athlete_id}
 
     @router.get('/reports/{report_id}/html')
     def report_html(report_id: str, download: bool = False):
