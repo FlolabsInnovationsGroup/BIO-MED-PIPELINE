@@ -250,7 +250,13 @@ def install(app, router, ctx):
         return demo.enabled() or p.configured()
 
     def base_url(request: Request) -> str:
-        return mailer.config()['base_url'] or str(request.base_url).rstrip('/')
+        if mailer.config()['base_url']:
+            return mailer.config()['base_url']
+        b = str(request.base_url).rstrip('/')
+        # behind Railway's proxy the app sees http; the providers need the https address the athlete used
+        if b.startswith('http://') and request.headers.get('x-forwarded-proto', '').split(',')[0].strip() == 'https':
+            b = 'https://' + b[len('http://'):]
+        return b
 
     def redirect_uri(request: Request, pid: str) -> str:
         return f'{base_url(request)}/api/v3/connectors/{pid}/callback'
