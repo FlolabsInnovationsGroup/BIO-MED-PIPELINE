@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, pages, vault
+from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, pages, sorter, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -970,7 +970,67 @@ def install(app, router, ctx):
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
                         now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
                         trial.get('role'), trial.get('id') or iid, trial.get('date')))
-        return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}}
+        return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}, 'iid': iid}
+
+    # ---- the box for any file (owner 2026-12-10): sorter.py says what it is; it goes on the right shelf by itself
+    def shelf_counts(aid):
+        with database() as db:
+            rows = db.execute("SELECT pipeline_id, module_id, role, COUNT(DISTINCT COALESCE(trial_id, id)) n, "
+                              "SUM(CASE WHEN imported_at IS NULL THEN 1 ELSE 0 END) waiting FROM athlete_inbox "
+                              "WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL GROUP BY pipeline_id, module_id, role", (aid,)).fetchall()
+            plan = latest_plan(db, aid)
+        counts = {}
+        for x in rows:
+            c = counts.setdefault(f"{x['pipeline_id']}/{x['module_id']}", {})
+            c[x['role'] or 'baseline'] = x['n'] if x['role'] != 'testing' else x['waiting']
+        asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
+        return counts, asked
+
+    def fits(key, name):
+        x = athlete_folder.part(*key.split('/'))
+        return x if x and x['mode'] in ('file', 'mixed') and name.lower().endswith(tuple(x['accept'].split(','))) else None
+
+    def auto_file(r, f, name):
+        fh = f.file
+        head = fh.read(65536)
+        fh.seek(0, 2)
+        size = fh.tell()
+        tail = b''
+        if size > 65536:
+            fh.seek(max(65536, size - 4 * 1024 * 1024))
+            tail = fh.read()
+        fh.seek(0)
+
+        def whole():
+            fh.seek(0)
+            data = fh.read(11 * 1024 * 1024)
+            fh.seek(0)
+            return data
+        c = sorter.classify(name, head, tail, whole)
+        fh.seek(0)
+        if c['kind'] == 'export':
+            if not name.lower().endswith(DROP_EXT):
+                return {'filename': name, 'error': 'The Atlas could not read this file. Add it on its shelf above.'}
+            res = one_file(r, None, f, name)
+            res['shelves'] = [k for k in ('sleep', 'activity', 'weight') if res.get('counts', {}).get(k)]
+            return res
+        parts = [k for k in c['parts'] if fits(k, name)]
+        if not parts:
+            return {'filename': name, 'error': 'The Atlas could not tell which part of your testing this file is for. '
+                                               'Open the shelf it belongs to above and add it there with its +.'}
+        aid = r['athlete_id']
+        counts, asked = shelf_counts(aid)
+        key = sorter.choose(parts, asked, counts)
+        role = sorter.role_for(key, asked, counts)
+        date = c['date'] or dt.date.today().isoformat()
+        part = fits(key, name)
+        res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date})
+        res['sorted'] = {'key': key, 'name': f"{part['pipeline_id']} {part['name']}", 'role': role, 'date': date,
+                         'date_from_file': bool(c['date']), 'what': c['what'], 'asked': key in asked,
+                         'number': counts.get(key, {}).get(role, 0) + 1,
+                         'need': (asked.get(key) or {}).get('baselines') or 2}
+        res['moves'] = [{'key': k, 'name': f"{x['pipeline_id']} {x['name']}"} for k in parts if k != key and (x := fits(k, name))]
+        return res
 
     def one_file(r, part, f, name, trial=None):
         if part is None:
@@ -997,8 +1057,8 @@ def install(app, router, ctx):
             return page(drop_page.gone(), 410)
         if face_gate(request, r, token):
             return page(drop_page.face_needed(token), 401)
-        part = None
-        if part_key:
+        part, auto = None, part_key == 'auto'
+        if part_key and not auto:
             part = athlete_folder.part(*part_key)
             if part is None or part['mode'] not in ('file', 'export', 'mixed'):
                 return page(drop_page.received(token, [{'filename': 'upload', 'error': 'This shelf does not take files.'}]), 404)
@@ -1044,7 +1104,7 @@ def install(app, router, ctx):
                     continue
                 used += 1
                 try:
-                    res = await run_in_threadpool(one_file, r, part, f, name, trial)
+                    res = await run_in_threadpool(auto_file, r, f, name) if auto else await run_in_threadpool(one_file, r, part, f, name, trial)
                 except HTTPException as exc:
                     res = {'filename': name, 'error': str(exc.detail)}
                 results.append(res)
@@ -1058,6 +1118,38 @@ def install(app, router, ctx):
             await form.close()
         code = 201 if any(x.get('ok') for x in results) else 422
         return HTMLResponse(drop_page.received(token, results), status_code=code, headers=PAGE_HEADERS)
+
+    @app.post('/drop/{token}/auto', include_in_schema=False)
+    async def drop_receive_auto(token: str, request: Request):
+        return await receive(token, request, 'auto')
+
+    @app.post('/drop/{token}/move/{iid}', include_in_schema=False)
+    async def drop_move(token: str, iid: str, request: Request):
+        """One tap on the result page: the sorted file goes to another shelf it also fits (not after the coach imported it)."""
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return page(drop_page.face_needed(token), 401)
+        form = await request.form(max_files=0, max_fields=2)
+        to = str(form.get('to') or '')
+        aid = r['athlete_id']
+        with database() as db:
+            row = db.execute("SELECT * FROM athlete_inbox WHERE id=? AND athlete_id=? AND kind='file' AND deleted_at IS NULL", (iid, aid)).fetchone()
+        part = None
+        if row and '/' in to:
+            fp = inbox_dir() / iid / (row['stored_name'] or '')
+            data = fp.read_bytes()[:11 * 1024 * 1024] if fp.is_file() else b''
+            c = sorter.classify(row['filename'], data[:65536], data[-4 * 1024 * 1024:], lambda: data)
+            part = fits(to, row['filename']) if to in c['parts'] else None   # only shelves this kind of file fits
+        if row is None or part is None or row['imported_at']:
+            return page(drop_page.received(token, [{'filename': row['filename'] if row else 'file', 'error':
+                        'This file cannot be moved there (your coach may have imported it already).'}]), 409)
+        counts, asked = shelf_counts(aid)
+        role = sorter.role_for(to, asked, counts)
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=?', (part['pipeline_id'], part['module_id'], role, iid))
+        return RedirectResponse(f"/drop/{token}#{part['pipeline_id']}-{part['module_id']}", status_code=303)
 
     @app.post('/drop/{token}', include_in_schema=False)
     async def drop_receive(token: str, request: Request):

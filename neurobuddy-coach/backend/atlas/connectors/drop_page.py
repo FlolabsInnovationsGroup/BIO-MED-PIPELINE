@@ -14,6 +14,8 @@ from ..checkin_page import _shell
 from . import athlete_folder
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json'
+SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
+               '.mp4,.mov,.m4v,.webm,.avi')
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
          'hrv': ('day of HRV / resting heart rate', 'days of HRV / resting heart rate')}
@@ -57,6 +59,9 @@ ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
 .item{border-top:1px solid #eef1f4;padding:10px 12px;background:#fff}.item-head{display:flex;justify-content:space-between;gap:8px}
 .sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
 .from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
+.plats{display:block;font-size:.78rem;font-weight:400;color:#5b6577;margin:4px 0 0 0}.from-none{color:#5b6577;font-style:italic}
+.anyfile{background:#eef4ff;border:2px dashed #7aa2f7;border-radius:14px;padding:14px 16px;margin:18px 0 8px}.anyfile h2{margin:0 0 6px;font-size:1.1rem}
+.moved{display:inline;margin:0 4px 0 0}.moved button{font:inherit;font-size:.8rem;border:1px solid #7aa2f7;background:#fff;color:#1f4fd8;border-radius:999px;padding:3px 10px;cursor:pointer}
 form.send{margin:8px 0 2px}form.send.small .plus{flex-direction:row;padding:8px 12px;justify-content:flex-start}
 form.send.small .plus b{width:36px;height:36px;font-size:26px}
 form.send button{display:none;margin-top:8px}form.send:has(input[type=file]:valid) button{display:inline-block}
@@ -140,14 +145,25 @@ def _plan_card(plan, asked) -> str:
             f'<p class="small">Sent {escape((plan.get("sent_at") or plan.get("created_at") or "")[:10])}. The shelves below are opened for you.</p></div>')
 
 
-def _platforms(ps: list[dict]) -> str:
+def _platforms(ps: list[dict], no_file: str = '') -> str:
+    """Owner 2026-12-10: every part shows openly where its data comes from (devices, apps, labs)."""
     if not ps:
-        return ''
+        return f'<p class="small from-none">{escape(no_file)}</p>' if no_file else ''
     rows = ''.join(
         f'<li><b>{escape(x["name"])}</b>{(": " + escape(x["how"])) if x.get("how") else ""}'
         + (f' <a class="open" href="{escape(x["url"])}" target="_blank" rel="noopener noreferrer">Open</a>' if x.get('url') else '')
         + '</li>' for x in ps)
-    return f'<details class="from"><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+    return f'<details class="from" open><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+
+
+def _shelf_platforms(sh: dict) -> str:
+    names = []
+    for x in sh['parts']:
+        for p in x['platforms']:
+            if p['name'] not in names:
+                names.append(p['name'])
+    return (f'<span class="plats">From: {escape(", ".join(names[:8]))}{" and more" if len(names) > 8 else ""}</span>'
+            if names else '<span class="plats">Typed in with your coach, or a check-in on this page</span>')
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
@@ -198,11 +214,11 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                        + '</p>' + act)
             rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
-                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
+                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"], x.get("no_file", ""))}{act}</div>')
         req = sh['id'] in asked_pipes
         parts_html.append(f'<details class="shelf{" requested" if req else ""}"{" open" if req else ""}><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
                           f'{" <span class=req>asked by your coach</span>" if req else ""}'
-                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
+                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}{_shelf_platforms(sh)}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
 {face_bar(token) if face else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
@@ -212,11 +228,14 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}
-<details class="shelf"><summary><span class="pid">Any</span> A whole export from your app (the Atlas sorts it)</summary>
-<div class="item"><p class="small">Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit: send the export as it comes. The Atlas finds the
-nights, sessions and weigh-ins in it.</p>{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW])}
-{_plus(f'/drop/{token}', ACCEPT, 'Add an export')}</div></details>
-<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></div>
+<section class="anyfile" id="any-file"><h2>Add any file: the Atlas puts it on the right shelf</h2>
+<p class="small">A lab report, a heart rate or RR file, a lactate or VO2 test, an EEG or sleep-lab recording, a video, or the whole
+export from Garmin, Apple Health, WHOOP, Oura, Fitbit or Polar. The Atlas reads what it is, puts it on the right shelf as a baseline
+or the test, and takes the date from the file when the file has one (otherwise today). If it guesses the shelf wrong, you can move
+it with one tap.</p>
+{_plus(f'/drop/{token}/auto', SORT_ACCEPT, 'Add any file')}
+{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW]).replace('<details class="from" open>', '<details class="from">').replace('Where to get it', 'How to get the whole export from your app')}
+<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></section></div>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
 <li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
 recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
@@ -230,9 +249,22 @@ has it can send files to your coach (they cannot see your data).</li></ul></sect
 def received(token: str, results: list[dict]) -> str:
     rows = []
     for r in results:
-        if r.get('ok'):
+        if r.get('ok') and r.get('sorted'):
+            x = r['sorted']
+            label = (f'baseline {x["number"]} of {x["need"]}' if x['role'] == 'baseline' else 'the test')
+            moves = ''.join(f'<form class="moved" method="post" action="/drop/{escape(token)}/move/{escape(r["iid"])}">'
+                            f'<input type="hidden" name="to" value="{escape(m["key"])}"><button type="submit">Move to {escape(m["name"])}</button></form>'
+                            for m in r.get('moves', []))
+            rows.append(f'<li class="ok"><b>Put on {escape(x["name"])}</b>: {escape(r["filename"])} ({escape(x["what"])}), as {escape(label)}, '
+                        f'dated {escape(x["date"])}{" (from the file)" if x["date_from_file"] else " (today: the file has no date)"}.'
+                        f'{"" if x["asked"] else " Your coach did not ask for this part yet."}'
+                        + (f'<br><span class="small">Not the right shelf?</span> {moves}' if moves else '') + '</li>')
+        elif r.get('ok'):
             what = ', '.join(f'{n} {WORDS[k][n != 1] if k in WORDS else k}' for k, n in r['counts'].items()) or 'nothing the Atlas can use'
-            rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})</li>')
+            where = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 Nutrition'}
+            to = ', '.join(where[k] for k in r.get('shelves', []) if k in where)
+            rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})'
+                        f'{(" for " + escape(to)) if to else ""}</li>')
         else:
             rows.append(f'<li class="no"><b>Not received</b>: {escape(r["filename"])}. {escape(r["error"])}</li>')
     any_ok = any(r.get('ok') for r in results)

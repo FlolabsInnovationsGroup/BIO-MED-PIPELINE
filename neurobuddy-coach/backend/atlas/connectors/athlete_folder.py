@@ -68,14 +68,35 @@ CONDITIONS = {
 }
 
 
-def _platforms(key: str, mode: str) -> list[dict]:
+# Which whole-account exports hold which data, as the readers in exports.py read them (checked 2026-12-10 against
+# the SYNTHETIC exports: Apple Health = sleep, workouts, weight, HRV; Garmin = sleep, activities, weight; Fitbit =
+# sleep, activities (weight not read: unit unknown); WHOOP = sleep, workouts, HRV; Oura = sleep; a .fit file = one
+# session). Oura is kept out of the AI analysis (its terms).
+EXPORT_SOURCES = {
+    'sleep': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'Oura'),
+    'activity': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'Polar Flow (.fit)', 'Any watch (.fit file)'),
+    'weight': ('Apple Health', 'Garmin Connect'),
+}
+NO_FILE = {
+    'typed': 'Nothing to download: your coach types it in with you.',
+    'checkin': 'Nothing to download: fill in the check-in on this page.',
+}
+
+
+def _platforms(key: str, mode: str, kind: str | None = None) -> list[dict]:
     out, seen = [], set()
-    entries = (EXPORTS if mode in ('export', 'mixed') else []) + [e for e in CATALOG.get(key, []) if e['route'] in ('file', 'look')]
-    for e in entries:
+    exp = [e for e in EXPORTS if e['name'] in EXPORT_SOURCES.get(kind or '', ())] if mode in ('export', 'mixed') else []
+    for e in exp + [e for e in CATALOG.get(key, []) if e['route'] in ('file', 'look')]:
         if e['name'] in seen:
             continue
         seen.add(e['name'])
-        out.append({'name': e['name'], 'url': e.get('url'), 'how': e.get('how') or (f"Download {e['export']}." if e.get('export') else '')})
+        if e.get('route') == 'look':
+            how = f"Open it and read {e.get('what') or 'the values'}; your coach types them in with you."
+        else:
+            how = e.get('how') or (f"Download {e['export']}." if e.get('export') else '')
+            if e.get('note'):
+                how = f"{how} {e['note']}".strip()
+        out.append({'name': e['name'], 'url': e.get('url'), 'how': how, 'route': e.get('route') or 'export'})
     return out
 
 
@@ -92,7 +113,8 @@ def shelves() -> list[dict]:
             if not spec or m['status'] not in ('implemented', 'existing'):
                 continue
             parts.append({'pipeline_id': p['id'], 'module_id': m['id'], 'name': m['name'], **spec,
-                          'platforms': _platforms(key, spec['mode']), 'condition': CONDITIONS.get(key, '')})
+                          'platforms': _platforms(key, spec['mode'], spec.get('kind')), 'no_file': NO_FILE.get(spec['mode'], ''),
+                          'condition': CONDITIONS.get(key, '')})
         if parts:
             out.append({'id': p['id'], 'name': p['name'], 'parts': parts})
     return out
