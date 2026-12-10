@@ -281,10 +281,10 @@ def test_drop_link_limits(acli, monkeypatch):
     with sqlite3.connect(db) as con:
         h = con.execute('SELECT token_hash FROM connector_drop_links WHERE revoked_at IS NULL').fetchone()[0]
         now = dt.datetime.now(dt.timezone.utc).isoformat()
-        con.executemany('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)', [(f'x{i}', h, now, 'f', 1, '') for i in range(30)])
+        con.executemany('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)', [(f'x{i}', h, now, 'f', 1, '') for i in range(200)])
         assert con.execute('SELECT token FROM connector_drop_links').fetchone()[0].startswith('v1:')   # token sealed at rest
     r = acli.post(path, files={'upload': ('SYNTHETIC_run.fit', many[0][1][1])})
-    assert r.status_code == 422 and '30 files a day' in r.text
+    assert r.status_code == 422 and '200 files a day' in r.text
 
 
 # ---------------------------------------------------------------- the athlete's folder with pipeline shelves (owner 2026-12-08)
@@ -345,6 +345,43 @@ def test_athlete_trials_baseline_and_testing_with_dates(acli):
     assert tr[0]['imported_at'] and all(f['imported_at'] for f in tr[0]['files']) and not tr[1]['imported_at']
 
 
+
+def test_new_files_over_the_season_only_lists_what_was_not_imported(acli):
+    """Owner 2026-12-08: the athlete keeps sending trials through the year; the coach is offered only the new ones."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    send = lambda role, date, name: acli.post(path + '/P02/eeg', data={'role': role, 'date': date},
+                                              files=[('upload', (name, b'x'))]).status_code
+    for role, date, name in [('baseline', '2026-01-10', 'SYNTHETIC_b1.edf'), ('baseline', '2026-01-17', 'SYNTHETIC_b2.edf'),
+                             ('testing', '2026-02-01', 'SYNTHETIC_t1.edf')]:
+        send(role, date, name)
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 3 and new['last_import_at'] is None
+    assert [(p['pipeline_id'], p['baseline'], p['testing']) for p in new['parts']] == [('P02', ['2026-01-10', '2026-01-17'], ['2026-02-01'])]
+    assert acli.get('/api/v3/connectors/new').json()['athletes'] == {aid: 3}
+    trials = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['trials']
+    for t in trials:
+        r = acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{t["files"][0]["id"]}/imported', json={'role': t['role']}).json()
+        assert r == {'imported': True, 'already': False}
+    # importing again is refused as a no-op, so a trial is never filed twice
+    again = acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{trials[0]["files"][0]["id"]}/imported', json={'role': 'testing'}).json()
+    assert again['already'] is True and again['role'] == 'baseline'
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 0 and new['parts'] == [] and new['last_import_at']
+    assert acli.get('/api/v3/connectors/new').json()['athletes'] == {}
+    # months later: one more baseline and the next test; only those two are new
+    send('baseline', '2026-05-02', 'SYNTHETIC_b3.edf')
+    send('testing', '2026-05-20', 'SYNTHETIC_t2.edf')
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    assert new['total'] == 2 and new['parts'][0]['baseline'] == ['2026-05-02'] and new['parts'][0]['testing'] == ['2026-05-20']
+    rows = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['files']
+    wait = {f['filename']: f for f in rows}
+    # a waiting file is kept up to a year; an imported one 30 days after the import
+    import datetime as dt
+    left = lambda f: (dt.datetime.fromisoformat(f['expires_at']) - dt.datetime.fromisoformat(f['received_at'])).days
+    assert left(wait['SYNTHETIC_b3.edf']) >= 365 and left(wait['SYNTHETIC_b1.edf']) <= 30
+
+
 def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
     aid = _athlete(acli)
     body = {'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 3, 'conditions': 'Same ergometer and step protocol'},
@@ -362,3 +399,266 @@ def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
     assert acli.get(f'/api/v3/connectors/athletes/{aid}/instructions').json()['instructions']['items'][1]['baselines'] == 7
     again = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json=body).json()
     assert again['link'] == out['link']                                       # the same folder link, not a new one
+
+
+def test_instructions_carry_each_athletes_own_folder_link_and_id(acli):
+    """Owner 2026-12-08: the instructions include the athlete's own folder link and an ID the connector reads it by;
+    every athlete gets their own."""
+    a1, a2 = _athlete(acli), _athlete(acli)
+    body = {'items': [{'pipeline_id': 'P05', 'module_id': 'sleep', 'baselines': 2}], 'note': ''}
+    o1 = acli.post(f'/api/v3/connectors/athletes/{a1}/instructions', json=body).json()
+    o2 = acli.post(f'/api/v3/connectors/athletes/{a2}/instructions', json=body).json()
+    assert o1['folder_id'] == a1 and o2['folder_id'] == a2 and o1['link'] != o2['link']
+    assert f'Your folder: {o1["link"]}' in o1['text'] and f'Your folder ID: {a1}' in o1['text']
+    assert o1['connector'] == f'/api/v3/connectors/athletes/{a1}/inbox' and acli.get(o1['connector']).status_code == 200
+    assert acli.get(f'/api/v3/connectors/droplinks/{a1}').json()['folder_id'] == a1
+    assert acli.post(f'/api/v3/connectors/droplinks/{a2}', json={}).json()['folder_id'] == a2
+    page = acli.get(o1['link'][o1['link'].index('/drop/'):]).text
+    assert f'Folder ID: <code>{a1}</code>' in page and a2 not in page
+
+
+def test_athlete_weigh_ins_fill_p07_days_and_are_recorded_once(acli):
+    """Walkthrough 2026-12-08: the athlete's scale / watch export is asked for on the P07 shelf, so the chat must offer
+    its weigh-ins; a weigh-in used for a saved P07 day is recorded and not offered again."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    assert acli.post(path + '/P07/intake', files=[('upload', ('SYNTHETIC_garmin_export.zip', se.garmin_zip()))]).status_code == 201
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    p07 = next(p for p in new['parts'] if p['pipeline_id'] == 'P07')
+    assert p07['exports'][0]['kind'] == 'weight' and p07['exports'][0]['n'] == 3
+    eid = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming'][0]['export_id']
+    w = acli.get(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/items?kind=weight&days=3650').json()['items']
+    assert len(w) == 3 and w[0]['summary']['body_mass_kg'] and not w[0]['imported']
+    shelf = acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P07', 'module_id': 'intake', 'role': 'baseline',
+                                               'protocol': 'day', 'label': 'SYNTHETIC day', 'measurement_date': w[2]['date']}).json()
+    used = lambda **b: acli.post(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/used', json={'item_id': w[2]['id'], 'shelf_id': shelf['id'], 'role': 'baseline', **b})
+    assert used().status_code == 201 and used().status_code == 201                    # twice: recorded once
+    w2 = acli.get(f'/api/v3/connectors/athletes/{aid}/exports/{eid}/items?kind=weight&days=3650').json()['items']
+    assert [bool(i['imported']) for i in w2] == [False, False, True]
+    inc = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming'][0]
+    assert inc['unfiled']['weight'] == 2 and inc['filed'] == 1
+    other = acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P05', 'module_id': 'sleep', 'role': 'baseline', 'protocol': 'night_home'}).json()
+    assert used(shelf_id=other['id']).status_code == 422                             # only a P07 day
+    assert used(item_id='nope').status_code == 404
+
+
+def test_same_export_sent_twice_waits_once(acli):
+    """Walkthrough 2026-12-08: the athlete sent one Garmin export on the P07 and on the P11 shelf; its nights were
+    listed twice as 'not imported yet'."""
+    aid = _athlete(acli)
+    path = _drop(acli, aid)
+    z = se.garmin_zip()
+    for shelf in ('/P07/intake', '/P11/event'):
+        assert acli.post(path + shelf, files=[('upload', ('SYNTHETIC_garmin_export.zip', z))]).status_code == 201
+    inc = acli.get(f'/api/v3/connectors/athletes/{aid}/incoming').json()['incoming']
+    assert len(inc) == 2 and sum(bool(e['unfiled']) for e in inc) == 1
+    new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
+    sleep = next(p for p in new['parts'] if p['module_id'] == 'sleep')
+    assert len(sleep['exports']) == 1 and new['total'] == 1
+
+
+def test_instructions_arrive_as_a_message_on_the_athletes_page_and_the_athlete_can_reply(acli):
+    """Owner 2026-12-09: no email; the athlete receives the instructions on their own page and the two can message."""
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 3}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    m = acli.get(f'/api/v3/connectors/athletes/{aid}/messages').json()
+    assert len(m['messages']) == 1 and m['messages'][0]['sender'] == 'coach' and 'P01 Lactate: 3 baseline trials' in m['messages'][0]['body']
+    assert '/drop/' not in m['messages'][0]['body']                           # no link to the page the athlete is on
+    page = acli.get(path).text
+    assert 'id="messages"' in page and 'P01 Lactate: 3 baseline trials' in page and f'action="{path}/message"' in page
+    r = acli.post(path + '/message', data={'body': 'Got it, <b>thanks</b>'}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers['location'].endswith('#messages')
+    m = acli.get(f'/api/v3/connectors/athletes/{aid}/messages?mark_read=true').json()
+    assert m['unread'] == 1 and m['messages'][-1]['sender'] == 'athlete'
+    assert acli.get(f'/api/v3/connectors/athletes/{aid}/messages').json()['unread'] == 0
+    assert '&lt;b&gt;thanks&lt;/b&gt;' in acli.get(path).text                 # escaped on the page
+    assert acli.post(f'/api/v3/connectors/athletes/{aid}/messages', json={'body': 'Send the test by Friday'}).status_code == 201
+    assert 'Send the test by Friday' in acli.get(path).text
+    assert acli.post('/drop/nope/message', data={'body': 'x'}).status_code == 410
+
+
+def test_wellness_check_in_is_linked_on_the_athletes_page_and_files_in_p06(acli):
+    """Owner 2026-12-09: the P06 wellness survey is in the athlete's Atlas page, no email; answers land in P06."""
+    from backend.atlas import checkin
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P06', 'module_id': 'checkin', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    assert '2 baseline check-ins on different days, then 1 testing check-in' in out['text']
+    page = acli.get(path).text
+    assert f'href="{path}/checkin"' in page and 'baseline check-in 1 of 2' in page
+    r = acli.get(path + '/checkin', follow_redirects=False)
+    assert r.status_code == 303 and r.headers['location'].startswith('/checkin/')
+    again = acli.get(path + '/checkin', follow_redirects=False).headers['location']
+    assert again == r.headers['location']                                     # the same open check-in, not a new one
+    form = acli.get(r.headers['location'])
+    assert form.status_code == 200 and 'check-in' in form.text.lower()
+    answers = {**{k: '1' for k in checkin.ALL_SCALED}, 'open_workload': 'Busy but fine (SYNTHETIC).', 'open_coach': ''}
+    assert acli.post(r.headers['location'], data=answers).status_code == 200
+    req = acli.get(f'/api/v3/checkins?athlete_id={aid}').json()['checkins'][0]
+    assert req['status'] == 'answered' and req['role'] == 'baseline' and req['email'] == '' and req['shelf_id']
+    shelves = acli.get(f'/api/v3/shelves?athlete_id={aid}&module_id=checkin').json()['shelves']
+    assert len(shelves) == 1 and shelves[0]['pipeline_id'] == 'P06' and shelves[0]['role'] == 'baseline'
+    page = acli.get(path).text
+    assert "You filled in today's check-in" in page and f'href="{path}/checkin"' not in page
+    assert acli.get(path + '/checkin', follow_redirects=False).headers['location'].startswith(path)   # one a day
+    # after the instructed baselines, the next one is the test
+    acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P06', 'module_id': 'checkin', 'role': 'baseline', 'protocol': 'atlas_checkin_v1'})
+    assert acli.get('/drop/nope/checkin').status_code == 410
+
+
+def test_wellness_check_in_turns_into_the_test_after_the_instructed_baselines(acli):
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P06', 'module_id': 'checkin', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    for _ in range(2):
+        acli.post('/api/v3/shelves', json={'athlete_id': aid, 'pipeline_id': 'P06', 'module_id': 'checkin', 'role': 'baseline', 'protocol': 'atlas_checkin_v1'})
+    assert 'Next: the testing check-in' in acli.get(path).text
+    acli.get(path + '/checkin', follow_redirects=False)
+    assert acli.get(f'/api/v3/checkins?athlete_id={aid}').json()['checkins'][0]['role'] == 'testing'
+
+
+def test_coach_sees_the_athletes_atlas_read_only_in_the_connector(acli):
+    """Owner 2026-12-09: the connector shows the athlete's Atlas as the athlete sees it; the coach cannot send from it."""
+    aid = _athlete(acli)
+    out = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+    token = out['link'].split('/drop/')[1]
+    r = acli.get(f'/api/v3/connectors/athletes/{aid}/atlas-view')
+    assert r.status_code == 200 and "Coach view of the athlete's Atlas" in r.text and 'P01 Lactate: 2 baseline trials' in r.text
+    assert '<form' not in r.text and token not in r.text                      # nothing to send, no private link
+    assert "frame-ancestors 'self'" in r.headers['content-security-policy'] and "form-action 'none'" in r.headers['content-security-policy']
+    assert acli.get('/api/v3/connectors/athletes/nope/atlas-view').status_code == 404
+
+
+def test_athletes_and_teams_with_an_atlas_can_be_deleted(acli):
+    """Owner 2026-12-09: teams, athletes, reports and AI reports must all be deletable. An athlete with instructions,
+    messages and files in their Atlas used to block the team delete (foreign keys)."""
+    team = acli.post('/api/v3/teams', json={'name': 'Delete me (SYNTHETIC)'}).json()['id']
+    a1 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC One'}).json()['id']
+    a2 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Two'}).json()['id']
+    paths = {}
+    for a in (a1, a2):
+        out = acli.post(f'/api/v3/connectors/athletes/{a}/instructions',
+                        json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+        paths[a] = out['link'][out['link'].index('/drop/'):]
+        acli.post(paths[a] + '/message', data={'body': 'hi'})
+        r = acli.post(paths[a] + '/P01/lactate', files=[('upload', ('SYNTHETIC_lactate.csv', b'stage,power_w,lactate_mmol\n1,100,1.0\n'))],
+                      data={'role': 'baseline', 'date': '2026-11-01'})
+        assert r.status_code == 201, r.text
+    r = acli.delete(f'/api/v3/athletes/{a1}')
+    assert r.status_code == 200 and r.json()['athletes'] == 1 and r.json()['athlete_files'] == 1
+    assert acli.get(paths[a1]).status_code == 410                              # their Atlas link stops working
+    assert acli.get(f'/api/v3/connectors/athletes/{a1}/messages').status_code == 404
+    assert acli.get(paths[a2]).status_code == 200                              # the other athlete is untouched
+    r = acli.delete(f'/api/v3/teams/{team}')
+    assert r.status_code == 200, r.text
+    assert r.json()['athletes'] == 1 and acli.get(paths[a2]).status_code == 410
+    assert acli.delete(f'/api/v3/athletes/{a1}').status_code == 404
+
+
+def test_team_connector_shows_every_athlete_pipeline_by_pipeline(acli):
+    """Owner 2026-12-09: the team conversation's Connector shows Team > each athlete > data for each pipeline."""
+    team = acli.post('/api/v3/teams', json={'name': 'Team view (SYNTHETIC)'}).json()['id']
+    a1 = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Ann'}).json()['id']
+    acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Bo'})
+    out = acli.post(f'/api/v3/connectors/athletes/{a1}/instructions',
+                    json={'items': [{'pipeline_id': 'P01', 'module_id': 'lactate', 'baselines': 2}], 'note': ''}).json()
+    path = out['link'][out['link'].index('/drop/'):]
+    r = acli.post(path + '/P01/lactate', files=[('upload', ('SYNTHETIC_lactate.csv', b'stage,power_w,lactate_mmol\n1,100,1.0\n'))],
+                  data={'role': 'baseline', 'date': '2026-11-01'})
+    assert r.status_code == 201, r.text
+    r = acli.get(f'/api/v3/connectors/teams/{team}/atlas-view')
+    assert r.status_code == 200 and 'Team view (SYNTHETIC)' in r.text
+    t = r.text
+    assert t.index('SYNTHETIC Ann') < t.index('SYNTHETIC_lactate.csv') < t.index('SYNTHETIC Bo')   # each athlete's own data
+    assert '1 new' in t and 'Nothing sent yet' in t and 'P01' in t
+    assert '<form' not in t and path.split('/drop/')[1] not in t                # read only, no private link
+    assert "frame-ancestors 'self'" in r.headers['content-security-policy']
+    assert acli.get('/api/v3/connectors/teams/nope/atlas-view').status_code == 404
+
+
+def test_athletes_join_a_team_with_its_id_and_get_the_team_instructions(acli):
+    """Owner 2026-12-09: the coach gives the team ID; athletes join by themselves; the team's answer (how many
+    baselines) reaches everyone, also athletes who join later."""
+    team = acli.post('/api/v3/teams', json={'name': 'Join (SYNTHETIC)'}).json()['id']
+    j = acli.get(f'/api/v3/teams/{team}/join-code').json()
+    assert j['active'] and len(j['code']) == 9 and j['code'][4] == '-'
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['code'] == j['code']           # stable until replaced
+    early = acli.post('/api/v3/join', json={'code': j['code'].lower().replace('-', ' '), 'name': 'SYNTHETIC Early'})
+    assert early.status_code == 201 and early.json()['team'] == 'Join (SYNTHETIC)' and not early.json()['instructions']
+    eid = early.json()['athlete_id']
+    assert acli.get(early.json()['link'][early.json()['link'].index('/drop/'):]).status_code == 200
+    assert acli.get(f'/api/v3/connectors/athletes/{eid}/instructions').json()['instructions'] is None
+    # the coach answers the team question: every athlete gets the instructions, as a message in their Atlas
+    r = acli.post(f'/api/v3/teams/{team}/plan', json={'baselines': 3}).json()
+    assert [s['name'] for s in r['sent']] == ['SYNTHETIC Early'] and r['parts'] > 5
+    plan = acli.get(f'/api/v3/connectors/athletes/{eid}/instructions').json()['instructions']
+    assert plan and all(i['baselines'] == 3 for i in plan['items'])
+    late = acli.post('/api/v3/join', json={'code': j['code'], 'name': 'SYNTHETIC Early'}).json()   # same name: a new athlete
+    assert late['athlete_id'] != eid and late['instructions'] is True
+    msgs = acli.get(f'/api/v3/connectors/athletes/{late["athlete_id"]}/messages').json()['messages']
+    assert msgs and msgs[0]['sender'] == 'coach' and 'baseline' in msgs[0]['body']
+    names = [a['name'] for t in acli.get('/api/v3/directory?pipeline_id=P01').json()['teams'] if t['id'] == team for a in t['athletes']]
+    assert names == ['SYNTHETIC Early', 'SYNTHETIC Early']
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['joined'] == 2
+    # a new ID replaces the old one; switched off, nobody can join
+    new = acli.post(f'/api/v3/teams/{team}/join-code').json()['code']
+    assert new != j['code'] and acli.post('/api/v3/join', json={'code': j['code'], 'name': 'X'}).status_code == 404
+    acli.delete(f'/api/v3/teams/{team}/join-code')
+    assert acli.post('/api/v3/join', json={'code': new, 'name': 'X'}).status_code == 404
+    assert acli.get(f'/api/v3/teams/{team}/join-code').json()['active'] is False          # stays off
+    assert acli.post('/api/v3/join', json={'code': 'ab', 'name': 'X'}).status_code == 422
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                           # deletable with its ID and plan
+
+
+def test_team_email_contacts_and_log(acli):
+    """Owner 2026-12-09: a CRM-like team email. Addresses per athlete (coach or the athlete when joining), a record of
+    who was emailed; the email itself goes from the coach's own mailbox."""
+    team = acli.post('/api/v3/teams', json={'name': 'Email (SYNTHETIC)'}).json()['id']
+    code = acli.get(f'/api/v3/teams/{team}/join-code').json()['code']
+    j = acli.post('/api/v3/join', json={'code': code, 'name': 'SYNTHETIC Mail One', 'email': 'one@example.com'}).json()
+    two = acli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Mail Two'}).json()['id']
+    c = acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes']
+    assert [(x['name'], x['email'], x['email_from'], x['joined_with_team_id']) for x in c] == [
+        ('SYNTHETIC Mail One', 'one@example.com', 'athlete', True), ('SYNTHETIC Mail Two', None, None, False)]
+    assert acli.put(f'/api/v3/athletes/{two}/contact', json={'email': 'bad address'}).status_code == 422
+    assert acli.post('/api/v3/join', json={'code': code, 'name': 'X', 'email': 'nope'}).status_code == 422
+    assert acli.put(f'/api/v3/athletes/{two}/contact', json={'email': 'two@example.com'}).json()['email'] == 'two@example.com'
+    assert acli.post(f'/api/v3/teams/{team}/emails', json={'athlete_ids': [j['athlete_id'], two, 'other'], 'subject': 'Join',
+                                                          'kind': 'invite', 'via': 'gmail'}).json()['logged'] == 2
+    c = acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes']
+    assert all(x['last_emailed_at'] and x['last_subject'] == 'Join' for x in c)
+    acli.put(f'/api/v3/athletes/{two}/contact', json={'email': ''})
+    assert acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes'][1]['email'] is None
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                     # contacts and log go with the team
+
+
+def test_team_invites_by_address_before_anyone_joined(acli):
+    """Owner 2026-12-09: right after the team is made the coach emails every athlete the link and the team ID. Nobody has
+    joined yet, so the coach pastes addresses; an athlete who joins with that address shows as joined."""
+    team = acli.post('/api/v3/teams', json={'name': 'Invite (SYNTHETIC)'}).json()['id']
+    code = acli.get(f'/api/v3/teams/{team}/join-code').json()['code']
+    r = acli.post(f'/api/v3/teams/{team}/invites', json={'emails': ['Ann@Example.com', 'bo@example.com', 'ann@example.com', 'not an address'],
+                                                         'subject': 'Join', 'via': 'gmail'})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out['added'] == ['ann@example.com', 'bo@example.com'] and out['rejected'] == ['not an address']
+    assert [(i['email'], i['joined']) for i in out['invites']] == [('ann@example.com', False), ('bo@example.com', False)]
+    again = acli.post(f'/api/v3/teams/{team}/invites', json={'emails': ['bo@example.com']}).json()['invites']
+    assert [i['times'] for i in again] == [1, 2]                                        # a reminder counts, no duplicate
+    j = acli.post('/api/v3/join', json={'code': code, 'name': 'SYNTHETIC Ann', 'email': 'ANN@example.com'}).json()
+    inv = acli.get(f'/api/v3/teams/{team}/invites').json()['invites']
+    assert inv[0]['joined'] and inv[0]['athlete_id'] == j['athlete_id'] and inv[0]['athlete_name'] == 'SYNTHETIC Ann'
+    assert not inv[1]['joined']
+    # deleting the athlete leaves the address invited, not joined; deleting an invite; the team takes its invites along
+    assert acli.delete(f'/api/v3/athletes/{j["athlete_id"]}').status_code == 200
+    inv = acli.get(f'/api/v3/teams/{team}/invites').json()['invites']
+    assert not inv[0]['joined']
+    assert len(acli.delete(f'/api/v3/teams/{team}/invites/{inv[1]["id"]}').json()['invites']) == 1
+    assert acli.delete(f'/api/v3/teams/{team}/invites/nope').status_code == 404
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200
+    assert acli.get(f'/api/v3/teams/{team}/invites').status_code == 404

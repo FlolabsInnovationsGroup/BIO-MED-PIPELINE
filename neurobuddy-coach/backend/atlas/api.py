@@ -12,7 +12,9 @@ import hashlib
 import json
 import re
 import shutil
+import os
 import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -133,6 +135,7 @@ def install(app, base):
     gait.MODEL_DIR = ROOT / 'models'           # pose model files, downloaded once and checked by SHA-256
     foods.CACHE_DIR = ROOT / 'datasets' / 'usda-fdc-sr-legacy'   # P07 food table, downloaded once (public domain)
     places.CACHE_DIR = ROOT / 'datasets' / 'geonames'           # P08 places + time zones (CC BY 4.0)
+    stations.CACHE_DIR = ROOT / 'datasets' / 'meteostat'        # P08 weather stations for past sessions (CC BY 4.0)
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
@@ -1426,40 +1429,62 @@ def install(app, base):
             shutil.rmtree(report_dir(i), ignore_errors=True)
         return {'deleted': True, 'report_id': report_id, 'removed': ids}
 
-    @router.delete('/teams/{team_id}')
-    def delete_team(team_id: str):
-        """Delete a team with everything under it: athletes, uploaded files (Atlas and EEG), jobs, reports, baselines."""
+    # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
+    # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
+    ATHLETE_TABLES = ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+                      'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts')
+
+    def _purge_athletes(team_id, aids, drop_team):
+        """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),
+        jobs, reports and AI reports, baselines, check-ins, the athlete's Atlas (folder link, files, messages,
+        instructions) and app connections."""
         with LOCK, database() as db:
-            must(db, 'teams', team_id, 'Team')
-            aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (team_id,))]
             am = ','.join('?' * len(aids)) or "''"
             shelves = [r['id'] for r in db.execute(f'SELECT id FROM atlas_shelves WHERE athlete_id IN ({am})', aids)]
             sm = ','.join('?' * len(shelves)) or "''"
             recs = [dict(r) for r in db.execute(f'SELECT * FROM recordings WHERE athlete_id IN ({am})', aids)]
             rm = ','.join('?' * len(recs)) or "''"
             rids = [r['id'] for r in recs]
+            tid = team_id if drop_team else '__none__'
             busy = db.execute("SELECT COUNT(*) FROM atlas_jobs WHERE status IN ('queued','running','generating_report') "
-                              f'AND (team_id=? OR athlete_id IN ({am}))', [team_id, *aids]).fetchone()[0]
+                              f'AND (team_id=? OR athlete_id IN ({am}))', [tid, *aids]).fetchone()[0]
             busy += db.execute(f"SELECT COUNT(*) FROM atlas_imports WHERE status='importing' AND shelf_id IN ({sm})", shelves).fetchone()[0]
             v2_where = f'team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am}) OR target_id IN ({rm})'
-            v2_args = [team_id, *aids, team_id, *aids, *rids]
+            v2_args = [tid, *aids, tid, *aids, *rids]
             busy += db.execute(f"SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND ({v2_where})", v2_args).fetchone()[0]
             if busy:
-                raise HTTPException(409, 'Wait until the analyses and imports for this team finish before deleting it.')
-            reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])]
+                raise HTTPException(409, 'Wait until the analyses and imports running for these athletes finish, then delete.')
+            reports = [r['id'] for r in db.execute(f'SELECT id FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])]
             v2_jobs = [r['id'] for r in db.execute(f'SELECT id FROM jobs WHERE {v2_where}', v2_args)]
+            have = {r['name'] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            inbox = [r['id'] for r in db.execute(f'SELECT id FROM athlete_inbox WHERE athlete_id IN ({am})', aids)] if 'athlete_inbox' in have else []
             _drop_shelves(db, shelves)
-            db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [team_id, *aids])
+            db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
             db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in reports])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
-            db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=?', [team_id, *aids, team_id])
+            db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am})', [tid, *aids, tid, *aids])
             db.execute(f'DELETE FROM recording_files WHERE recording_id IN ({rm})', rids)
             db.execute(f'DELETE FROM recordings WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM jobs WHERE {v2_where}', v2_args)
-            db.execute('DELETE FROM athletes WHERE team_id=?', (team_id,))
-            db.execute('DELETE FROM teams WHERE id=?', (team_id,))
+            for t in ATHLETE_TABLES:
+                if t not in have:
+                    continue
+                if t == 'connector_cache':
+                    db.execute(f'DELETE FROM connector_cache WHERE account_id IN (SELECT id FROM connector_accounts WHERE athlete_id IN ({am}))', aids)
+                else:
+                    db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', aids)
+            db.execute(f'DELETE FROM athletes WHERE id IN ({am})', aids)
+            if 'team_join_log' in have:
+                db.execute(f'DELETE FROM team_join_log WHERE athlete_id IN ({am})', aids)
+            if 'team_invites' in have:      # the address stays invited; it is no longer joined
+                db.execute(f'UPDATE team_invites SET athlete_id=NULL, joined_at=NULL WHERE athlete_id IN ({am})', aids)
+            if drop_team:
+                for t in ('team_joins', 'team_join_log', 'team_plans', 'team_invites'):
+                    if t in have:
+                        db.execute(f'DELETE FROM {t} WHERE team_id=?', (team_id,))
+                db.execute('DELETE FROM teams WHERE id=?', (team_id,))
         for sid in shelves:
             shutil.rmtree(shelf_dir(sid), ignore_errors=True)
         for rid in reports:
@@ -1469,8 +1494,25 @@ def install(app, base):
         for jid in v2_jobs:
             if UUID.fullmatch(jid):
                 shutil.rmtree(base.REPORTS / jid, ignore_errors=True)
-        return {'deleted': True, 'team_id': team_id, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
-                'atlas_shelves': len(shelves), 'eeg_recordings': len(recs)}
+        for iid in inbox:
+            shutil.rmtree(ROOT / '_athlete_inbox' / iid, ignore_errors=True)
+        return {'deleted': True, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
+                'atlas_shelves': len(shelves), 'eeg_recordings': len(recs), 'athlete_files': len(inbox)}
+
+    @router.delete('/teams/{team_id}')
+    def delete_team(team_id: str):
+        """Delete a team with everything under it (see _purge_athletes)."""
+        with database() as db:
+            must(db, 'teams', team_id, 'Team')
+            aids = [r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (team_id,))]
+        return {**_purge_athletes(team_id, aids, True), 'team_id': team_id}
+
+    @router.delete('/athletes/{athlete_id}')
+    def delete_athlete(athlete_id: str):
+        """Delete one athlete with everything under them; the team stays."""
+        with database() as db:
+            a = must(db, 'athletes', athlete_id, 'Athlete')
+        return {**_purge_athletes(a['team_id'], [athlete_id], False), 'athlete_id': athlete_id}
 
     @router.get('/reports/{report_id}/html')
     def report_html(report_id: str, download: bool = False):
@@ -1746,6 +1788,69 @@ def install(app, base):
         return {'id': row['id'], 'status': row['status'], 'error': row['error'],
                 'result': json.loads(row['result']) if row['result'] else None, 'created_at': row['created_at']}
 
+    # ------------------------------------------------------------------ automatic AI report after an import (owner 2026-12-09)
+    # "make the reports be automatically sent into the AI analysis section, so an AI report is automatically generated".
+    # The Input chat asks for it once the athlete's import has started its pipeline runs; the server waits until none of
+    # the athlete's runs (Atlas and EEG) is still queued or running, then makes one AI report over all their reports,
+    # exactly as the Generate button does. Waiting happens on the server, so closing the browser does not stop it.
+    # The state is kept in memory: a server restart drops a waiting request (the coach can still press Generate).
+    AUTO_AI: dict[str, dict] = {}
+    AUTO_WAIT_S, AUTO_POLL_S = float(os.environ.get('ATLAS_AUTO_AI_WAIT_S', 3 * 3600)), float(os.environ.get('ATLAS_AUTO_AI_POLL_S', 5))
+
+    def _athlete_busy(aid):
+        with database() as db:
+            a = db.execute("SELECT 1 FROM atlas_jobs WHERE status IN ('queued','running','generating_report') AND "
+                           "(athlete_id=? OR target_id=?) LIMIT 1", (aid, aid)).fetchone()
+            b = db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') AND (athlete_id=? OR target_id=?) LIMIT 1",
+                           (aid, aid)).fetchone()
+        return bool(a or b)
+
+    def _auto_ai(aid, state):
+        try:
+            waited = 0.0
+            time.sleep(min(AUTO_POLL_S, 2))
+            while _athlete_busy(aid):
+                if waited > AUTO_WAIT_S:
+                    state.update(status='failed', error='The pipeline runs did not finish in time; press Generate AI report.'); return
+                time.sleep(AUTO_POLL_S); waited += AUTO_POLL_S
+            body = AIBody(items=[{'kind': 'athlete', 'id': aid}], date_range_days=None)
+            with database() as db:
+                packages, _ = _packages(db, body)
+            if not packages:
+                state.update(status='nothing', error='No finished pipeline report to explain yet.'); return
+            run_id = str(uuid4())
+            with LOCK, database() as db:
+                db.execute('INSERT INTO atlas_ai_runs VALUES(?,?,?,?,?,?,?)',
+                           (run_id, json.dumps(body.model_dump()), 'queued', None, None, base.now(), base.now()))
+            state.update(status='running', run_id=run_id)
+            _run_ai(run_id, packages)
+            with database() as db:
+                row = db.execute('SELECT status, result, error FROM atlas_ai_runs WHERE id=?', (run_id,)).fetchone()
+            kid = ((json.loads(row['result']) if row['result'] else {}).get('children') or [{}])[0]
+            state.update(status='completed' if kid.get('report_id') else 'failed', report_id=kid.get('report_id'),
+                         error=None if kid.get('report_id') else (row['error'] or kid.get('error') or 'The AI report failed.'))
+        except Exception as e:      # the coach sees the reason in the chat; the Generate button still works
+            state.update(status='failed', error=str(e)[:500])
+
+    @router.post('/ai/auto/{athlete_id}', status_code=202)
+    def ai_auto(athlete_id: str):
+        with database() as db:
+            must(db, 'athletes', athlete_id, 'Athlete')
+        if not ai_analysis.is_configured():
+            return {'status': 'not_configured'}
+        with LOCK:
+            cur = AUTO_AI.get(athlete_id)
+            if cur and cur['status'] in ('waiting', 'running'):
+                return cur                        # one automatic report at a time per athlete; it covers the new runs too
+            state = AUTO_AI[athlete_id] = {'status': 'waiting', 'athlete_id': athlete_id, 'run_id': None, 'report_id': None,
+                                           'error': None, 'created_at': base.now()}
+        threading.Thread(target=_auto_ai, args=(athlete_id, state), daemon=True, name='atlas-auto-ai').start()
+        return state
+
+    @router.get('/ai/auto/{athlete_id}')
+    def ai_auto_status(athlete_id: str):
+        return AUTO_AI.get(athlete_id) or {'status': 'none', 'athlete_id': athlete_id}
+
     # ------------------------------------------------------------------ coach chat beside the AI report (owner 2026-12-06 22:14Z)
     from . import coach_chat
 
@@ -1938,6 +2043,19 @@ def install(app, base):
             return environment.weather_now(place_id)
         except adapter_base.AdapterInputError as exc:
             raise HTTPException(502 if 'reached' in str(exc) or 'returned' in str(exc) else 400, str(exc))
+
+    @router.get('/weather/at')
+    def weather_at(place_id: str = Query(..., max_length=20), date: str = Query(..., max_length=10),
+                   time: str = Query('12:00', max_length=5)):
+        """Weather for a past or upcoming session: local date and time at the place."""
+        try:
+            return environment.weather_at(place_id, date, time)
+        except adapter_base.AdapterInputError as exc:
+            raise HTTPException(502 if 'reached' in str(exc) else 400, str(exc))
+
+    @router.get('/weather/stations/status')
+    def weather_station_status():
+        return stations.status()
 
     @router.get('/checkins/mail-status')
     def checkin_mail_status():

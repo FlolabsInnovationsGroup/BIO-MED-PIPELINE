@@ -7,11 +7,15 @@ The page never shows the athlete any of their data back, only what was received.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from html import escape
 
 from ..checkin_page import _shell
+from . import athlete_folder
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json'
+SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
+               '.mp4,.mov,.m4v,.webm,.avi')
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
          'hrv': ('day of HRV / resting heart rate', 'days of HRV / resting heart rate')}
@@ -55,6 +59,9 @@ ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
 .item{border-top:1px solid #eef1f4;padding:10px 12px;background:#fff}.item-head{display:flex;justify-content:space-between;gap:8px}
 .sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
 .from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
+.plats{display:block;font-size:.78rem;font-weight:400;color:#5b6577;margin:4px 0 0 0}.from-none{color:#5b6577;font-style:italic}
+.anyfile{background:#eef4ff;border:2px dashed #7aa2f7;border-radius:14px;padding:14px 16px;margin:18px 0 8px}.anyfile h2{margin:0 0 6px;font-size:1.1rem}
+.moved{display:inline;margin:0 4px 0 0}.moved button{font:inherit;font-size:.8rem;border:1px solid #7aa2f7;background:#fff;color:#1f4fd8;border-radius:999px;padding:3px 10px;cursor:pointer}
 form.send{margin:8px 0 2px}form.send.small .plus{flex-direction:row;padding:8px 12px;justify-content:flex-start}
 form.send.small .plus b{width:36px;height:36px;font-size:26px}
 form.send button{display:none;margin-top:8px}form.send:has(input[type=file]:valid) button{display:inline-block}
@@ -63,6 +70,10 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .date input{font:inherit;border:1px solid #cfd7e0;border-radius:8px;padding:6px 8px;margin-left:6px}
 .trials{border-left:3px solid #1f6feb;padding:4px 0 4px 10px;margin:10px 0}.trials.testing{border-color:#d97706}
 .trials-head{font-weight:700;font-size:.92rem}
+.btn.checkin{display:inline-block;background:#2f5bd3;color:#fff;border-radius:10px;padding:10px 14px;text-decoration:none;font-weight:600;margin:4px 0}
+.msgs{background:#f4f7ff;border:1px solid #c9d6f5;border-radius:12px;padding:12px 14px;margin:12px 0}.msgs h2{margin:0 0 6px;font-size:1.05rem}
+.msg{border-radius:10px;padding:8px 10px;margin:6px 0;max-width:92%}.msg p{margin:2px 0 0;white-space:normal}.msg.coach{background:#fff;border:1px solid #dde4f3}
+.msg.me{background:#e3f6ec;border:1px solid #b8e3c9;margin-left:auto}.reply{display:grid;gap:6px;margin-top:8px}.reply textarea{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:8px;border:1px solid #c9d6f5}
 .plan{background:#fff8e6;border:1px solid #f0d58a;border-radius:12px;padding:12px 14px;margin:12px 0}.plan h2{margin:0 0 4px;font-size:1.05rem}
 .shelf.requested{border-color:#f0b429;background:#fffdf5}.req{font-size:.72rem;font-weight:700;color:#8a5a00;background:#fff1c2;border-radius:999px;padding:1px 8px}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
@@ -114,28 +125,51 @@ def _trials(action: str, accept: str, trials: list[dict]) -> str:
     return ''.join(out)
 
 
+def _messages(msgs, token) -> str:
+    """The coach's messages (the instructions arrive here, no email) and the athlete's replies, newest at the bottom."""
+    rows = ''.join(f'<div class="msg {"me" if m["sender"] == "athlete" else "coach"}"><span class="small">'
+                   f'{"You" if m["sender"] == "athlete" else "Your coach"} · {escape(m["created_at"][:16].replace("T", " "))} UTC</span>'
+                   f'<p>{escape(m["body"]).replace(chr(10), "<br>")}</p></div>' for m in msgs[-30:])
+    return (f'<section class="msgs" id="messages"><h2>Messages</h2>{rows or "<p class=small>No messages from your coach yet.</p>"}'
+            f'<form method="post" action="/drop/{escape(token)}/message" class="reply"><label class="small" for="msg-body">Write to your coach</label>'
+            f'<textarea id="msg-body" name="body" rows="2" maxlength="4000" required></textarea><button type="submit">Send</button></form></section>')
+
+
 def _plan_card(plan, asked) -> str:
     if not plan:
         return ''
-    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {i["baselines"]} baseline trials + 1 testing trial'
+    rows = ''.join(f'<li><b>{escape(i["pipeline_id"])} {escape(i["name"])}</b>: {escape(athlete_folder.ask_text(i))}'
                    f'{(". " + escape(i["conditions"])) if i.get("conditions") else ""}</li>' for i in asked.values())
     return (f'<div class="plan"><h2>What your coach asks you to send</h2><ul class="small">{rows}</ul>'
             f'{("<p class=small>" + escape(plan["note"]) + "</p>") if plan.get("note") else ""}'
             f'<p class="small">Sent {escape((plan.get("sent_at") or plan.get("created_at") or "")[:10])}. The shelves below are opened for you.</p></div>')
 
 
-def _platforms(ps: list[dict]) -> str:
+def _platforms(ps: list[dict], no_file: str = '') -> str:
+    """Owner 2026-12-10: every part shows openly where its data comes from (devices, apps, labs)."""
     if not ps:
-        return ''
+        return f'<p class="small from-none">{escape(no_file)}</p>' if no_file else ''
     rows = ''.join(
         f'<li><b>{escape(x["name"])}</b>{(": " + escape(x["how"])) if x.get("how") else ""}'
         + (f' <a class="open" href="{escape(x["url"])}" target="_blank" rel="noopener noreferrer">Open</a>' if x.get('url') else '')
         + '</li>' for x in ps)
-    return f'<details class="from"><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+    return f'<details class="from" open><summary>Where to get it ({len(ps)})</summary><ul class="small">{rows}</ul></details>'
+
+
+def _shelf_platforms(sh: dict) -> str:
+    names = []
+    for x in sh['parts']:
+        for p in x['platforms']:
+            if p['name'] not in names:
+                names.append(p['name'])
+    return (f'<span class="plats">From: {escape(", ".join(names[:8]))}{" and more" if len(names) > 8 else ""}</span>'
+            if names else '<span class="plats">Typed in with your coach, or a check-in on this page</span>')
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
-         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None) -> str:
+         sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
+         folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
+         face: bool = False) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -159,7 +193,14 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
             elif x['mode'] == 'export':
                 act = _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
             elif x['mode'] == 'checkin':
-                act = '<p class="small">Your coach emails you a short check-in for this.</p>'
+                cs = checkin_state or {}
+                so_far = f'<p class="small">Baseline check-ins done this round: {cs.get("done", 0)} of {cs.get("need", 2)}.</p>'
+                if cs.get('today'):
+                    act = so_far + '<p class="small">You filled in today\'s check-in. Thank you. The next one can be filled in tomorrow.</p>'
+                else:
+                    nxt = 'the testing check-in' if cs.get('next') == 'testing' else f'baseline check-in {cs.get("done", 0) + 1} of {cs.get("need", 2)}'
+                    act = so_far + (f'<p class="small">Next: {escape(nxt)}. About 8 minutes; your answers go to your coach only.</p>'
+                           f'<a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a>')
             else:
                 act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
             ask = asked.get(key)
@@ -167,32 +208,37 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                 mine = trials.get(key, [])
                 nb = sum(1 for t in mine if t['role'] == 'baseline')
                 nt = sum(1 for t in mine if t['role'] == 'testing')
-                act = (f'<p class="asked"><b>Your coach asks:</b> {ask["baselines"]} baseline trials + 1 testing trial'
+                act = (f'<p class="asked"><b>Your coach asks:</b> {escape(athlete_folder.ask_text(ask))}'
                        f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
-                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
+                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] not in ('export', 'checkin') else '')
                        + '</p>' + act)
             rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'
-                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"])}{act}</div>')
+                        f'<p class="small">{escape(x["what"])}</p>{_platforms(x["platforms"], x.get("no_file", ""))}{act}</div>')
         req = sh['id'] in asked_pipes
         parts_html.append(f'<details class="shelf{" requested" if req else ""}"{" open" if req else ""}><summary><span class="pid">{escape(sh["id"])}</span> {escape(sh["name"])}'
                           f'{" <span class=req>asked by your coach</span>" if req else ""}'
-                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
+                          f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}{_shelf_platforms(sh)}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
-<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
-<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}</div></div>
+{face_bar(token) if face else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+<span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
+{('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
+{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}
-<details class="shelf"><summary><span class="pid">Any</span> A whole export from your app (the Atlas sorts it)</summary>
-<div class="item"><p class="small">Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit: send the export as it comes. The Atlas finds the
-nights, sessions and weigh-ins in it.</p>{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW])}
-{_plus(f'/drop/{token}', ACCEPT, 'Add an export')}</div></details>
-<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></div>
+<section class="anyfile" id="any-file"><h2>Add any file: the Atlas puts it on the right shelf</h2>
+<p class="small">A lab report, a heart rate or RR file, a lactate or VO2 test, an EEG or sleep-lab recording, a video, or the whole
+export from Garmin, Apple Health, WHOOP, Oura, Fitbit or Polar. The Atlas reads what it is, puts it on the right shelf as a baseline
+or the test, and takes the date from the file when the file has one (otherwise today). If it guesses the shelf wrong, you can move
+it with one tap.</p>
+{_plus(f'/drop/{token}/auto', SORT_ACCEPT, 'Add any file')}
+{_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW]).replace('<details class="from" open>', '<details class="from">').replace('Where to get it', 'How to get the whole export from your app')}
+<p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></section></div>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
 <li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
-recordings) wait in your folder for 30 days until your coach imports them, then they are deleted from it.</li>
+recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
 <li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
 <li>{escape(ai_note)}</li>
 <li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
@@ -203,9 +249,22 @@ has it can send files to your coach (they cannot see your data).</li></ul></sect
 def received(token: str, results: list[dict]) -> str:
     rows = []
     for r in results:
-        if r.get('ok'):
+        if r.get('ok') and r.get('sorted'):
+            x = r['sorted']
+            label = (f'baseline {x["number"]} of {x["need"]}' if x['role'] == 'baseline' else 'the test')
+            moves = ''.join(f'<form class="moved" method="post" action="/drop/{escape(token)}/move/{escape(r["iid"])}">'
+                            f'<input type="hidden" name="to" value="{escape(m["key"])}"><button type="submit">Move to {escape(m["name"])}</button></form>'
+                            for m in r.get('moves', []))
+            rows.append(f'<li class="ok"><b>Put on {escape(x["name"])}</b>: {escape(r["filename"])} ({escape(x["what"])}), as {escape(label)}, '
+                        f'dated {escape(x["date"])}{" (from the file)" if x["date_from_file"] else " (today: the file has no date)"}.'
+                        f'{"" if x["asked"] else " Your coach did not ask for this part yet."}'
+                        + (f'<br><span class="small">Not the right shelf?</span> {moves}' if moves else '') + '</li>')
+        elif r.get('ok'):
             what = ', '.join(f'{n} {WORDS[k][n != 1] if k in WORDS else k}' for k, n in r['counts'].items()) or 'nothing the Atlas can use'
-            rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})</li>')
+            where = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 Nutrition'}
+            to = ', '.join(where[k] for k in r.get('shelves', []) if k in where)
+            rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})'
+                        f'{(" for " + escape(to)) if to else ""}</li>')
         else:
             rows.append(f'<li class="no"><b>Not received</b>: {escape(r["filename"])}. {escape(r["error"])}</li>')
     any_ok = any(r.get('ok') for r in results)
@@ -234,3 +293,110 @@ def manifest(token: str, athlete_name: str) -> dict:
                          'params': {'files': [{'name': 'upload', 'accept': ACCEPT.split(',') + [
                              'application/zip', 'application/octet-stream', 'text/csv', 'application/json', 'text/xml']}]}},
     }
+
+
+def coach_view(html: str) -> str:
+    """The athlete's page as the coach sees it in the connector: the same shelves, trials and messages, nothing to send
+    (no forms, no check-in button, no links to the athlete's private address)."""
+    html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
+    html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
+    html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = html.replace('<details class="shelf', '<details open class="shelf')
+    return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)
+
+
+def team_view(team: str, athletes: list) -> str:
+    """The connector for a whole team (owner 2026-12-09): Team > each athlete > what they sent, pipeline by pipeline.
+    athletes: [{'name', 'pipelines': [{'id', 'name', 'parts': [{'name', 'trials': [...], 'exports': [...]}]}], 'new'}]"""
+    blocks = []
+    for a in athletes:
+        pipes, empty = [], []
+        for p in a['pipelines']:
+            rows = []
+            for x in p['parts']:
+                items = [f'<li><span class="role {escape(t["role"] or "baseline")}">{escape("Test" if t["role"] == "testing" else "Baseline")} '
+                         f'{escape(t["date"] or "")}</span> {escape(", ".join(f["filename"] for f in t["files"]))}'
+                         f'{" <span class=small>(imported)</span>" if t.get("imported_at") else " <b class=new>new</b>"}</li>' for t in x['trials']]
+                items += [f'<li><span class="role export">App export</span> {escape(e["source_name"])}: '
+                          f'{escape(", ".join(f"{v} {k}" for k, v in e["counts"].items()))}'
+                          f'{" <b class=new>new</b>" if e.get("unfiled") else " <span class=small>(imported)</span>"}</li>' for e in x['exports']]
+                if items:
+                    rows.append(f'<div class="tv-part"><b>{escape(x["name"])}</b><ul>{"".join(items)}</ul></div>')
+            if rows:
+                pipes.append(f'<details open class="shelf"><summary><span class="pid">{escape(p["id"])}</span> {escape(p["name"])}</summary>{"".join(rows)}</details>')
+            else:
+                empty.append(f'{p["id"]} {p["name"]}')
+        n_new = a.get('new') or 0
+        badge = f' <span class="new">{n_new} new</span>' if n_new else ''
+        rest = f'<p class="small">Nothing yet in: {escape(", ".join(empty))}.</p>' if empty and pipes else ''
+        blocks.append(f'<section class="tv-athlete"><h2>&#128193; {escape(a["name"])} <span class="badge">Athlete</span>{badge}</h2>'
+                      f'{"".join(pipes) or "<p class=small>Nothing sent yet.</p>"}{rest}</section>')
+    style = ('<style>.tv-athlete{border:1px solid #dde4f3;border-radius:12px;padding:10px 14px;margin:12px 0;background:#fff}'
+             '.tv-athlete h2{font-size:1.1rem;margin:4px 0 8px}.tv-part{margin:6px 0 6px 8px}.tv-part ul{margin:4px 0;padding-left:18px}'
+             '.role{font-size:.8rem;border-radius:6px;padding:1px 6px;background:#e8eefc}.role.testing{background:#fde7c8}.role.export{background:#e3f6ec}'
+             '.new{color:#1f7a3f;font-size:.8rem}</style>')
+    body = (f'<p class="small" style="text-align:center">Coach view of the team\'s Atlas (read only)</p><h1>&#9649; {escape(team)}</h1>'
+            + (''.join(blocks) or '<p>No athletes in this team yet.</p>'))
+    return _page(f'{team}: athletes\' Atlas', body).replace('</head>', style + '</head>', 1)
+
+
+# ---------------------------------------------------------------- face scan lock (owner 2026-12-10), see face_lock.py
+FACE_STYLE = """
+.face{max-width:520px;margin:0 auto;text-align:center}.face video{width:100%;max-width:420px;aspect-ratio:4/3;object-fit:cover;
+border-radius:16px;background:#0b1220;transform:scaleX(-1);margin:10px 0}.face .status{min-height:1.4em;font-weight:600}
+.face .status.err{color:#b42318}.face .status.ok{color:#067647}.face button{font:inherit;font-weight:700;border:0;border-radius:12px;
+padding:12px 18px;background:#2f5bd3;color:#fff;cursor:pointer}.face button[disabled]{opacity:.5;cursor:default}
+.face .consent{text-align:left;background:#f4f7ff;border:1px solid #c9d6f5;border-radius:12px;padding:10px 14px;margin:10px 0;font-size:.9rem}
+.face .consent label{display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px}
+.facebar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#eef6f1;border:1px solid #b8e3c9;
+border-radius:12px;padding:8px 12px;margin:0 0 12px;font-size:.9rem}.facebar button{font:inherit;font-weight:700;border:0;border-radius:10px;
+padding:8px 12px;background:#2f5bd3;color:#fff;cursor:pointer}.facebar .link{background:none;color:#2f5bd3;text-decoration:underline;padding:0;font-weight:500}
+.facepanel{margin:0 0 12px}.facepanel[hidden]{display:none}
+"""
+
+
+def _face_widget(token: str, mode: str, button: str) -> str:
+    return (f'<div class="face" id="face" data-mode="{escape(mode)}" data-base="/drop/{escape(token)}">'
+            '<video id="face-video" playsinline muted autoplay aria-label="Camera preview of your face"></video>'
+            f'<p class="status" id="face-status" role="status" aria-live="polite">The face scan loads when you press the button.</p>'
+            f'<button type="button" id="face-go">{escape(button)}</button></div>'
+            '<script type="module" src="/v2/face-lock.js"></script>')
+
+
+def face_page(athlete_name: str, token: str, mode: str) -> str:
+    """mode 'enrol' (first visit: consent, then 3 scans) or 'unlock'."""
+    first = _first(athlete_name)
+    if mode == 'enrol':
+        body = f"""<h1>Set up your face scan</h1>
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Your Atlas opens with a scan of your face, and you scan again to log out.
+Only {escape(first or 'the athlete')} should do this, on your own phone or computer.</p>
+<div class="face"><div class="consent"><b>What is kept</b><ul class="small">
+<li>Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.</li>
+<li>The Atlas keeps your template encrypted and uses it only to open and close your Atlas. It is not shown to your coach and not sent to the AI.</li>
+<li>Your face template is biometric data. You can delete it at any time (Delete my face scan, after you log in), and your coach can reset it.
+It is deleted with your Atlas.</li>
+<li>Limit: a good photo or video of you might pass the scan. Keep your link private.</li></ul>
+<label><input type="checkbox" id="face-consent"> I agree that the Atlas keeps my face template for opening and closing my Atlas.</label></div></div>
+{_face_widget(token, 'enrol', 'Start the face scan')}"""
+        return _face_doc('Set up your face scan', body)
+    body = f"""<h1>Scan your face to open your Atlas</h1>
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Look at the camera in good light, without sunglasses or a mask.</p>
+{_face_widget(token, 'unlock', 'Scan my face')}
+<p class="small">The scan runs on this device: no picture is sent. Not working? Ask your coach to reset your face scan.</p>"""
+    return _face_doc('Open your Atlas', body)
+
+
+def _face_doc(title: str, body: str) -> str:
+    return _page(title, body).replace('</style>', FACE_STYLE + '</style>', 1)
+
+
+def face_bar(token: str) -> str:
+    return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your face scan.</span>
+<span><button type="button" id="face-out">Log out (scan your face)</button></span></div>
+<div class="facepanel" id="face-panel" hidden>{_face_widget(token, 'logout', 'Scan my face to log out')}
+<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button></p></div>"""
+
+
+def face_needed(token: str) -> str:
+    return _page('Scan your face first', f'<h1>Scan your face first</h1><p class="intro">Your Atlas is locked. '
+                 f'<a href="/drop/{escape(token)}">Open it with your face scan</a>, then send your file again.</p>')

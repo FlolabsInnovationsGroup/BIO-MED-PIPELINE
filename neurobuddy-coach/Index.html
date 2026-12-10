@@ -13,6 +13,31 @@
   <script defer src="v2/atlas.js"></script>
 </head>
 <body>
+  <!-- Entry (owner 2026-12-09): coach dashboard or athlete Atlas. No login (owner decision): a choice, not an account. -->
+  <div id="entry" class="entry" role="dialog" aria-modal="true" aria-labelledby="entry-title" hidden>
+    <div class="entry-card">
+      <div class="entry-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="56" height="56"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE</div><h1 id="entry-title">Pipeline Atlas</h1></div></div>
+      <div id="entry-choose">
+        <p>How are you using the Atlas?</p>
+        <div class="entry-options">
+          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Teams, the Input chat, Reports and AI Analysis.</small></button>
+          <button type="button" class="entry-option" data-entry="athlete"><strong>Enter as athlete</strong><small>Join your team with the team ID from your coach, then send your files from your own Atlas.</small></button>
+        </div>
+      </div>
+      <div id="entry-athlete" hidden>
+        <div id="entry-mine"></div>
+        <form id="entry-join" class="entry-join" autocomplete="off">
+          <h2>Join a team</h2>
+          <p>Type the team ID your coach gave you and your name. You are added to the team and get your own Atlas, with your coach's instructions in it.</p>
+          <label class="field">Team ID<input id="entry-code" name="code" required maxlength="20" placeholder="ABCD-2345" autocapitalize="characters" spellcheck="false"></label>
+          <label class="field">Your name<input id="entry-name" name="name" required maxlength="80" placeholder="First and last name"></label>
+          <label class="field">Your email (optional, so your coach can write to you)<input id="entry-email" name="email" type="email" maxlength="254" placeholder="you@example.com"></label>
+          <p id="entry-status" class="helper" role="status" aria-live="polite"></p>
+          <div class="actions"><button type="submit" class="primary-button">Join the team</button><button type="button" class="secondary-button" data-entry="back">Back</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
   <div class="app">
     <aside class="sidebar" aria-label="Application navigation">
       <div class="brand"><figure class="nb-neuron" aria-label="Pipeline Atlas logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Pipeline Atlas</strong><small>ATHLETIC PERFORMANCE INTELLIGENCE</small></div></div>
@@ -22,6 +47,7 @@
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
         <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
       </nav>
+      <button type="button" class="secondary-button small-btn entry-switch" data-entry="switch" title="Choose coach or athlete again">Coach view · switch</button>
       <div class="sidebar-bottom"><div class="online-dot" id="online-dot"></div><div><strong id="server-status">Checking server</strong><small>Local research workspace</small></div></div>
     </aside>
 
@@ -43,7 +69,7 @@
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>A guided conversation: the assistant asks for each pipeline's data one question at a time, and you answer by typing, with a button, or with a + upload box. Everything is saved into the same shelves and reports as entering it on each pipeline page, which still works unchanged. Skip any pipeline, or jump with the steps on the left. The assistant is scripted and makes no AI calls.</p></div><div class="convo-head"><button type="button" class="secondary-button convo-toggle" id="convo-toggle" aria-expanded="false" aria-controls="convo-menu"><span aria-hidden="true">☰</span> Teams</button><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). When files arrive, press Connector and Import: every pipeline runs, then the AI report. New files later (a new test round) are imported the same way, from the athlete's or the team's conversation. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
         <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
@@ -253,6 +279,23 @@
   <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
     <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
     <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="email-dialog" class="coach-dialog email-dialog" aria-labelledby="em-title">
+    <div class="dialog-title"><div><div class="eyebrow">TEAM EMAIL</div><h2 id="em-title">Email athletes</h2></div><button type="button" class="icon-button" id="em-close" aria-label="Close">×</button></div>
+    <p class="helper">Pick who gets it and press Gmail, Outlook or Email app: the email opens in your own mailbox, ready to send. Athletes who have not joined yet: paste their addresses below. Addresses are saved for next time.</p>
+    <div class="em-bar"><label><input type="checkbox" id="em-all"> All with an email address</label><span id="em-count" class="helper"></span></div>
+    <div id="em-list" class="em-list"></div>
+    <div class="em-paste"><label class="field">Add athletes' email addresses (paste a list: commas, spaces or one per line)<textarea id="em-paste" rows="2" placeholder="ann@example.com, bo@example.com"></textarea></label><button type="button" class="secondary-button" id="em-add">Add</button></div>
+    <label class="field">Email<select id="em-kind"><option value="invite">Join the team: team ID and what the Pipeline Atlas does</option><option value="reminder">Reminder: send your files</option><option value="custom">Your own text</option></select></label>
+    <label class="field">Subject<input id="em-subject" maxlength="300"></label>
+    <label class="field">Message<textarea id="em-body" rows="9"></textarea></label>
+    <p id="em-status" class="helper" role="status" aria-live="polite"></p>
+    <div class="actions em-send"><button type="button" class="primary-button" data-em="gmail">Gmail</button><button type="button" class="primary-button" data-em="outlook">Outlook</button><button type="button" class="secondary-button" data-em="app">Email app</button><button type="button" class="secondary-button" data-em="copy">Copy addresses</button></div>
+  </dialog>
+  <dialog id="atlas-view-dialog" class="coach-dialog pipeline-check-dialog atlas-view-dialog" aria-labelledby="av-title">
+    <div class="dialog-title"><div><div class="eyebrow">CONNECTOR · READ ONLY</div><h2 id="av-title">Athlete's Atlas</h2></div><button type="button" class="icon-button" id="av-close" aria-label="Close">×</button></div>
+    <div class="av-bar"><span id="av-count" class="helper"></span><button type="button" class="primary-button" id="av-import">Import everything</button></div>
+    <iframe id="av-frame" title="The athlete's Atlas, as the athlete sees it" src="about:blank"></iframe>
   </dialog>
   <dialog id="athlete-folder-dialog" class="coach-dialog import-dialog athlete-folder-dialog" aria-labelledby="af-title">
     <div class="dialog-title"><div><div class="eyebrow" id="af-context">THE ATHLETE'S FOLDER</div><h2 id="af-title">Athlete folder</h2></div><button type="button" class="icon-button" id="af-close" aria-label="Close">×</button></div>
