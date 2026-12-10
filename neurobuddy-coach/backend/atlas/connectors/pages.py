@@ -33,9 +33,54 @@ def landing(provider, athlete_first: str, go_url: str, expires: str) -> str:
 <p class="small">You sign in on {escape(provider.name)}'s own page. This link works once, until {escape(expires)} UTC.</p></div>""")
 
 
-def result(ok: bool, provider_name: str, message: str) -> str:
+def result(ok: bool, provider_name: str, message: str, back: str | None = None) -> str:
     title = f'{provider_name} connected' if ok else f'{provider_name} not connected'
+    tail = (f'<p><a href="{escape(back)}">Back to my Atlas</a></p>' if back else
+            f'<p class="small">You can close this window{" and go back to the Atlas" if ok else ""}.</p>')
     return _shell(title, f"""
 <h1>{escape(title)}</h1>
 <div class="card{'' if ok else ' err'}"><p>{escape(message)}</p>
-<p class="small">You can close this window{' and go back to the Atlas' if ok else ''}.</p></div>""")
+{tail}</div>""")
+
+
+AUTO = {'sleep': 'each night of sleep', 'activity': 'each timed workout (a run, a ride, a row)', 'weight': 'each weigh-in'}
+
+
+def athlete_text(provider, backfill_days: int) -> list[str]:
+    """What the athlete agrees to when they connect an app from their own Atlas (automatic sending)."""
+    kinds = '; '.join(WHAT[k] for k in provider.kinds)
+    auto = ('each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
+    history = ('Polar only gives sessions recorded after you connect.' if provider.id == 'polar' else
+               f'The first time, the Atlas also takes your last {backfill_days} days.')
+    return [f'The Atlas reads {kinds} from your {provider.name} account.',
+            f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
+            f'device (at the latest within the hour). {history}',
+            'Your coach chooses which sessions to use and compares them only with your own earlier sessions. Nothing is '
+            'shared with other athletes or teams.',
+            'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
+            'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin') else '') + '.',
+            ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider.'
+             if provider.ai_allowed else f'{provider.name} data is never sent to the AI analysis.'),
+            'This is health data. You can ask your coach to export or delete it at any time.']
+
+
+def athlete_connect(provider, athlete_first: str, go_url: str, back_url: str, backfill_days: int) -> str:
+    items = ''.join(f'<li>{escape(t)}</li>' for t in athlete_text(provider, backfill_days))
+    hi = f'Hi {escape(athlete_first)}. ' if athlete_first else ''
+    return _shell(f'Connect {provider.name}', f"""
+<h1>Connect your {escape(provider.name)} account</h1>
+<div class="card"><p class="intro">{hi}Connect {escape(provider.name)} once and what you record there comes into your Atlas by itself.</p>
+<ul>{items}</ul>
+<p><a href="{escape(go_url)}" style="display:inline-block;font-weight:600;background:#1f6feb;color:#fff;border-radius:10px;padding:12px 22px;text-decoration:none">I agree, continue to {escape(provider.name)}</a></p>
+<p class="small">You sign in on {escape(provider.name)}'s own page, then come back here.</p>
+<p><a href="{escape(back_url)}">Not now, back to my Atlas</a></p></div>""")
+
+
+def back_to_atlas(provider_name: str, back: str) -> str:
+    """After the sign-in: a page of this site that sends the athlete back to their Atlas (a redirect straight from the
+    provider would not carry the face-scan cookie, which only goes with same-site navigation)."""
+    html = _shell(f'{provider_name} connected', f"""
+<h1>{escape(provider_name)} is connected</h1>
+<div class="card"><p>New sessions now come into your Atlas by themselves. The Atlas is checking your last sessions now.</p>
+<p><a href="{escape(back)}" style="display:inline-block;font-weight:600;background:#1f6feb;color:#fff;border-radius:10px;padding:12px 22px;text-decoration:none">Back to my Atlas</a></p></div>""")
+    return html.replace('</head>', f'<meta http-equiv="refresh" content="2;url={escape(back)}"></head>', 1)

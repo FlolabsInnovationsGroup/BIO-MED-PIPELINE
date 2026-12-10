@@ -2107,9 +2107,25 @@
     say('bot', `Saved ${f.name} (${role}).`);
     return true;
   }
-  async function autoExport(aid, m, e, kind, nb) {
+  // A later round from a connected app (owner 2026-12-10: runs arrive by themselves): the baselines are already on file,
+  // so the newest new session is the test. -> [event, sessions] whose baselines on file are >= 2, or null.
+  const slugJS = x => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  async function laterRound(aid, pid, mid, kind, all, setting) {
+    const dir = await api(`/v3/directory?pipeline_id=${pid}`).catch(() => null);
+    const onFile = (dir?.teams || []).flatMap(t => t.athletes).find(a => a.id === aid)?.shelves?.filter(s => s.module_id === mid && s.role === 'baseline') || [];
+    if (!all.length) return null;
+    if (kind === 'sleep') return onFile.filter(s => s.protocol === `night_${setting}`).length >= 2 ? ['', all, onFile.length] : null;
+    if (kind !== 'activity') return null;
+    const byEvent = {};
+    all.forEach(i => { if (i.suggested_event) (byEvent[i.suggested_event] ||= []).push(i); });
+    const fit = Object.entries(byEvent).map(([ev, xs]) => [ev, xs, onFile.filter(s => s.protocol === `${xs[0].summary?.sport}_${slugJS(ev)}`.slice(0, 40)).length])
+      .filter(x => x[2] >= 2).sort((x, y) => String(y[1][0].date).localeCompare(String(x[1][0].date)));
+    return fit[0] || null;
+  }
+  async function autoExport(aid, m, e, kind, nb, pid) {
     const base = `/v3/connectors/athletes/${aid}/exports/${e.export_id}`;
-    let items = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
+    const all = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
+    let items = all;
     let event = null;
     if (kind === 'activity') {
       const byEvent = {};
@@ -2118,9 +2134,18 @@
       event = best ? best[0] : null; items = best ? best[1] : [];
     }
     const word = EXPORT_KINDS[kind];
-    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} ${word}, not enough for 2 baselines and a test.`); return 0; }
-    const k = Math.min(nb, items.length - 1);
     const setting = kind === 'sleep' ? (m.adapter?.entry_options?.settings || ['home'])[0] : null;
+    if (items.length < 3) {
+      const later = pid ? await laterRound(aid, pid, m.id, kind, all, setting) : null;
+      if (later) {
+        const [ev, xs, had] = later;
+        const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [xs[0].id], event: ev || null, setting});
+        say('bot', `${m.name}: filed the new test (${xs[0].date}${ev ? `, ${ev}` : ''}) from ${e.source_name}; the ${had} baseline ${word} already on file are its comparison.`);
+        return t.created.length;
+      }
+      say('bot', `${e.source_name}: ${items.length} ${word}, not enough for 2 baselines and a test.`); return 0;
+    }
+    const k = Math.min(nb, items.length - 1);
     const b = await post(`${base}/import`, {kind, role: 'baseline', item_ids: items.slice(1, k + 1).map(i => i.id), event, setting});
     const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [items[0].id], event, setting});
     say('bot', `${m.name}: filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${event ? ` (${event})` : ''}.`);
@@ -2156,7 +2181,7 @@
       // one app export per part per round: it brings its own test (the others stay in the folder for the next round)
       for (const e of EXPORT_KINDS[kind] ? inbox.exports.filter(e => e.unfiled?.[kind]).slice(0, 1) : []) {
         if (kind === 'weight') { later.push(`${p.id} ${m.name} (weigh-ins from ${e.source_name}: you add the foods)`); continue; }
-        k += await autoExport(aid, m, e, kind, nb(p.id, m.id));
+        k += await autoExport(aid, m, e, kind, nb(p.id, m.id), p.id);
       }
       if (k) { st.intake.done[p.id] = 'added'; done.push(`${p.id} ${m.name}: ${k}`); }
     }
@@ -2725,7 +2750,18 @@ Thanks,
       if (ok.length > 1 && !event) return 0;
       items = items.filter(i => i.suggested_event === event);
     }
-    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} ${word}${event ? ` of ${event}` : ''}, not enough for 2 baselines and a test.`); return 0; }
+    if (items.length < 3) {
+      const set0 = kind === 'sleep' ? (m.adapter?.entry_options?.settings || ['home'])[0] : null;
+      const later = await laterRound(st.intake.athlete_id, p.id, m.id, kind, items, set0);
+      if (later && await ask({text: `${e.source_name} has ${items.length} new ${word}${event ? ` of "${event}"` : ''}. ${later[2]} baseline ${word} are already on file. File the newest (${later[1][0].date}) as this round's test?`,
+        chips: [{label: 'Yes, file the test', value: true, primary: true}, {label: 'Leave it', value: null}]})) {
+        const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [later[1][0].id], event: later[0] || null, setting: set0});
+        say('bot', `Filed the test (${later[1][0].date}) from ${e.source_name}.`);
+        await loadDirectory();
+        return t.created.length;
+      }
+      say('bot', `${e.source_name}: ${items.length} ${word}${event ? ` of ${event}` : ''}, not enough for 2 baselines and a test.`); return 0;
+    }
     const most = Math.min(items.length - 1, 30);
     const k = await ask({text: `${e.source_name} (${e.from} to ${e.to}) has ${items.length} ${word}${event ? ` of "${event}"` : ''}. The newest (${items[0].date}) becomes the test. How many ${word} before it are the baselines?`,
       chips: [...new Set([2, 3, 5, 7, most])].filter(x => x >= 2 && x <= most).map(x => ({label: String(x), value: x, primary: x === Math.min(7, most)})).concat({label: 'Leave it', value: null})});

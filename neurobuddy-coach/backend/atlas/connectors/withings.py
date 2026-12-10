@@ -17,6 +17,8 @@ AUTH = 'https://account.withings.com/oauth2_user/authorize2'
 TOKEN = 'https://wbsapi.withings.net/v2/oauth2'
 MEASURE = 'https://wbsapi.withings.net/measure'
 SLEEP = 'https://wbsapi.withings.net/v2/sleep'
+NOTIFY = 'https://wbsapi.withings.net/notify'
+NOTIFY_APPLI = {1: 'weigh-ins', 44: 'sleep'}       # Withings notification categories the Atlas reads
 SLEEP_FIELDS = 'total_sleep_time,total_timeinbed,sleep_latency,wakeupcount,sleep_efficiency'
 
 
@@ -63,6 +65,25 @@ class Withings(Provider):
         if d.get('status') != 0:
             raise ConnectorError(f'Withings returned status {d.get("status")} for {what}.')
         return d.get('body') or {}
+
+    def subscribe(self, tokens, callback_url: str) -> list[str]:
+        """Ask Withings to POST to callback_url when new weigh-ins or nights arrive. Withings first sends a HEAD request
+        to the URL (it must answer 2xx). -> problems (empty when every category is subscribed)."""
+        problems = []
+        for appli, what in NOTIFY_APPLI.items():
+            try:
+                self._post(NOTIFY, tokens, {'action': 'subscribe', 'callbackurl': callback_url, 'appli': appli,
+                                            'comment': 'Bio-Med Pipeline Atlas'}, f'{what} notifications')
+            except ConnectorError as exc:
+                problems.append(str(exc))
+        return problems
+
+    def unsubscribe(self, tokens, callback_url: str) -> None:
+        for appli, what in NOTIFY_APPLI.items():
+            try:
+                self._post(NOTIFY, tokens, {'action': 'revoke', 'callbackurl': callback_url, 'appli': appli}, f'{what} notifications')
+            except ConnectorError:
+                pass
 
     def list_items(self, tokens, kind, start, end, cached=None):
         if kind == 'weight':

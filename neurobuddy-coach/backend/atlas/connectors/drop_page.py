@@ -76,6 +76,12 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .msg.me{background:#e3f6ec;border:1px solid #b8e3c9;margin-left:auto}.reply{display:grid;gap:6px;margin-top:8px}.reply textarea{width:100%;box-sizing:border-box;font:inherit;padding:8px;border-radius:8px;border:1px solid #c9d6f5}
 .plan{background:#fff8e6;border:1px solid #f0d58a;border-radius:12px;padding:12px 14px;margin:12px 0}.plan h2{margin:0 0 4px;font-size:1.05rem}
 .shelf.requested{border-color:#f0b429;background:#fffdf5}.req{font-size:.72rem;font-weight:700;color:#8a5a00;background:#fff1c2;border-radius:999px;padding:1px 8px}
+.apps-connect{background:#f2fbf5;border:1px solid #bfe5cc;border-radius:14px;padding:12px 16px;margin:12px 0}.apps-connect h2{margin:0 0 4px;font-size:1.1rem}
+.app{border-top:1px solid #d7efe0;padding:10px 0;display:grid;gap:4px}.app:first-of-type{border-top:0}.app-head{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.app a.appgo{display:inline-block;background:#1f6feb;color:#fff;border-radius:10px;padding:8px 14px;text-decoration:none;font-weight:600;justify-self:start}
+.app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
+.app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
+.app .warn{color:#8a1c12;font-size:.85rem}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
 
@@ -166,10 +172,56 @@ def _shelf_platforms(sh: dict) -> str:
             if names else '<span class="plats">Typed in with your coach, or a check-in on this page</span>')
 
 
+APP_WHAT = {'sleep': 'nights (P05 Sleep)', 'activity': 'timed workouts (P11 Event)', 'weight': 'weigh-ins (P07 Nutrition)'}
+
+
+def _when(iso: str | None, tz: str) -> str:
+    if not iso:
+        return ''
+    try:
+        from zoneinfo import ZoneInfo
+        t = dt.datetime.fromisoformat(iso).astimezone(ZoneInfo(tz or 'UTC'))
+        return t.strftime('%d %b %H:%M') + (' UTC' if (tz or 'UTC') == 'UTC' else '')
+    except Exception:  # noqa: BLE001 - an unknown time zone shows UTC
+        return iso[:16].replace('T', ' ') + ' UTC'
+
+
+def _apps(apps: list[dict], token: str, tz: str) -> str:
+    """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
+    if not apps:
+        return ''
+    rows = []
+    for a in apps:
+        what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
+        base = f'/drop/{token}/apps/{a["id"]}'
+        if a['status'] == 'connected':
+            sent = (f'{a["sent"]} session{"s" if a["sent"] != 1 else ""} sent to your Atlas'
+                    + (f', newest {escape(a["newest"])}' if a.get('newest') else '') + '. ') if a['sent'] else 'Nothing new sent yet. '
+            checked = f'Last check {escape(_when(a["last_sync_at"], tz))}.' if a.get('last_sync_at') else 'The first check is running.'
+            body = (f'<span class="small">{sent}{checked}</span>'
+                    + (f'<span class="warn">Last problem: {escape(a["last_error"])}</span>' if a.get('last_error') else '')
+                    + f'<div><form method="post" action="{escape(base)}/sync"><button type="submit">Check now</button></form>'
+                    f'<form method="post" action="{escape(base)}/disconnect"><button type="submit">Disconnect</button></form></div>')
+            badge = '<span class="on">Connected: sends by itself</span>'
+        elif not a['ready']:
+            body = f'<span class="small">Not available yet: your coach\'s Atlas is being set up for {escape(a["name"])}.</span>'
+            badge = '<span class="off">Coming soon</span>'
+        else:
+            again = a['status'] in ('expired', 'revoked')
+            body = ((f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
+                    + f'<a class="appgo" href="{escape(base)}">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>')
+            badge = '<span class="off">Not connected</span>'
+        rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
+                    f'<span class="small">Sends {escape(what)}.</span>{body}</div>')
+    return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small">Connect once. After that, what you '
+            f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'
+            f'{"".join(rows)}</section>')
+
+
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False) -> str:
+         face: bool = False, apps: list | None = None, tz: str = 'UTC') -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -225,6 +277,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
 {_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
+{_apps(apps or [], token, tz)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}
@@ -301,6 +354,7 @@ def coach_view(html: str) -> str:
     html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
     html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
     html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = re.sub(r'<a class="appgo"[^>]*>.*?</a>', '<span class="small">(the athlete connects it on their page)</span>', html, flags=re.S)
     html = html.replace('<details class="shelf', '<details open class="shelf')
     return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)
 
