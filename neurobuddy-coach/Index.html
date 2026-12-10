@@ -282,9 +282,10 @@
   </dialog>
   <dialog id="email-dialog" class="coach-dialog email-dialog" aria-labelledby="em-title">
     <div class="dialog-title"><div><div class="eyebrow">TEAM EMAIL</div><h2 id="em-title">Email athletes</h2></div><button type="button" class="icon-button" id="em-close" aria-label="Close">×</button></div>
-    <p class="helper">Pick who gets it and press Gmail, Outlook or Email app: the email opens in your own mailbox, ready to send. Add or fix an address in the list; it is saved for next time.</p>
+    <p class="helper">Pick who gets it and press Gmail, Outlook or Email app: the email opens in your own mailbox, ready to send. Athletes who have not joined yet: paste their addresses below. Addresses are saved for next time.</p>
     <div class="em-bar"><label><input type="checkbox" id="em-all"> All with an email address</label><span id="em-count" class="helper"></span></div>
     <div id="em-list" class="em-list"></div>
+    <div class="em-paste"><label class="field">Add athletes' email addresses (paste a list: commas, spaces or one per line)<textarea id="em-paste" rows="2" placeholder="ann@example.com, bo@example.com"></textarea></label><button type="button" class="secondary-button" id="em-add">Add</button></div>
     <label class="field">Email<select id="em-kind"><option value="invite">Join the team: team ID and what the Pipeline Atlas does</option><option value="reminder">Reminder: send your files</option><option value="custom">Your own text</option></select></label>
     <label class="field">Subject<input id="em-subject" maxlength="300"></label>
     <label class="field">Message<textarea id="em-body" rows="9"></textarea></label>

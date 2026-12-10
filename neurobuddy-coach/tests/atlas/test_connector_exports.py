@@ -635,3 +635,30 @@ def test_team_email_contacts_and_log(acli):
     acli.put(f'/api/v3/athletes/{two}/contact', json={'email': ''})
     assert acli.get(f'/api/v3/teams/{team}/contacts').json()['athletes'][1]['email'] is None
     assert acli.delete(f'/api/v3/teams/{team}').status_code == 200                     # contacts and log go with the team
+
+
+def test_team_invites_by_address_before_anyone_joined(acli):
+    """Owner 2026-12-09: right after the team is made the coach emails every athlete the link and the team ID. Nobody has
+    joined yet, so the coach pastes addresses; an athlete who joins with that address shows as joined."""
+    team = acli.post('/api/v3/teams', json={'name': 'Invite (SYNTHETIC)'}).json()['id']
+    code = acli.get(f'/api/v3/teams/{team}/join-code').json()['code']
+    r = acli.post(f'/api/v3/teams/{team}/invites', json={'emails': ['Ann@Example.com', 'bo@example.com', 'ann@example.com', 'not an address'],
+                                                         'subject': 'Join', 'via': 'gmail'})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out['added'] == ['ann@example.com', 'bo@example.com'] and out['rejected'] == ['not an address']
+    assert [(i['email'], i['joined']) for i in out['invites']] == [('ann@example.com', False), ('bo@example.com', False)]
+    again = acli.post(f'/api/v3/teams/{team}/invites', json={'emails': ['bo@example.com']}).json()['invites']
+    assert [i['times'] for i in again] == [1, 2]                                        # a reminder counts, no duplicate
+    j = acli.post('/api/v3/join', json={'code': code, 'name': 'SYNTHETIC Ann', 'email': 'ANN@example.com'}).json()
+    inv = acli.get(f'/api/v3/teams/{team}/invites').json()['invites']
+    assert inv[0]['joined'] and inv[0]['athlete_id'] == j['athlete_id'] and inv[0]['athlete_name'] == 'SYNTHETIC Ann'
+    assert not inv[1]['joined']
+    # deleting the athlete leaves the address invited, not joined; deleting an invite; the team takes its invites along
+    assert acli.delete(f'/api/v3/athletes/{j["athlete_id"]}').status_code == 200
+    inv = acli.get(f'/api/v3/teams/{team}/invites').json()['invites']
+    assert not inv[0]['joined']
+    assert len(acli.delete(f'/api/v3/teams/{team}/invites/{inv[1]["id"]}').json()['invites']) == 1
+    assert acli.delete(f'/api/v3/teams/{team}/invites/nope').status_code == 404
+    assert acli.delete(f'/api/v3/teams/{team}').status_code == 200
+    assert acli.get(f'/api/v3/teams/{team}/invites').status_code == 404

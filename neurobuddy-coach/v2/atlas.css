@@ -319,7 +319,9 @@ body.embed .main{max-width:none;padding:18px 22px}
 .email-dialog .field input,.email-dialog .field select{width:100%}
 .em-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px}
 .em-list{display:grid;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--outline);border-radius:10px;padding:8px;margin:8px 0}
-.em-row{display:grid;grid-template-columns:auto 170px minmax(0,1fr) 110px;gap:8px;align-items:center;font-size:12px}
-.em-row input[type=email]{padding:6px 8px;font-size:12px}.em-row small{color:var(--muted);font-size:10px;white-space:nowrap}
+.em-row{display:grid;grid-template-columns:auto 150px minmax(0,1fr) 170px;gap:8px;align-items:center;font-size:12px}
+.em-row input[type=email]{padding:6px 8px;font-size:12px}.em-row small{color:var(--muted);font-size:10px;line-height:1.3}
 .em-send{justify-content:flex-end}
+.em-paste{display:flex;gap:8px;align-items:flex-end}.em-paste .field{flex:1;margin:0}.em-paste textarea{min-height:44px}
+.em-row .em-addr{font-size:12px;overflow:hidden;text-overflow:ellipsis}.em-row .link-button{font-size:10px;padding:0;margin-left:4px}
 @media(max-width:600px){.em-row{grid-template-columns:auto 1fr}.em-row small{grid-column:2}}

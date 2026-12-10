@@ -98,6 +98,12 @@ class EmailLogBody(BaseModel):
     via: str = Field(default='app', max_length=20)
 
 
+class TeamInviteBody(BaseModel):
+    emails: list[str] = Field(min_length=1, max_length=500)
+    subject: str = Field(default='', max_length=300)
+    via: str = Field(default='app', max_length=20)
+
+
 class MessageBody(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
 
@@ -178,6 +184,9 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), team_id TEXT, subject TEXT, kind TEXT,
           via TEXT, at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS ix_athlete_email_log ON athlete_email_log(athlete_id, at);
+        CREATE TABLE IF NOT EXISTS team_invites (
+          id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id), email TEXT NOT NULL, first_at TEXT NOT NULL,
+          last_at TEXT NOT NULL, times INTEGER NOT NULL DEFAULT 1, athlete_id TEXT, joined_at TEXT, UNIQUE(team_id, email));
         CREATE TABLE IF NOT EXISTS team_plans (
           team_id TEXT PRIMARY KEY REFERENCES teams(id), baselines INTEGER NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
@@ -1223,6 +1232,54 @@ def install(app, router, ctx):
                            (str(uuid4()), aid, tid, body.subject.strip()[:300], body.kind[:40], body.via[:20], ctx.now()))
         return {'logged': len(ids)}
 
+    # Invites by address (owner 2026-12-09): right after the team is made nobody has joined yet, so the coach pastes the
+    # athletes' addresses. Each address is kept with the team; when an athlete joins with that address it shows as joined.
+    def invites_out(db, tid):
+        rows = db.execute('SELECT i.*, a.name AS athlete_name FROM team_invites i LEFT JOIN athletes a ON a.id=i.athlete_id '
+                          'WHERE i.team_id=? ORDER BY i.first_at, i.email', (tid,))
+        return [{'id': r['id'], 'email': r['email'], 'first_invited_at': r['first_at'], 'last_invited_at': r['last_at'],
+                 'times': r['times'], 'joined': bool(r['athlete_id']), 'athlete_id': r['athlete_id'],
+                 'athlete_name': r['athlete_name'], 'joined_at': r['joined_at']} for r in rows]
+
+    @router.get('/teams/{tid}/invites')
+    def invites_get(tid: str):
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            return {'invites': invites_out(db, tid)}
+
+    @router.post('/teams/{tid}/invites', status_code=201)
+    def invites_add(tid: str, body: TeamInviteBody):
+        """The coach opened the invite email to these addresses in their own mailbox. Bad addresses are returned, not kept."""
+        good, bad = [], []
+        for e in body.emails:
+            try:
+                v = clean_email(e)
+            except HTTPException:
+                v = None
+            (good if v else bad).append(v.lower() if v else (e or '').strip()[:254])
+        good = list(dict.fromkeys(good))
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            now = ctx.now()
+            for e in good:
+                db.execute('INSERT INTO team_invites(id, team_id, email, first_at, last_at) VALUES(?,?,?,?,?) '
+                           'ON CONFLICT(team_id, email) DO UPDATE SET last_at=excluded.last_at, times=times+1', (str(uuid4()), tid, e, now, now))
+                # an athlete of this team already has this address: link it
+                db.execute('UPDATE team_invites SET athlete_id=(SELECT c.athlete_id FROM athlete_contacts c JOIN athletes a ON a.id=c.athlete_id '
+                           'WHERE a.team_id=? AND lower(c.email)=? LIMIT 1), joined_at=COALESCE(joined_at, ?) '
+                           'WHERE team_id=? AND email=? AND athlete_id IS NULL AND EXISTS(SELECT 1 FROM athlete_contacts c JOIN athletes a '
+                           'ON a.id=c.athlete_id WHERE a.team_id=? AND lower(c.email)=?)', (tid, e, now, tid, e, tid, e))
+            return {'added': good, 'rejected': [b for b in bad if b], 'invites': invites_out(db, tid)}
+
+    @router.delete('/teams/{tid}/invites/{iid}')
+    def invites_del(tid: str, iid: str):
+        with LOCK, database() as db:
+            must(db, 'teams', tid, 'Team')
+            n = db.execute('DELETE FROM team_invites WHERE id=? AND team_id=?', (iid, tid)).rowcount
+            if not n:
+                raise HTTPException(404, 'Invite not found.')
+            return {'invites': invites_out(db, tid)}
+
     @router.post('/join', status_code=201)
     def join_team(body: JoinBody, request: Request):
         """An athlete adds themselves to a team with the team ID. Never merged with an existing athlete by name."""
@@ -1243,6 +1300,8 @@ def install(app, router, ctx):
             db.execute('INSERT INTO team_join_log VALUES(?,?,?,?,?)', (str(uuid4()), code, team['id'], aid, ctx.now()))
             if email:
                 db.execute('INSERT INTO athlete_contacts VALUES(?,?,?,?)', (aid, email, 'athlete', ctx.now()))
+                db.execute('UPDATE team_invites SET athlete_id=?, joined_at=? WHERE team_id=? AND email=? AND athlete_id IS NULL',
+                           (aid, ctx.now(), team['id'], email.lower()))
             plan = db.execute('SELECT baselines FROM team_plans WHERE team_id=?', (team['id'],)).fetchone()
         if plan:
             out = send_team_plan(aid, plan['baselines'], body.tz, request)

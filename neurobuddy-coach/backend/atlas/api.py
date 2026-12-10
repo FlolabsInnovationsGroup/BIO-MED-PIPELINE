@@ -1478,8 +1478,10 @@ def install(app, base):
             db.execute(f'DELETE FROM athletes WHERE id IN ({am})', aids)
             if 'team_join_log' in have:
                 db.execute(f'DELETE FROM team_join_log WHERE athlete_id IN ({am})', aids)
+            if 'team_invites' in have:      # the address stays invited; it is no longer joined
+                db.execute(f'UPDATE team_invites SET athlete_id=NULL, joined_at=NULL WHERE athlete_id IN ({am})', aids)
             if drop_team:
-                for t in ('team_joins', 'team_join_log', 'team_plans'):
+                for t in ('team_joins', 'team_join_log', 'team_plans', 'team_invites'):
                     if t in have:
                         db.execute(f'DELETE FROM {t} WHERE team_id=?', (team_id,))
                 db.execute('DELETE FROM teams WHERE id=?', (team_id,))
