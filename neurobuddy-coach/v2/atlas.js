@@ -2026,8 +2026,9 @@
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
         chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
-                {label: 'Enter data myself', value: 'manual'}, {label: 'Go to the summary', value: 'done'}]});
+                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
+      if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'msg') {
         const text = await ask({text: `Message to ${name} (it appears in their Atlas):`, input: 'text', placeholder: 'Your message', chips: [{label: 'Cancel', value: ''}]});
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
@@ -2035,6 +2036,18 @@
       }
       if (await openAtlasView(aid, name) === 'import') { await importAll(aid); return 'done'; }
     }
+  }
+  // Owner 2026-12-10: the athlete opens and closes their Atlas with a face scan. The coach sees whether it is set up and
+  // can reset it (new phone, scans that no longer match); the next visit sets it up again, with the athlete's consent.
+  async function faceStep(aid, name) {
+    const f = await api(`/v3/athletes/${aid}/face-scan`);
+    if (!f.lock_on) { say('bot', 'The face scan lock is switched off on this server: athletes open their Atlas with the link alone.'); return; }
+    const v = await ask({text: f.set_up ? `${name} set up the face scan on ${f.consent_at.slice(0, 10)}${f.last_match_at ? `; last scan that matched: ${f.last_match_at.slice(0, 16).replace('T', ' ')} UTC` : ''}. ${f.open_sessions ? `${name}'s Atlas is open on ${f.open_sessions} device(s) now.` : `${name}'s Atlas is locked now.`} Reset it if ${name} has a new phone or the scan no longer works: the next time ${name} opens the link, they set up a new face scan.`
+      : `${name} has not set up the face scan yet. It is asked the first time ${name} opens their link (with their consent).`,
+      chips: [...(f.set_up ? [{label: 'Reset the face scan', value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
+    if (v !== 'reset') return;
+    await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
+    say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
   }
   // The connector (owner 2026-12-09): the athlete's Atlas as the athlete sees it, read only, with one Import button.
   async function openAtlasView(aid, name) {

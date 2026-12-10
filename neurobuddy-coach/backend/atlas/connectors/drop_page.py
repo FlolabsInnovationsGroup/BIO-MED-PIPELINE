@@ -152,7 +152,8 @@ def _platforms(ps: list[dict]) -> str:
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
-         folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None) -> str:
+         folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
+         face: bool = False) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -203,7 +204,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                           f'{" <span class=req>asked by your coach</span>" if req else ""}'
                           f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
-<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+{face_bar(token) if face else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
 {_messages(messages or [], token_for_msg)}
@@ -305,3 +306,65 @@ def team_view(team: str, athletes: list) -> str:
     body = (f'<p class="small" style="text-align:center">Coach view of the team\'s Atlas (read only)</p><h1>&#9649; {escape(team)}</h1>'
             + (''.join(blocks) or '<p>No athletes in this team yet.</p>'))
     return _page(f'{team}: athletes\' Atlas', body).replace('</head>', style + '</head>', 1)
+
+
+# ---------------------------------------------------------------- face scan lock (owner 2026-12-10), see face_lock.py
+FACE_STYLE = """
+.face{max-width:520px;margin:0 auto;text-align:center}.face video{width:100%;max-width:420px;aspect-ratio:4/3;object-fit:cover;
+border-radius:16px;background:#0b1220;transform:scaleX(-1);margin:10px 0}.face .status{min-height:1.4em;font-weight:600}
+.face .status.err{color:#b42318}.face .status.ok{color:#067647}.face button{font:inherit;font-weight:700;border:0;border-radius:12px;
+padding:12px 18px;background:#2f5bd3;color:#fff;cursor:pointer}.face button[disabled]{opacity:.5;cursor:default}
+.face .consent{text-align:left;background:#f4f7ff;border:1px solid #c9d6f5;border-radius:12px;padding:10px 14px;margin:10px 0;font-size:.9rem}
+.face .consent label{display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px}
+.facebar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#eef6f1;border:1px solid #b8e3c9;
+border-radius:12px;padding:8px 12px;margin:0 0 12px;font-size:.9rem}.facebar button{font:inherit;font-weight:700;border:0;border-radius:10px;
+padding:8px 12px;background:#2f5bd3;color:#fff;cursor:pointer}.facebar .link{background:none;color:#2f5bd3;text-decoration:underline;padding:0;font-weight:500}
+.facepanel{margin:0 0 12px}.facepanel[hidden]{display:none}
+"""
+
+
+def _face_widget(token: str, mode: str, button: str) -> str:
+    return (f'<div class="face" id="face" data-mode="{escape(mode)}" data-base="/drop/{escape(token)}">'
+            '<video id="face-video" playsinline muted autoplay aria-label="Camera preview of your face"></video>'
+            f'<p class="status" id="face-status" role="status" aria-live="polite">The face scan loads when you press the button.</p>'
+            f'<button type="button" id="face-go">{escape(button)}</button></div>'
+            '<script type="module" src="/v2/face-lock.js"></script>')
+
+
+def face_page(athlete_name: str, token: str, mode: str) -> str:
+    """mode 'enrol' (first visit: consent, then 3 scans) or 'unlock'."""
+    first = _first(athlete_name)
+    if mode == 'enrol':
+        body = f"""<h1>Set up your face scan</h1>
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Your Atlas opens with a scan of your face, and you scan again to log out.
+Only {escape(first or 'the athlete')} should do this, on your own phone or computer.</p>
+<div class="face"><div class="consent"><b>What is kept</b><ul class="small">
+<li>Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.</li>
+<li>The Atlas keeps your template encrypted and uses it only to open and close your Atlas. It is not shown to your coach and not sent to the AI.</li>
+<li>Your face template is biometric data. You can delete it at any time (Delete my face scan, after you log in), and your coach can reset it.
+It is deleted with your Atlas.</li>
+<li>Limit: a good photo or video of you might pass the scan. Keep your link private.</li></ul>
+<label><input type="checkbox" id="face-consent"> I agree that the Atlas keeps my face template for opening and closing my Atlas.</label></div></div>
+{_face_widget(token, 'enrol', 'Start the face scan')}"""
+        return _face_doc('Set up your face scan', body)
+    body = f"""<h1>Scan your face to open your Atlas</h1>
+<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Look at the camera in good light, without sunglasses or a mask.</p>
+{_face_widget(token, 'unlock', 'Scan my face')}
+<p class="small">The scan runs on this device: no picture is sent. Not working? Ask your coach to reset your face scan.</p>"""
+    return _face_doc('Open your Atlas', body)
+
+
+def _face_doc(title: str, body: str) -> str:
+    return _page(title, body).replace('</style>', FACE_STYLE + '</style>', 1)
+
+
+def face_bar(token: str) -> str:
+    return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your face scan.</span>
+<span><button type="button" id="face-out">Log out (scan your face)</button></span></div>
+<div class="facepanel" id="face-panel" hidden>{_face_widget(token, 'logout', 'Scan my face to log out')}
+<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button></p></div>"""
+
+
+def face_needed(token: str) -> str:
+    return _page('Scan your face first', f'<h1>Scan your face first</h1><p class="intro">Your Atlas is locked. '
+                 f'<a href="/drop/{escape(token)}">Open it with your face scan</a>, then send your file again.</p>')

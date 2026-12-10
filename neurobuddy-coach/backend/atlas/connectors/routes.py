@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, demo, drop_page, exports, mapping, pages, vault
+from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, pages, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -44,6 +44,19 @@ PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsaf
 # The drop page posts its form to itself and links its Web Share Target manifest; still no script.
 DROP_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
                 "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}
+# Pages with the face scan (owner 2026-12-10): the scan script and its models come from this server only; the camera
+# is allowed for this site only. TensorFlow.js compiles WebAssembly ('wasm-unsafe-eval'), never JavaScript eval.
+FACE_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' blob: data:; "
+                "script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; media-src 'self' blob: mediastream:; worker-src 'self' blob:; "
+                "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                'Permissions-Policy': 'camera=(self), microphone=()'}
+FACE_SESSION_H = 12                       # a face-scan session ends by itself after this many hours
+FACE_TRIES = 10                           # failed scans per 15 minutes before the scan waits
+
+
+class FaceBody(BaseModel):
+    descriptors: list[list[float]] = Field(min_length=1, max_length=5)
+    consent: bool = False
 
 
 class StartBody(BaseModel):
@@ -187,6 +200,15 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS team_invites (
           id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id), email TEXT NOT NULL, first_at TEXT NOT NULL,
           last_at TEXT NOT NULL, times INTEGER NOT NULL DEFAULT 1, athlete_id TEXT, joined_at TEXT, UNIQUE(team_id, email));
+        CREATE TABLE IF NOT EXISTS athlete_faces (
+          athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), template TEXT NOT NULL, scans INTEGER NOT NULL,
+          consent_at TEXT NOT NULL, created_at TEXT NOT NULL, last_match_at TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_face_sessions (
+          sid_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL, ended_at TEXT, ended_how TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_face_tries (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), at TEXT NOT NULL, ok INTEGER NOT NULL, what TEXT);
+        CREATE INDEX IF NOT EXISTS ix_athlete_face_tries ON athlete_face_tries(athlete_id, at);
         CREATE TABLE IF NOT EXISTS team_plans (
           team_id TEXT PRIMARY KEY REFERENCES teams(id), baselines INTEGER NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
@@ -732,7 +754,7 @@ def install(app, router, ctx):
             shutil.rmtree(inbox_dir() / x['id'], ignore_errors=True)
             db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (now, x['id']))
 
-    def drop_form(r, token):
+    def drop_form(r, token, face=False):
         since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
         with database() as db:
             sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
@@ -751,14 +773,166 @@ def install(app, router, ctx):
             cstate = checkin_state(db, r['athlete_id'], plan)
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
-                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate)
+                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face)
+
+    # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
+    FACE_COOKIE = 'atlas_face'
+
+    def face_template(db, aid):
+        row = db.execute('SELECT * FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone()
+        return dict(row) if row else None
+
+    def face_session(request, token, aid):
+        sid = request.cookies.get(FACE_COOKIE) or ''
+        if not sid or len(sid) > 100:
+            return None
+        with database() as db:
+            row = db.execute('SELECT * FROM athlete_face_sessions WHERE sid_hash=? AND athlete_id=? AND ended_at IS NULL AND expires_at>?',
+                             (_hash(sid), aid, ctx.now())).fetchone()
+        return dict(row) if row else None
+
+    def face_gate(request, r, token):
+        """None when the athlete may use their Atlas: the lock is off, or they scanned their face in this browser."""
+        if not face_lock.enabled() or face_session(request, token, r['athlete_id']):
+            return None
+        return 'locked'
+
+    def face_open_session(resp, request, token, aid):
+        sid = secrets.token_urlsafe(32)
+        now = utc()
+        with LOCK, database() as db:
+            db.execute('INSERT INTO athlete_face_sessions VALUES(?,?,?,?,NULL,NULL)',
+                       (_hash(sid), aid, now.isoformat(), (now + dt.timedelta(hours=FACE_SESSION_H)).isoformat()))
+        resp.set_cookie(FACE_COOKIE, sid, max_age=FACE_SESSION_H * 3600, path=f'/drop/{token}', httponly=True,
+                        secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto') == 'https', samesite='strict')
+        return resp
+
+    def face_try(aid, ok, what):
+        with LOCK, database() as db:
+            db.execute('INSERT INTO athlete_face_tries VALUES(?,?,?,?,?)', (str(uuid4()), aid, ctx.now(), int(ok), what))
+
+    def face_wait(aid):
+        since = (utc() - dt.timedelta(minutes=15)).isoformat()
+        with database() as db:
+            n = db.execute('SELECT COUNT(*) FROM athlete_face_tries WHERE athlete_id=? AND ok=0 AND at>?', (aid, since)).fetchone()[0]
+        if n >= FACE_TRIES:
+            raise HTTPException(429, 'Too many scans that did not match. Wait 15 minutes, or ask your coach to reset your face scan.')
+
+    def face_descriptors(body):
+        out = [face_lock.clean(d) for d in body.descriptors]
+        if any(d is None for d in out):
+            raise HTTPException(422, 'The face scan did not come through. Scan again.')
+        return out
+
+    def face_check(aid, body, what):
+        face_wait(aid)
+        ds = face_descriptors(body)
+        with database() as db:
+            row = face_template(db, aid)
+        if row is None:
+            raise HTTPException(409, 'No face scan is set up for this Atlas yet. Reload the page to set it up.')
+        tpl = vault.open_(row['template'], f'face:{aid}')['scans']
+        ok = face_lock.best(tpl, ds[0]) <= face_lock.threshold()
+        face_try(aid, ok, what)
+        if not ok:
+            raise HTTPException(403, "That face doesn't match the face scan of this Atlas. Try again in good light, facing the camera.")
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_faces SET last_match_at=? WHERE athlete_id=?', (ctx.now(), aid))
+
+    def drop_or_410(token):
+        r = drop_row(token)
+        if r is None:
+            raise HTTPException(410, 'This link no longer works. Ask your coach for a new one.')
+        return r
+
+    @app.post('/drop/{token}/face/enrol', include_in_schema=False)
+    def face_enrol(token: str, body: FaceBody, request: Request):
+        r = drop_or_410(token)
+        aid = r['athlete_id']
+        if not body.consent:
+            raise HTTPException(422, 'Tick the box to agree before the face scan is kept.')
+        face_wait(aid)
+        ds = face_descriptors(body)
+        if len(ds) < face_lock.ENROL_SCANS:
+            raise HTTPException(422, f'The set-up needs {face_lock.ENROL_SCANS} scans.')
+        if not face_lock.consistent(ds):
+            face_try(aid, False, 'enrol')
+            raise HTTPException(422, 'The scans do not look like the same face. Hold still, face the camera, and start again.')
+        with LOCK, database() as db:
+            if face_template(db, aid):
+                raise HTTPException(409, 'A face scan is already set up for this Atlas. Ask your coach to reset it to set it up again.')
+            db.execute('INSERT INTO athlete_faces VALUES(?,?,?,?,?,NULL)',
+                       (aid, vault.seal({'scans': ds}, f'face:{aid}'), len(ds), ctx.now(), ctx.now()))
+        face_try(aid, True, 'enrol')
+        return face_open_session(JSONResponse({'ok': True}, status_code=201), request, token, aid)
+
+    @app.post('/drop/{token}/face/unlock', include_in_schema=False)
+    def face_unlock(token: str, body: FaceBody, request: Request):
+        r = drop_or_410(token)
+        face_check(r['athlete_id'], body, 'unlock')
+        return face_open_session(JSONResponse({'ok': True}), request, token, r['athlete_id'])
+
+    def face_end(request, token, aid, how):
+        sid = request.cookies.get(FACE_COOKIE) or ''
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE sid_hash=? AND athlete_id=? AND ended_at IS NULL',
+                       (ctx.now(), how, _hash(sid), aid))
+        resp = JSONResponse({'ok': True})
+        resp.delete_cookie(FACE_COOKIE, path=f'/drop/{token}')
+        return resp
+
+    @app.post('/drop/{token}/face/logout', include_in_schema=False)
+    def face_logout(token: str, body: FaceBody, request: Request):
+        """Owner 2026-12-10: logging out takes a second face scan."""
+        r = drop_or_410(token)
+        if not face_session(request, token, r['athlete_id']):
+            raise HTTPException(401, 'You are already logged out.')
+        face_check(r['athlete_id'], body, 'logout')
+        return face_end(request, token, r['athlete_id'], 'scan')
+
+    @app.post('/drop/{token}/face/forget', include_in_schema=False)
+    def face_forget(token: str, request: Request):
+        """The athlete withdraws consent: the template and every session go; the next visit asks to set it up again."""
+        r = drop_or_410(token)
+        aid = r['athlete_id']
+        if not face_session(request, token, aid):
+            raise HTTPException(401, 'Open your Atlas with your face scan first.')
+        resp = face_end(request, token, aid, 'deleted')
+        with LOCK, database() as db:
+            db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,))
+            db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'deleted', aid))
+        return resp
+
+    @router.get('/athletes/{aid}/face-scan')
+    def face_state(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            row = face_template(db, aid)
+            live = db.execute('SELECT COUNT(*) FROM athlete_face_sessions WHERE athlete_id=? AND ended_at IS NULL AND expires_at>?',
+                              (aid, ctx.now())).fetchone()[0]
+        return {'lock_on': face_lock.enabled(), 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
+                'last_match_at': row['last_match_at'] if row else None, 'open_sessions': live}
+
+    @router.delete('/athletes/{aid}/face-scan')
+    def face_reset(aid: str):
+        """The coach resets an athlete's face scan (new phone, scans that no longer match): the next visit sets it up again."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            n = db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,)).rowcount
+            db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'reset', aid))
+            db.execute('DELETE FROM athlete_face_tries WHERE athlete_id=?', (aid,))
+        return {'reset': bool(n)}
 
     @app.get('/drop/{token}', include_in_schema=False)
-    def drop_landing(token: str):
+    def drop_landing(token: str, request: Request):
         r = drop_row(token)
         if r is None:
             return page(drop_page.gone(), 410)
-        return HTMLResponse(drop_form(r, token), headers=DROP_HEADERS)
+        if face_gate(request, r, token):
+            with database() as db:
+                set_up = face_template(db, r['athlete_id']) is not None
+            return HTMLResponse(drop_page.face_page(r['athlete_name'], token, 'unlock' if set_up else 'enrol'), headers=FACE_HEADERS)
+        return HTMLResponse(drop_form(r, token, face=face_lock.enabled()), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
 
     @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
     def drop_manifest(token: str):
@@ -821,6 +995,8 @@ def install(app, router, ctx):
         r = drop_row(token)
         if r is None:
             return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return page(drop_page.face_needed(token), 401)
         part = None
         if part_key:
             part = athlete_folder.part(*part_key)
@@ -946,10 +1122,12 @@ def install(app, router, ctx):
         return {'need': need, 'done': done, 'next': 'baseline' if done < need else 'testing', 'today': filled}
 
     @app.get('/drop/{token}/checkin', include_in_schema=False)
-    def drop_checkin(token: str):
+    def drop_checkin(token: str, request: Request):
         r = drop_row(token)
         if r is None:
             return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return page(drop_page.face_needed(token), 401)
         aid, now = r['athlete_id'], utc()
         with LOCK, database() as db:
             st_ = checkin_state(db, aid, latest_plan(db, aid))
@@ -1007,6 +1185,8 @@ def install(app, router, ctx):
         r = drop_row(token)
         if r is None:
             return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return page(drop_page.face_needed(token), 401)
         form = await request.form()
         text = str(form.get('body') or '').strip()
         if text:
