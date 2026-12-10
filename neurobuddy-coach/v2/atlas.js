@@ -1802,8 +1802,33 @@
     injury_eeg: 'resting EEG recordings', morning_hr: 'morning recordings', event: 'competition results', injury_screen: 'screening sessions'};
 
   function say(who, text) { const last = st.intake.log.at(-1); if (who === 'bot' && last?.who === 'bot' && last.text === text) return; st.intake.log.push({who, text, at: Date.now()}); if (st.intake.log.length > 300) st.intake.log.splice(0, st.intake.log.length - 300); saveIntake(); renderIntakeLog(); }
+  // Owner 2026-12-10: the chat must be legible, spaced and numbered. Each Atlas message is numbered (1, 2, 3...) with
+  // its time; your answer sits under it, labelled. Lines become paragraphs, "• " lines a list, links are clickable.
+  const msgTime = at => at ? new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '';
+  const linkify = h => h.replace(/(https?:\/\/[^\s<]+[^\s<.,;:)])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  function msgBody(text) {
+    const out = [];
+    let list = [];
+    const flush = () => { if (list.length) { out.push(`<ul>${list.map(x => `<li>${x}</li>`).join('')}</ul>`); list = []; } };
+    for (const line of String(text).split('\n')) {
+      const t = line.trim();
+      if (!t) { flush(); continue; }
+      if (/^[•\-]\s/.test(t)) { list.push(linkify(esc(t.replace(/^[•\-]\s+/, '')))); continue; }
+      flush();
+      // a long line becomes short paragraphs of two sentences each
+      const sents = t.length > 200 ? t.split(/(?<=[.?!])\s+(?=[A-Z0-9"(])/) : [t];
+      for (let i = 0; i < sents.length; i += 2) out.push(`<p>${linkify(esc(sents.slice(i, i + 2).join(' ')))}</p>`);
+    }
+    flush();
+    return out.join('');
+  }
   function renderIntakeLog() {
-    $('intake-log').innerHTML = st.intake.log.map(m => `<div class="intake-msg ${m.who === 'coach' ? 'coach' : 'bot'}">${esc(m.text).replace(/\n/g, '<br>')}</div>`).join('');
+    let n = 0;
+    $('intake-log').innerHTML = st.intake.log.map(m => {
+      const coach = m.who === 'coach';
+      if (!coach) n++;
+      return `<div class="intake-msg ${coach ? 'coach' : 'bot'}"><div class="intake-msg-head">${coach ? '<span class="intake-who">Your answer</span>' : `<span class="intake-num" aria-label="Message ${n}">${n}</span><span class="intake-who">Atlas</span>`}<time>${esc(msgTime(m.at))}</time></div><div class="intake-msg-body">${msgBody(m.text)}</div></div>`;
+    }).join('');
     scrollChat();
   }
   const scrollChat = () => { const s = $('intake-scroll'); s.scrollTop = s.scrollHeight; };
