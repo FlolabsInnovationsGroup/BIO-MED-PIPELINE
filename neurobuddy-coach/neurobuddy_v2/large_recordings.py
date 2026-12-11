@@ -17,7 +17,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from .legacy_combined import Settings, BANDS, band_power
+from .legacy_combined import BANDS, band_power
 from .figure_tables import spec
 
 DEFAULT_THRESHOLD_MIB = 256

@@ -2045,13 +2045,6 @@ def install(app, base):
     def place_status():
         return places.status()
 
-    @router.get('/weather/now')
-    def weather_now(place_id: str = Query(..., max_length=20)):
-        try:
-            return environment.weather_now(place_id)
-        except adapter_base.AdapterInputError as exc:
-            raise HTTPException(502 if 'reached' in str(exc) or 'returned' in str(exc) else 400, str(exc))
-
     @router.get('/weather/at')
     def weather_at(place_id: str = Query(..., max_length=20), date: str = Query(..., max_length=10),
                    time: str = Query('12:00', max_length=5)):

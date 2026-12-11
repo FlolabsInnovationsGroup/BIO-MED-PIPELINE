@@ -1,5 +1,8 @@
-#!/usr/bin/env python3
-"""Neuro-buddy combined EEG + IONM analysis (research/engineering use only).
+"""Neuro-buddy combined EEG + IONM analysis functions (research/engineering use only).
+
+Shared building blocks used by analysis.py, large_recordings.py, reporting.py and the Atlas
+(injury, sleep_study). The original standalone command-line runner was removed in the
+2026-12-11 cleanup; the app runs everything through neurobuddy_v2.pipeline.
 
 Source components:
 * Original EEG pipeline: per-channel signal statistics, periodogram-derived
@@ -15,14 +18,9 @@ clinical intraoperative diagnoses. Rule-based classifications are unvalidated.
 """
 from __future__ import annotations
 
-import argparse
-import html
-import json
 import math
-import platform
-import subprocess
-from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib
@@ -65,64 +63,6 @@ class Settings:
 BANDS = {"delta": (0.5, 4.0), "theta": (4.0, 8.0),
          "alpha": (8.0, 13.0), "beta": (13.0, 30.0)}
 MARKER_MAP = {str(i + 10): str(i) for i in range(1, 7)}
-
-
-def choose_file_macos() -> Path:
-    if platform.system() != "Darwin":
-        raise ValueError("Provide an input file: python neurobuddy_combined_pipeline.py /path/to/recording.set")
-    script = ('tell application "Finder"\n'
-              'activate\n'
-              'set selectedFile to choose file with prompt "Select EEG / IONM recording"\n'
-              'return POSIX path of selectedFile\n'
-              'end tell')
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError("No EEG recording selected")
-    return Path(r.stdout.strip())
-
-
-def load_recording(path: Path) -> mne.io.BaseRaw:
-    p = str(path).lower()
-    if p.endswith(".set"):
-        reader = mne.io.read_raw_eeglab
-    elif p.endswith(".edf"):
-        reader = mne.io.read_raw_edf
-    elif p.endswith(".bdf"):
-        reader = mne.io.read_raw_bdf
-    elif p.endswith(".vhdr"):
-        reader = mne.io.read_raw_brainvision
-    elif p.endswith((".fif", ".fif.gz")):
-        reader = mne.io.read_raw_fif
-    else:
-        raise ValueError(f"Unsupported format: {path.suffix}. Supported: .set, .edf, .bdf, .vhdr, .fif[.gz]")
-    # Companion .fdt, .eeg, .vmrk and similar files must be in the expected location.
-    return reader(str(path), preload=True, verbose="ERROR")
-
-
-def channel_roles(raw: mne.io.BaseRaw) -> dict[str, str]:
-    roles = {}
-    for name, kind in zip(raw.ch_names, raw.get_channel_types()):
-        u = name.upper()
-        if "EOG" in u or u in {"HEOG", "VEOG"}:
-            role = "EOG"
-        elif "ECG" in u or "EKG" in u:
-            role = "ECG"
-        elif kind == "eeg":
-            role = "EEG"
-        else:
-            role = kind.upper()
-        roles[name] = role
-    return roles
-
-
-def metadata(raw: mne.io.BaseRaw) -> dict:
-    return {"n_channels": len(raw.ch_names), "n_samples": int(raw.n_times),
-            "sampling_frequency_hz": float(raw.info["sfreq"]),
-            "duration_seconds": float(raw.n_times / raw.info["sfreq"]),
-            "channel_names": list(raw.ch_names),
-            "channel_types": dict(zip(raw.ch_names, raw.get_channel_types())),
-            "annotation_count": len(raw.annotations),
-            "signal_unit": "V (EEG amplitudes, as returned by MNE)"}
 
 
 def prepare_filtered(raw: mne.io.BaseRaw, eeg_channels: list[str], cfg: Settings):
@@ -468,17 +408,6 @@ def outlier_audit(filtered: mne.io.BaseRaw, eeg_channels: list[str], quality: di
                    "rms_ratio_to_median_channel": ratio,
                    "outlier": bool(reasons), "review_reasons": reasons}
     return out
-
-
-def annotation_audit(raw: mne.io.BaseRaw) -> dict:
-    labels = [str(a) for a in raw.annotations.description]
-    onsets = np.asarray(raw.annotations.onset, dtype=float)
-    intervals = np.diff(np.sort(onsets))
-    return {"total_annotations": len(labels), "unique_descriptions": sorted(set(labels)),
-            "counts": dict(Counter(labels)),
-            "first_annotation_time": float(np.min(onsets)) if len(onsets) else None,
-            "last_annotation_time": float(np.max(onsets)) if len(onsets) else None,
-            "median_annotation_interval": float(np.median(intervals)) if len(intervals) else None}
 
 
 def extract_events(raw: mne.io.BaseRaw, cfg: Settings):
@@ -829,169 +758,3 @@ def save_graphs(out_dir: Path, raw: mne.io.BaseRaw,
     return result
 
 
-def h(value):
-    return html.escape(str(value), quote=True)
-
-
-def fmt(v):
-    if v is None:
-        return "N/A"
-    if isinstance(v, float):
-        return f"{v:.5g}"
-    return str(v)
-
-
-def html_table(rows: list[dict], fields: list[str] | None = None) -> str:
-    if not rows:
-        return "<p>No applicable results.</p>"
-    fields = fields or list(rows[0])
-    head = "".join(f"<th>{h(k.replace('_',' '))}</th>" for k in fields)
-    body = "".join("<tr>"+"".join(f"<td>{h(fmt(r.get(k)))}</td>" for k in fields)+"</tr>" for r in rows)
-    return f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
-
-
-def save_html(out_dir: Path, source: Path, report: dict, figures: dict[str, str]):
-    metric_rows = [{"channel": ch, **values} for ch, values in report["eeg_statistics_raw"].items()]
-    quality_rows = [{"channel": ch, **{k:v for k,v in q.items() if not isinstance(v, (list, dict))}}
-                    for ch, q in report["ionm_quality_filtered"].items()]
-    artifact_rows = [{"channel": ch,
-                      "artifact_flags": ", ".join(a.get("artifact_flags", [])),
-                      "transient_count": a.get("transient_count"),
-                      "stimulation_threshold_count": a.get("stimulation_threshold_count"),
-                      "line_noise_prominence_ratio": a.get("line_noise", {}).get("prominence_ratio")}
-                     for ch,a in report["ionm_artifacts"].items()]
-    evidence_rows = report["evidence_screening"]
-    figure_html = "".join(f'<section><h2>{h(title)}</h2><img src="{h(file)}" alt="{h(title)}"></section>'
-                          for title,file in figures.items())
-    stats = report["event_statistics"]
-    source_title = h(source.name)
-    css = """
-    :root{color-scheme:light}body{font:15px/1.55 -apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif;
-    background:#f4f6f9;color:#1e293b;margin:0}main{max-width:1400px;margin:auto;padding:24px}
-    h1{font-size:29px}h2{font-size:20px;margin:0 0 12px}section{background:white;padding:22px;border-radius:12px;
-    margin:18px 0;box-shadow:0 1px 4px #00000010}.table-scroll{overflow:auto;max-height:650px}
-    table{border-collapse:collapse;font-size:12px;white-space:nowrap;width:max-content;min-width:100%}
-    th,td{padding:8px 10px;text-align:left;border:1px solid #e4e7ee}th{background:#eaf0f5;position:sticky;top:0}
-    img{width:100%;max-width:1200px;display:block}small,.muted{color:#64748b}
-    code{padding:2px 5px;background:#f1f5f9;border-radius:3px}
-    """
-    summary = report["metadata"]
-    document = f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Neuro-buddy Combined EEG + IONM Report</title>
-    <style>{css}</style></head><body><main><h1>Neuro-buddy: EEG + IONM report</h1>
-    <p class="muted">Research / engineering screening only. Not a clinical IONM diagnosis.</p>
-    <section><h2>Dataset</h2><p><b>File:</b> {source_title}</p>
-    <p><b>Channels:</b> {summary['n_channels']} total; {len(report['eeg_statistics_raw'])} EEG &nbsp;
-    <b>Sampling:</b> {summary['sampling_frequency_hz']:.3f} Hz &nbsp;
-    <b>Duration:</b> {summary['duration_seconds']:.2f} seconds</p>
-    <p><b>EEG statistics:</b> unfiltered recording (including 0.5–1 Hz delta).
-    <b>IONM quality & event statistics:</b> band-pass filtered EEG.</p>
-    <p><b>Events:</b> {h(report['event_source'])}. <b>Accepted epochs:</b> {report['epochs']['accepted_epochs']}.</p>
-    <p><b>Amplitude units:</b> original values in volts (V) in JSON/tables; waveform graphs use µV.</p></section>
-    <section><h2>Original EEG statistical + spectral metrics</h2>
-    <p class="muted">Periodogram PSD integrated over each band; frequencies in Hz, powers in V².</p>
-    {html_table(metric_rows)}</section>
-    <section><h2>IONM channel quality on filtered EEG</h2>
-    <p class="muted">SNR is a difference-based proxy and the grade is heuristic, not validated.</p>
-    {html_table(quality_rows)}</section>
-    <section><h2>Artifact detection</h2>
-    <p class="muted">Artifact detection is not artifact removal. Mains noise is assessed on original (unfiltered) EEG.</p>
-    {html_table(artifact_rows)}</section>
-    <section><h2>Event trial statistics</h2>{html_table(report['event_trial_statistics'])}</section>
-    <section><h2>Kruskal-Wallis / Bonferroni</h2>{html_table(stats)}</section>
-    <section><h2>Evidence screening</h2>{html_table(evidence_rows)}</section>
-    {figure_html}
-    <section><p>Complete machine-readable details: <code>combined_evidence_report.json</code>.</p>
-    <small>Interpretation warning: amplitude excursions, event codes, and heuristic confidence cannot alone establish physiological cause.</small></section>
-    </main></body></html>'''
-    (out_dir/"combined_eeg_ionm_report.html").write_text(document, encoding="utf-8")
-
-
-def run_pipeline(source: Path, output_dir: Path | None = None,
-                 cfg: Settings | None = None):
-    cfg = cfg or Settings()
-    source = Path(source).expanduser().resolve()
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    out_dir = (Path(output_dir).expanduser().resolve() if output_dir is not None else
-               source.parent / (source.stem + "_NEUROBUDDY_COMBINED_REPORT"))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[1/9] Loading {source.name}")
-    raw = load_recording(source)
-    roles = channel_roles(raw)
-    eeg_channels = [ch for ch in raw.ch_names if roles[ch] == "EEG"]
-    if not eeg_channels:
-        raise ValueError("No channels identified as EEG. Check original channel types and names.")
-    print(f"[2/9] Keeping {len(eeg_channels)} EEG channels; filtering separate copy")
-    filtered, actual_lowpass = prepare_filtered(raw, eeg_channels, cfg)
-    print("[3/9] Calculating original EEG metrics on raw signals")
-    eeg_stats = {ch: eeg_statistics(raw.get_data(picks=[ch])[0], raw.info["sfreq"])
-                 for ch in eeg_channels}
-    print("[4/9] IONM channel-quality, outlier and artifact audits")
-    quality = quality_audit(filtered, eeg_channels, cfg)
-    outliers = outlier_audit(filtered, eeg_channels, quality, cfg)
-    artifacts = artifact_audit(raw, filtered, eeg_channels, cfg)
-    print("[5/9] Reading event annotations and building epochs")
-    annotations = annotation_audit(raw)
-    event_array, event_ids, pairs, event_source = extract_events(raw, cfg)
-    epochs, epoch_counts = make_epochs(filtered, raw, event_array, event_ids, cfg, quality, artifacts)
-    print(f"[6/9] Calculating event statistics ({epoch_counts['accepted_epochs']} accepted epochs)")
-    records = event_response_records(epochs, quality, cfg)
-    trials = trial_statistics(records)
-    comparisons = statistical_comparisons(records, cfg)
-    evidence = evidence_summary(quality, artifacts, records, cfg)
-    print("[7/9] Generating plots")
-    figures = save_graphs(out_dir, raw, filtered, eeg_channels, eeg_stats, quality,
-                          records, comparisons, cfg)
-    print("[8/9] Writing JSON + HTML reports")
-    report = {
-        "pipeline": "Neuro-buddy Combined EEG + IONM v1.0",
-        "analysis_type": "Research/engineering only; not validated for clinical use",
-        "source_recording": str(source),
-        "parameters": {**asdict(cfg), "effective_low_pass_hz": actual_lowpass},
-        "metadata": metadata(raw), "channel_roles": roles,
-        "eeg_statistics_raw": eeg_stats,
-        "ionm_quality_filtered": quality, "ionm_outliers_filtered": outliers,
-        "ionm_artifacts": artifacts,
-        "annotations": annotations, "validated_marker_event_pairs": pairs,
-        "event_source": event_source, "event_classes": event_ids,
-        "epochs": epoch_counts, "event_response_records": records,
-        "event_trial_statistics": trials, "event_statistics": comparisons,
-        "evidence_screening": evidence, "figures": figures,
-        "warnings": [
-            "SNR is an uncalibrated difference-power proxy, not physical SNR.",
-            "Filtering does not itself remove ocular, muscle, or motion artifacts.",
-            "Artifact-based epoch rejection is heuristic and may reject real responses.",
-            "Evidence classes are screening labels, not diagnoses or calibrated probabilities.",
-            "Markers 11-16 paired with 1-6 have no inferred biological meaning.",
-            "Frequency-band results require sufficient sampling rate and recording duration.",
-            "Spectral statistics are from original recording; quality/event metrics from filtered EEG.",
-        ]}
-    json_path = out_dir/"combined_evidence_report.json"
-    json_path.write_text(json.dumps(safe_json(report), indent=2, allow_nan=False), encoding="utf-8")
-    save_html(out_dir, source, report, figures)
-    print(f"[9/9] Complete: {out_dir}")
-    return report, out_dir
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Neuro-buddy: combined EEG and IONM analysis")
-    parser.add_argument("file", nargs="?", help="EEG recording (.set/.edf/.bdf/.vhdr/.fif); macOS Finder if omitted")
-    parser.add_argument("--output", type=Path, help="Output folder")
-    parser.add_argument("--mains", type=float, choices=[50.0, 60.0], default=60.0,
-                        help="Electrical mains frequency (50 or 60 Hz; default 60)")
-    parser.add_argument("--events", choices=["auto", "paired", "annotations"], default="auto",
-                        help="Auto mapped marker pairs, or discrete annotations")
-    parser.add_argument("--keep-flagged-epochs", action="store_true",
-                        help="Do not discard event epochs flagged as transient-contaminated")
-    args = parser.parse_args()
-    source = Path(args.file) if args.file else choose_file_macos()
-    cfg = Settings(mains_frequency_hz=args.mains, event_mode=args.events,
-                   reject_flagged_epochs=not args.keep_flagged_epochs)
-    _, output = run_pipeline(source, args.output, cfg)
-    print("HTML report:", output / "combined_eeg_ionm_report.html")
-    print("JSON report:", output / "combined_evidence_report.json")
-
-
-if __name__ == "__main__":
-    main()

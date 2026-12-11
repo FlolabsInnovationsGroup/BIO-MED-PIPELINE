@@ -1,33 +1,22 @@
-# Neurobuddy Coach Atlas v0.3.1 · EEG Shelf Workspace (Upload and HTML Report Fixes)
+# Neurobuddy EEG engine and app server (inside the Bio-Med Pipeline Atlas)
 
-**Frontend:** The original pre-Repository three-tab Neurobuddy dark-theme website.
-**Scientific backend:** The latest delivered standalone **Neurobuddy v0.7.1 Optimized** pipeline, with localized experimental artifact screening, optimized spectral analysis, bounded-memory streaming, longitudinal athlete analysis, interactive report output and 0.7.1 provenance.
+This folder holds the whole Atlas app: the FastAPI server (`backend/`), the page (`Index.html`, `v2/`) and the
+Neurobuddy v0.7.1 EEG engine (`neurobuddy_v2/`), which is pipeline **P02 Neural & cognitive**. The Atlas pipelines live
+in `backend/atlas/` (API `/api/v3`); see the repository root README and `docs/ATLAS_STATUS.md`. This README covers the
+P02 EEG workspace and the server set-up.
 
-This project is the **central Dataset Library as Repository** concept. It is not the earlier separate Repository/EEG Collection interface. All data shown in the actual Library is backed by local SQLite and files, not fake browser-only cards.
+## Run locally
 
-## Run locally on Mac / Linux
+Use `bash start.command` from the repository root (Windows: `start.bat` in this folder). It creates `.venv`, installs
+`requirements.txt` and serves **http://127.0.0.1:8765/**. Do not open `Index.html` directly or through VS Code Live
+Server: the page needs the FastAPI server. The app creates `data/coach.sqlite3`, `data/recordings/<uuid>/` and
+`data/reports/<job-uuid>/` at first run. Set `NEUROBUDDY_DATA_DIR` to put the data elsewhere.
 
-From the folder containing `Neurobuddy_Coach_v0.3.1_Import_Report_Fixes.zip`:
-
-```bash
-unzip Neurobuddy_Coach_v0.3.1_Import_Report_Fixes.zip
-cd Neurobuddy_Coach_v0.3.1_Import_Report_Fixes
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --reload
-```
-
-Open **http://127.0.0.1:8765/**. Do **not** launch `Index.html` through VS Code Live Server, as scientific data and persistent state require FastAPI. Windows: create a venv with `py -m venv .venv`, activate with `.venv\Scripts\activate`, and use `python -m ...` for the rest.
-
-The app creates `data/coach.sqlite3`, `data/recordings/<uuid>/` and `data/reports/<job-uuid>/` at first run. Set `NEUROBUDDY_DATA_DIR` before starting to redirect persistence.
-
-## Three-tab website
+## P02 EEG workspace (Dataset Library, Analysis, Advanced Analysis)
 
 1. **Dataset Library (central Repository)**: team and athlete folders, per-athlete EEG shelves, global `TEST TYPE` and `FILE TYPE` selectors, local Downloads import, read-only OpenNeuro context window, task-aware input slots, and drag targets for single EEG, athlete, or team processing.
 2. **Analysis**: queued/running/completed jobs; direct links to the original generated pipeline HTML reports for GENERAL, ODDBALL, MOTOR, SLEEP, and longitudinal athlete comparisons; team-batch links to each completed athlete's report. The website no longer rebuilds a truncated results preview.
-3. **Advanced Analysis**: draggable/selectable team and athlete result packages, local JSON preview/download, and AI analysis. Drag an Athlete or Team into the processing area to send every baseline statistic and the testing comparison, or drag one generated HTML report (or a report `.html` file), then press **Process with AI**. The external AI analysis API lists the metrics outside and within ±3 SD of baseline side by side with their z-scores, and what the changes may be related to (recovery, fatigue, sleep, stress, attention). The API is a placeholder until FloLabs supplies it: set `NEUROBUDDY_AI_API_URL` (and optionally `NEUROBUDDY_AI_API_KEY`) to enable it. See `docs/AI_ANALYSIS_API.md` for the request/response contract and `tools/mock_ai_api.py` for a local stand-in.
+3. **Advanced Analysis**: draggable/selectable team and athlete result packages, local JSON preview/download, and AI analysis. Drag an Athlete or Team into the processing area to send every baseline statistic and the testing comparison, or drag one generated HTML report, then press **Process with AI**. The external AI analysis API lists the metrics outside and within ±3 SD of baseline side by side with their z-scores, and what the changes may be related to (recovery, fatigue, sleep, stress, attention). The API is a placeholder until FloLabs supplies it: set `NEUROBUDDY_AI_API_URL` (and optionally `NEUROBUDDY_AI_API_KEY`) to enable it. See `docs/AI_ANALYSIS_API.md` for the request/response contract and `tools/mock_ai_api.py` for a local stand-in.
 
 ## Coach workflow
 
@@ -56,8 +45,8 @@ The app creates `data/coach.sqlite3`, `data/recordings/<uuid>/` and `data/report
 - `backend/shelves.py`: additive schema migration, real central Repository endpoints, upload/validation logic, batched local athlete and team analysis, and read-only OpenNeuro GraphQL proxy.
 - `neurobuddy_v2/`: optimized v0.7.1 scientific engine. **The one targeted comparative fix is forwarding the requested artifact/mains settings to both baseline and testing recordings**. Calculations are otherwise retained from the optimized pipeline.
 - `v2/shelf-ui.js`: component-free dynamic shelf tree, task-aware file slots, Downloads/import dialog, OpenNeuro viewer, persistent actions and drag sources.
-- `v2/app.js`: original three views, processing drop target, scientific report views and Advanced Analysis package selection.
-- `v2/styles.css`: the pre-Repository dark theme and new shelf components.
+- `v2/app.js`: the three EEG views, processing drop target, scientific report views and Advanced Analysis package selection.
+- `v2/styles.css`: the dark theme and shelf components. Atlas views use `v2/atlas.js` and `v2/atlas.css`.
 
 A shelf uses a stable UUID in the existing `recordings` table (added `task_type`, `origin`, `dataset_ref` columns). Child `recording_files` records reference real data under `data/recordings/<shelf uuid>/`. Teams, athletes and jobs continue to use original tables. Existing databases are migrated additively, not reset. Run tasks use `ThreadPoolExecutor(max_workers=1)` to control peak memory; a single Team job processes eligible athletes sequentially, with results kept separate.
 
@@ -81,7 +70,7 @@ A shelf uses a stable UUID in the existing `recordings` table (added `task_type`
 | Advanced reports index (including team batch) | `GET /api/v2/shelf-advanced` |
 | OpenNeuro snapshot | `GET /api/v2/openneuro/{dataset_id}` |
 | OpenNeuro folder tree | `GET /api/v2/openneuro/{dataset_id}/tree?tag=1.0.0&tree=<id>` |
-| Resolve one recording's bundle without downloading the signal | `POST /api/v2/openneuro/resolve-recording` |
+| Resolve one recording's bundle without downloading the signal (API only, the page does not call it) | `POST /api/v2/openneuro/resolve-recording` |
 | Import that bundle into a shelf | `POST /api/v2/openneuro/import-recording` |
 | Import progress | `GET /api/v2/import-jobs/{job_id}` |
 | Cancel or retry an import | `POST /api/v2/import-jobs/{job_id}/cancel` and `POST /api/v2/import-jobs/{job_id}/retry` |
@@ -121,12 +110,12 @@ Oura data is never sent to the AI analysis. Set `ATLAS_PUBLIC_BASE_URL` so the l
 ## Testing
 
 ```bash
-python -m pytest -q tests/
+python -m pytest -q
 ```
 
-Latest project verification: **81 passed, 3 skipped**, plus one pre-existing failure in `tests/scientific/test_optimization_equivalence.py::test_batched_line_handles_nonfinite_and_unassessable` (a float mismatch under NumPy 2.5.5; the scientific engine was not edited to chase it). With `NEUROBUDDY_LIVE_OPENNEURO=1`, `tests/test_openneuro_live.py` passed: snapshot and tree reads, task resolution for ds003061, ds002336, and ds007181, and a full ds003061 download that v0.7.1 classified as oddball. A separate Chromium end-to-end test opened one native picker, selected a `.fif` file once, uploaded it to a real shelf, analyzed it through v0.7.1, and verified its generated HTML report returned HTTP 200. This includes original coach integration tests, new shelf CRUD/upload/comparison/team-batch/connector mocked API tests, and the optimized pipeline's scientific regression suite. The three skipped tests require unavailable real-data fixtures. Scientific processing was also verified on a synthetic EEGLAB `.set` and `.fif` recordings. A Chromium GUI test verified team and athlete creation, shelf creation, task-selection behavior, import dialog and tab navigation without JS exceptions.
-
-Screenshots: `Screenshot_Dataset_Library.png` and `Screenshot_Analysis.png` show the corrected actual UI. Other screenshots include `Screenshot_Import_Menu.png`, `Screenshot_OpenNeuro_Connector.png`, and `Screenshot_Advanced.png`. The `.set` visible in the screenshot is a **valid synthetic demonstration recording**, not athlete data. The connector screenshot shows only the input viewer, not a live loaded dataset.
+The suite covers the EEG engine's scientific regression tests, the shelf and job API, every Atlas pipeline (known-answer
+tests in `tests/atlas/`) and the connectors (mocked). Three EEG tests are skipped without real-data fixtures.
+`NEUROBUDDY_LIVE_OPENNEURO=1` also runs `tests/test_openneuro_live.py` against openneuro.org.
 
 ## Remaining development priorities
 
@@ -134,12 +123,3 @@ Screenshots: `Screenshot_Dataset_Library.png` and `Screenshot_Analysis.png` show
 - Dynamic completeness checks for embedded event markers, `.fdt` external pointers and BrainVision companions, rather than depending on later pipeline failure.
 - Formal per-experiment quality/eligibility policies, including channels and events, before claiming a valid task-specific metric.
 - Full integration of scientific provenance, clinical validation, authentication, user management and encrypted production data storage.
-
-See `docs/FRONTEND_IMPLEMENTATION_PLAN.md` for detailed phased Cursor milestones.
-
-## v0.3.1 website corrections
-
-- **Downloads:** Removed the mixed `showOpenFilePicker()`/`input.click()` fallback. A single native `<input type="file">` opens synchronously from the user action. One selection starts upload; server errors appear inside the modal, and Retry reuses the selected File objects without requiring another trip through the file picker. The component preserves the newly created shelf ID if an upload fails, preventing duplicate shelves when retrying.
-- **Shelf controls:** Removed the redundant `Select Shelf` button from the shelf footer. The shelf header's **Open** and gear controls still select shelves. Drag / Test EEG, add-file slots, task classification, and deletion are preserved.
-- **Analysis:** Removed the re-created, truncated JSON metric/figure preview. Each completed single EEG run links directly to its real `report.html`; each longitudinal run links to `athlete_report.html` and to its individual baseline/test HTML reports, with original ZIP/CSV/JSON downloads; team batches link to each completed athlete's HTML report. The scientific reports and backend artifact-serving endpoint are unchanged.
-- **Scope:** No scientific engine modules, SQLite schema or API endpoints were changed in v0.3.1. The central three-tab layout, uploads of companion/event files, longitudinal strict compatibility checks, Advanced Analysis packages, and read-only OpenNeuro browsing remain as before.

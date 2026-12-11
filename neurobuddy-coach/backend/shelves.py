@@ -6,7 +6,6 @@ in the UI represents event/annotation sidecars, not a fictitious .object format.
 from __future__ import annotations
 import json
 import math
-import os
 import re
 import shutil
 from pathlib import Path
@@ -22,7 +21,6 @@ from neurobuddy_v2.comparative import baseline_minimum
 TASKS = ('oddball','motor','sleep','unspecified')
 TYPES = ('baseline','testing')
 SIGNALS = ('.set','.edf','.bdf','.vhdr','.fif','.fif.gz')
-SIDECARS = ('.fdt','.eeg','.vmrk','.tsv','.csv','.json','.txt')
 MAX_FILES = 24
 OPENNEURO_API = 'https://openneuro.org/crn/graphql'
 

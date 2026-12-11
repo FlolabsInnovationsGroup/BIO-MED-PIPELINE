@@ -65,24 +65,6 @@ class _Resp(io.BytesIO):
         return False
 
 
-def test_weather_now_picks_nearest_hour_and_keeps_credit():
-    doc = {'properties': {'meta': {'updated_at': '2026-12-06T00:00:00Z'}, 'timeseries': [
-        {'time': '2026-12-06T12:00:00Z', 'data': {'instant': {'details': {'air_temperature': 9.0, 'relative_humidity': 80.0, 'wind_speed': 4.0}},
-                                                  'next_1_hours': {'details': {'precipitation_amount': 0.2}}}},
-        {'time': '2026-12-06T13:00:00Z', 'data': {'instant': {'details': {'air_temperature': 11.0, 'relative_humidity': 70.0, 'wind_speed': 5.0}}}},
-        {'time': '2026-12-06T23:00:00Z', 'data': {'instant': {'details': {'air_temperature': 4.0, 'relative_humidity': 90.0, 'wind_speed': 2.0}}}}]}}
-    seen = {}
-
-    def opener(req, timeout):
-        seen['url'], seen['ua'] = req.full_url, req.get_header('User-agent')
-        return _Resp(json.dumps(doc).encode())
-    env._CACHE.clear()
-    w = env.weather_now(LON, opener=opener, now=datetime(2026, 12, 6, 12, 20, tzinfo=timezone.utc))
-    assert (w['temp_c'], w['rh_pct'], w['precip_mm'], w['today_max_c'], w['today_min_c']) == (9.0, 80.0, 0.2, 11.0, 4.0)
-    assert 'lat=51.5085&lon=-0.1257' in seen['url'] and seen['ua'].startswith('AtlasWeatherClient')
-    assert 'MET Norway' in w['credit'] and w['source'] == 'met_norway'
-
-
 def test_places_search():
     assert places.search('denver')[0]['label'] == 'Denver, US (CO)'
     assert places.search('london')[0]['country'] == 'GB'

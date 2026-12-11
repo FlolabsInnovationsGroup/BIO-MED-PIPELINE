@@ -6,13 +6,7 @@
   const $ = id => document.getElementById(id);
   const BASE = '/api';
   const html = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  const fmt = v => v===null||v===undefined?'Not available':typeof v==='number'?Number(v).toPrecision(5).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''):String(v);
-  const state = {tab:'library',library:{teams:[]},preview:null,jobs:[],advanced:{teams:[]},target:null,selectedJob:null,advancedSelection:null,busy:false,aiReport:null,aiStatus:null,aiBusy:false,aiResult:null};
-  const LIBRARY_TRANSFER_MIME = 'application/x-neurobuddy-library+json';
-  const LIBRARY_TRANSFER_SCHEMA = 'neurobuddy.library-transfer/1';
-  const signalExt = ['.set','.edf','.bdf','.vhdr','.fif','.fif.gz'];
-  const isSignal = n => signalExt.some(ext => (n||'').toLowerCase().endsWith(ext));
-  const fmtSize = bytes => bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
+  const state = {tab:'library',library:{teams:[]},jobs:[],advanced:{teams:[]},target:null,selectedJob:null,advancedSelection:null,busy:false,aiReport:null,aiStatus:null,aiBusy:false,aiResult:null};
   const badge = (value) => `<span class="status ${['completed','ready','COMPLETE','Within range'].includes(value)?'ready':['failed','Abnormal'].includes(value)?'fail':''}">${html(value||'unknown').replaceAll('_',' ')}</span>`;
   const artifactUrl = (id,path) => `/api/v2/artifacts/${encodeURIComponent(id)}/${path.split('/').map(encodeURIComponent).join('/')}`;
   async function api(path,options={}){
@@ -40,86 +34,6 @@
     if(tab==='library')safe(loadLibrary);
     if(tab==='analysis')safe(loadJobs);
     if(tab==='advanced')safe(loadAdvanced);
-  }
-  const receiverMarkup = () => `<div class="library-receiver" role="region" aria-label="Repository hierarchy drop reception area">
-      <span class="receiver-icon" aria-hidden="true">⇩</span>
-      <strong>Drop a Repository hierarchy here</strong>
-      <p>Team <span aria-hidden="true">→</span> Athlete <span aria-hidden="true">→</span> Baseline / Testing EEG</p>
-      <div class="receiver-folder-path" aria-hidden="true"><span>▱ Team</span><span>♙ Athlete</span><span>◫ Baseline</span><span>◫ Testing</span></div>
-      <small>Receiver ready · Repository not connected yet</small>
-    </div>`;
-  function renderLibrary(){ window.NeurobuddyShelf.render(); renderTarget(); }
-  // Future Repository contract. Metadata is intentionally preview-only here; never
-  // mark a recording ready or execute an EEG analysis without server-side source data.
-  function parseLibraryTransfer(input){
-    const payload=typeof input==='string'?JSON.parse(input):input;
-    if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.schema_version!==LIBRARY_TRANSFER_SCHEMA)
-      throw new Error('Unsupported Repository object. Expected '+LIBRARY_TRANSFER_SCHEMA+'.');
-    if(!Array.isArray(payload.teams)||!payload.teams.length||payload.teams.length>100)
-      throw new Error('Transfer must contain 1–100 teams.');
-    let athleteCount=0,recordingCount=0;
-    const cleanName=(value,kind)=>{
-      if(typeof value!=='string'||!value.trim()||value.length>220)throw new Error('Invalid '+kind+' name.');
-      return value.trim();
-    };
-    const teams=payload.teams.map((team,ti)=>{
-      const name=cleanName(team?.name,'team');
-      if(!Array.isArray(team.athletes)||team.athletes.length>500)throw new Error('Invalid athletes list in '+name+'.');
-      return {id:'preview-team-'+ti,name,athletes:team.athletes.map((athlete,ai)=>{
-        athleteCount++;
-        if(athleteCount>1000)throw new Error('Hierarchy exceeds the athlete preview limit.');
-        const aName=cleanName(athlete?.name,'athlete');
-        const recordings=[];
-        for(const classification of ['baseline','testing']){
-          const shelves=athlete[classification]??[];
-          if(!Array.isArray(shelves))throw new Error('Invalid '+classification+' shelves for '+aName+'.');
-          for(const shelf of shelves){
-            recordingCount++;
-            if(recordingCount>3000)throw new Error('Hierarchy exceeds the EEG shelf preview limit.');
-            const source_name=cleanName(shelf?.name??shelf?.source_name,'EEG shelf');
-            if(shelf.files!==undefined&&!Array.isArray(shelf.files))throw new Error('Invalid EEG file list.');
-            const files=(shelf.files??[]).slice(0,25).map(file=>({
-              name:cleanName(typeof file==='string'?file:file?.name,'file'),
-              size_bytes:typeof file==='object'&&Number.isSafeInteger(file?.size_bytes)&&file.size_bytes>=0?file.size_bytes:0
-            }));
-            recordings.push({id:'preview-rec-'+recordingCount,classification,source_name,files,task:{status:'preview'}});
-          }
-        }
-        return {id:'preview-athlete-'+ti+'-'+ai,name:aName,recordings};
-      })};
-    });
-    return {teams};
-  }
-  function receiveLibraryTransfer(input){
-    const preview=parseLibraryTransfer(input);
-    state.preview=preview;state.target=null;
-    renderLibrary();
-    notify(`Received ${preview.teams.length} team(s) as a folder-layout preview. EEG files are not imported until the Repository is connected.`,'success');
-    return {accepted:true,preview_only:true,team_count:preview.teams.length};
-  }
-  function installLibraryReceiver(){
-    const panel=$('library-reception-panel');
-    panel.addEventListener('dragover',e=>{
-      if(!e.dataTransfer||![...e.dataTransfer.types].includes(LIBRARY_TRANSFER_MIME))return;
-      e.preventDefault();e.dataTransfer.dropEffect='copy';panel.classList.add('library-drag-over');
-    });
-    panel.addEventListener('dragleave',e=>{if(!panel.contains(e.relatedTarget))panel.classList.remove('library-drag-over');});
-    panel.addEventListener('drop',e=>{
-      panel.classList.remove('library-drag-over');
-      if(!e.dataTransfer||![...e.dataTransfer.types].includes(LIBRARY_TRANSFER_MIME))return;
-      e.preventDefault();
-      try{
-        const data=e.dataTransfer.getData(LIBRARY_TRANSFER_MIME);
-        if(data.length>2_000_000)throw new Error('Repository object is too large for a folder-layout preview.');
-        receiveLibraryTransfer(data);
-      }catch(err){notify('Repository hierarchy rejected: '+err.message,'error');}
-    });
-    // Entry point for a future same-page Repository integration. No Repository code is shipped.
-    window.NeurobuddyLibraryReceiver=Object.freeze({mimeType:LIBRARY_TRANSFER_MIME,schemaVersion:LIBRARY_TRANSFER_SCHEMA,receive:receiveLibraryTransfer});
-    window.addEventListener('neurobuddy:library-transfer',e=>{
-      try{receiveLibraryTransfer(e.detail);}catch(err){notify('Repository hierarchy rejected: '+err.message,'error');}
-    });
-    $('clear-library-preview').addEventListener('click',()=>{state.preview=null;renderLibrary();notify('Layout preview cleared. The local dataset was not changed.');});
   }
   async function loadLibrary(){await window.NeurobuddyShelf.refresh();}
   function findAthlete(id){for(const t of state.library.teams){const a=t.athletes.find(x=>x.id===id);if(a)return {team:t,athlete:a};}return null;}

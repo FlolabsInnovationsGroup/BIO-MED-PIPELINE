@@ -444,16 +444,6 @@ def weather_at(place_id, day: str, hhmm: str | None, opener=None, now: datetime 
     return w
 
 
-def weather_now(place_id, opener=None, now: datetime | None = None) -> dict:
-    """Today's weather for this hour (kept for the older button and API)."""
-    p = places.get(place_id)
-    if p is None:
-        raise AdapterInputError('Pick the place from the list first.')
-    now = now or datetime.now(timezone.utc)
-    local = now.astimezone(ZoneInfo(p['timezone']))
-    return weather_at(place_id, local.date().isoformat(), local.strftime('%H:%M'), opener, now)
-
-
 def weather_source_text(w: dict) -> str:
     """One line for the report: where the weather values came from."""
     at = (' for the session at ' + w['session_time'] + ' local') if w.get('session_time') else ''

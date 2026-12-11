@@ -6,7 +6,6 @@ CSV and embedded into the self-contained HTML for paginated inspection.
 """
 from __future__ import annotations
 
-from collections import Counter
 import math
 import numpy as np
 from scipy import signal
