@@ -127,3 +127,33 @@ def test_critical_speed_card_uses_history_within_60_days():
             sess('2026-11-12', 600, 2000, 'steady')]  # not an all-out effort: dropped
     html = en.EnduranceAdapter._cs_html({'_history_sessions': hist, 'sessions': [sess('2026-11-20', 420, 4.5 * 420 + 200)]})
     assert '4.50 m/s' in html and '200 m' in html and '3 efforts' in html and '16.2 km/h' in html
+
+
+# ---------------------------------------------------------------- round 2 (owner 2026-12-11 05:48Z)
+def test_t30_and_end_pct_max_known_answer():
+    from backend.atlas import cardio
+    # SYNTHETIC: HR = 160 exp(-(t)/50) after exercise -> ln HR slope -1/50 -> T30 = 50 s exactly
+    rec = [(100 + t, 160 * math.exp(-t / 50)) for t in range(0, 121, 5)]
+    assert cardio.t30_fit(rec, 100)['t30_s'] == pytest.approx(50)
+    assert cardio.t30_fit(rec[:3], 100) is None                     # too short
+    assert cardio.end_pct_max(171, 180) == pytest.approx(95) and cardio.end_pct_max(171, 180, 190) == pytest.approx(90)
+
+
+def test_o2_pulse_known_answer():
+    from backend.atlas import vo2
+    means = [(30.0, 3.0, 5), (60.0, 3.6, 5)]                       # L/min
+    hr = [(t, 150.0) for t in range(0, 61, 5)]
+    out = vo2.o2_pulse_series(means, hr, 30.0, 'L/min', None)
+    assert out[0][1] == pytest.approx(20.0) and out[1][1] == pytest.approx(24.0)
+    assert vo2.o2_pulse_series(means, hr, 30.0, 'mL/kg/min', None) == []   # relative VO2 without mass: no O2 pulse
+
+
+def test_hrv_hr_pattern_known_answer():
+    from backend.atlas import recovery as rc
+    days = [f'2026-11-0{k}' for k in range(1, 7)]
+    lnr = list(zip(days, [4.0, 4.0, 4.0, 4.4, 4.4, 4.4]))
+    rhr = list(zip(days, [50.0, 50.0, 50.0, 45.0, 45.0, 45.0]))
+    pat = rc.hrv_hr_pattern(lnr, rhr)
+    d, x, y, n = pat[-1]                                          # last 7 days = all 6 mornings -> equals the overall mean
+    assert d == '2026-11-06' and n == 6 and x == pytest.approx(0) and y == pytest.approx(0)
+    assert pat[0][0] == '2026-11-03' and pat[0][1] == pytest.approx((50 - 47.5) / 47.5 * 100)

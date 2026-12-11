@@ -62,6 +62,26 @@ def rolling_ln_rmssd(days: list[tuple[str, float]], window: int = 7) -> list[tup
     return out
 
 
+def hrv_hr_pattern(lnr: list[tuple[str, float]], rhr: list[tuple[str, float]], window: int = 7) -> list[tuple[str, float, float, int]]:
+    """Buchheit 2014 (Front Physiol 5:73) HRV-HR pattern: for each morning, the 7-day mean of resting HR and of ln RMSSD,
+    as % difference from the mean of ALL mornings on file. Needs both values on the same mornings and 3+ mornings in
+    the window. Returns (date, % RHR change, % lnRMSSD change, n)."""
+    from datetime import date as _d
+    both = {d: (v, dict(rhr)[d]) for d, v in lnr if d in dict(rhr)}
+    if len(both) < 3:
+        return []
+    m_l = sum(v for v, _ in both.values()) / len(both)
+    m_h = sum(h for _, h in both.values()) / len(both)
+    pts = sorted((_d.fromisoformat(d), v, h) for d, (v, h) in both.items())
+    out = []
+    for d, _, _ in pts:
+        w = [(v, h) for d2, v, h in pts if 0 <= (d - d2).days < window]
+        if len(w) >= 3:
+            ml, mh = sum(v for v, _ in w) / len(w), sum(h for _, h in w) / len(w)
+            out.append((d.isoformat(), (mh - m_h) / m_h * 100, (ml - m_l) / m_l * 100, len(w)))
+    return out
+
+
 def sleep_regularity_index(nights: list[tuple[str, int, int]]) -> tuple[float | None, int]:
     """nights: (wake date, bed minute after midnight, wake minute). Sleep Regularity Index (Phillips et al. 2017): the
     chance of being in the same state (in bed / up) at two times 24 h apart, scaled to -100..100 (100 = identical days).
@@ -586,7 +606,25 @@ class MorningHeartAdapter(_TypedAdapter):
                       f'<p>7-day mean ln RMSSD {num(last[1])} ({last[3]} morning(s)); week-to-week variation (CV) {cv}.</p>'
                       '<p class="note">Dots: mornings on file. Dashed: mean of the mornings in the last 7 days. The weekly '
                       'mean and its coefficient of variation follow training adaptation better than single mornings (Plews '
-                      'et al., Sports Med 2013). Shown for context, not flagged.</p>')
+                      'et al., Sports Med 2013). Shown for context, not flagged.</p>' + self._pattern_html(a))
+
+    @staticmethod
+    def _pattern_html(a):
+        hist, sess = a.get('_history_sessions') or [], a['sessions'][0]
+        pat = hrv_hr_pattern(_dated(hist, sess, 'heart.ln_rmssd'), _dated(hist, sess, 'heart.resting_hr_bpm'))
+        if not pat:
+            return ''
+        svg = render.scatter_svg([(x, y, f'{d}: resting HR {x:+.1f} %, ln RMSSD {y:+.1f} % ({n} mornings)') for d, x, y, n in pat],
+                                 title='HRV and resting heart rate pattern', x_label='Resting HR, 7-day mean vs all mornings (%)',
+                                 y_label='ln RMSSD, 7-day mean vs all mornings (%)',
+                                 quadrants=('HRV up, HR down: coping well', 'Both up', 'Both down: check fatigue (saturation)',
+                                            'HRV down, HR up: possible fatigue'))
+        d, x, y, _ = pat[-1]
+        return ('<h3>HRV and resting heart rate pattern</h3>' + svg +
+                f'<p>Latest week ({esc(d)}): resting HR {x:+.1f} %, ln RMSSD {y:+.1f} % against the mean of all mornings on file.</p>'
+                '<p class="note">Each dot is a rolling 7-day mean (red: latest). Reading HRV and resting HR together tells '
+                'apart patterns that one value alone hides (Buchheit, Front Physiol 2014). The labels are possibilities to '
+                'check with how the athlete feels and trains, not diagnoses. Shown, not flagged.</p>')
 
 # ------------------------------------------------------------------ recovery blood markers (typed lab results)
 BLOOD_MARKERS = [   # (field, catalogue key in P01 biomarkers, metric id, label, units offered)

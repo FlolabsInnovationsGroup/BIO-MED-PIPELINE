@@ -183,6 +183,110 @@ def multi_line_svg(series: list[dict], *, title: str, x_label: str, y_label: str
     return ''.join(parts)
 
 
+def _frame(w, h, title):
+    return [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}"><title>{esc(title)}</title>']
+
+
+def scatter_svg(points: list[tuple[float, float, str]], *, title: str, x_label: str, y_label: str,
+                quadrants: tuple[str, str, str, str] | None = None) -> str:
+    """Dots (x, y, label); axes cross at 0 when quadrants are given (labels: top-left, top-right, bottom-left, bottom-right).
+    The newest point (last) is drawn larger."""
+    if not points:
+        return '<p class="note">No data to plot.</p>'
+    w, h, pad, left = 900, 320, 46, 70
+    m = max([abs(x) for x, _, _ in points] + [abs(y) for _, y, _ in points] + [1.0]) * 1.15
+    x0, x1, y0, y1 = (-m, m, -m, m) if quadrants else (min(p[0] for p in points), max(p[0] for p in points),
+                                                         min(p[1] for p in points), max(p[1] for p in points))
+    x1, y1 = (x1 if x1 != x0 else x0 + 1), (y1 if y1 != y0 else y0 + 1)
+    sx = lambda x: left + (x - x0) / (x1 - x0) * (w - left - pad)
+    sy = lambda y: h - pad - (y - y0) / (y1 - y0) * (h - 2 * pad)
+    parts = _frame(w, h, title)
+    if quadrants:
+        parts.append(f'<line x1="{sx(0):.1f}" x2="{sx(0):.1f}" y1="{pad}" y2="{h - pad}" stroke="#3a4466"/>'
+                     f'<line x1="{left}" x2="{w - pad}" y1="{sy(0):.1f}" y2="{sy(0):.1f}" stroke="#3a4466"/>')
+        for (qx, qy, anchor), lab in zip([(left + 6, pad + 14, 'start'), (w - pad - 6, pad + 14, 'end'),
+                                         (left + 6, h - pad - 6, 'start'), (w - pad - 6, h - pad - 6, 'end')], quadrants):
+            parts.append(f'<text x="{qx}" y="{qy}" fill="#8b95b5" font-size="12" text-anchor="{anchor}">{esc(lab)}</text>')
+    for k, (x, y, lab) in enumerate(points):
+        last = k == len(points) - 1
+        parts.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="{6 if last else 3.5}" fill="{"#ff8a9a" if last else "#7fb2ff"}">'
+                     f'<title>{esc(lab)}</title></circle>')
+    parts.append(f'<text x="{left}" y="{h - 10}" fill="#8b95b5" font-size="12">{esc(x_label)}</text>'
+                 f'<text x="{left}" y="18" fill="#8b95b5" font-size="12">{esc(y_label)}</text></svg>')
+    return ''.join(parts)
+
+
+def heatmap_svg(rows: list[str], cols: list[str], cells: dict, *, title: str, note: str = '') -> str:
+    """cells[(row, col)] = value in -3..3 (z). Blue = lower, red = higher than usual; empty = no value."""
+    if not rows or not cols:
+        return '<p class="note">No data to plot.</p>'
+    cw, rh, left, top = max(14, min(60, 760 // max(1, len(cols)))), 22, 190, 34
+    w, h = left + cw * len(cols) + 20, top + rh * len(rows) + 30
+    parts = _frame(w, h, title)
+    for j, c in enumerate(cols):
+        if len(cols) <= 14 or j % max(1, len(cols) // 10) == 0:
+            parts.append(f'<text x="{left + j * cw + cw / 2:.1f}" y="{top - 8}" fill="#8b95b5" font-size="10" text-anchor="middle">{esc(c)}</text>')
+    for i, r in enumerate(rows):
+        parts.append(f'<text x="{left - 6}" y="{top + i * rh + 15}" fill="#c8cfe6" font-size="11" text-anchor="end">{esc(r)}</text>')
+        for j, c in enumerate(cols):
+            v = cells.get((r, c))
+            if v is None:
+                fill, op = '#222a44', 1
+            else:
+                z = max(-3.0, min(3.0, float(v)))
+                fill, op = ('#ff6b6b' if z > 0 else '#5b8cff'), 0.15 + 0.85 * abs(z) / 3
+            parts.append(f'<rect x="{left + j * cw}" y="{top + i * rh}" width="{cw - 2}" height="{rh - 2}" fill="{fill}" '
+                         f'opacity="{op:.2f}"><title>{esc(r)} {esc(c)}: {num(v)}</title></rect>')
+    parts.append(f'<text x="{left}" y="{h - 8}" fill="#8b95b5" font-size="11">{esc(note)}</text></svg>')
+    return ''.join(parts)
+
+
+def bars_svg(bars: list[tuple[str, float]], *, title: str, y_label: str, line: float | None = None) -> str:
+    """Vertical bars (label, value) with y ticks; optional dashed reference line."""
+    bars = [(l, float(v)) for l, v in bars if v is not None]
+    if not bars:
+        return '<p class="note">No data to plot.</p>'
+    w, h, pad, left = 900, 260, 46, 70
+    y1 = max([v for _, v in bars] + [line or 0, 1e-9]) * 1.1
+    bw = (w - left - pad) / len(bars)
+    sy = lambda y: h - pad - y / y1 * (h - 2 * pad)
+    parts = _frame(w, h, title)
+    for t in nice_ticks(0, y1):
+        parts.append(f'<line x1="{left}" x2="{w - pad}" y1="{sy(t):.1f}" y2="{sy(t):.1f}" stroke="#222a44"/>'
+                     f'<text x="{left - 6}" y="{sy(t) + 4:.1f}" fill="#8b95b5" font-size="11" text-anchor="end">{num(t)}</text>')
+    for k, (lab, v) in enumerate(bars):
+        x = left + k * bw
+        parts.append(f'<rect x="{x + bw * 0.15:.1f}" y="{sy(v):.1f}" width="{bw * 0.7:.1f}" height="{max(0.5, sy(0) - sy(v)):.1f}" '
+                     f'fill="#7fb2ff"><title>{esc(lab)}: {num(v)}</title></rect>')
+        if len(bars) <= 24:
+            parts.append(f'<text x="{x + bw / 2:.1f}" y="{h - pad + 14}" fill="#8b95b5" font-size="10" text-anchor="middle">{esc(lab)}</text>')
+    if line is not None:
+        parts.append(f'<line x1="{left}" x2="{w - pad}" y1="{sy(line):.1f}" y2="{sy(line):.1f}" stroke="#f2c94c" stroke-dasharray="6 4"/>')
+    parts.append(f'<text x="{left}" y="18" fill="#8b95b5" font-size="12">{esc(y_label)}</text></svg>')
+    return ''.join(parts)
+
+
+def sleep_raster_svg(nights: list[tuple[str, float, float]], *, title: str) -> str:
+    """One row per night: bar from bedtime to wake time on an 18:00 -> 18:00 clock (minutes after 18:00)."""
+    if not nights:
+        return '<p class="note">No data to plot.</p>'
+    w, rh, left, top, span = 900, 16, 90, 30, 1440.0
+    h = top + rh * len(nights) + 26
+    sx = lambda m: left + m / span * (w - left - 20)
+    parts = _frame(w, h, title)
+    for hh in range(0, 25, 3):
+        x = sx(hh * 60)
+        parts.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{top - 4}" y2="{h - 22}" stroke="#222a44"/>'
+                     f'<text x="{x:.1f}" y="{top - 8}" fill="#8b95b5" font-size="10" text-anchor="middle">{(18 + hh) % 24:02d}:00</text>')
+    for i, (d, b, e) in enumerate(nights):
+        y = top + i * rh
+        parts.append(f'<text x="{left - 6}" y="{y + 11}" fill="#c8cfe6" font-size="10" text-anchor="end">{esc(d)}</text>'
+                     f'<rect x="{sx(b):.1f}" y="{y + 2}" width="{max(1, sx(e) - sx(b)):.1f}" height="{rh - 4}" fill="#7fb2ff"/>')
+    parts.append(f'<text x="{left}" y="{h - 6}" fill="#8b95b5" font-size="11">Bars: bedtime to wake time, one row per night '
+                 '(clock from 18:00 to 18:00).</text></svg>')
+    return ''.join(parts)
+
+
 def evidence_table(rows: list[dict]) -> str:
     return table(['Evidence ID', 'Metric', 'Value', 'Baseline', 'Delta', 'Delta %', 'z', 'Flag', 'Quality', 'Baseline version'],
                  [[f'<code>{esc(r["evidence_id"])}</code>', esc(r['label']), f'{esc(r.get("censored") or num(r["value"]))} {esc(r["unit"])}',

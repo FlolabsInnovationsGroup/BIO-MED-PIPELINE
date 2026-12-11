@@ -25,6 +25,8 @@ Methods:
   later (linear interpolation), only if the recording continues 60 s into recovery. HRR60 is not compared
   when HR at the end of exercise is under 90 % of the peak (it depends on the starting HR).
 - Relative VO2 = absolute VO2 / body mass (mL/kg/min), only when body mass is declared.
+- Shown, not flagged: O2 pulse = absolute VO2 / HR in the same window (mL per beat) with its curve; end-exercise
+  HR as % of max (declared hr_max_bpm, else the test's peak); T30 (Imai et al. 1994) from 10-40 s of recovery.
 """
 from __future__ import annotations
 
@@ -55,10 +57,14 @@ METRICS = [
     MetricConfig('power.peak_w', 'Peak workload', 'W'),
     MetricConfig('hr.recovery_60s_bpm', 'Heart-rate recovery at 60 s (HRR60)', 'bpm'),
     MetricConfig('vo2.device_estimate_ml_kg_min', 'VO2 max device estimate', 'mL/kg/min'),
+    MetricConfig('vo2.o2_pulse_ml_beat', 'O2 pulse at peak VO2 (VO2 / HR; shown, not flagged)', 'mL/beat', descriptive=True),
+    MetricConfig('hr.end_pct_max', 'End-exercise HR as % of max (shown, not flagged)', '%', descriptive=True),
+    MetricConfig('hr.t30_s', 'T30, short-term HR recovery time constant (shown, not flagged)', 's', descriptive=True),
 ]
 KIND_BY_METRIC.update({'vo2.peak_ml_kg_min': 'measured-derived', 'vo2.peak_l_min': 'measured',
                        'hr.peak_bpm': 'measured', 'power.peak_w': 'measured', 'hr.recovery_60s_bpm': 'measured-derived',
-                       'vo2.device_estimate_ml_kg_min': 'estimated'})
+                       'vo2.device_estimate_ml_kg_min': 'estimated', 'vo2.o2_pulse_ml_beat': 'measured-derived',
+                       'hr.end_pct_max': 'measured-derived', 'hr.t30_s': 'measured-derived'})
 
 
 def parse_csv(text: str) -> tuple[dict, list[str], list[list[str]]]:
@@ -237,6 +243,21 @@ def interp(points, t):
     return None
 
 
+def o2_pulse_series(means, hr_pts, w, unit, mass):
+    """O2 pulse = absolute VO2 (mL/min) / HR (beats/min) = mL O2 per beat, for each VO2 window that has HR samples in the
+    same window (Wasserman, Principles of Exercise Testing and Interpretation). It reflects stroke volume times the
+    arterio-venous O2 difference; an early flattening during a ramp is read only alongside the rest of the test."""
+    k = {'L/min': 1000.0, 'mL/min': 1.0}.get(unit) or (mass if unit == 'mL/kg/min' and mass else None)
+    if not k or not hr_pts:
+        return []
+    out = []
+    for t, v, _ in means:
+        hr, n = window_mean(hr_pts, t - w, t)
+        if hr and n:
+            out.append((t, v * k / hr))
+    return out
+
+
 def cpet_features(data: dict, w: float) -> dict:
     ex = [s for s in data['samples'] if s['phase'] == 'exercise']
     t0, t_end = ex[0]['t'], ex[-1]['t']
@@ -324,6 +345,14 @@ def cpet_features(data: dict, w: float) -> dict:
                 hrr_limited = (f'HR at the end of exercise ({h_end:.0f} bpm) was under 90 % of the peak ({vals["hr.peak_bpm"]:.0f} '
                                'bpm): HRR60 starts from a lower HR and is not compared')
     vals['hr.recovery_60s_bpm'] = hrr
+    from .cardio import t30_fit, end_pct_max, declared_hr_max
+    h_end_all = end_mean(hr_pts, t_end) if hr_pts and not dropout else None
+    vals['hr.end_pct_max'] = end_pct_max(h_end_all, vals['hr.peak_bpm'], declared_hr_max(data['meta']))
+    fit = t30_fit([(t_end, h_end_all)] + rec, t_end) if h_end_all is not None and rec else None
+    vals['hr.t30_s'] = fit['t30_s'] if fit else None
+    o2p = o2_pulse_series(means, hr_pts, w, unit, mass)
+    at_peak = [v for t, v in o2p if abs(t - t_peak) < 1e-9]
+    vals['vo2.o2_pulse_ml_beat'] = at_peak[0] if at_peak else None
     duration = t_end - t0
     dt = statistics.median(b['t'] - a['t'] for a, b in zip(ex, ex[1:]))
     issues = []
@@ -338,7 +367,7 @@ def cpet_features(data: dict, w: float) -> dict:
     return {'values': vals, 'quality': quality, 'issues': issues, 'label': label, 'plateau': plateau,
             'rer_peak': rer_peak, 't_peak': t_peak, 'n_peak_window': n_peak, 'duration_s': duration,
             'sample_interval_s': dt, 'window_s': w, 'series': means, 'hr_artifacts': len(bad),
-            'hr_note': issues_hr or hrr_limited,
+            'hr_note': issues_hr or hrr_limited, 'o2_pulse': o2p,
             'metric_quality': {'hr.recovery_60s_bpm': 'limited'} if hrr_limited else {}}
 
 
@@ -410,7 +439,8 @@ class VO2Adapter(Adapter):
                                                                        'duration_s', 'sample_interval_s', 'issues')}}
         source.update(unit=data['unit'], mass_kg=data['mass_kg'], n_samples=len(data['samples']))
         return {'engine_version': ENGINE_VERSION, 'params': params, 'source': source, 'sessions': [session],
-                'detail': {'form': 'cpet_timeseries', 'series': f['series'], 'unit': data['unit'], **session['detail']},
+                'detail': {'form': 'cpet_timeseries', 'series': f['series'], 'unit': data['unit'], 'o2_pulse': f['o2_pulse'],
+                           **session['detail']},
                 'notes': [f'Classification: {f["label"]}.'] + [f'Quality issue: {i}.' for i in f['issues']]
                 + ([f'{f["hr_note"]}' + (' (strap dropout at the end of exercise; VO2 is not affected).' if 'artifact' in f['hr_note'] else '.')]
                    if f['hr_note'] else [])}
@@ -449,6 +479,11 @@ class VO2Adapter(Adapter):
                                    x_label='Time (s)', y_label=f'VO2 ({a["detail"]["unit"]})',
                                    markers=[(a['detail']['t_peak'], max(v for _, v in pts))])
             out += '<p class="note">Red dot: highest averaged VO2 (peak).</p>'
+        o2p = a['detail'].get('o2_pulse') or []
+        if len(o2p) > 2:
+            out += render.line_svg(o2p, title='O2 pulse (VO2 / HR)', x_label='Time (s)', y_label='O2 pulse (mL per beat)')
+            out += ('<p class="note">O2 pulse = oxygen taken up per heartbeat (stroke volume x oxygen extraction). It normally '
+                    'rises through a ramp and levels off near the peak. Shown for context, not flagged, and not a diagnosis.</p>')
         return out
 
 
