@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from .concept2 import Concept2
+from .dropbox import Dropbox
 from .garmin import Garmin
+from .intervals import Intervals
 from .polar import Polar
+from .wahoo import Wahoo
 from .withings import Withings
 
-PROVIDERS = {p.id: p for p in (Garmin, Polar, Withings, Concept2)}
+PROVIDERS = {p.id: p for p in (Garmin, Polar, Withings, Concept2, Intervals, Wahoo, Dropbox)}
 
 
 def get(provider_id: str, transport=None):

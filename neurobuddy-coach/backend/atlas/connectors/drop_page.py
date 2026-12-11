@@ -172,7 +172,8 @@ def _shelf_platforms(sh: dict) -> str:
             if names else '<span class="plats">Typed in with your coach, or a check-in on this page</span>')
 
 
-APP_WHAT = {'sleep': 'nights (P05 Sleep)', 'activity': 'timed workouts (P11 Event)', 'weight': 'weigh-ins (P07 Nutrition)'}
+APP_WHAT = {'sleep': 'nights (P05 Sleep)', 'activity': 'timed workouts (P11 Event)', 'weight': 'weigh-ins (P07 Nutrition)',
+            'file': 'videos and files, sorted onto your shelves'}
 
 
 def _when(iso: str | None, tz: str) -> str:
@@ -195,7 +196,8 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
         what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
         base = f'/drop/{token}/apps/{a["id"]}'
         if a['status'] == 'connected':
-            sent = (f'{a["sent"]} session{"s" if a["sent"] != 1 else ""} sent to your Atlas'
+            noun = 'file' if a['kinds'] == ['file'] else 'session'
+            sent = (f'{a["sent"]} {noun}{"s" if a["sent"] != 1 else ""} sent to your Atlas'
                     + (f', newest {escape(a["newest"])}' if a.get('newest') else '') + '. ') if a['sent'] else 'Nothing new sent yet. '
             checked = f'Last check {escape(_when(a["last_sync_at"], tz))}.' if a.get('last_sync_at') else 'The first check is running.'
             body = (f'<span class="small">{sent}{checked}</span>'

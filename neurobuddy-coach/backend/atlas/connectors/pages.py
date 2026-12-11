@@ -8,7 +8,8 @@ from ..checkin_page import _shell
 WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
         'activity': 'timed workouts (sport, distance, time, average heart rate)',
         'weight': 'weigh-ins (body weight and body fat %)',
-        'hrv': 'overnight heart rate variability and sleeping heart rate (shown to your coach, not used in calculations)'}
+        'hrv': 'overnight heart rate variability and sleeping heart rate (shown to your coach, not used in calculations)',
+        'file': 'the files you save into its Atlas folder (videos, PDFs, recordings), and nothing else in your Dropbox'}
 
 
 def consent_text(provider) -> list[str]:
@@ -17,7 +18,7 @@ def consent_text(provider) -> list[str]:
             'Your coach chooses which sessions to file and compares them only with your own earlier sessions. Nothing is '
             'shared with other athletes or teams.',
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
-            'disconnect. Disconnecting deletes the key' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin') else '') + '.',
+            'disconnect. Disconnecting deletes the key' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox') else '') + '.',
             ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider.'
              if provider.ai_allowed else f'{provider.name} data is never sent to the AI analysis.'),
             'This is health data. You can ask your coach to export or delete it at any time.']
@@ -45,7 +46,7 @@ def result(ok: bool, provider_name: str, message: str, back: str | None = None) 
 
 
 AUTO = {'sleep': 'each night of sleep', 'activity': 'each timed workout (a run, a ride, a row)', 'weight': 'each weigh-in',
-        'hrv': "each night's heart rate variability"}
+        'hrv': "each night's heart rate variability", 'file': 'each video or file'}
 
 
 def athlete_text(provider, backfill_days: int) -> list[str]:
@@ -53,6 +54,7 @@ def athlete_text(provider, backfill_days: int) -> list[str]:
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     auto = ('each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
     history = ('Polar only gives sessions recorded after you connect.' if provider.id == 'polar' else
+               'The first time, the Atlas also takes what is already in the folder.' if provider.id == 'dropbox' else
                f'The first time, the Atlas also takes your last {backfill_days} days.')
     return [f'The Atlas reads {kinds} from your {provider.name} account.',
             f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
@@ -60,7 +62,7 @@ def athlete_text(provider, backfill_days: int) -> list[str]:
             'Your coach chooses which sessions to use and compares them only with your own earlier sessions. Nothing is '
             'shared with other athletes or teams.',
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
-            'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin') else '') + '.',
+            'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox') else '') + '.',
             ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider.'
              if provider.ai_allowed else f'{provider.name} data is never sent to the AI analysis.'),
             'This is health data. You can ask your coach to export or delete it at any time.']
