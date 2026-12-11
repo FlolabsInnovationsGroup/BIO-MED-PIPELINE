@@ -458,12 +458,22 @@ def get_job(job_id:str):
     return job_data(row,include_result=True)
 
 
+create_shelf_job = None   # set by shelves.install: the shelf runner's job creator
+
+
 @app.post('/api/v2/jobs/{job_id}/retry',status_code=202)
 def retry_job(job_id:str):
     with database() as db:
         job=must_get(db,'jobs',job_id)
     if job['status'] not in ('failed','interrupted'):
         raise HTTPException(409,'Only failed or interrupted jobs can be retried.')
+    if job.get('request') or job['mode'] == 'team':
+        # A job from the shelf runner (Dataset Library drag, incl. Test Team): run it again there with its own
+        # settings. Team jobs made before settings were saved fall back to the shelf runner's defaults.
+        from .shelves import BatchRequest
+        saved = json.loads(job['request']) if job.get('request') else {
+            'mode': job['mode'], 'target_id': job['target_id'], 'test_recording_id': job['test_recording_id']}
+        return create_shelf_job(BatchRequest(**saved))
     return create_job(JobRequest(mode=job['mode'],target_id=job['target_id'],
                                  test_recording_id=job['test_recording_id']))
 

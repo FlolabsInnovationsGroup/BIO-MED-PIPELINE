@@ -69,6 +69,9 @@ def install(app, base):
         if 'dataset_ref' not in cols:
             db.execute("ALTER TABLE recordings ADD COLUMN dataset_ref TEXT")
         db.execute('CREATE INDEX IF NOT EXISTS ix_athlete_shelves ON recordings(athlete_id,classification,task_type)')
+        # The shelf runner's settings (task, 50/60 Hz mains, artifact mode), so Retry repeats the same run.
+        if 'request' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
+            db.execute('ALTER TABLE jobs ADD COLUMN request TEXT')
 
     def ensure_task(task):
         if task not in TASKS: raise HTTPException(422,'Test Type must be Oddball, Motor-imagery, Sleep, or Unspecified.')
@@ -374,10 +377,12 @@ def install(app, base):
             else:
                 base.must_get(db,'teams',req.target_id);tid=req.target_id;aid=None
             key=str(uuid4())
-            db.execute('INSERT INTO jobs(id,mode,target_id,test_recording_id,created_at,updated_at,status,error,result,result_dir,team_id,athlete_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                (key,req.mode,req.target_id,req.test_recording_id,base.now(),base.now(),'queued',None,None,key,tid,aid))
+            db.execute('INSERT INTO jobs(id,mode,target_id,test_recording_id,created_at,updated_at,status,error,result,result_dir,team_id,athlete_id,request) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (key,req.mode,req.target_id,req.test_recording_id,base.now(),base.now(),'queued',None,None,key,tid,aid,json.dumps(req.model_dump())))
         base.WORKERS.submit(run_job,key,req.model_dump())
         return {'id':key,'status':'queued','mode':req.mode}
+
+    base.create_shelf_job = create_job   # used by the EEG Retry button (backend/app.py retry_job)
 
     def longitudinal_reports(job_id,member_athlete_id=None):
         # AI Processing offers only longitudinal reports (testing compared with the baselines).
