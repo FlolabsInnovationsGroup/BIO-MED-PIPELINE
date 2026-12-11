@@ -2589,51 +2589,8 @@ Thanks,
   // athlete id -> what the coach already saw (said "Not now" to, or left after "Import everything"); kept with the conversation
   const newSeen = new Proxy({}, {get: (_, k) => (st.intake.seenNew || {})[k], set: (_, k, v) => { (st.intake.seenNew ||= {})[k] = v; saveIntake(); return true; }});
   const newSig = n => JSON.stringify(n.parts.map(x => [x.pipeline_id, x.module_id, x.baseline, x.testing, x.exports.length]));
-  const newLine = x => [x.baseline.length ? `${x.baseline.length} baseline trial${x.baseline.length > 1 ? 's' : ''} (${x.baseline.join(', ')})` : '',
-    x.testing.length ? `${x.testing.length} testing trial${x.testing.length > 1 ? 's' : ''} (${x.testing.join(', ')})` : '',
-    ...x.exports.map(e => `${e.n} ${EXPORT_KINDS[e.kind] || 'entries'} in ${e.source_name}`)].filter(Boolean).join(', ');
   // "New from the athlete": the connector step again (owner 2026-12-09: imports go through the athlete's Atlas)
   function newFromAthlete() { say('coach', 'Connector'); cancelAsk(); safe(() => intakeGo('folder', true)); }
-  async function newFilesStep(force) {
-    const aid = st.intake.athlete_id; if (!aid) return false;
-    const n = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
-    if (!n || !n.total) { if (force) say('bot', `Nothing new from ${athleteName()}: everything in their folder is already imported.`); return false; }
-    const sig = newSig(n);
-    if (!force && newSeen[aid] === sig) return false;
-    const when = n.last_import_at ? ` (your last import was on ${n.last_import_at.slice(0, 10)})` : '';
-    const go = await ask({text: `Not imported yet from ${athleteName()}'s folder${when}:\n${n.parts.map(x => `• ${x.pipeline_id} ${x.name}: ${newLine(x)}`).join('\n')}\nImport only these? What you imported before stays as it is and is not filed again.`,
-      chips: [{label: `Import the new files (${n.total})`, value: true, primary: true}, {label: 'Not now', value: false}]});
-    if (!go) { newSeen[aid] = sig; say('bot', 'OK. They stay in the folder; "New from the athlete" brings them back.'); return false; }
-    let eeg = false;
-    for (const x of n.parts) {
-      const p = st.pipelines.find(q => q.id === x.pipeline_id), m = p?.modules.find(q => q.id === x.module_id);
-      if (!p || !m) continue;
-      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id; renderRail();
-      if (p.id !== 'P02') await loadDirectory();
-      const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
-      let before = Infinity;
-      for (;;) {
-        const inbox = await api(`/v3/connectors/athletes/${aid}/inbox?pipeline_id=${p.id}&module_id=${m.id}`);
-        const left = inbox.trials.filter(t => !t.imported_at).length;
-        const exp = EXPORT_KINDS[r?.export_kind] ? inbox.exports.filter(e => e.unfiled?.[r.export_kind]).length : 0;
-        if (!(left + exp) || left >= before) break;            // done, or the coach imported nothing this round
-        if (before !== Infinity) {
-          const more = await ask({text: `${m.name}: ${left} new trial(s) still waiting (one test per round). Import the next round?`,
-            chips: [{label: 'Next round', value: true, primary: true}, {label: `Leave them for now`, value: false}]});
-          if (!more) break;
-        }
-        before = left;
-        await fromAthlete(p, m, inbox, r?.export_kind);
-        if (p.id === 'P02') eeg = true; else await runParts(p, [m]);
-        if (!left) break;
-      }
-    }
-    if (eeg) await continueEEG();
-    st.intake.pid = null; saveIntake(); renderRail();
-    say('bot', `The new files from ${athleteName()} are in and are being analysed.`);
-    await autoAI(aid, athleteName());
-    return true;
-  }
   // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
   const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions', weight: 'weigh-ins'};
   let presetVals = null;           // field id -> value from the athlete's weigh-in, offered as "Use ..." by the next form

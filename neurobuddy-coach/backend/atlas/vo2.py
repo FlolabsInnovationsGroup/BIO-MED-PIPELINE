@@ -37,7 +37,7 @@ import re
 import statistics
 from pathlib import Path
 
-from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date, finite
+from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from . import render
 from .render import esc, num

@@ -98,7 +98,6 @@ def _ik(h, a, l1, l2):
 
 def _track_cycling(a, k):
     import math
-    import numpy as np
     fps, secs, rpm = 60.0, 8.0, 90.0
     n = int(fps * secs)
     xy, vis = _blank(n)
