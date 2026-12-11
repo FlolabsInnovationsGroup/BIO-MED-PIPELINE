@@ -43,3 +43,22 @@ def test_short_sprint_limits_only_top_speed_metrics():
     assert r['quality'] == 'valid'
     assert r['metric_quality']['sprint.vmax_m_s'] == 'limited' and r['metric_quality']['sprint.drf_pct'] == 'limited'
     assert 'sprint.tau_s' not in r['metric_quality'] and 'sprint.time_s' not in r['metric_quality']
+
+
+# ------------------------------------------------------------------ connectors (PR 7 bugs)
+def test_withings_sleep_notify_code_and_no_ai():
+    from backend.atlas.connectors import withings
+    assert withings.NOTIFY_APPLI == {1: 'weigh-ins', 4: 'sleep'}       # 44 is ECG in the Withings notify list
+    assert withings.Withings.ai_allowed is False and '11.2' in withings.Withings.terms_note
+
+
+def test_polar_nightly_recharge_and_profile_weight():
+    from backend.atlas.connectors import polar
+    assert {'NIGHTLY_RECHARGE', 'PHYSICAL_INFORMATION'} <= set(polar.WEBHOOK_EVENTS)
+    p = polar.Polar()
+    i = p._recharge({'date': '2026-12-01', 'heart_rate_variability_avg': 61, 'heart_rate_avg': 48, 'synthetic': True})
+    assert i.kind == 'hrv' and i.summary['hrv_ms'] == 61 and i.summary['sleeping_hr'] == 48 and i.summary['resting_hr'] is None
+    assert p._recharge({'date': '2026-12-01', 'heart_rate_variability_avg': 900}) is None     # implausible, nothing else
+    w = p._weight({'weight': 72.4, 'modified': '2026-12-02T07:00:00', 'synthetic': True})
+    assert w.kind == 'weight' and w.date == '2026-12-02' and w.summary['body_mass_kg'] == 72.4
+    assert p._weight({'weight': 10, 'modified': '2026-12-02'}) is None

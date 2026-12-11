@@ -354,6 +354,6 @@ def test_signin_routes_match_the_built_connectors(dcli):
     r = dcli.get('/api/v3/connectors/parts/P05/sleep').json()
     assert {e['provider'] for e in r['signin']} == {'garmin', 'polar', 'withings'}
     assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P11/event').json()['signin']} == {'garmin', 'polar', 'concept2'}
-    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P07/intake').json()['signin']} == {'garmin', 'withings'}
+    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P07/intake').json()['signin']} == {'garmin', 'polar', 'withings'}   # Polar profile weight (2026-12-11)
     assert any(e['name'] == 'Oura' and 'AI' in e['why'] for e in r['planned'])
     assert dcli.get('/api/v3/connectors/parts/P01/vo2max').json()['file'][0]['fit'] == 'template'

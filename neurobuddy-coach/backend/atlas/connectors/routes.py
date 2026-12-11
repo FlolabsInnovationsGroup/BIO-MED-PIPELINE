@@ -349,7 +349,7 @@ def install(app, router, ctx):
                 ctx.accept_files(shelf, [(name, json.dumps(entry, indent=1).encode())], f'connector:{src_id}',
                                  {'provider': src_id, 'item_id': item.id, 'device': item.summary.get('device'),
                                   'fetched_at': src['fetched_at'], 'synthetic': item.synthetic, 'via': via,
-                                  'ai_allowed': ai_ok, **({'ai_note': exports.OURA_NOTE} if not ai_ok else {})})
+                                  'ai_allowed': ai_ok, **({'ai_note': exports.OURA_NOTE if 'oura' in f'{src_id} {src_name}'.lower() else f"{src_name}'s terms forbid using its data in AI: this session is kept out of the AI analysis."} if not ai_ok else {})})
             except HTTPException as exc:
                 ctx.drop_shelf(sid)
                 errors.append({'item_id': item_id, 'error': str(exc.detail)})

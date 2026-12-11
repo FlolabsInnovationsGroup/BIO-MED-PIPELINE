@@ -20,7 +20,9 @@ TOKEN = 'https://polarremote.com/v2/oauth2/token'
 API = 'https://www.polaraccesslink.com/v3'
 
 
-WEBHOOK_EVENTS = ['EXERCISE', 'SLEEP']
+# NIGHTLY_RECHARGE (overnight RMSSD + heart rate, listed only: the Atlas computes HRV from a recording) and
+# PHYSICAL_INFORMATION (weight change -> P07 day form) were missing (research review 2026-12-11).
+WEBHOOK_EVENTS = ['EXERCISE', 'SLEEP', 'NIGHTLY_RECHARGE', 'PHYSICAL_INFORMATION']
 
 
 def signature_ok(body: bytes, header: str | None, secret: str | None) -> bool:
@@ -33,8 +35,8 @@ def signature_ok(body: bytes, header: str | None, secret: str | None) -> bool:
 
 class Polar(Provider):
     id, name = 'polar', 'Polar'
-    kinds = ('sleep', 'activity')
-    pipelines = {'sleep': 'P05/sleep', 'activity': 'P11/event'}
+    kinds = ('sleep', 'activity', 'hrv', 'weight')
+    pipelines = {'sleep': 'P05/sleep', 'activity': 'P11/event', 'weight': 'P07/intake'}
     docs_url = 'https://www.polar.com/accesslink-api/'
     register_url = 'https://admin.polaraccesslink.com/'
     terms_note = ('Polar AccessLink agreement: free today (Polar may add fees), explicit athlete consent, tokens deleted '
@@ -117,9 +119,41 @@ class Polar(Provider):
                 r = self._check(c.get(f'{API}/exercises', headers=self._auth(tokens)), 'exercises')
                 rows = r.json() if r.status_code != 204 else []
                 items = [self._exercise(x) for x in (rows or [])]
+            elif kind == 'hrv':
+                r = self._check(c.get(f'{API}/users/nightly-recharge', headers=self._auth(tokens)), 'Nightly Recharge')
+                items = [self._recharge(n) for n in ((r.json() or {}).get('recharges') or [] if r.status_code != 204 else [])]
+            elif kind == 'weight':
+                r = self._check(c.get(f'{API}/users/physical-info', headers=self._auth(tokens)), 'physical information')
+                items = [self._weight(r.json() or {})] if r.status_code != 204 else []
             else:
                 return []
         return [i for i in items if i and start.isoformat() <= i.date <= end.isoformat()]
+
+    def _recharge(self, n: dict) -> Item | None:
+        """Nightly Recharge: RMSSD (ms) and heart rate averaged over about 4 h from 30 min after falling asleep.
+        Listed only (owner rule: HRV is computed from a recording); kept so the coach can see it beside P05."""
+        date = str(n.get('date') or '')[:10]
+        hrv, hr = n.get('heart_rate_variability_avg'), n.get('heart_rate_avg')
+        hrv = float(hrv) if isinstance(hrv, (int, float)) and 1 <= hrv <= 300 else None
+        hr = float(hr) if isinstance(hr, (int, float)) and 25 <= hr <= 130 else None
+        if not date or (hrv is None and hr is None):
+            return None
+        parts = [f'RMSSD {hrv:.0f} ms' if hrv is not None else '', f'sleeping HR {hr:.0f}' if hr is not None else '']
+        s = {'hrv_ms': round(hrv, 1) if hrv is not None else None, 'hrv_metric': 'RMSSD (Polar Nightly Recharge, ~4 h of sleep)',
+             'resting_hr': None, 'sleeping_hr': round(hr) if hr is not None else None,
+             'breathing_rate': n.get('breathing_rate_avg'), 'device': 'Polar Nightly Recharge'}
+        return Item(f'recharge-{date}', 'hrv', date, f'{date} ' + ' · '.join(p for p in parts if p), s, raw=n,
+                    synthetic=bool(n.get('synthetic')))
+
+    def _weight(self, d: dict) -> Item | None:
+        """Profile weight (kg). A new item only when Polar records a change (keyed by its modified time)."""
+        kg = d.get('weight')
+        when = str(d.get('modified') or d.get('created') or '')
+        if not isinstance(kg, (int, float)) or not (25 <= kg <= 250) or len(when) < 10:
+            return None
+        s = {'body_mass_kg': round(float(kg), 2), 'body_fat_pct': None, 'body_fat_method': None,
+             'device': f'Polar profile ({d.get("weight_source") or "source not stated"})'}
+        return Item(f'weight-{when}', 'weight', when[:10], f'{float(kg):.1f} kg', s, raw=d, synthetic=bool(d.get('synthetic')))
 
     def _sleep(self, n: dict) -> Item | None:
         try:

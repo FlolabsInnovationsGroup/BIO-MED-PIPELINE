@@ -18,7 +18,7 @@ TOKEN = 'https://wbsapi.withings.net/v2/oauth2'
 MEASURE = 'https://wbsapi.withings.net/measure'
 SLEEP = 'https://wbsapi.withings.net/v2/sleep'
 NOTIFY = 'https://wbsapi.withings.net/notify'
-NOTIFY_APPLI = {1: 'weigh-ins', 44: 'sleep'}       # Withings notification categories the Atlas reads
+NOTIFY_APPLI = {1: 'weigh-ins', 4: 'sleep'}        # Withings notify appli: 1 weight, 4 sleep (44 is ECG: was wrong)
 SLEEP_FIELDS = 'total_sleep_time,total_timeinbed,sleep_latency,wakeupcount,sleep_efficiency'
 
 
@@ -28,7 +28,10 @@ class Withings(Provider):
     pipelines = {'weight': 'P07/intake', 'sleep': 'P05/sleep'}
     docs_url = 'https://developer.withings.com/'
     register_url = 'https://developer.withings.com/dashboard/'
-    terms_note = 'Withings Public API: free plan up to 1,000 active users and 120 requests a minute per app.'
+    terms_note = ('Withings API terms (13 Oct 2026): s. 11.2 forbids putting Withings data into any AI, so it never reaches '
+                  'the AI analysis; s. 5.5 caps a default app at 10 active users; accounts created after 12 Oct 2026 '
+                  'need Withings+ for API access.')
+    ai_allowed = False
 
     def authorize_url(self, redirect_uri, state, code_challenge):
         cid, _ = self.credentials()
