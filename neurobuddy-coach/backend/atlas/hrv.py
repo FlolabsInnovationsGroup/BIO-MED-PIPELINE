@@ -13,6 +13,8 @@ Methods (Task Force of ESC/NASPE 1996; Shaffer & Ginsberg 2017):
   are excluded and counted (corrected fraction reported); quality is valid only with 5 % or fewer excluded;
 - SDNN (sample SD, ddof=1), RMSSD and pNN50 use only successive differences between adjacent kept NN;
 - mean HR = 60000 / mean NN.
+- Poincare SD1/SD2 (Brennan et al. 2001) from the same successive differences (shown, not flagged: SD1 = RMSSD /
+  sqrt 2). DFA alpha1 (Peng et al. 1995) over boxes of 4-16 beats, from 128 kept beats.
 - Frequency domain (short-term only, Task Force 1996): kept NN intervals are placed at their beat times,
   interpolated with a cubic spline and resampled at 4 Hz, linearly detrended, and a Welch PSD is taken
   (Hann window, 256 s segments or the whole window if shorter, 50 % overlap). LF = 0.04-0.15 Hz and
@@ -47,7 +49,12 @@ METRICS = [
     MetricConfig('hrv.lf_ms2', 'LF power (0.04-0.15 Hz)', 'ms²', transform='log'),
     MetricConfig('hrv.hf_ms2', 'HF power (0.15-0.40 Hz)', 'ms²', transform='log'),
     MetricConfig('hrv.lf_hf_ratio', 'LF/HF ratio', 'ratio', transform='log'),
+    # Added 2026-12-11. SD1 equals RMSSD / sqrt(2) and SD2 follows SDNN, so both are shown, never flagged (no double flags).
+    MetricConfig('hrv.sd1_ms', 'Poincare SD1 (short-term, = RMSSD / sqrt 2; shown)', 'ms', descriptive=True),
+    MetricConfig('hrv.sd2_ms', 'Poincare SD2 (long-term; shown)', 'ms', descriptive=True),
+    MetricConfig('hrv.dfa_a1', 'DFA alpha1 (4-16 beats, fractal correlation)', 'ratio', pct_meaningful=False),
 ]
+DFA_MIN_BEATS = 128   # DFA alpha1 needs enough beats for its 16-beat boxes
 FREQ_FS, FREQ_SEG_S, FREQ_MIN_S, FREQ_MAX_S = 4.0, 256.0, 120.0, 600.0
 LF_BAND, HF_BAND = (0.04, 0.15), (0.15, 0.40)
 METRIC_BY_ID = {m.metric_id: m for m in METRICS}
@@ -277,6 +284,12 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
         'hrv.pnn50_pct': 100.0 * sum(1 for d in diffs if abs(d) > 50.0) / len(diffs),
         'hr.resting_bpm': 60000.0 / mean_nn,
     }
+    # Poincare (Brennan et al. 2001): SD1^2 = var(successive differences) / 2, SD2^2 = 2 SDNN^2 - SD1^2.
+    sd1 = math.sqrt(statistics.variance(diffs) / 2.0)
+    sd2_sq = 2.0 * out['values']['hrv.sdnn_ms'] ** 2 - sd1 ** 2
+    out['values']['hrv.sd1_ms'] = sd1
+    out['values']['hrv.sd2_ms'] = math.sqrt(sd2_sq) if sd2_sq > 0 else None
+    out['values']['hrv.dfa_a1'] = dfa_alpha1(nn) if len(nn) >= DFA_MIN_BEATS else None
     nn_time = sum(nn) / 1000.0
     covered = (nn_time / params['window_s']) if params.get('window_s') else 1.0
     if len(nn) >= MIN_NN_VALID and out['excluded_fraction'] <= MAX_EXCLUDED_VALID and covered >= 0.8:
@@ -287,6 +300,31 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
     out['frequency'] = frequency_domain(series, kept, out['quality'], params)
     out['values'].update({k: out['frequency'].get(k) for k in ('hrv.lf_ms2', 'hrv.hf_ms2', 'hrv.lf_hf_ratio')})
     return out
+
+
+def dfa_alpha1(nn: list[float], scales=range(4, 17)) -> float | None:
+    """Detrended fluctuation analysis, short-term exponent (Peng et al. 1995): integrate the mean-removed NN series,
+    split it into boxes of n beats (4-16), remove a linear fit per box, F(n) = RMS of the residuals; alpha1 is the slope
+    of log F(n) on log n. About 1.0 at rest in healthy adults; 0.5 = uncorrelated, 1.5 = Brownian."""
+    import numpy as np
+    x = np.asarray(nn, float)
+    y = np.cumsum(x - x.mean())
+    logs, logf = [], []
+    for n in scales:
+        k = len(y) // n
+        if k < 4:
+            continue
+        seg = y[:k * n].reshape(k, n)
+        t = np.arange(n)
+        coef = np.polyfit(t, seg.T, 1)
+        fit = np.outer(coef[0], t) + coef[1][:, None]
+        f = math.sqrt(float(np.mean((seg - fit) ** 2)))
+        if f > 0:
+            logs.append(math.log(n))
+            logf.append(math.log(f))
+    if len(logs) < 4:
+        return None
+    return float(np.polyfit(logs, logf, 1)[0])
 
 
 def frequency_domain(series, kept, quality, params) -> dict:
