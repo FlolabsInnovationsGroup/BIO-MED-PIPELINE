@@ -194,23 +194,29 @@ def dropbox_files(today=None):
          'content_hash': 'hm', 'client_modified': f'{days[-1].isoformat()}T07:35:00Z', '_day': days[-1].isoformat(), '_muse': True}]
 
 
-def mind_monitor_csv(start: dt.datetime, seconds: int = 120, fs: int = 256, alpha_uv: float = 12.0, seed: str = 'mm') -> bytes:
+def mind_monitor_csv(start: dt.datetime, seconds: int = 120, fs: int = 256, alpha_uv: float = 12.0, seed: str = 'mm',
+                     moving: bool = False, markers: tuple = ()) -> bytes:
     """A SYNTHETIC Mind Monitor recording (Recording Interval = Constant): raw TP9/AF7/AF8/TP10 around the Muse's
-    ~800 uV offset with a 10 Hz alpha rhythm, band columns left empty as on raw rows, and one marker row."""
+    ~800 uV offset with a 10 Hz alpha rhythm, accelerometer (g; head still, or bobbing at 2.7 Hz like running when
+    moving=True), band columns empty as on raw rows, and marker rows (second, button number)."""
     import math
     r = _rng(seed)
     cols = (['TimeStamp'] + [f'{b}_{c}' for b in ('Delta', 'Theta', 'Alpha', 'Beta', 'Gamma') for c in ('TP9', 'AF7', 'AF8', 'TP10')]
-            + ['RAW_TP9', 'RAW_AF7', 'RAW_AF8', 'RAW_TP10', 'AUX_RIGHT', 'HeadBandOn', 'HSI_TP9', 'HSI_AF7', 'HSI_AF8', 'HSI_TP10',
-               'Battery', 'Elements'])
+            + ['RAW_TP9', 'RAW_AF7', 'RAW_AF8', 'RAW_TP10', 'AUX_RIGHT', 'Accelerometer_X', 'Accelerometer_Y', 'Accelerometer_Z',
+               'HeadBandOn', 'HSI_TP9', 'HSI_AF7', 'HSI_AF8', 'HSI_TP10', 'Battery', 'Elements'])
     lines = [','.join(cols)]
+    mk = {int(t * fs): n for t, n in markers}
     for i in range(seconds * fs):
         t = start + dt.timedelta(seconds=i / fs)
         a = alpha_uv * math.sin(2 * math.pi * 10 * i / fs)
         raw = [800 + a * k + r.gauss(0, 6) for k in (1.0, .5, .5, 1.0)]
-        lines.append(','.join([t.strftime('%Y-%m-%d %H:%M:%S.%f')[:23]] + [''] * 20 + [f'{v:.3f}' for v in raw]
-                              + ['', '1', '1', '1', '1', '1', '90', '']))
-        if i == fs * 5:
-            lines.append(','.join([t.strftime('%Y-%m-%d %H:%M:%S.%f')[:23]] + [''] * 31 + ['/Marker/1']))
+        bob = 0.3 * math.sin(2 * math.pi * 2.7 * i / fs) if moving else r.gauss(0, 0.005)
+        acc = [0.02, 0.05, 0.99 + bob]
+        stamp = t.strftime('%Y-%m-%d %H:%M:%S.%f')[:23]
+        lines.append(','.join([stamp] + [''] * 20 + [f'{v:.3f}' for v in raw] + [''] + [f'{v:.4f}' for v in acc]
+                              + ['1', '1', '1', '1', '1', '90', '']))
+        if i in mk:
+            lines.append(','.join([stamp] + [''] * 34 + [f'/Marker/{mk[i]}']))
     return ('\n'.join(lines) + '\n').encode()
 
 

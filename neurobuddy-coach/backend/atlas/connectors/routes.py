@@ -1040,10 +1040,12 @@ def install(app, router, ctx):
             data = fh.read(11 * 1024 * 1024)
             fh.seek(0)
             return data
+        mm = None
         if name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
             fh.seek(0)
             try:                    # Muse / Mind Monitor CSV -> EDF, then sorted like any EEG recording (P02, P09)
-                edf, name, _ = mindmonitor.to_edf(name, fh.read())
+                edf, name, facts = mindmonitor.to_edf(name, fh.read())
+                mm = facts['kind']
             except (mindmonitor.MindMonitorError, zipfile.BadZipFile) as exc:
                 return {'filename': name, 'error': str(exc)}
             fh = io.BytesIO(edf)
@@ -1057,7 +1059,7 @@ def install(app, router, ctx):
             res = one_file(r, None, f, name)
             res['shelves'] = [k for k in ('sleep', 'activity', 'weight') if res.get('counts', {}).get(k)]
             return res
-        parts = [k for k in c['parts'] if fits(k, name)]
+        parts = [k for k in (mm['parts'] if mm else c['parts']) if fits(k, name)]
         if not parts:
             return {'filename': name, 'error': 'The Atlas could not tell which part of your testing this file is for. '
                                                'Open the shelf it belongs to above and add it there with its +.'}
@@ -1068,11 +1070,21 @@ def install(app, router, ctx):
         date = c['date'] or dt.date.today().isoformat()
         part = fits(key, name)
         res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date})
-        res['sorted'] = {'key': key, 'name': f"{part['pipeline_id']} {part['name']}", 'role': role, 'date': date,
+        also = []
+        for k in (parts if mm else []):          # a Muse recording goes on EVERY pipeline it fits (owner 2026-12-11)
+            if k == key:
+                continue
+            fh.seek(0)
+            x = fits(k, name)
+            keep_file(aid, x, fh, name, {'id': str(uuid4()), 'role': sorter.role_for(k, asked, counts), 'date': date})
+            also.append(f"{x['pipeline_id']} {x['name']}")
+        if mm:
+            c['what'] = f"a Muse EEG recording, read as {mm['label']}. " + ' '.join(mm['why'])
+        res['sorted'] = {'key': key, 'name': ' + '.join([f"{part['pipeline_id']} {part['name']}"] + also), 'role': role, 'date': date,
                          'date_from_file': bool(c['date']), 'what': c['what'], 'asked': key in asked,
                          'number': counts.get(key, {}).get(role, 0) + 1,
                          'need': (asked.get(key) or {}).get('baselines') or 2}
-        res['moves'] = [{'key': k, 'name': f"{x['pipeline_id']} {x['name']}"} for k in parts if k != key and (x := fits(k, name))]
+        res['moves'] = [] if mm else [{'key': k, 'name': f"{x['pipeline_id']} {x['name']}"} for k in parts if k != key and (x := fits(k, name))]
         return res
 
     def one_file(r, part, f, name, trial=None):
