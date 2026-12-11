@@ -176,3 +176,15 @@ def test_eeg_rejection_summary():
     r = injury.rejection_summary(bad, 2.0)                         # 30 epochs per minute
     assert r['per_minute'] == [(1, pytest.approx(100 * 5 / 30)), (2, 0.0)]
     assert r['per_channel_pct'] == [pytest.approx(100 * 5 / 60), 0.0]
+
+
+def test_stride_variability_known_answer():
+    from backend.atlas import gait
+    legs = {'left': {'strides': [{'stride_s': v, 'contact_s': None, 'knee_peak': 40.0} for v in (0.7, 0.72, 0.68, 0.7, 0.7)]},
+            'right': {'strides': [{'stride_s': 0.7, 'contact_s': None, 'knee_peak': 40.0}] * 4}}
+    rows = {r['what']: r for r in gait.stride_variability(legs, contact_ok=False)}
+    sd = float(np.std([0.7, 0.72, 0.68, 0.7, 0.7], ddof=1))
+    assert rows['Stride time']['left'] == pytest.approx(sd / 0.7 * 100)
+    assert rows['Stride time']['right'] is None                    # only 4 strides
+    assert rows['Peak knee flexion in contact']['left'] == pytest.approx(0)
+    assert 'Ground contact time' not in rows                       # under 100 fps

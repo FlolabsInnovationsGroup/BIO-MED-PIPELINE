@@ -33,6 +33,8 @@ Three input forms, each with its own metric IDs (never pooled in one baseline):
 - Vertical oscillation of the pelvis per step, in % of leg length (the video is not calibrated, so no centimetres).
 - Signed symmetry index (Robinson et al. 1987): SI = 100 x (left - right) / mean(left, right), for step time and
   peak knee flexion in contact; only when both legs are tracked with good visibility.
+- Stride-to-stride variability (shown, not flagged): CV (SD n-1 / mean) of stride time, contact time (100+ fps) and
+  peak knee flexion per leg, from 5+ strides; plus stride-by-stride left and right charts.
 """
 from __future__ import annotations
 
@@ -127,6 +129,30 @@ def _f(v):
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+VAR_MIN_STRIDES = 5
+
+
+def cv_pct(xs):
+    """Coefficient of variation (SD with n-1 / mean x 100) of 5+ finite values, else None."""
+    xs = [float(x) for x in xs if x is not None and math.isfinite(x)]
+    if len(xs) < VAR_MIN_STRIDES or not np.mean(xs):
+        return None
+    return float(np.std(xs, ddof=1) / np.mean(xs) * 100.0)
+
+
+def stride_variability(legs: dict, contact_ok: bool) -> list[dict]:
+    """Stride-to-stride variability per leg: CV of stride time, contact time (only at 100+ fps) and peak knee flexion.
+    Shown, not flagged: 2D video has no published norms for these CVs."""
+    rows = []
+    for key, label, ok in (('stride_s', 'Stride time', True), ('contact_s', 'Ground contact time', contact_ok),
+                           ('knee_peak', 'Peak knee flexion in contact', True)):
+        if not ok:
+            continue
+        rows.append({'what': label, **{s: cv_pct([x.get(key) for x in legs[s]['strides']]) for s in ('left', 'right')},
+                     'n': {s: len(legs[s]['strides']) for s in ('left', 'right')}})
+    return rows
 
 
 def _mean(xs):
@@ -584,7 +610,10 @@ def analyze_track(track: dict) -> dict:
               'steps': len(steps), 'pelvis_y': [round(float(y), 1) for y in pel[:, 1][:: max(1, int(fps / 30))]],
               'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]],
               'trace_dt_s': max(1, int(fps / 30)) / fps,   # real time between trace points (fps need not be 30 or a multiple)
-              'quality_reasons': reasons}
+              'quality_reasons': reasons,
+              'variability': stride_variability(legs, contact_ok),
+              'stride_series': {s: [(round(x['start'], 3), round(x['stride_s'], 4), round(x['knee_peak'], 2))
+                                    for x in legs[s]['strides'][:300]] for s in ('left', 'right')}}
     return {'values': v, 'quality': quality, 'notes': notes, 'detail': detail}
 
 
@@ -871,12 +900,38 @@ class GaitAdapter(Adapter):
             dt = d.get('trace_dt_s') or (max(1, int(d['fps'] / 30)) / d['fps'] if d.get('fps') else 1 / 30.0)
             out += render.line_svg([(i * dt, y) for i, y in enumerate(tr)], title='Knee flexion over time (tracked leg)',
                                    x_label='Time (s)', y_label='Knee flexion (deg)')
+        out += self._variability_html(d)
         rows = []
         for side in ('left', 'right'):
             for x in d['legs'][side]['stride_rows']:
                 rows.append([side, num(x['start']), num(x['stride_s']), num(x['contact_s'] * 1000) if x.get('contact_s') else '-',
                              num(x['knee_contact']), num(x['knee_peak']), num(x['hip_ext']), num(x['foot'])])
         out += render.table(['Leg', 'Contact at (s)', 'Stride (s)', 'Contact (ms)', 'Knee at contact', 'Knee peak', 'Hip ext.', 'Foot angle'], rows)
+        return out
+
+    @staticmethod
+    def _variability_html(d):
+        var, ser = d.get('variability') or [], d.get('stride_series') or {}
+        out = ''
+        if any(r['left'] is not None or r['right'] is not None for r in var):
+            out += '<h3>Stride-to-stride variability</h3>' + render.table(
+                ['Value', 'Left leg CV', 'Right leg CV'],
+                [[esc(r['what'])] + [f'{r[s]:.1f} % ({r["n"][s]} strides)' if r[s] is not None else 'fewer than 5 strides'
+                                     for s in ('left', 'right')] for r in var])
+            out += ('<p class="note">CV = standard deviation / mean of each stride\'s value. Higher = less consistent from '
+                    'stride to stride. Shown, not flagged: 2D video has no published norms for these values, and the far '
+                    'leg is tracked less well from one side camera.</p>')
+        series = [{'points': [(t, v) for t, v, _ in ser.get(s) or []], 'label': f'{s} leg stride time (s)', 'color': c}
+                  for s, c in (('left', '#7fb2ff'), ('right', '#ffb36b')) if len(ser.get(s) or []) >= 2]
+        if len(series) == 2:
+            out += render.multi_line_svg(series, title='Left versus right, stride by stride', x_label='Time of foot contact (s)',
+                                         y_label='Stride time (s)')
+            knee = [{'points': [(t, k) for t, _, k in ser[s]], 'label': f'{s} leg peak knee flexion (deg)', 'color': c}
+                    for s, c in (('left', '#7fb2ff'), ('right', '#ffb36b'))]
+            out += render.multi_line_svg(knee, title='Peak knee flexion, stride by stride', x_label='Time of foot contact (s)',
+                                         y_label='deg')
+            out += ('<p class="note">One point per stride for each leg (blue left, orange right). Lines that stay apart show a '
+                    'steady left/right difference; lines that cross show the difference is within stride-to-stride noise.</p>')
         return out
 
     # ---- reference: literature ranges and the coach's reference footage
