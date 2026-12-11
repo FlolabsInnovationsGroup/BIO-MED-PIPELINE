@@ -57,6 +57,7 @@ METRICS = [
     MetricConfig('comp.weight_kg', 'Weight lifted', 'kg'),
     MetricConfig('comp.e1rm_kg', 'Estimated 1RM (Epley)', 'kg'),
     *[m for sport in ('running', 'cycling', 'weightlifting', 'swimming') for m in sport_form.VIDEO_METRICS[sport]],
+    sport_form.SWIM_TYPED_METRICS[1],   # distance per stroke cycle (the speed is comp.speed_ms)
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured' for m in METRICS})
 KIND_BY_METRIC.update({'comp.speed_ms': 'measured-derived', 'comp.pace_s_per_km': 'measured-derived', 'comp.e1rm_kg': 'measured-derived'})
@@ -205,6 +206,10 @@ class CompetitionAdapter(_TypedAdapter):
                     v.update(vals)
                     notes += n2
                     video.update(extra)
+                    if sport == 'swimming':   # same calculation as P03 swimming form
+                        sv, n3 = sport_form.swim_typed(e['distance_m'], e['time_s'], vals.get('vid.swim_stroke_rate_cpm'))
+                        v['swim.dist_per_cycle_m'] = sv['swim.dist_per_cycle_m']
+                        notes += n3
                     video['status'] = 'analysed'
                 except (AdapterInputError, ValueError) as exc:
                     video['status'] = f'not analysed: {exc}'

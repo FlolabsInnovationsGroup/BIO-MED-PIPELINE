@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import gait, render, sport_form
+from .perf_common import date as _date, num as _num, read_entry, split_files
 from .adapter_base import Adapter, AdapterInputError
 from .render import esc, num
 
@@ -112,11 +113,80 @@ CYCLING = TrainingFormAdapter(
      'the stroke, measured STATICALLY (Bini et al. 2011); the pedalling 2D value is a different measure, so a bike fitter '
      'should confirm any change. A saddle or crank change makes a new set-up.'])
 
-SWIMMING = TrainingFormAdapter(
-    'swimming', 'Swimming form', 'swimming', 'freestyle_easy',
-    'Only clips of the same stroke and pace are compared. Example: freestyle_threshold_25m_pool.', 'swimming',
-    ['Only the stroke rate is measured, from the arm above the water (side view, camera still, at least 3 full strokes). '
+class SwimmingFormAdapter(TrainingFormAdapter):
+    """Swimming adds the coach's typed swim (owner 2026-12-11): stroke, pool, distance and time with the video.
+    A shelf with only a video (or pose CSV) still gives the stroke rate."""
+    entry_form = 'swim'
+    entry_keeps_upload = False
+    STROKES = ('freestyle', 'backstroke', 'butterfly', 'breaststroke')
+    POOLS = ('25m_pool', '50m_pool', 'open_water')
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.metrics = self.metrics + sport_form.SWIM_TYPED_METRICS
+        self.suffixes = self.suffixes + ('.json',)
+        self.entry_options = {'strokes': list(self.STROKES), 'pools': list(self.POOLS)}
+        self.intake_note = ('Use "+ Enter baseline session" or "+ Enter testing session": stroke, pool, distance and time of '
+                            'the swim, and a side-view video above the water (at least 3 full strokes).')
+        self.method_html = self.method_html.replace('</p>', ' Speed = typed distance / time; distance per stroke cycle = '
+                                                    'speed / (stroke rate / 60) (Craig &amp; Pendergast 1979).</p>')
+
+    def clean(self, doc):
+        stroke = str(doc.get('stroke') or '').strip().lower()
+        if stroke not in self.STROKES:
+            raise AdapterInputError('Pick the stroke.')
+        pool = str(doc.get('pool') or '').strip().lower()
+        if pool not in self.POOLS:
+            raise AdapterInputError('Pick the pool (25 m, 50 m or open water).')
+        return {'date': _date(doc.get('date')), 'stroke': stroke, 'pool': pool,
+                'distance_m': _num(doc.get('distance_m'), 'Distance (m)', 10, 10000, required=True),
+                'time_s': _num(doc.get('time_s'), 'Time (s)', 5, 20000, required=True)}
+
+    def describe_inputs(self, names):
+        vids = [n for n in names if n.lower().endswith(gait.VIDEO_SUFFIXES + ('.csv',))]
+        return {'ready': bool(vids), 'missing': [] if vids else ['the side-view swimming video']}
+
+    def inspect(self, folder, names):
+        entry, vid = split_files(folder, names)
+        if not vid:
+            raise AdapterInputError('Add the side-view swimming video.')
+        out = super().inspect(folder, [vid])
+        if entry:
+            self.clean(read_entry(folder / entry, 'swim', family='p03')[0])
+        return out
+
+    def analyze(self, folder, names, params):
+        entry, vid = split_files(folder, names)
+        if not vid:
+            raise AdapterInputError('Add the side-view swimming video.')
+        a = super().analyze(folder, [vid], params)
+        sess = a['sessions'][0]
+        e = self.clean(read_entry(folder / entry, 'swim', family='p03')[0]) if entry else None
+        sv, notes = sport_form.swim_typed(e and e['distance_m'], e and e['time_s'], sess['values'].get('vid.swim_stroke_rate_cpm'))
+        sess['values'].update(sv)
+        if e:
+            sess['date'] = e['date'] or sess['date']
+            sess['detail']['swim_entry'] = e
+            a['source']['entry'] = entry
+        else:
+            notes.append('No distance and time typed for this swim: only the stroke rate is measured.')
+        a['notes'] += notes
+        return a
+
+    def qc_rows(self, a):
+        e = a['sessions'][0]['detail'].get('swim_entry')
+        typed = (f'{e["stroke"]}, {num(e["distance_m"])} m in {num(e["time_s"])} s, {e["pool"].replace("_", " ")}'
+                 if e else 'none (stroke rate only)')
+        return super().qc_rows(a) + [('Typed swim', typed)]
+
+
+SWIMMING = SwimmingFormAdapter(
+    'swimming', 'Swimming form', 'swimming', 'freestyle_100m_25m_pool',
+    'Only swims of the same stroke, distance and pool are compared. Example: freestyle_100m_25m_pool.', 'swimming',
+    ['Stroke rate is measured from the arm above the water (side view, camera still, at least 3 full strokes). '
      'Joint angles, body roll and the kick are NOT measured: land-trained pose models lose the limbs under water '
-     '(Einfalt et al. 2018; Giulietti et al. 2023). Stroke rate depends on the stroke and pace: compare the same set.'])
+     '(Einfalt et al. 2018; Giulietti et al. 2023). Stroke rate depends on the stroke and pace: compare the same set.',
+     'Speed and distance per stroke cycle use the typed distance and time of the whole swim, push-offs and turns '
+     'included, so they read a little high against a mid-pool measurement. Compare only the same distance in the same pool.'])
 
 ADAPTERS = (LIFTING, CYCLING, SWIMMING)

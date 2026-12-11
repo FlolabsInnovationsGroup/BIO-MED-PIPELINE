@@ -55,7 +55,8 @@ def test_training_and_competition_measure_a_clip_identically(tmp_path, part):
     (tmp_path / 'entry.json').write_text(json.dumps(entry))
     p11 = comp.ADAPTER.analyze(tmp_path, ['entry.json', clip.name], comp.ADAPTER.clean_params({}))['sessions'][0]['values']
     for mid, val in p03.items():
-        assert p11[mid] == pytest.approx(val, abs=1e-9), mid
+        if mid.startswith('vid.'):        # video values; typed swim values are checked in the swim tests below
+            assert p11[mid] == pytest.approx(val, abs=1e-9), mid
 
 
 def test_swimming_refuses_rather_than_guesses(tmp_path):
@@ -87,3 +88,71 @@ def test_swimming_training_series_flags_the_test_at_3_sd(cli, tmp_path):
     ev = {e['metric_id']: e for e in cli.get(f'/api/v3/reports/{j["report_ids"][0]}/evidence').json()['evidence']}
     assert ev['vid.swim_stroke_rate_cpm']['value'] == pytest.approx(53.5, abs=0.5)
     assert ev['vid.swim_stroke_rate_cpm']['flag'] == 'above_personal_range'
+
+
+def test_swim_speed_and_distance_per_cycle_known_answer():
+    """100 m in 62.5 s = 1.6 m/s; at 48 cycles/min (0.8 per s) that is 2.0 m per cycle (Craig & Pendergast 1979)."""
+    v, notes = sport_form.swim_typed(100, 62.5, 48.0)
+    assert v['swim.speed_ms'] == pytest.approx(1.6) and v['swim.dist_per_cycle_m'] == pytest.approx(2.0)
+    assert 'push-offs and turns' in notes[0]
+    v, notes = sport_form.swim_typed(None, 62.5, 48.0)          # nothing typed: nothing guessed
+    assert v == {'swim.speed_ms': None, 'swim.dist_per_cycle_m': None} and notes == []
+    v, _ = sport_form.swim_typed(100, 62.5, None)              # no stroke rate: speed only
+    assert v['swim.speed_ms'] == pytest.approx(1.6) and v['swim.dist_per_cycle_m'] is None
+
+
+def _swim_entry(k, **over):
+    a = sp.MULTI['MS01swim']
+    return {'atlas_entry': 'p03.swim/1', 'date': f'2026-09-{k + 1:02d}', 'stroke': 'freestyle', 'pool': '25m_pool',
+            'distance_m': 100, 'time_s': a['times'][k - 1], 'synthetic': True, **over}
+
+
+def test_p03_swim_entry_with_video(tmp_path):
+    clip = _clip(tmp_path, 'MS01swim', 5)
+    (tmp_path / 'swim.json').write_text(json.dumps(_swim_entry(5)))
+    a = tf.SWIMMING.analyze(tmp_path, ['swim.json', clip.name], tf.SWIMMING.clean_params({}))
+    v = a['sessions'][0]['values']
+    rate = v['vid.swim_stroke_rate_cpm']
+    assert v['swim.speed_ms'] == pytest.approx(100 / 61.3)
+    assert v['swim.dist_per_cycle_m'] == pytest.approx(100 / 61.3 / (rate / 60))
+    assert v['swim.dist_per_cycle_m'] == pytest.approx(1.83, abs=0.02)
+    assert a['sessions'][0]['date'] == '2026-09-06'
+    with pytest.raises(AdapterInputError, match='stroke'):
+        tf.SWIMMING.clean(_swim_entry(1, stroke='doggy'))
+    # video only: stroke rate, no speed
+    a = tf.SWIMMING.analyze(tmp_path, [clip.name], tf.SWIMMING.clean_params({}))
+    assert a['sessions'][0]['values']['swim.speed_ms'] is None and 'only the stroke rate' in a['notes'][-1]
+
+
+def test_p11_swimming_uses_the_same_distance_per_cycle(tmp_path):
+    clip = _clip(tmp_path, 'MS01swim', 2)
+    (tmp_path / 'entry.json').write_text(json.dumps(sp._multi_entry('MS01swim', 2)))
+    p11 = comp.ADAPTER.analyze(tmp_path, ['entry.json', clip.name], comp.ADAPTER.clean_params({}))['sessions'][0]['values']
+    (tmp_path / 'entry.json').unlink()
+    (tmp_path / 'swim.json').write_text(json.dumps(_swim_entry(2)))
+    p03 = tf.SWIMMING.analyze(tmp_path, ['swim.json', clip.name], tf.SWIMMING.clean_params({}))['sessions'][0]['values']
+    assert p11['swim.dist_per_cycle_m'] == pytest.approx(p03['swim.dist_per_cycle_m'])
+    assert p11['comp.speed_ms'] == pytest.approx(p03['swim.speed_ms'])
+
+
+def test_typed_swim_series_flags_shorter_strokes(cli):
+    """Same 100 m time, +5 cycles/min on the test day: distance per cycle falls far below the baseline (-3 SD or more)."""
+    team = cli.post('/api/v3/teams', json={'name': 'P03 swim typed'}).json()['id']
+    ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'Synthetic MS01'}).json()['id']
+    for k in range(1, 6):
+        s = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P03', 'module_id': 'swimming',
+                                              'role': 'testing' if k == 5 else 'baseline', 'protocol': 'freestyle_100m_25m_pool',
+                                              'label': f'swim {k}', 'measurement_date': f'2026-09-{k + 1:02d}'}).json()
+        r = cli.post(f'/api/v3/shelves/{s["id"]}/files', files=[
+            ('uploads', (f'swim_entry_{k}.json', json.dumps(_swim_entry(k)).encode(), 'application/json')),
+            ('uploads', (f'swim{k}.csv', sp.multi_pose_csv('MS01swim', k).encode(), 'text/csv'))])
+        assert r.status_code == 201, r.text
+    job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath, 'pipeline_id': 'P03', 'module_id': 'swimming',
+                                         'params': {}}).json()
+    j = wait(cli, f'/api/v3/jobs/{job["id"]}', timeout=120)
+    assert j['status'] == 'completed', j
+    ev = {e['metric_id']: e for e in cli.get(f'/api/v3/reports/{j["report_ids"][0]}/evidence').json()['evidence']}
+    assert ev['swim.dist_per_cycle_m']['flag'] == 'below_personal_range'
+    assert ev['swim.speed_ms']['flag'].startswith('within')
+    html = cli.get(f'/api/v3/reports/{j["report_ids"][0]}/html').text
+    assert 'Distance per stroke cycle' in html and 'freestyle, 100 m in 61.3 s, 25m pool' in html

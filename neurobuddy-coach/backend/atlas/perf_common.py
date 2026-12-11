@@ -68,7 +68,7 @@ def split_files(folder: Path, names: list[str]):
         elif low.endswith(('.csv', '.txt')):
             text = (folder / n).read_text(encoding='utf-8', errors='replace') if (folder / n).is_file() else ''
             if not is_pose_csv(text):
-                raise AdapterInputError(f'{n}: P04 takes no CSV data files. Use "+ Enter baseline session" or '
+                raise AdapterInputError(f'{n}: this part takes no CSV data files. Use "+ Enter baseline session" or '
                                         '"+ Enter testing session" and type the values in.')
             videos.append(n)
     if len(entries) > 1:

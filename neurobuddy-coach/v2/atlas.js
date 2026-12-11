@@ -316,6 +316,7 @@
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
   ENTRY_HINT.injury_eeg = 'Upload a resting EEG file (EDF, BDF or FIF). Atlas compares it with the athlete\'s own baseline recordings.';
   ENTRY_HINT.injury_screen = 'Type the screening tests done that day (Nordic, hip strength, hop, Y-balance, reaction time).';
+  ENTRY_HINT.swim = 'Pick the stroke and pool, type the distance and time, and add a side-view video above the water.';
   ENTRY_HINT.event = 'Pick the sport (running, swimming, cycling or lifting; one athlete can have baselines in several sports), name the event, type the time or the weight lifted, and add a side-view video if you have one.';
   ENTRY_HINT.conditions = 'Pick the place, the date and the session time, press "Find the weather" (past or upcoming, or type it) and add the flight if the athlete travelled. Heat, humidity and jet lag go into the report.';
   const entryButton = (part, role) => part === 'event' ? `+ Enter ${role} performance` : part === 'intake' || part === 'conditions' ? `+ Enter ${role} day` : part === 'checkin' ? `+ Send ${role} check-in` : FILE_ONLY[part] ? `+ Upload ${role} ${FILE_ONLY[part].noun}` : `+ Enter ${role} session`;
@@ -582,6 +583,14 @@
         ${fld('weight', 'Weight (kg)', 'type="number" step="0.5" min="0" max="600" required', 'Pull-ups, chin-ups and dips: the added weight.')}
         ${fld('reps', 'Reps (optional)', 'type="number" step="1" min="1" max="100"', 'With reps the report also estimates a 1RM.')}
         ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>`;
+    if (part === 'swim') return `<div class="atlas-entry-grid">
+        <label class="field">Stroke<select id="ent-stroke">${(o.strokes || []).map(x => opt(x, x, 'freestyle')).join('')}</select></label>
+        <label class="field">Pool<select id="ent-pool">${(o.pools || []).map(x => opt(x, x.replace('_', ' ').replace('m ', ' m '), '25m_pool')).join('')}</select></label>
+        ${fld('distance', 'Distance (m)', 'type="number" step="1" min="10" max="10000" value="100" required')}
+        ${fld('dur', 'Time (mm:ss or seconds)', 'type="text" placeholder="1:05.3" required pattern="[0-9:.]+"')}
+        <label class="field">Video of the athlete swimming<input id="ent-video" type="file" accept="${VIDEO_ACCEPT}" required><small class="secondary-text">Side view above the water, camera still, at least 3 full strokes.</small></label>
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}</div>
+      <p class="helper">Atlas measures the stroke rate from the video, then speed (distance / time) and distance per stroke cycle (speed / stroke rate). Swims are compared only with the same stroke, distance and pool.</p>`;
     if (part === 'sprint') return `<div class="atlas-entry-grid">
         ${fld('distance', 'Distance (m)', 'type="number" step="0.5" min="5" max="400" value="30" required')}
         ${fld('time', 'Time (s)', 'type="number" step="0.01" min="0.5" max="60" required')}
@@ -752,6 +761,14 @@
     if (part === 'perceived_recovery') {
       if (numv('prs') === null) throw new Error('Rate how recovered the athlete feels (0-10).');
       return {entry: {date, prs: numv('prs')}, protocol: 'prs_0_10', label: `Perceived recovery ${date} · ${numv('prs')}/10`};
+    }
+    if (part === 'swim') {
+      if (!$('ent-video')?.files?.[0]) throw new Error('Add the video of the athlete swimming.');
+      const t = seconds(val('dur'));   // 1:05.3 or 65.3
+      if (!(t > 0)) throw new Error('Enter the time as mm:ss (1:05.3) or seconds (65.3).');
+      const d = numv('distance'), stroke = val('stroke'), pool = val('pool');
+      return {entry: {date, stroke, pool, distance_m: d, time_s: Math.round(t * 100) / 100},
+              protocol: `${stroke}_${d}m_${pool}`, label: `${d} m ${stroke} ${date}`};
     }
     if (!$('ent-video')?.files?.[0]) throw new Error('Add the video of the athlete running.');
     if (part === 'sprint') {
@@ -1187,7 +1204,7 @@
       return;
     }
     const r = await post('/v3/jobs', body);
-    notify(`Saved ${label}. ${['sprint', 'endurance'].includes(m.adapter.entry_form) ? 'Analysing the video and comparing it' : 'Comparing it'} with the baselines…`, 'success');
+    notify(`Saved ${label}. ${['sprint', 'endurance', 'swim'].includes(m.adapter.entry_form) ? 'Analysing the video and comparing it' : 'Comparing it'} with the baselines…`, 'success');
     pollJob(r.id, label);
   }
 

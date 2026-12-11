@@ -46,6 +46,15 @@ VIDEO_METRICS = {
 }
 KIND_BY_METRIC.update({m.metric_id: 'video-derived' for ms in VIDEO_METRICS.values() for m in ms})
 
+# Swimming with the coach's typed distance and time (owner 2026-12-11): speed = distance / time, and distance per stroke
+# cycle = speed / stroke frequency (Craig & Pendergast 1979: v = SR x SL). Video-derived stroke rate, speed and stroke
+# length agree with sensor values within coach-set bounds (Musson & Kramer 2021, S Afr J Sports Med 33(1)).
+SWIM_TYPED_METRICS = [
+    MetricConfig('swim.speed_ms', 'Average swim speed (typed distance / time)', 'm/s'),
+    MetricConfig('swim.dist_per_cycle_m', 'Distance per stroke cycle (speed / stroke rate)', 'm'),
+]
+KIND_BY_METRIC.update({'swim.speed_ms': 'measured-derived', 'swim.dist_per_cycle_m': 'measured-derived'})
+
 
 def angles_from_track(track: dict, sport: str) -> tuple[dict, list[str]]:
     """Cycling and lifting angles from a pose track (P03 cleaning: gaps, resampling, low-pass)."""
@@ -137,6 +146,25 @@ def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
              f'arm tracked in {best["coverage"] * 100:.0f} % of the frames, rhythm autocorrelation {best["r"]:.2f}).',
              'Swimming joint angles are not measured: pose models lose the arm and legs under water.']
     return {'vid.swim_stroke_rate_cpm': rate}, notes, best
+
+
+def swim_typed(distance_m, time_s, rate_cpm) -> tuple[dict, list[str]]:
+    """Speed and distance per stroke cycle from the typed distance and time and the video stroke rate.
+    Missing inputs give None for what needs them, never a guess."""
+    vals = {'swim.speed_ms': None, 'swim.dist_per_cycle_m': None}
+    if not distance_m or not time_s:
+        return vals, []
+    v = float(distance_m) / float(time_s)
+    vals['swim.speed_ms'] = v
+    notes = []
+    if rate_cpm:
+        vals['swim.dist_per_cycle_m'] = v / (float(rate_cpm) / 60.0)
+        notes.append(f'Distance per stroke cycle = speed {v:.2f} m/s / stroke rate {rate_cpm:.1f} cycles/min x 60 = '
+                     f'{vals["swim.dist_per_cycle_m"]:.2f} m (one cycle = one full turn of one arm, so about two strokes '
+                     'in freestyle and backstroke). The speed is the average over the whole swim, push-offs and turns '
+                     'included, so it reads a little high against a mid-pool measurement: compare only the same '
+                     'distance in the same pool.')
+    return vals, notes
 
 
 def cycling_note(bdc: float) -> str:
