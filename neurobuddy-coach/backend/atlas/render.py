@@ -216,8 +216,9 @@ def scatter_svg(points: list[tuple[float, float, str]], *, title: str, x_label: 
     return ''.join(parts)
 
 
-def heatmap_svg(rows: list[str], cols: list[str], cells: dict, *, title: str, note: str = '') -> str:
-    """cells[(row, col)] = value in -3..3 (z). Blue = lower, red = higher than usual; empty = no value."""
+def heatmap_svg(rows: list[str], cols: list[str], cells: dict, *, title: str, note: str = '',
+                colors: tuple[str, str] = ('#5b8cff', '#ff6b6b')) -> str:
+    """cells[(row, col)] = value in -3..3 (z). colors = (below usual, above usual); empty = no value."""
     if not rows or not cols:
         return '<p class="note">No data to plot.</p>'
     cw, rh, left, top = max(14, min(60, 760 // max(1, len(cols)))), 22, 190, 34
@@ -234,7 +235,7 @@ def heatmap_svg(rows: list[str], cols: list[str], cells: dict, *, title: str, no
                 fill, op = '#222a44', 1
             else:
                 z = max(-3.0, min(3.0, float(v)))
-                fill, op = ('#ff6b6b' if z > 0 else '#5b8cff'), 0.15 + 0.85 * abs(z) / 3
+                fill, op = (colors[1] if z > 0 else colors[0]), 0.15 + 0.85 * abs(z) / 3
             parts.append(f'<rect x="{left + j * cw}" y="{top + i * rh}" width="{cw - 2}" height="{rh - 2}" fill="{fill}" '
                          f'opacity="{op:.2f}"><title>{esc(r)} {esc(c)}: {num(v)}</title></rect>')
     parts.append(f'<text x="{left}" y="{h - 8}" fill="#8b95b5" font-size="11">{esc(note)}</text></svg>')

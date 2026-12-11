@@ -21,6 +21,8 @@ Architecture (30 s epochs; WIP sleep adapter, paused 2026-12-04): sleep period =
 TST = N1+N2+N3+REM epochs; SPT = sleep period time; sleep maintenance efficiency = TST / SPT; WASO = wake
 inside the sleep period; awakenings = wake bouts inside it; REM latency from sleep onset; stage shares are % of
 TST; R&K stages 3 + 4 = N3. Sleep efficiency and sleep-onset latency need lights-off and lights-on (settings).
+Shown, not flagged: stage changes per hour with a from-to table; NREM-REM cycles (REM episode to REM episode, REM bouts
+under 15 min apart merged) with mean N2+N3 delta power per cycle and its % fall per cycle (log-linear, 3+ cycles).
 """
 from __future__ import annotations
 
@@ -237,7 +239,7 @@ def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], main
     n_ep = int(EPOCH_S * sf)
     a, b = window
     per_stage = {s: [] for s in STAGES}
-    nrem_by_pos = []
+    nrem_by_pos, nrem_by_epoch = [], []
     rejected = {s: 0 for s in STAGES}
     block_epochs = 120                      # read one hour at a time: bounded memory on long PSG files
     for blk in range(a, b, block_epochs):
@@ -262,6 +264,7 @@ def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], main
             per_stage[st].append(bands)
             if st in ('N2', 'N3'):
                 nrem_by_pos.append(((k - a) / max(1, b - a), bands['delta']))
+                nrem_by_epoch.append((k - a, bands['delta']))
     mean = lambda rows, band: float(np.mean([r[band] for r in rows])) if rows else None
     nrem = per_stage['N2'] + per_stage['N3']
     stage_table = {s: {band: mean(rows, band) for band in (*BANDS, 'total')} | {'epochs': len(rows), 'rejected': rejected[s]}
@@ -279,7 +282,7 @@ def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], main
     mains = legacy.line_noise_audit(sample, sf, legacy.Settings(mains_frequency_hz=mains_hz))
     total_ep = sum(len(v) for v in per_stage.values()) + sum(rejected.values())
     return {'values': vals, 'by_stage': stage_table, 'rejected_epochs': sum(rejected.values()), 'analysed_epochs': total_ep,
-            'mains': mains, 'channel': ref, 'sfreq': sf}
+            'mains': mains, 'channel': ref, 'sfreq': sf, 'nrem_delta_by_epoch': nrem_by_epoch}
 
 
 def micro_features(raw, channels: list[str], epochs: list[str], window: tuple[int, int]) -> dict:
@@ -486,7 +489,8 @@ class SleepStudyAdapter(Adapter):
                 'detail': {'quality': quality, 'hypnogram': hyp_list, 'sleep_onset': start.isoformat(),
                            'eeg_by_stage': eeg['by_stage'], 'mains': eeg['mains'], 'eeg_rejected': eeg['rejected_epochs'],
                            'eeg_analysed': eeg['analysed_epochs'], 'micro': {k: v for k, v in micro.items() if k != 'values'},
-                           'counts': arch['counts'], 'issues': issues},
+                           'counts': arch['counts'], 'issues': issues,
+                           'nrem_delta_by_epoch': [(int(k), round(float(d), 3)) for k, d in eeg['nrem_delta_by_epoch']]},
                 'notes': notes + [f'Quality issue: {i}.' for i in issues]}
 
     def report_settings(self, analysis):
@@ -514,7 +518,8 @@ class SleepStudyAdapter(Adapter):
     def values_html(self, a):
         sess = a['sessions'][0]
         v = sess['values']
-        out = [hypnogram_svg(a['detail'].get('hypnogram') or [], a['detail'].get('sleep_onset'))]
+        out = [hypnogram_svg(a['detail'].get('hypnogram') or [], a['detail'].get('sleep_onset')),
+               architecture_extras_html(a['detail'].get('hypnogram') or [], a['detail'].get('nrem_delta_by_epoch'))]
         rows = [[esc(m.label), f'{num(v.get(m.metric_id))} {esc(m.unit)}'] for m in METRICS
                 if m.metric_id.startswith('psg.') and v.get(m.metric_id) is not None]
         out.append('<h3>Sleep architecture</h3>' + render.table(['Value', 'Result'], rows))
@@ -531,6 +536,83 @@ class SleepStudyAdapter(Adapter):
             [[esc(n), esc(t), esc(ref)] for n, _, t, ref in ASSOCIATIONS]))
         out.append('<div class="card"><strong>Recovery reading.</strong> ' + esc(READINESS) + '</div>')
         return ''.join(out)
+
+
+CYCLE_REM_GAP_EPOCHS = 30        # REM bouts less than 15 min apart belong to one REM episode
+
+
+def sleep_cycles(stages: list[str]) -> list[tuple[int, int]]:
+    """NREM-REM cycles in the sleep period (30 s epochs), simplified from Feinberg & Floyd 1979: each cycle runs from the
+    end of the previous REM episode to the end of the next one; REM bouts under 15 min apart are one episode; the stretch
+    after the last REM is a final cycle only if it holds 15+ min of NREM. -> [(start, end)) epoch ranges."""
+    rem = [i for i, s in enumerate(stages) if s == 'REM']
+    episodes = []
+    for i in rem:
+        if episodes and i - episodes[-1][1] <= CYCLE_REM_GAP_EPOCHS:
+            episodes[-1][1] = i
+        else:
+            episodes.append([i, i])
+    cycles, start = [], 0
+    for _, end in episodes:
+        if any(s in ('N2', 'N3') for s in stages[start:end]):
+            cycles.append((start, end + 1))
+            start = end + 1
+    tail = stages[start:]
+    if sum(1 for s in tail if s in ('N1', 'N2', 'N3')) >= 30:
+        cycles.append((start, len(stages)))
+    return cycles
+
+
+def swa_by_cycle(stages, nrem_delta):
+    """Mean N2+N3 delta power per cycle and the decay per cycle from a log-linear fit (3+ cycles with values):
+    slow-wave activity falls across the night as sleep pressure dissipates (Borbely 1982; Achermann & Borbely 2003)."""
+    rows = []
+    for c, (a, b) in enumerate(sleep_cycles(stages), start=1):
+        vals = [d for k, d in nrem_delta if a <= k < b]
+        rows.append({'cycle': c, 'start_h': a * EPOCH_S / 3600, 'epochs': len(vals),
+                     'delta': float(np.mean(vals)) if vals else None})
+    pts = [(r['cycle'], math.log(r['delta'])) for r in rows if r['delta'] and r['delta'] > 0]
+    decay = None
+    if len(pts) >= 3:
+        slope = float(np.polyfit([p[0] for p in pts], [p[1] for p in pts], 1)[0])
+        decay = (1 - math.exp(slope)) * 100            # % fall per cycle
+    return rows, decay
+
+
+def stage_transitions(stages: list[str]) -> dict:
+    """Counts of changes between W, N1, N2, N3 and REM (unscored epochs break a run) and stage shifts per hour of the
+    sleep period: a simple sleep-fragmentation index (more shifts = more fragmented sleep)."""
+    labels = ['W', 'N1', 'N2', 'N3', 'REM']
+    m = {f: {t: 0 for t in labels} for f in labels}
+    for a, b in zip(stages, stages[1:]):
+        if a in m and b in m and a != b:
+            m[a][b] += 1
+    total = sum(sum(r.values()) for r in m.values())
+    hours = len(stages) * EPOCH_S / 3600
+    return {'matrix': m, 'labels': labels, 'shifts': total, 'per_hour': total / hours if hours else None}
+
+
+def architecture_extras_html(stages, nrem_delta):
+    out = []
+    if stages:
+        tr = stage_transitions(stages)
+        out.append('<h3>How often sleep stages switch</h3>'
+                   f'<p>{tr["shifts"]} stage changes, {num(tr["per_hour"])} per hour of the sleep period.</p>'
+                   + render.table(['From (row), to (column)'] + tr['labels'],
+                                  [[f] + [str(tr['matrix'][f][t]) if f != t else '-' for t in tr['labels']] for f in tr['labels']])
+                   + '<p class="note">Rows: the stage before the change; columns: the stage after it. More changes per hour '
+                     'means more fragmented sleep. Shown, not flagged.</p>')
+    rows, decay = swa_by_cycle(stages, nrem_delta or [])
+    if len([r for r in rows if r['delta']]) >= 2:
+        out.append('<h3>Deep-sleep (slow-wave) decay across the night</h3>'
+                   + render.bars_svg([(f'Cycle {r["cycle"]}', r['delta']) for r in rows if r['delta'] is not None],
+                                     title='Mean N2+N3 delta power per sleep cycle', y_label='Delta power 0.5-4 Hz (uV²)')
+                   + (f'<p>Slow-wave activity falls by about {decay:.0f} % per cycle (log-linear fit over {len(rows)} cycles).</p>'
+                      if decay is not None else '<p>Two cycles only: no decay rate (needs 3+).</p>')
+                   + '<p class="note">Cycles run from one REM episode to the next. Slow-wave activity normally is highest in the '
+                     'first cycle and falls through the night as sleep pressure dissipates (Borbely 1982). A flat or rising '
+                     'profile can follow a short or disturbed first cycle. Shown, not flagged.</p>')
+    return ''.join(out)
 
 
 def hypnogram_svg(stages: list[str], onset_iso: str | None) -> str:

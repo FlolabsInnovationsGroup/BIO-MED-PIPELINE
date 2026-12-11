@@ -82,6 +82,31 @@ def hrv_hr_pattern(lnr: list[tuple[str, float]], rhr: list[tuple[str, float]], w
     return out
 
 
+def wellness_z(days: dict[str, dict[str, float]], keys: list[str]) -> dict:
+    """days: date -> {item: value}. Within-athlete z for each item = (value - mean of all days) / SD (n-1), needs 3+ days
+    and SD > 0 for that item. -> {(item, date): z}."""
+    import statistics as st
+    out = {}
+    for k in keys:
+        vals = [d[k] for d in days.values() if d.get(k) is not None]
+        if len(vals) < 3 or st.stdev(vals) == 0:
+            continue
+        m, sd = st.fmean(vals), st.stdev(vals)
+        for dt, d in days.items():
+            if d.get(k) is not None:
+                out[(k, dt)] = (d[k] - m) / sd
+    return out
+
+
+def sleep_raster_rows(nights: list[tuple[str, int, int]]) -> list[tuple[str, float, float]]:
+    """(wake date, bed minute, wake minute) -> (date, start, end) in minutes after 18:00 the evening before."""
+    rows = []
+    for d, bed, wake in sorted(nights):
+        b = (bed - 1080) % 1440
+        rows.append((d, float(b), float(min(1440, b + (wake - bed) % 1440))))
+    return rows
+
+
 def sleep_regularity_index(nights: list[tuple[str, int, int]]) -> tuple[float | None, int]:
     """nights: (wake date, bed minute after midnight, wake minute). Sleep Regularity Index (Phillips et al. 2017): the
     chance of being in the same state (in bed / up) at two times 24 h apart, scaled to -100..100 (100 = identical days).
@@ -274,6 +299,12 @@ class SleepAdapter(_TypedAdapter):
             if len(d) == 10 and e.get('bed_min') is not None and e.get('wake_min') is not None:
                 nights.append((d, int(e['bed_min']), int(e['wake_min'])))
         nights = list({n[0]: n for n in nights}.values())
+        if len(nights) >= 2:
+            out += ('<h3>Bed and wake times, night by night</h3>'
+                    + render.sleep_raster_svg([(d, b, e) for d, b, e in sleep_raster_rows(nights)][-60:],
+                                              title='Bed and wake times')
+                    + '<p class="note">Typed bedtimes and wake times (time in bed, not measured sleep). Bars that line up from '
+                      'night to night mean a regular schedule. Shown, not flagged.</p>')
         sri, pairs = sleep_regularity_index(nights)
         if sri is None:
             return out + ('<p class="note">Sleep Regularity Index: needs nights on consecutive days (none on file yet).</p>')
@@ -325,6 +356,27 @@ class WellnessAdapter(_TypedAdapter):
                 raise AdapterInputError(f'{label} must be a whole number from 1 to 5.')
             out[k] = int(x)
         return out
+
+    def values_html(self, a):
+        out = super().values_html(a)
+        days = {}
+        for h in list(a.get('_history_sessions') or []) + list(a['sessions']):
+            d = str(h.get('date') or '')[:10]
+            if len(d) == 10:
+                days[d] = {k: (h.get('values') or {}).get(f'wellness.{k}') for k, _, _ in WELLNESS_ITEMS + [('total', '', '')]}
+        z = wellness_z(days, [k for k, _, _ in WELLNESS_ITEMS] + ['total'])
+        if not z:
+            return out
+        cols = sorted(days)[-42:]
+        labels = {k: lab for k, lab, _ in WELLNESS_ITEMS} | {'total': 'Total'}
+        cells = {(labels[k], d[5:]): v for (k, d), v in z.items() if d in cols}
+        return out + ('<h3>Wellness heatmap</h3>' + render.heatmap_svg(
+            [labels[k] for k, _, _ in WELLNESS_ITEMS] + ['Total'], [d[5:] for d in cols], cells,
+            title='Wellness by day and item (within-athlete z)', colors=('#ff6b6b', '#4cc38a'),
+            note='Green = better than this athlete usually rates, red = worse; stronger colour = further from usual (up to 3 SD).')
+            + '<p class="note">Each cell is that day\'s rating minus the athlete\'s mean of all mornings on file, divided by '
+              'the SD (needs 3+ mornings and some variation per item). A run of red across several items is the pattern to talk '
+              'about (Saw et al. 2016). Shown, not flagged.</p>')
 
     def values_for(self, e):
         v = {f'wellness.{k}': float(e[k]) for k, _, _ in WELLNESS_ITEMS}

@@ -213,3 +213,26 @@ def test_personal_race_exponent():
     fit = en.personal_exponent([(d, 1000 * (d / 5000) ** 1.08) for d in (3000, 5000, 10000)])
     assert fit['b'] == pytest.approx(1.08) and fit['r2'] == pytest.approx(1)
     assert en.personal_exponent([(5000, 1000), (6000, 1220)]) is None      # distances too close (ratio 1.2)
+
+
+def test_sleep_cycles_transitions_and_swa_decay():
+    from backend.atlas import sleep_study as ss
+    # SYNTHETIC night: 3 cycles of 60 min NREM (N2 20 min, N3 40 min) + 10 min REM, then 20 min N2
+    cyc = ['N2'] * 40 + ['N3'] * 80 + ['REM'] * 20
+    stages = cyc * 3 + ['N2'] * 40
+    cycles = ss.sleep_cycles(stages)
+    assert cycles == [(0, 140), (140, 280), (280, 420), (420, 460)]
+    tr = ss.stage_transitions(stages)
+    assert tr['shifts'] == 3 * 3 and tr['matrix']['REM']['N2'] == 3 and tr['per_hour'] == pytest.approx(9 / (460 * 30 / 3600))
+    # delta halves every cycle -> 50 % fall per cycle
+    delta = [(k, 100.0 * 0.5 ** (k // 140)) for k, s in enumerate(stages) if s in ('N2', 'N3')]
+    rows, decay = ss.swa_by_cycle(stages, delta)
+    assert [r['delta'] for r in rows][:3] == [100.0, 50.0, 25.0] and decay == pytest.approx(50.0)
+
+
+def test_wellness_z_and_raster_rows():
+    from backend.atlas import recovery as rc
+    days = {'2026-11-01': {'mood': 3}, '2026-11-02': {'mood': 4}, '2026-11-03': {'mood': 5}}
+    z = rc.wellness_z(days, ['mood', 'fatigue'])
+    assert z[('mood', '2026-11-03')] == pytest.approx(1.0) and ('fatigue', '2026-11-01') not in z
+    assert rc.sleep_raster_rows([('2026-11-02', 23 * 60, 7 * 60)]) == [('2026-11-02', 300.0, 780.0)]
