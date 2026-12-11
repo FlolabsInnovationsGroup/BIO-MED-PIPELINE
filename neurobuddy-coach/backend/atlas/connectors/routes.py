@@ -2066,7 +2066,8 @@ def install(app, router, ctx):
             tokens = p.after_connect(tokens, acc_id)
         except ConnectorError as exc:
             return page(pages.result(False, p.name, str(exc), drop_back(row['invite_token'])), 502)
-        consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': pages.consent_text(p),
+        text = pages.athlete_text(p, SYNC_BACKFILL_DAYS) if row['via'] == 'athlete_page' else pages.consent_text(p)
+        consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': text,
                    'demo': demo.enabled()}
         with LOCK, database() as db:
             if tokens.user_id:   # one provider account belongs to one athlete
@@ -2174,7 +2175,8 @@ def install(app, router, ctx):
             out.append({'id': pid, 'name': p.name, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
                         'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
                         'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
-                        'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled()})
+                        'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),
+                        'consent': pages.athlete_text(p, SYNC_BACKFILL_DAYS)})
         return out
 
     def drop_gate(token, request):

@@ -208,8 +208,13 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
             badge = '<span class="off">Coming soon</span>'
         else:
             again = a['status'] in ('expired', 'revoked')
+            # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; what is
+            # shared is right above it, and tapping Connect is the agreement (the consent text is recorded with the account)
+            terms = ''.join(f'<li>{escape(t)}</li>' for t in a.get('consent') or [])
             body = ((f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
-                    + f'<a class="appgo" href="{escape(base)}">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>')
+                    + (f'<details class="from"><summary>What is shared</summary><ul class="small">{terms}</ul></details>' if terms else '')
+                    + f'<a class="appgo" href="{escape(base)}/go">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>'
+                    + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
                     f'<span class="small">Sends {escape(what)}.</span>{body}</div>')
