@@ -49,7 +49,7 @@ def test_synthetic_lab_panels_standardise_units_and_get_standard_ranges():
     assert meta['synthetic'] == 'true' and meta['sex'] == 'male'
     assert by['Haemoglobin']['unit'] == 'g/dL' and by['Haemoglobin']['original'].endswith('g/L')
     assert by['25-OH vitamin D']['unit'] == 'nmol/L' and by['Creatine kinase']['unit'] == 'U/L'
-    assert (by['Ferritin']['ref_low'], by['Ferritin']['ref_high']) == (31, 409)        # male standard range
+    assert (by['Ferritin']['ref_low'], by['Ferritin']['ref_high']) == (35, 409)        # athlete lower limit 35 (Peeling 2007), Mayo upper
     assert by['C-reactive protein']['censored'] == '<0.6'
 
 

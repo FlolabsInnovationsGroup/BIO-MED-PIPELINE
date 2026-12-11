@@ -127,6 +127,11 @@ def features(data: dict) -> dict:
                      'end-exercise HR and HRR not computed rather than guessed.')
     elif h_end is None:
         notes.append('No artifact-free HR in the last 10 s of exercise: end-exercise HR and HRR not computed.')
+    hrr_limited = bool(h_end is not None and vals['hr.exercise_peak_bpm'] and h_end < 0.9 * vals['hr.exercise_peak_bpm'])
+    if hrr_limited:
+        notes.append(f'HR at the end of exercise ({h_end:.0f} bpm) was under 90 % of the exercise peak '
+                     f'({vals["hr.exercise_peak_bpm"]:.0f} bpm): HRR starts from a lower HR, so HRR30/60/120 are not '
+                     'compared with the baseline (they depend on the HR they start from).')
     for lag, key in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm')):
         h = _at(after, t_end + lag) if after and after[-1][0] >= t_end + lag else None
         vals[key] = h_end - h if h is not None and h_end is not None else None
@@ -135,7 +140,8 @@ def features(data: dict) -> dict:
     if vals['hr.exercise_peak_bpm'] is not None and vals['hr.rest_pre_exercise_bpm'] is not None:
         vals['hr.rise_bpm'] = vals['hr.exercise_peak_bpm'] - vals['hr.rest_pre_exercise_bpm']
     quality = 'valid' if vals['hr.hrr60_bpm'] is not None else 'limited'
-    return {'values': vals, 'quality': quality, 'notes': notes, 't_end': t_end, 'artifacts': len(bad)}
+    mq = {k: 'limited' for k in ('hr.hrr30_bpm', 'hr.hrr60_bpm', 'hr.hrr120_bpm')} if hrr_limited else {}
+    return {'values': vals, 'quality': quality, 'metric_quality': mq, 'notes': notes, 't_end': t_end, 'artifacts': len(bad)}
 
 
 class CardioAdapter(Adapter):
@@ -167,7 +173,7 @@ class CardioAdapter(Adapter):
         meta = data['meta']
         return {'engine_version': ENGINE_VERSION, 'params': params,
                 'sessions': [{'session_id': meta.get('test_id') or name, 'date': meta.get('test_date'),
-                              'quality': f['quality'], 'values': f['values'], 'detail': {}}],
+                              'quality': f['quality'], 'metric_quality': f['metric_quality'], 'values': f['values'], 'detail': {}}],
                 'source': {'form': 'HR time series', 'file': name, 'meta': meta, 'n_samples': len(data['samples']),
                            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'},
                 'detail': {'samples': data['samples'], 't_end': f['t_end'], 'artifacts': f['artifacts']}, 'notes': f['notes']}

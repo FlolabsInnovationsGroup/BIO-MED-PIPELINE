@@ -17,11 +17,13 @@ Methods:
   of samples in (t - w, t]. Only windows fully inside the exercise phase are used. The highest windowed
   mean is the peak observed oxygen uptake.
 - It is labelled VO2max only when the plateau criterion is met: the last averaging window rises by less
-  than 150 mL/min over the window before it while workload still increased (Taylor et al. 1955, applied to
-  consecutive windows). Otherwise it is labelled VO2peak. RER peak (VCO2/VO2, same window) is reported as
+  than a threshold over the window before it while workload still increased. The threshold is 150 mL/min
+  (Taylor et al. 1955) or half the rise expected from the submaximal VO2-time slope on a ramp, whichever is
+  smaller (a ramp's normal window-to-window rise can be under 150 mL/min). Otherwise it is labelled VO2peak. RER peak (VCO2/VO2, same window) is reported as
   a secondary effort criterion, not used for the label.
-- HR peak = highest windowed HR mean. HR recovery (HRR60) = HR at the last exercise sample minus HR 60 s
-  later (linear interpolation), only if the recording continues 60 s into recovery.
+- HR peak = highest trailing 10 s HR mean (same as the cardio module, whatever the VO2 window). HR recovery (HRR60) = HR at the last exercise sample minus HR 60 s
+  later (linear interpolation), only if the recording continues 60 s into recovery. HRR60 is not compared
+  when HR at the end of exercise is under 90 % of the peak (it depends on the starting HR).
 - Relative VO2 = absolute VO2 / body mass (mL/kg/min), only when body mass is declared.
 """
 from __future__ import annotations
@@ -40,6 +42,7 @@ from .render import esc, num
 
 ENGINE_VERSION = 'atlas-vo2/1.2.0'
 PLATEAU_ML_MIN = 150.0
+HR_PEAK_WINDOW_S = 10.0
 PLATEAU_ML_KG_MIN = 2.1
 PLAUSIBLE = {'L/min': (0.1, 8.0), 'mL/min': (100.0, 8000.0), 'mL/kg/min': (2.0, 95.0)}
 VO2_COLUMNS = {'vo2_l_min': 'L/min', 'vo2_ml_min': 'mL/min', 'vo2_ml_kg_min': 'mL/kg/min'}
@@ -48,7 +51,7 @@ META_KEY = re.compile(r'^#\s*([A-Za-z_][A-Za-z0-9_]{0,40})\s*:\s*(.{0,200})$')
 METRICS = [
     MetricConfig('vo2.peak_ml_kg_min', 'Peak VO2 (relative)', 'mL/kg/min'),
     MetricConfig('vo2.peak_l_min', 'Peak VO2 (absolute)', 'L/min'),
-    MetricConfig('hr.peak_bpm', 'Heart rate peak', 'bpm'),
+    MetricConfig('hr.peak_bpm', 'Heart rate peak (10 s mean)', 'bpm'),
     MetricConfig('power.peak_w', 'Peak workload', 'W'),
     MetricConfig('hr.recovery_60s_bpm', 'Heart-rate recovery at 60 s (HRR60)', 'bpm'),
     MetricConfig('vo2.device_estimate_ml_kg_min', 'VO2 max device estimate', 'mL/kg/min'),
@@ -257,11 +260,24 @@ def cpet_features(data: dict, w: float) -> dict:
     before, n_before = window_mean(vo2, t_end - 2 * w, t_end - w)
     plateau = {'assessable': False, 'met': False, 'delta': None, 'unit': None, 'reason': ''}
     if last is not None and before is not None and t_end - 2 * w >= t0 - 1e-9:
-        if unit == 'mL/kg/min':
-            delta, thr, du = last - before, PLATEAU_ML_KG_MIN, 'mL/kg/min'
-        else:
-            delta, thr, du = (last - before) * to_ml_min, PLATEAU_ML_MIN, 'mL/min'
-        plateau.update(delta=delta, unit=du, threshold=thr)
+        k = 1.0 if unit == 'mL/kg/min' else to_ml_min
+        delta, thr, du = (last - before) * k, (PLATEAU_ML_KG_MIN if unit == 'mL/kg/min' else PLATEAU_ML_MIN), unit if unit == 'mL/kg/min' else 'mL/min'
+        # Taylor's 150 mL/min was set for discontinuous stages. On a ramp VO2 rises by slope x window per window, so
+        # on a gentle ramp a rise under 150 mL/min is NORMAL and is not a plateau. The threshold is therefore half the
+        # rise expected from the submaximal VO2-time slope (all windows before the last two), when that slope can be fit,
+        # and never more than the fixed value (research review 2026-12-11).
+        sub = [(t, v) for t, v, _ in means if t <= t_end - 2 * w]
+        expected = None
+        if len(sub) >= 4 and sub[-1][0] - sub[0][0] >= 2 * w:
+            tm, vm = statistics.fmean(t for t, _ in sub), statistics.fmean(v for _, v in sub)
+            sxx = sum((t - tm) ** 2 for t, _ in sub)
+            slope = sum((t - tm) * (v - vm) for t, v in sub) / sxx if sxx else 0.0
+            if slope > 0:
+                expected = slope * w * k
+                thr = min(thr, 0.5 * expected)
+        plateau.update(delta=delta, unit=du, threshold=thr, expected_rise=expected,
+                       rule='half the expected ramp rise' if expected and thr < (PLATEAU_ML_KG_MIN if unit == 'mL/kg/min' else PLATEAU_ML_MIN)
+                       else 'fixed Taylor threshold')
         if data['has_workload'] or data.get('has_speed'):
             key, what = ('w', 'workload') if data['has_workload'] else ('speed', 'treadmill speed')
             wl = [(s['t'], s[key]) for s in ex]
@@ -287,11 +303,11 @@ def cpet_features(data: dict, w: float) -> dict:
     clean_hr = [p for i, p in enumerate(all_hr) if i not in bad]
     hr_pts = [p for p in clean_hr if t0 <= p[0] <= t_end]
     if hr_pts:
-        hm = trailing_means(hr_pts, w, t0)
+        hm = trailing_means(hr_pts, HR_PEAK_WINDOW_S, t0)   # 10 s, as in the cardio module: VO2's window would cut the peak
         vals['hr.peak_bpm'] = max(x[1] for x in hm) if hm else None
     if data['has_workload']:
         vals['power.peak_w'] = max(s['w'] for s in ex)
-    hrr = None
+    hrr, hrr_limited = None, None
     rec = [p for p in clean_hr if p[0] >= t_end]
     dropout = end_dropout(all_hr, bad, t_end)
     if dropout:
@@ -303,6 +319,10 @@ def cpet_features(data: dict, w: float) -> dict:
         h60 = interp(rec, t_end + 60.0)
         if h_end is not None and h60 is not None:
             hrr = h_end - h60
+            # HRR depends on the HR it starts from: it is comparable between tests only when exercise ended near peak
+            if vals['hr.peak_bpm'] and h_end < 0.9 * vals['hr.peak_bpm']:
+                hrr_limited = (f'HR at the end of exercise ({h_end:.0f} bpm) was under 90 % of the peak ({vals["hr.peak_bpm"]:.0f} '
+                               'bpm): HRR60 starts from a lower HR and is not compared')
     vals['hr.recovery_60s_bpm'] = hrr
     duration = t_end - t0
     dt = statistics.median(b['t'] - a['t'] for a, b in zip(ex, ex[1:]))
@@ -318,7 +338,8 @@ def cpet_features(data: dict, w: float) -> dict:
     return {'values': vals, 'quality': quality, 'issues': issues, 'label': label, 'plateau': plateau,
             'rer_peak': rer_peak, 't_peak': t_peak, 'n_peak_window': n_peak, 'duration_s': duration,
             'sample_interval_s': dt, 'window_s': w, 'series': means, 'hr_artifacts': len(bad),
-            'hr_note': issues_hr}
+            'hr_note': issues_hr or hrr_limited,
+            'metric_quality': {'hr.recovery_60s_bpm': 'limited'} if hrr_limited else {}}
 
 
 class VO2Adapter(Adapter):
@@ -385,13 +406,14 @@ class VO2Adapter(Adapter):
                     'detail': {'form': 'device_estimates'}, 'notes': ['Device estimates are provider model outputs, not measured oxygen uptake.']}
         f = cpet_features(data, float(params['averaging_s']))
         session = {'session_id': meta.get('test_id') or name, 'date': meta.get('test_date'), 'quality': f['quality'],
-                   'values': f['values'], 'detail': {k: f[k] for k in ('label', 'plateau', 'rer_peak', 't_peak', 'n_peak_window',
+                   'values': f['values'], 'metric_quality': f['metric_quality'], 'detail': {k: f[k] for k in ('label', 'plateau', 'rer_peak', 't_peak', 'n_peak_window',
                                                                        'duration_s', 'sample_interval_s', 'issues')}}
         source.update(unit=data['unit'], mass_kg=data['mass_kg'], n_samples=len(data['samples']))
         return {'engine_version': ENGINE_VERSION, 'params': params, 'source': source, 'sessions': [session],
                 'detail': {'form': 'cpet_timeseries', 'series': f['series'], 'unit': data['unit'], **session['detail']},
                 'notes': [f'Classification: {f["label"]}.'] + [f'Quality issue: {i}.' for i in f['issues']]
-                + ([f'{f["hr_note"]} (strap dropout at the end of exercise; VO2 is not affected).'] if f['hr_note'] else [])}
+                + ([f'{f["hr_note"]}' + (' (strap dropout at the end of exercise; VO2 is not affected).' if 'artifact' in f['hr_note'] else '.')]
+                   if f['hr_note'] else [])}
 
     def qc_rows(self, a):
         src, d = a['source'], a['detail']

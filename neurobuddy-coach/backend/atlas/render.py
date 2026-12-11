@@ -96,8 +96,9 @@ def nice_ticks(lo: float, hi: float, n: int = 5) -> list[float]:
 
 def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_label: str,
              markers: list[tuple[float, float]] | None = None, band: tuple[float, float] | None = None,
-             max_points: int = 2000, dots: bool = False) -> str:
-    """Simple line chart with y-axis ticks. Points are downsampled by stride (never smoothed or invented).
+             max_points: int = 2000, dots: bool = False,
+             overlays: list[list[tuple[float, float]]] | None = None) -> str:
+    """Simple line chart with y-axis ticks. overlays: extra dashed lines (for example a fitted curve). Points are downsampled by stride (never smoothed or invented).
     A band much wider than the data is clipped to the chart and the clipping is stated, so it never squashes the data."""
     if not points:
         return '<p class="note">No data to plot.</p>'
@@ -105,8 +106,9 @@ def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_l
         stride = math.ceil(len(points) / max_points)
         points = points[::stride]
     w, h, pad, left = 900, 260, 46, 70
-    xs = [p[0] for p in points] + [m[0] for m in markers or []]
-    data_ys = [p[1] for p in points] + [m[1] for m in markers or []]
+    over = [o for o in overlays or [] if o]
+    xs = [p[0] for p in points] + [m[0] for m in markers or []] + [p[0] for o in over for p in o]
+    data_ys = [p[1] for p in points] + [m[1] for m in markers or []] + [p[1] for o in over for p in o]
     x0, x1 = min(xs), max(xs)
     y0, y1 = min(data_ys), max(data_ys)
     clipped = False
@@ -133,6 +135,9 @@ def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_l
         parts.append(f'<rect x="{left}" y="{sy(band[1]):.1f}" width="{w - left - pad}" height="{max(1, sy(band[0]) - sy(band[1])):.1f}" fill="#1f6f4a" opacity=".25"/>')
     path = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in points)
     parts.append(f'<polyline fill="none" stroke="#7fb2ff" stroke-width="1.2" points="{path}"/>')
+    for o in over:
+        op = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in o)
+        parts.append(f'<polyline fill="none" stroke="#f2c94c" stroke-width="1.4" stroke-dasharray="6 4" points="{op}"/>')
     if dots:
         for x, y in points:
             parts.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="3" fill="#7fb2ff"/>')

@@ -62,3 +62,96 @@ def test_polar_nightly_recharge_and_profile_weight():
     w = p._weight({'weight': 72.4, 'modified': '2026-12-02T07:00:00', 'synthetic': True})
     assert w.kind == 'weight' and w.date == '2026-12-02' and w.summary['body_mass_kg'] == 72.4
     assert p._weight({'weight': 10, 'modified': '2026-12-02'}) is None
+
+
+# ------------------------------------------------------------------ P01 HRV
+def _rr_series(rr, normal=None):
+    t, out = 0.0, []
+    for k, v in enumerate(rr):
+        t += v / 1000.0
+        out.append((t, v, True if normal is None else normal[k]))
+    return out
+
+
+def test_hrv_filter_follows_a_real_change_of_rhythm():
+    from backend.atlas import hrv
+    rr = [1000.0] * 60 + [700.0] * 60            # a genuine step from 60 to ~86 bpm (SYNTHETIC)
+    f = hrv.features(_rr_series(rr), hrv.clean_params({'window_s': 0}))
+    # old rule (compare with last KEPT beat) rejected all 60 beats after the step; the local median rejects 3
+    assert f['exclusion_reasons']['sudden_change'] == 3 and f['n_nn'] == 117
+
+
+def test_hrv_valid_only_with_5_percent_or_fewer_corrected():
+    from backend.atlas import hrv
+    P = hrv.clean_params({'window_s': 0})
+    ok = [800.0] * 200
+    for k in range(5, 200, 20):                  # 10 lone long beats in 200 = 5 %
+        ok[k] = 1100.0
+    assert hrv.features(_rr_series(ok), P)['quality'] == 'valid'
+    bad = list(ok)
+    bad[198] = 1100.0                            # 11 in 200 = 5.5 %
+    assert hrv.features(_rr_series(bad), P)['quality'] == 'limited'
+
+
+def test_lf_and_hf_never_share_a_bin():
+    from backend.atlas import hrv
+    import numpy as np
+    t = np.cumsum(np.full(400, 0.8))
+    rr = 800 + 30 * np.sin(2 * np.pi * 0.15 * t)  # all power sits on the 0.15 Hz edge (SYNTHETIC)
+    f = hrv.features(_rr_series(list(rr)), hrv.clean_params({'window_s': 300}))['frequency']
+    total = sum(p for fr, p in f['psd'] if 0.04 <= fr < 0.40) * f['resolution_hz']
+    assert f['hrv.lf_ms2'] + f['hrv.hf_ms2'] == pytest.approx(total, rel=1e-9)
+
+
+def _cpet(rise_per_s, plateau_s=0, hr_end=185, n=600, hr_peak_mid=None):
+    rows = ['# synthetic: true', '# body_mass_kg: 70', 'time_s,vo2_ml_min,hr_bpm,workload_w,phase']
+    for t in range(0, n + 1, 5):
+        v = 1000 + rise_per_s * min(t, n - plateau_s)
+        hr = 100 + (hr_end - 100) * t / n
+        if hr_peak_mid:                          # HR peaks halfway, then sags to hr_end (stopped well below max)
+            hr = 100 + (hr_peak_mid - 100) * t / (n / 2) if t <= n / 2 else hr_peak_mid - (hr_peak_mid - hr_end) * (t - n / 2) / (n / 2)
+        rows.append(f'{t},{v:.1f},{hr:.1f},{100 + t / 4:.1f},exercise')
+    for t in range(n + 5, n + 125, 5):
+        rows.append(f'{t},{1500:.1f},{hr_end - (t - n) * 0.5:.1f},50,recovery')
+    return '\n'.join(rows)
+
+
+def test_vo2_plateau_threshold_scales_to_a_gentle_ramp():
+    from backend.atlas import vo2
+    # VO2 rises a steady 100 mL/min every 30 s to the end: no plateau, but under Taylor's fixed 150 mL/min
+    r = vo2.cpet_features(vo2.load(_cpet(100 / 30), 'auto'), 30.0)
+    assert r['plateau']['delta'] == pytest.approx(100, abs=1) and r['plateau']['threshold'] == pytest.approx(50, abs=1)
+    assert r['label'] == 'VO2peak'
+    flat = vo2.cpet_features(vo2.load(_cpet(100 / 30, plateau_s=60), 'auto'), 30.0)
+    assert flat['label'] == 'VO2max'
+
+
+def test_hrr60_not_compared_when_exercise_ended_below_peak_hr():
+    from backend.atlas import vo2
+    r = vo2.cpet_features(vo2.load(_cpet(100 / 30), 'auto'), 30.0)
+    assert r['values']['hr.recovery_60s_bpm'] == pytest.approx(30, abs=1) and r['metric_quality'] == {}
+    low = vo2.cpet_features(vo2.load(_cpet(100 / 30, hr_end=150, hr_peak_mid=190), 'auto'), 30.0)
+    assert low['metric_quality'] == {'hr.recovery_60s_bpm': 'limited'} and '90 %' in low['hr_note']
+
+
+def _hr_file(peak, end):
+    rows = ['# synthetic: true', 'time_s,hr_bpm,phase']
+    rows += [f'{t},60,rest' for t in range(0, 121, 5)]
+    for t in range(125, 725, 5):                 # HR climbs to `peak` at 420 s, then drifts to `end` at 720 s
+        h = 60 + (peak - 60) * (t - 120) / 300 if t <= 420 else peak - (peak - end) * (t - 420) / 300
+        rows.append(f'{t},{h:.1f},exercise')
+    rows += [f'{t},{end - (t - 720) * 0.5:.1f},recovery' for t in range(725, 865, 5)]
+    return '\n'.join(rows)
+
+
+def test_cardio_hrr_needs_exercise_to_end_near_peak():
+    from backend.atlas import cardio
+    ok = cardio.features(cardio.parse(_hr_file(180, 178)))
+    assert ok['metric_quality'] == {} and ok['values']['hr.hrr60_bpm'] is not None
+    low = cardio.features(cardio.parse(_hr_file(180, 150)))     # 150 < 0.9 x 180
+    assert low['metric_quality']['hr.hrr60_bpm'] == 'limited' and any('90 %' in n for n in low['notes'])
+
+
+def test_line_chart_draws_a_dashed_fitted_curve():
+    svg = render.line_svg([(1, 1.0), (2, 2.0)], title='t', x_label='x', y_label='y', overlays=[[(1, 0.5), (2, 3.0)]])
+    assert 'stroke-dasharray' in svg

@@ -236,9 +236,18 @@ class LactateAdapter(Adapter):
                     c = np.polyfit(xs, ys, 3)
                     y = float(np.polyval(c, v[key]))
                 marks.append((v[key], y, name))
+        overlays = []
+        if v.get(f'lactate.dmax_{sl}') is not None:
+            c = np.polyfit(xs, ys, 3)
+            grid = np.linspace(min(xs), max(xs), 60)
+            overlays = [[(float(g), float(np.polyval(c, g))) for g in grid],          # the fitted curve Dmax is read from
+                        [(xs[0], ys[0]), (xs[-1], ys[-1])]]                          # the first-to-last stage line
         out += render.line_svg(list(zip(xs, ys)), title='Lactate curve with thresholds', x_label=f'Intensity ({d["unit"]})',
-                               y_label='Lactate (mmol/L)', markers=[(x, y) for x, y, _ in marks])
-        out += ('<p class="note">Line: measured stages joined. Red dots, left to right: '
+                               y_label='Lactate (mmol/L)', markers=[(x, y) for x, y, _ in marks], dots=True, overlays=overlays)
+        out += ('<p class="note">Blue line and dots: measured stages. '
+                + ('Dashed yellow: the 3rd-order polynomial fit and the straight line from the first to the last stage; '
+                   'Dmax is the point of the curve farthest from that line. ' if overlays else '')
+                + 'Red dots, left to right: '
                 + '; '.join(f'{esc(n)} at {num(x)} {esc(d["unit"])}' for x, _, n in sorted(marks)) + '.</p>')
         return out
 

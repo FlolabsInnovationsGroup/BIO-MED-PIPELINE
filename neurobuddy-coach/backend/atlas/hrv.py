@@ -9,14 +9,14 @@ Inputs (real files only, never summary scores):
 
 Methods (Task Force of ESC/NASPE 1996; Shaffer & Ginsberg 2017):
 - RR = time between consecutive beat annotations; NN = RR whose both beats are normal (N);
-- NN outside 300-2000 ms, or differing from the previous kept NN by more than 20 %, are excluded and
-  counted (corrected fraction reported);
+- NN outside 300-2000 ms, or differing from the median of the previous 5 normal intervals by more than 20 %,
+  are excluded and counted (corrected fraction reported); quality is valid only with 5 % or fewer excluded;
 - SDNN (sample SD, ddof=1), RMSSD and pNN50 use only successive differences between adjacent kept NN;
 - mean HR = 60000 / mean NN.
 - Frequency domain (short-term only, Task Force 1996): kept NN intervals are placed at their beat times,
   interpolated with a cubic spline and resampled at 4 Hz, linearly detrended, and a Welch PSD is taken
   (Hann window, 256 s segments or the whole window if shorter, 50 % overlap). LF = 0.04-0.15 Hz and
-  HF = 0.15-0.40 Hz power (ms^2) by trapezoidal integration; LF/HF is their ratio. Computed only for
+  HF = 0.15-0.40 Hz power (ms^2) summed over half-open frequency bins (each bin counted once); LF/HF is their ratio. Computed only for
   windows of 120-600 s with valid quality; 24 h records and short or poor windows are refused.
   LF/HF is not a direct measure of sympathetic or parasympathetic balance.
 """
@@ -35,7 +35,8 @@ ENGINE_VERSION = 'atlas-hrv/1.1.0'
 RR_TABLE_SUFFIXES = ('.csv', '.txt', '.tsv')
 ANNOTATION_SUFFIXES = ('.ecg', '.atr', '.qrs', '.ann', '.ari', '.beat')
 NN_MIN_MS, NN_MAX_MS, NN_MAX_CHANGE = 300.0, 2000.0, 0.20
-MIN_NN_FOR_FEATURES, MIN_NN_VALID, MAX_EXCLUDED_VALID = 30, 100, 0.20
+MIN_NN_FOR_FEATURES, MIN_NN_VALID, MAX_EXCLUDED_VALID = 30, 100, 0.05   # > 5 % corrected beats biases RMSSD
+REF_BEATS = 5                                                                # beats in the local median reference
 
 METRICS = [
     MetricConfig('hrv.rmssd_ms', 'RMSSD', 'ms', transform='log'),
@@ -240,7 +241,7 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
     """Time-domain HRV features with exclusion bookkeeping. Pure function: tested with known numbers."""
     kept: list[tuple[int, float]] = []   # (index in series, nn_ms)
     reasons = {'non_normal_beat': 0, 'out_of_range': 0, 'sudden_change': 0}
-    prev = None
+    recent: list[float] = []   # last REF_BEATS normal, in-range intervals, kept or not (local median reference)
     for i, (_, rr, normal) in enumerate(series):
         if not normal:
             reasons['non_normal_beat'] += 1
@@ -248,11 +249,15 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
         if not NN_MIN_MS <= rr <= NN_MAX_MS:
             reasons['out_of_range'] += 1
             continue
-        if prev is not None and abs(rr - prev) > NN_MAX_CHANGE * prev:
+        # Compared with the median of the recent beats, not only the last KEPT beat: with the old reference one
+        # rejected step (a real change of rhythm) rejected every later beat. The median re-seeds itself after a
+        # sustained change and still rejects a lone ectopic-like beat (research review 2026-12-11).
+        ref = statistics.median(recent) if recent else None
+        recent = (recent + [rr])[-REF_BEATS:]
+        if ref is not None and abs(rr - ref) > NN_MAX_CHANGE * ref:
             reasons['sudden_change'] += 1
             continue
         kept.append((i, rr))
-        prev = rr
     n_rr = len(series)
     nn = [v for _, v in kept]
     diffs = [b[1] - a[1] for a, b in zip(kept, kept[1:]) if b[0] == a[0] + 1]
@@ -304,9 +309,12 @@ def frequency_domain(series, kept, quality, params) -> dict:
     nper = min(len(y), int(FREQ_SEG_S * FREQ_FS))
     f, pxx = welch(y, fs=FREQ_FS, window='hann', nperseg=nper, noverlap=nper // 2, detrend=False, scaling='density')
 
+    df = float(f[1] - f[0])
+
     def band(lo, hi):
-        m = (f >= lo) & (f <= hi)
-        return float(np.trapezoid(pxx[m], f[m])) if m.sum() >= 2 else None
+        # half-open bins [lo, hi): the 0.15 Hz bin is counted once (HF), not in both bands; power = sum(PSD) x df
+        m = (f >= lo) & (f < hi)
+        return float(pxx[m].sum() * df) if m.sum() >= 2 else None
     lf, hf = band(*LF_BAND), band(*HF_BAND)
     return {'hrv.lf_ms2': lf, 'hrv.hf_ms2': hf, 'hrv.lf_hf_ratio': (lf / hf) if lf and hf else None,
             'method': 'spline 4 Hz + Welch', 'resolution_hz': float(f[1] - f[0]), 'span_s': span, 'reason': None,

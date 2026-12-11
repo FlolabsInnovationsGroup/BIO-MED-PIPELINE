@@ -31,8 +31,8 @@ def test_known_vo2_values(name, rel, absl):
     s = run(name)
     assert s['values']['vo2.peak_ml_kg_min'] == pytest.approx(rel)
     assert s['values']['vo2.peak_l_min'] == pytest.approx(absl)
-    # HR rises 0.15 bpm/s; the last 30 s window holds t = 575..600 -> mean 100 + 0.15 * 587.5
-    assert s['values']['hr.peak_bpm'] == pytest.approx(188.125)
+    # HR rises 0.15 bpm/s; HR peak uses a 10 s window (2026-12-11): t = 595, 600 -> mean 100 + 0.15 * 597.5
+    assert s['values']['hr.peak_bpm'] == pytest.approx(189.625)
     assert s['values']['power.peak_w'] == pytest.approx(350.0)
     # HR falls 0.5 bpm/s after exercise: 190 -> 160 at +60 s
     assert s['values']['hr.recovery_60s_bpm'] == pytest.approx(30.0 - 0.75 / 2)   # end HR = mean of the last 10 s
