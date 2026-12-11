@@ -8,6 +8,8 @@ and sleep for 28 days, so the window looks back at most that far.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 
 from .base import ConnectorError, Item, Provider, TokenSet, utc_now
 from .sports import p11_sport
@@ -16,6 +18,17 @@ from .timeutil import clock as _clock, from_iso_local, hhmm, iso_duration_s
 AUTH = 'https://flow.polar.com/oauth2/authorization'
 TOKEN = 'https://polarremote.com/v2/oauth2/token'
 API = 'https://www.polaraccesslink.com/v3'
+
+
+WEBHOOK_EVENTS = ['EXERCISE', 'SLEEP']
+
+
+def signature_ok(body: bytes, header: str | None, secret: str | None) -> bool:
+    """Polar-Webhook-Signature = hex HMAC-SHA256 of the raw body with the webhook's signature_secret_key."""
+    if not header or not secret:
+        return False
+    want = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, header.strip().lower())
 
 
 class Polar(Provider):
@@ -62,6 +75,37 @@ class Polar(Provider):
             r = c.delete(f'{API}/users/{tokens.user_id}', headers=self._auth(tokens))
         if r.status_code not in (200, 204, 404):
             self._check(r, 'removing the athlete')
+
+    # ---- webhook (one per client app; AccessLink pings the URL and only creates the webhook if it answers 200)
+    def _basic(self):
+        cid, secret = self.credentials()
+        return {'Accept': 'application/json'}, (cid, secret)
+
+    def webhooks(self) -> list[dict]:
+        headers, auth = self._basic()
+        with self.http() as c:
+            r = c.get(f'{API}/webhooks', headers=headers, auth=auth)
+        if r.status_code in (204, 404):
+            return []
+        d = self._check(r, 'the webhook list').json() or {}
+        d = d.get('data', d)
+        return d if isinstance(d, list) else [d] if d else []
+
+    def create_webhook(self, url: str) -> dict:
+        """-> {'id', 'url', 'signature_secret_key'}. The secret is shown only here: the caller must keep it."""
+        headers, auth = self._basic()
+        with self.http() as c:
+            r = self._check(c.post(f'{API}/webhooks', headers=headers, auth=auth, json={'events': WEBHOOK_EVENTS, 'url': url}),
+                            'creating the webhook')
+        d = r.json() or {}
+        return d.get('data', d)
+
+    def delete_webhook(self, wid: str) -> None:
+        headers, auth = self._basic()
+        with self.http() as c:
+            r = c.delete(f'{API}/webhooks/{wid}', headers=headers, auth=auth)
+        if r.status_code not in (200, 204, 404):
+            self._check(r, 'removing the old webhook')
 
     def list_items(self, tokens, kind, start, end, cached=None):
         with self.http() as c:

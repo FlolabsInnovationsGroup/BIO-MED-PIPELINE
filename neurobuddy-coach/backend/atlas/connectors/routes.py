@@ -12,8 +12,13 @@ Coach side (the import window in the pipeline view):
 Provider side:
   GET    /connectors/{pid}/callback                    OAuth redirect target (the sign-in window lands here)
   POST   /connectors/garmin/push                       Garmin push / ping notifications
+  POST   /connectors/polar/webhook                     Polar AccessLink webhook (signed) -> check that athlete's account
+  HEAD/POST /connectors/withings/notify?k=             Withings notifications -> check that athlete's account
+  POST   /connectors/concept2/webhook                  Concept2 Logbook webhook -> check that athlete's account
+  GET    /connectors/setup                             what to paste into each provider's developer portal
 Athlete side:
   GET    /connect/{token}, /connect/{token}/go         the emailed link: what is shared, then the provider sign-in
+  GET    /drop/{token}/apps/{app}[/go], POST .../sync|disconnect   "Connect your apps" on the athlete's own Atlas
 """
 from __future__ import annotations
 
@@ -23,6 +28,8 @@ import json
 import os
 import secrets
 import shutil
+import threading
+import time
 from email.message import EmailMessage
 from uuid import uuid4
 
@@ -211,6 +218,10 @@ def install(app, router, ctx):
         CREATE INDEX IF NOT EXISTS ix_athlete_face_tries ON athlete_face_tries(athlete_id, at);
         CREATE TABLE IF NOT EXISTS team_plans (
           team_id TEXT PRIMARY KEY REFERENCES teams(id), baselines INTEGER NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS connector_synced (
+          account_id TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, item_date TEXT, at TEXT NOT NULL,
+          PRIMARY KEY(account_id, kind, item_id));
+        CREATE TABLE IF NOT EXISTS connector_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -218,6 +229,10 @@ def install(app, router, ctx):
         for col in ('role', 'trial_id', 'trial_date'):
             if col not in icols:
                 db.execute(f'ALTER TABLE athlete_inbox ADD COLUMN {col} TEXT')
+        acols = {r[1] for r in db.execute('PRAGMA table_info(connector_accounts)')}
+        for col in ('last_sync_at', 'last_sync_note', 'notify'):
+            if col not in acols:
+                db.execute(f'ALTER TABLE connector_accounts ADD COLUMN {col} TEXT')
         cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
         if 'via' not in cols:
             db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
@@ -235,7 +250,13 @@ def install(app, router, ctx):
         return demo.enabled() or p.configured()
 
     def base_url(request: Request) -> str:
-        return mailer.config()['base_url'] or str(request.base_url).rstrip('/')
+        if mailer.config()['base_url']:
+            return mailer.config()['base_url']
+        b = str(request.base_url).rstrip('/')
+        # behind Railway's proxy the app sees http; the providers need the https address the athlete used
+        if b.startswith('http://') and request.headers.get('x-forwarded-proto', '').split(',')[0].strip() == 'https':
+            b = 'https://' + b[len('http://'):]
+        return b
 
     def redirect_uri(request: Request, pid: str) -> str:
         return f'{base_url(request)}/api/v3/connectors/{pid}/callback'
@@ -412,6 +433,9 @@ def install(app, router, ctx):
 
     @router.delete('/connectors/athletes/{aid}/{pid}')
     def disconnect(aid: str, pid: str):
+        return disconnect_app(aid, pid)
+
+    def disconnect_app(aid: str, pid: str):
         p = provider(pid)
         with database() as db:
             a = account(db, aid, pid)
@@ -421,7 +445,10 @@ def install(app, router, ctx):
         notified = False
         if a['tokens']:
             try:
-                p.revoke(TokenSet.from_dict(vault.open_(a['tokens'], a['id'])))
+                t = TokenSet.from_dict(vault.open_(a['tokens'], a['id']))
+                if pid == 'withings' and a.get('notify'):      # stop the notifications first (needs the key)
+                    p.unsubscribe(t, vault.open_(a['notify'], f'notify:{a["id"]}')['callback'])
+                p.revoke(t)
                 notified = pid in ('polar', 'garmin')
             except (ConnectorError, Exception) as exc:   # never keep the tokens because the provider call failed
                 note = f'{p.name} could not be told ({exc}); the Atlas deleted its key anyway.'
@@ -773,7 +800,8 @@ def install(app, router, ctx):
             cstate = checkin_state(db, r['athlete_id'], plan)
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
-                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face)
+                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
+                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC')
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
@@ -1716,7 +1744,14 @@ def install(app, router, ctx):
         with database() as db:
             rows = db.execute('SELECT athlete_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox WHERE kind=\'file\' '
                               'AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
-        return {'athletes': {x['athlete_id']: x['n'] for x in rows}}
+            with_exports = [x['athlete_id'] for x in db.execute(
+                "SELECT DISTINCT athlete_id FROM connector_exports WHERE via='athlete' AND expires_at>=?", (now,))]
+        out = {x['athlete_id']: x['n'] for x in rows}
+        for aid in with_exports:      # app exports and connected accounts with sessions not filed yet (same count as /new)
+            n = sum(1 for e in incoming(aid)['incoming'] if any(v for k, v in e['unfiled'].items() if k in ('sleep', 'activity', 'weight')))
+            if n:
+                out[aid] = out.get(aid, 0) + n
+        return {'athletes': out}
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}')
     def inbox_delete(aid: str, iid: str):
@@ -1725,6 +1760,291 @@ def install(app, router, ctx):
             shutil.rmtree(inbox_dir() / iid, ignore_errors=True)
             db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (ctx.now(), iid))
         return {'deleted': True}
+
+    # ------------------------------------------------------------------ automatic sync (owner 2026-12-10)
+    # Once an athlete connects an app, what they record there (a run, a night, a weigh-in) comes into their Atlas by
+    # itself: the provider's webhook (Polar, Withings notify, Concept2) says something new is there and the Atlas fetches
+    # it with the athlete's own key; an hourly check catches anything a webhook missed. New sessions collect in ONE
+    # rolling "connected account" export per athlete and app (connector_exports id live-<athlete>-<app>), so the coach's
+    # Connector / Import and the "N new" counts treat them like an export the athlete sent. Nothing in a webhook body is
+    # trusted: it only names whose account to check.
+    SYNC_BACKFILL_DAYS = 30           # first check after connecting: the last 30 days (Polar: only sessions after connecting)
+    SYNC_OVERLAP_DAYS = 3             # later checks look back 3 days (late syncs from the watch, edited sessions)
+    SYNC_KEEP = 400                   # sessions kept in one live export
+    POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
+    KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
+    INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
+    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'garmin')               # garmin is listed only when set up
+    sync_guard = threading.Lock()
+    sync_locks: dict[str, threading.Lock] = {}
+    pending: set[str] = set()
+
+    def background(fn, *args, delay=0.0, name='atlas-connector'):
+        if INLINE:
+            return fn(*args)
+
+        def run():
+            if delay:
+                time.sleep(delay)
+            try:
+                fn(*args)
+            except Exception as exc:  # noqa: BLE001 - a background check must never take the server down
+                print(f'[atlas connectors] {name}: {type(exc).__name__}: {exc}', flush=True)
+        threading.Thread(target=run, daemon=True, name=name).start()
+
+    def setting(key):
+        with database() as db:
+            row = db.execute('SELECT value FROM connector_settings WHERE key=?', (key,)).fetchone()
+        return vault.open_(row['value'], f'setting:{key}')['v'] if row else None
+
+    def set_setting(key, value):
+        with LOCK, database() as db:
+            db.execute('INSERT OR REPLACE INTO connector_settings VALUES(?,?,?)',
+                       (key, vault.seal({'v': value}, f'setting:{key}'), ctx.now()))
+
+    def notify_key():
+        """A random key in the Withings callback URL, so only Withings (which got the URL from the Atlas) can kick a check."""
+        k = setting('notify_key')
+        if not k:
+            k = secrets.token_urlsafe(24)
+            set_setting('notify_key', k)
+        return k
+
+    def live_id(aid, pid):
+        return f'live-{aid}-{pid}'
+
+    def merge_live(aid, p, fresh):
+        eid = live_id(aid, p.id)
+        now = utc()
+        with LOCK, database() as db:
+            r = db.execute('SELECT * FROM connector_exports WHERE id=?', (eid,)).fetchone()
+            items = {i['id']: i for i in vault.open_(r['items'], eid)} if r else {}
+            for i in fresh:
+                items[i.id] = i.__dict__ | {'raw': None}
+            keep = sorted(items.values(), key=lambda x: x['date'], reverse=True)[:SYNC_KEEP]
+            synthetic = int(bool(keep) and all(x.get('synthetic') for x in keep))
+            exp = (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()
+            notes = json.dumps([f'Sent automatically from the athlete\'s connected {p.name} account.'])
+            if r:
+                db.execute('UPDATE connector_exports SET items=?, synthetic=?, created_at=?, expires_at=?, notes=? WHERE id=?',
+                           (vault.seal(keep, eid), synthetic, now.isoformat(), exp, notes, eid))
+            else:
+                db.execute('INSERT INTO connector_exports(id, athlete_id, source, source_name, filename, items, notes, ai_allowed, '
+                           'synthetic, created_at, expires_at, via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (eid, aid, p.id, f'{p.name} (connected account)', 'connected account', vault.seal(keep, eid), notes,
+                            int(p.ai_allowed), synthetic, now.isoformat(), exp, 'athlete'))
+
+    def sync_account(acc_id, why='poll', min_gap_s=0.0) -> dict:
+        with sync_guard:
+            lock = sync_locks.setdefault(acc_id, threading.Lock())
+        if not lock.acquire(blocking=False):
+            return {'skipped': 'a check is already running'}
+        try:
+            return _sync(acc_id, why, min_gap_s)
+        finally:
+            lock.release()
+
+    def _sync(acc_id, why, min_gap_s):
+        with database() as db:
+            row = db.execute('SELECT * FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
+        if row is None or row['status'] != 'connected':
+            return {'skipped': 'not connected'}
+        a = dict(row)
+        p = provider(a['provider'])
+        now = utc()
+        if min_gap_s and a['last_sync_at'] and (now - dt.datetime.fromisoformat(a['last_sync_at'])).total_seconds() < min_gap_s:
+            return {'skipped': 'checked a moment ago', 'new': 0}
+        try:
+            t = tokens_of(p, a)
+        except HTTPException as exc:
+            return {'error': str(exc.detail), 'new': 0}
+        start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
+                 dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
+        found, errors = [], []
+        for kind in p.kinds:
+            try:
+                with database() as db:
+                    rec = cached(db, a['id'], kind) if p.push_only else None
+                found += p.list_items(t, kind, start, now.date(), rec)
+            except ConnectorError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - one odd record must not stop the other kinds
+                errors.append(f'{p.name} {kind}: {type(exc).__name__}')
+        key = f'{a["athlete_id"]}:{p.id}'
+        with database() as db:
+            seen = {(x['kind'], x['item_id']) for x in db.execute('SELECT kind, item_id FROM connector_synced WHERE account_id=?', (key,))}
+            filed = {x['item_id'] for x in db.execute('SELECT item_id FROM connector_imports WHERE athlete_id=? AND provider=?',
+                                                       (a['athlete_id'], p.id))}
+        new = [i for i in found if (i.kind, i.id) not in seen]
+        fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
+        if fresh:
+            merge_live(a['athlete_id'], p, fresh)
+        counts = {}
+        for i in fresh:
+            counts[i.kind] = counts.get(i.kind, 0) + 1
+        note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
+        with LOCK, database() as db:
+            for i in new:
+                db.execute('INSERT OR IGNORE INTO connector_synced VALUES(?,?,?,?,?)', (key, i.kind, i.id, i.date, now.isoformat()))
+            if errors and not found:      # nothing read: keep the window open for the next check
+                db.execute('UPDATE connector_accounts SET last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                           ('; '.join(errors[:3]), note, ctx.now(), acc_id))
+            else:
+                db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                           (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), acc_id))
+        return {'new': len(fresh), 'counts': counts, 'errors': errors}
+
+    def kick(acc_id):
+        """A webhook said there is something new: check this account once, a few seconds later (bursts collapse)."""
+        with sync_guard:
+            if acc_id in pending:
+                return
+            pending.add(acc_id)
+
+        def run():
+            with sync_guard:
+                pending.discard(acc_id)
+            sync_account(acc_id, 'webhook')
+        background(run, delay=0 if INLINE else KICK_S, name='atlas-connector-webhook')
+
+    def poller():
+        time.sleep(90)
+        while True:
+            try:
+                cutoff = (utc() - dt.timedelta(minutes=POLL_MIN)).isoformat()
+                with database() as db:
+                    rows = db.execute("SELECT id, last_sync_at FROM connector_accounts WHERE status='connected'").fetchall()
+                for x in rows:
+                    if not x['last_sync_at'] or x['last_sync_at'] < cutoff:
+                        sync_account(x['id'], 'hourly check')
+            except Exception as exc:  # noqa: BLE001
+                print(f'[atlas connectors] hourly check: {type(exc).__name__}: {exc}', flush=True)
+            time.sleep(max(60.0, min(300.0, POLL_MIN * 60 / 4)))
+
+    if POLL_MIN > 0 and not INLINE:
+        threading.Thread(target=poller, daemon=True, name='atlas-connector-poll').start()
+
+    def ensure_polar_webhook(base: str) -> dict:
+        """Polar allows ONE webhook per client app. Create it for this Atlas's URL (and keep its signing key); never take
+        over a webhook another Atlas (live vs preview) registered: then this one relies on the hourly check."""
+        p = provider('polar')
+        if not ready(p):
+            return {'state': 'not set up'}
+        url = f'{base}/api/v3/connectors/polar/webhook'
+        hooks = p.webhooks()
+        mine = [h for h in hooks if h.get('url') == url]
+        if mine and setting('polar_webhook_secret'):
+            return {'state': 'active', 'url': url}
+        others = [h for h in hooks if h.get('url') != url]
+        if others:
+            return {'state': 'other', 'url': others[0].get('url'),
+                    'note': 'The Polar app already sends its webhook to another address; this Atlas checks Polar every hour.'}
+        for h in mine:
+            if h.get('id'):
+                p.delete_webhook(str(h['id']))
+        d = p.create_webhook(url)
+        if d.get('signature_secret_key'):
+            set_setting('polar_webhook_secret', d['signature_secret_key'])
+        return {'state': 'active', 'url': url}
+
+    def after_connected(acc_id, pid, base):
+        """Webhook / notification set-up for this app, then the first check (the last 30 days)."""
+        p = provider(pid)
+        note = None
+        try:
+            if pid == 'polar':
+                note = ensure_polar_webhook(base)
+            elif pid == 'withings':
+                with database() as db:
+                    a = dict(db.execute('SELECT * FROM connector_accounts WHERE id=?', (acc_id,)).fetchone())
+                cb = f'{base}/api/v3/connectors/withings/notify?k={notify_key()}'
+                problems = p.subscribe(tokens_of(p, a), cb)
+                note = {'state': 'problem' if problems else 'active', 'problems': problems}
+                with LOCK, database() as db:
+                    db.execute('UPDATE connector_accounts SET notify=? WHERE id=?', (vault.seal({'callback': cb}, f'notify:{acc_id}'), acc_id))
+        except (ConnectorError, HTTPException) as exc:
+            note = {'state': 'problem', 'problems': [str(getattr(exc, 'detail', exc))]}
+        if note:
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_accounts SET last_sync_note=? WHERE id=?', (json.dumps({'webhook': note}), acc_id))
+        sync_account(acc_id, 'connected')
+
+    def account_by_ext(pid, ext):
+        with database() as db:
+            row = db.execute("SELECT id FROM connector_accounts WHERE provider=? AND external_user_id=? AND status='connected'",
+                             (pid, str(ext))).fetchone()
+        return row['id'] if row else None
+
+    @router.post('/connectors/polar/webhook', include_in_schema=False)
+    async def polar_webhook(request: Request):
+        from .polar import signature_ok
+        body = await request.body()
+        event = request.headers.get('polar-webhook-event') or ''
+        try:
+            d = json.loads(body or b'{}')
+        except ValueError:
+            d = {}
+        if (event or d.get('event')) == 'PING':
+            return {'ok': True}
+        secret = setting('polar_webhook_secret') or os.environ.get('ATLAS_POLAR_WEBHOOK_SECRET', '').strip()
+        if not signature_ok(body, request.headers.get('polar-webhook-signature'), secret):
+            raise HTTPException(401, 'Not signed by Polar.')
+        acc = account_by_ext('polar', d.get('user_id'))
+        if acc:
+            kick(acc)
+        return {'ok': True}
+
+    @router.api_route('/connectors/withings/notify', methods=['GET', 'HEAD', 'POST'], include_in_schema=False)
+    async def withings_notify(request: Request, k: str = ''):
+        if request.method != 'POST':
+            return JSONResponse({'ok': True})          # Withings checks the URL with a HEAD request before subscribing
+        if not k or not secrets.compare_digest(k, notify_key()):
+            raise HTTPException(401, 'Unknown sender.')
+        form = await request.form(max_files=0, max_fields=12)
+        acc = account_by_ext('withings', form.get('userid') or '')
+        if acc:
+            kick(acc)
+        return JSONResponse({'ok': True})
+
+    @router.post('/connectors/concept2/webhook', include_in_schema=False)
+    async def concept2_webhook(request: Request, k: str = ''):
+        want = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip()
+        if want and not secrets.compare_digest(k, want):
+            raise HTTPException(401, 'Unknown sender.')
+        try:
+            d = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        d = d.get('data', d) if isinstance(d, dict) else {}
+        res = d.get('result') if isinstance(d.get('result'), dict) else {}
+        acc = account_by_ext('concept2', res.get('user_id')) if res.get('user_id') is not None else None
+        if acc and str(d.get('type', '')).startswith('result-'):
+            kick(acc)
+        return {'ok': True}
+
+    @router.post('/connectors/athletes/{aid}/{pid}/sync')
+    def coach_sync(aid: str, pid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            a = account(db, aid, pid)
+        if not a:
+            raise HTTPException(404, 'This app is not connected for this athlete.')
+        return sync_account(a['id'], 'coach', min_gap_s=30)
+
+    @router.get('/connectors/setup')
+    def connector_setup(request: Request):
+        """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
+        base = base_url(request)
+        out = {}
+        for pid in ('polar', 'withings', 'concept2', 'garmin'):
+            p = provider(pid)
+            out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
+                        'callback_url': redirect_uri(request, pid)}
+        out['polar']['webhook_url'] = f'{base}/api/v3/connectors/polar/webhook (the Atlas registers it by itself)'
+        out['withings']['notify_url'] = f'{base}/api/v3/connectors/withings/notify (the Atlas subscribes each athlete by itself)'
+        ck = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip()
+        out['concept2']['webhook_url'] = f'{base}/api/v3/connectors/concept2/webhook' + (f'?k={ck}' if ck else '')
+        return {'base_url': base, 'base_url_set': bool(mailer.config()['base_url']), 'apps': out, 'hourly_check_min': POLL_MIN}
 
     # ------------------------------------------------------------------ provider side
     def finish(request, pid, code, state, error):
@@ -1736,7 +2056,8 @@ def install(app, router, ctx):
             db.execute('UPDATE connector_states SET used=1 WHERE state=?', (state,))
             row = dict(row)
         if error or not code:
-            return page(pages.result(False, p.name, f'{p.name} did not grant access ({(error or "no code")[:60]}). Nothing was connected.'), 400)
+            return page(pages.result(False, p.name, f'{p.name} did not grant access ({(error or "no code")[:60]}). Nothing was connected.',
+                                     drop_back(row['invite_token'])), 400)
         with database() as db:
             existing = account(db, row['athlete_id'], pid)
         acc_id = existing['id'] if existing else str(uuid4())
@@ -1744,8 +2065,9 @@ def install(app, router, ctx):
             tokens = p.exchange_code(code, redirect_uri(request, pid), row['verifier'])
             tokens = p.after_connect(tokens, acc_id)
         except ConnectorError as exc:
-            return page(pages.result(False, p.name, str(exc)), 502)
-        consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': pages.consent_text(p),
+            return page(pages.result(False, p.name, str(exc), drop_back(row['invite_token'])), 502)
+        text = pages.athlete_text(p, SYNC_BACKFILL_DAYS) if row['via'] == 'athlete_page' else pages.consent_text(p)
+        consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': text,
                    'demo': demo.enabled()}
         with LOCK, database() as db:
             if tokens.user_id:   # one provider account belongs to one athlete
@@ -1758,7 +2080,8 @@ def install(app, router, ctx):
                 db.execute("UPDATE connector_accounts SET external_user_id=?, tokens=?, status='connected', consent=?, updated_at=?, last_error=NULL WHERE id=?",
                            (tokens.user_id, sealed, json.dumps(consent), ctx.now(), acc_id))
             else:
-                db.execute("INSERT INTO connector_accounts VALUES(?,?,?,?,?,'connected',?,?,?,NULL)",
+                db.execute("INSERT INTO connector_accounts(id, athlete_id, provider, external_user_id, tokens, status, consent, "
+                           "connected_at, updated_at, last_error) VALUES(?,?,?,?,?,'connected',?,?,?,NULL)",
                            (acc_id, row['athlete_id'], pid, tokens.user_id, sealed, json.dumps(consent), ctx.now(), ctx.now()))
             if row['invite_token']:
                 db.execute("UPDATE connector_invites SET status='used' WHERE token=?", (row['invite_token'],))
@@ -1767,7 +2090,11 @@ def install(app, router, ctx):
                 for key, kind in (('sleeps', 'sleep'), ('activities', 'activity'), ('bodyComps', 'weight')):
                     for rec in payload[key]:
                         store_cache(db, acc_id, kind, rec)
-        return page(pages.result(True, p.name, f'{p.name} is connected. Your coach can now choose which sessions to file.'))
+        background(after_connected, acc_id, pid, base_url(request), name='atlas-connector-first-check')
+        back = drop_back(row['invite_token'])
+        if back:      # connected from the athlete's own Atlas: back there (a page of this site, so the face-scan cookie goes along)
+            return page(pages.back_to_atlas(p.name, back))
+        return page(pages.result(True, p.name, f'{p.name} is connected. New sessions now come into the Atlas by themselves.'))
 
     @router.get('/connectors/{pid}/callback', include_in_schema=False)
     def callback(pid: str, request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
@@ -1823,6 +2150,89 @@ def install(app, router, ctx):
             r = dict(r)
             r['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (r['athlete_id'],)).fetchone() or {'name': ''})['name']
         return r
+
+    # ---- the athlete connects their own apps from their Atlas (owner 2026-12-10). Same face-scan gate as the page.
+    def drop_back(invite_token):
+        if not invite_token or not str(invite_token).startswith('drop:'):
+            return None
+        with database() as db:
+            r = db.execute('SELECT * FROM connector_drop_links WHERE token_hash=? AND revoked_at IS NULL', (invite_token[5:],)).fetchone()
+        return f'/drop/{vault.open_(r["token"], r["token_hash"])["t"]}#apps' if r else None
+
+    def apps_state(aid):
+        """The "Connect your apps" section of the athlete's page: each app, whether it is set up, connected, last check."""
+        with database() as db:
+            accs = {x['provider']: dict(x) for x in db.execute('SELECT * FROM connector_accounts WHERE athlete_id=?', (aid,))}
+            sent = {x['account_id'].split(':', 1)[1]: dict(x) for x in db.execute(
+                'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced WHERE account_id LIKE ? GROUP BY account_id',
+                (f'{aid}:%',))}
+        out = []
+        for pid in ATHLETE_APPS:
+            p = provider(pid)
+            if pid == 'garmin' and not ready(p):
+                continue          # Garmin needs Garmin's approval first: not offered until it is set up
+            a = accs.get(pid)
+            out.append({'id': pid, 'name': p.name, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
+                        'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
+                        'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
+                        'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),
+                        'consent': pages.athlete_text(p, SYNC_BACKFILL_DAYS)})
+        return out
+
+    def drop_gate(token, request):
+        r = drop_row(token)
+        if r is None:
+            return None, page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return None, page(drop_page.face_needed(token), 401)
+        return r, None
+
+    @app.get('/drop/{token}/apps/{pid}', include_in_schema=False)
+    def drop_app(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        if pid not in ATHLETE_APPS:
+            return page(pages.result(False, 'App', 'The Atlas does not connect to this app.', f'/drop/{token}#apps'), 404)
+        p = provider(pid)
+        if not ready(p):
+            return page(pages.result(False, p.name, f'Your coach\'s Atlas is not set up for {p.name} yet.', f'/drop/{token}#apps'), 409)
+        return page(pages.athlete_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/go', f'/drop/{token}#apps',
+                                          SYNC_BACKFILL_DAYS))
+
+    @app.get('/drop/{token}/apps/{pid}/go', include_in_schema=False)
+    def drop_app_go(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        if pid not in ATHLETE_APPS or not ready(provider(pid)):
+            return RedirectResponse(f'/drop/{token}#apps', status_code=303)
+        with LOCK, database() as db:
+            state, challenge = new_state(db, r['athlete_id'], pid, 'athlete_page', f'drop:{r["token_hash"]}')
+        return RedirectResponse(auth_url(request, pid, state, challenge), status_code=303)
+
+    @app.post('/drop/{token}/apps/{pid}/sync', include_in_schema=False)
+    def drop_app_sync(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        with database() as db:
+            a = account(db, r['athlete_id'], pid) if pid in ATHLETE_APPS else None
+        if a:
+            sync_account(a['id'], 'athlete', min_gap_s=60)
+        return RedirectResponse(f'/drop/{token}#apps', status_code=303)
+
+    @app.post('/drop/{token}/apps/{pid}/disconnect', include_in_schema=False)
+    def drop_app_disconnect(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        if pid in ATHLETE_APPS:
+            try:
+                disconnect_app(r['athlete_id'], pid)
+            except HTTPException:
+                pass          # already disconnected
+        return RedirectResponse(f'/drop/{token}#apps', status_code=303)
 
     @app.get('/connect/{token}', include_in_schema=False)
     def connect_landing(token: str, request: Request):

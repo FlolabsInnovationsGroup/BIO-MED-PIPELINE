@@ -152,6 +152,14 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json(polar_nights(today))
             if path == '/v3/exercises':
                 return _json(polar_exercises(today))
+            if path == '/v3/webhooks' and request.method == 'GET':
+                return httpx.Response(204)
+            if path == '/v3/webhooks' and request.method == 'POST':
+                body = json.loads(request.content or b'{}')
+                return _json({'data': {'id': 'syn-webhook', 'events': body.get('events'), 'url': body.get('url'),
+                                       'signature_secret_key': 'synthetic-polar-signing-key'}}, 201)
+            if path.startswith('/v3/webhooks/') and request.method == 'DELETE':
+                return httpx.Response(204)
         if provider_id == 'garmin':
             if path.endswith('/oauth/token'):
                 return _json({'access_token': 'syn-garmin-token', 'refresh_token': 'syn-garmin-refresh', 'expires_in': 86400,
@@ -171,6 +179,8 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json({'status': 0, 'body': withings_meas(today)})
             if path == '/v2/sleep':
                 return _json({'status': 0, 'body': withings_sleep(today)})
+            if path == '/notify':
+                return _json({'status': 0, 'body': {}})
         if provider_id == 'concept2':
             if path == '/oauth/access_token':
                 return _json({'access_token': 'syn-c2-token', 'token_type': 'Bearer', 'expires_in': 604800,
