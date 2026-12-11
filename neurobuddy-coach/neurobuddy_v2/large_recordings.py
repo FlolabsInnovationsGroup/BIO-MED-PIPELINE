@@ -415,8 +415,8 @@ def analyze_large(raw, out: Path, *, chunk_seconds=DEFAULT_CHUNK_SECONDS, mains_
         pnorm=p/np.sum(p) if np.sum(p)>0 else np.zeros_like(p)
         positive=pnorm[pnorm>0]
         edge=float(frequencies[min(len(frequencies)-1,np.searchsorted(np.cumsum(p),.95*np.sum(p)))]) if np.sum(p)>0 else None
-        alphamask=(frequencies>=8)&(frequencies<13)
-        peakalpha=float(frequencies[alphamask][np.argmax(p[alphamask])]) if np.any(alphamask) else None
+        from .legacy_combined import alpha_peak
+        peakalpha=alpha_peak(np.asarray(frequencies),np.asarray(p))   # true 7-14 Hz peak or None (2026-12-11)
         sample=np.asarray(a.reservoir[i],dtype=float)
         median=float(np.median(sample)) if len(sample) else float('nan')
         mad=float(np.median(np.abs(sample-median))) if len(sample) else float('nan')

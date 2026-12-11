@@ -14,7 +14,7 @@ def test_eeg_features_known_answer():
     x = (20 * np.sin(2 * np.pi * 10 * t) + 10 * np.sin(2 * np.pi * 6 * t) + 5 * np.sin(2 * np.pi * 20 * t)) * 1e-6
     f = injury.eeg_features(np.stack([x, x]), fs)
     # power of a sine = A^2/2: alpha 200, theta 50, beta 12.5 -> shares of 262.5
-    assert f['eeg.alpha_peak_hz'] == 10.0
+    assert f['eeg.alpha_peak_hz'] == pytest.approx(10.0, abs=0.05)   # parabola-refined peak
     assert f['eeg.rel_alpha'] == pytest.approx(200 / 262.5 * 100, abs=0.5)
     assert f['eeg.theta_beta'] == pytest.approx(4.0, rel=0.02)
     with pytest.raises(AdapterInputError, match='at least 60 s'):

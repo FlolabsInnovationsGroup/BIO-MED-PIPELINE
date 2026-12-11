@@ -148,10 +148,10 @@ def eeg_features(data_v: np.ndarray, fs: float) -> dict:
     df = f[1] - f[0]
     tot = psd[(f >= 1) & (f < 30)].sum() * df
     band = {b: psd[(f >= lo) & (f < hi)].sum() * df for b, lo, hi in BANDS}
-    a = (f >= 8) & (f <= 13)
+    from neurobuddy_v2.legacy_combined import alpha_peak
     return {'eeg.rel_delta': band['delta'] / tot * 100, 'eeg.rel_theta': band['theta'] / tot * 100,
             'eeg.rel_alpha': band['alpha'] / tot * 100, 'eeg.rel_beta': band['beta'] / tot * 100,
-            'eeg.theta_beta': band['theta'] / band['beta'], 'eeg.alpha_peak_hz': float(f[a][np.argmax(psd[a])]),
+            'eeg.theta_beta': band['theta'] / band['beta'], 'eeg.alpha_peak_hz': alpha_peak(f, psd),   # None when there is no alpha peak
             '_kept': len(keep), '_epochs': len(ep)}
 
 

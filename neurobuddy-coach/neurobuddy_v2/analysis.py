@@ -266,23 +266,30 @@ def motor(raw, filtered, events, out, channels, subtype):
                 b=legacy.band_power(f2,p2,low,high)
                 if a>0 and np.isfinite(b):
                     features.append({'cue':e.semantic_label,'channel':ch,'band':band,
-                                     'erd_ers_pct':_safe(100*(b-a)/a)})
+                                     'erd_ers_pct':_safe(100*(b-a)/a),'pre_power':_safe(a),'post_power':_safe(b)})
     counts=dict(Counter(e.semantic_label for e in cues))
     by_group={}
     for cue in sorted(counts):
         by_group[cue]={}
         for ch in ('C3','C4'):
             for band in ('mu','beta'):
-                vals=[r['erd_ers_pct'] for r in features if r['cue']==cue and r['channel']==ch and r['band']==band]
-                if vals: by_group[cue][f'{ch}_{band}_mean_erd_ers_pct']=_safe(np.mean(vals))
+                rows=[r for r in features if r['cue']==cue and r['channel']==ch and r['band']==band]
+                if rows:
+                    # Pfurtscheller & Lopes da Silva 1999: average the POWER over trials first, then the % change.
+                    # A mean of per-trial percentages is biased upward by trials with a small pre-cue power.
+                    pre=float(np.mean([r['pre_power'] for r in rows]));post=float(np.mean([r['post_power'] for r in rows]))
+                    by_group[cue][f'{ch}_{band}_mean_erd_ers_pct']=_safe(100*(post-pre)/pre) if pre>0 else None
     figs={};tables={}
     if features:
         conditions=sorted(counts)
         fig,ax=plt.subplots(figsize=(8,4))
         x=np.arange(len(conditions))
         for ix,ch in enumerate(('C3','C4')):
-            vals=[by_group[c].get(f'{ch}_mu_mean_erd_ers_pct',np.nan) for c in conditions]
-            ax.bar(x+ix*.35,np.nan_to_num(vals,nan=0.0),.35,label=f'{ch} mu ERD/ERS')
+            vals=[by_group[c].get(f'{ch}_mu_mean_erd_ers_pct') for c in conditions]
+            vals=[np.nan if v is None else v for v in vals]
+            ax.bar(x+ix*.35,vals,.35,label=f'{ch} mu ERD/ERS')   # a missing value is left blank, never drawn as 0 %
+            for xi,v in zip(x+ix*.35,vals):
+                if not np.isfinite(v): ax.text(xi,0,'n/a',ha='center',va='bottom',fontsize=7,color='gray')
         ax.set_xticks(x+.175,conditions);ax.axhline(0,color='gray',lw=.7)
         ax.set(ylabel='Change from pre-cue baseline (%)',title='Motor imagery mu ERD/ERS (negative = desynchronization)')
         ax.legend()
@@ -290,7 +297,7 @@ def motor(raw, filtered, events, out, channels, subtype):
         tables['Motor mu ERD ERS']=motor_table(conditions,by_group,features,subtype)
     return {'metrics':{'subtype':subtype,'cue_counts':counts,'per_condition':by_group,
                        'trial_features':features,
-                       'definition':'100*(postcue_bandpower - precue_bandpower)/precue_bandpower',
+                       'definition':'100*(mean postcue bandpower - mean precue bandpower)/mean precue bandpower (power averaged over trials first)',
                        'pre_cue_s':[-1.5,-.25],'post_cue_s':[.5,2.5]},
             'figures':figs,'figure_tables':tables,'warnings':['Motor imagery is not measured physical exertion or physiological recovery.',
                 'ERD/ERS must be interpreted with reference, electrode geometry and task timing in mind.']}
@@ -378,10 +385,13 @@ def sleep(raw, filtered, events, out, channels, *, staging_policy="if_missing", 
         windows=[]
         min_samples=int(2*sf)
         for a,b,stage in intervals:
-            if b-a<2:continue
-            start=int(a*sf);stop=min(raw.n_times,int(min(b,a+30)*sf))
-            if stop-start<min_samples:continue
-            windows.append((start,stop,stage))
+            # every 30 s epoch of the interval (research review 2026-12-11: only the first 30 s of each merged
+            # interval was used, so long N3 or REM runs counted as one epoch)
+            t=a
+            while b-t>=2:
+                start=int(t*sf);stop=min(raw.n_times,int(min(b,t+30)*sf))
+                if stop-start>=min_samples: windows.append((start,stop,stage))
+                t+=30
         block=None;block_start=0;block_stop=0
         span=int(1200*sf)
         for start,stop,stage in windows:
@@ -400,13 +410,13 @@ def sleep(raw, filtered, events, out, channels, *, staging_policy="if_missing", 
     if stage_psd:
         fig,ax=plt.subplots(figsize=(9,4));names=list(stage_psd);width=.18;x=np.arange(len(names))
         for i,band in enumerate(('delta','theta','sigma','beta')):
-            ax.bar(x+(i-1.5)*width,[stage_psd[s][band] or 0 for s in names],width,label=band)
+            ax.bar(x+(i-1.5)*width,[np.nan if stage_psd[s][band] is None else stage_psd[s][band] for s in names],width,label=band)
         ax.set_xticks(x,names);ax.set(ylabel='Welch band power (V²)',title=f'Stage-specific EEG band power at {reference}')
         ax.legend();figs['Stage band powers']=_plot(out,'sleep_stage_bandpowers.png',fig)
     stages_are = 'manual' if stage_source == 'provided_scoring' else 'estimated' if stage_source.startswith('automated') else 'missing'
     metrics={'stage_intervals':[{'start_s':float(a),'end_s':float(b),'stage':stage} for a,b,stage in intervals],
              'stage_origin':stage_source,'stages_are':stages_are,'stage_bandpower_v2':stage_psd,'stage_psd_channel':reference,
-             'stage_psd_window_s':30,'stage_psd_max_samples_per_interval':1,
+             'stage_psd_window_s':30,'stage_psd_max_samples_per_interval':None,'stage_psd_epochs':{k:len(v) for k,v in stage_samples.items()},
              'final_epoch_duration_inferred_from_verified_cadence':last_duration_inferred,
              'verified_scoring_cadence_s':cadence,
              'time_by_stage_s':by_stage,'total_sleep_time_s':tst if intervals else None,

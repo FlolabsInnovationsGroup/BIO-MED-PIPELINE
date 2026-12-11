@@ -155,3 +155,54 @@ def test_cardio_hrr_needs_exercise_to_end_near_peak():
 def test_line_chart_draws_a_dashed_fitted_curve():
     svg = render.line_svg([(1, 1.0), (2, 2.0)], title='t', x_label='x', y_label='y', overlays=[[(1, 0.5), (2, 3.0)]])
     assert 'stroke-dasharray' in svg
+
+
+# ------------------------------------------------------------------ P02 / P09 EEG
+def test_alpha_peak_is_none_without_a_peak_and_refined_with_one():
+    import numpy as np
+    from neurobuddy_v2.legacy_combined import alpha_peak
+    f = np.arange(0, 30.25, 0.25)
+    assert alpha_peak(f, 1 / (1 + f)) is None                  # 1/f only: no alpha peak (the old code said 8 Hz)
+    psd = 1 / (1 + f) + np.exp(-((f - 10.1) ** 2) / 0.5)
+    assert alpha_peak(f, psd) == pytest.approx(10.1, abs=0.06)  # between bins, found by the parabola
+
+
+def test_eeg_spectrum_leaves_artefact_segments_out():
+    import numpy as np
+    from neurobuddy_v2.legacy_combined import eeg_statistics
+    fs, t = 250.0, np.arange(0, 120, 1 / 250.0)
+    x = 20e-6 * np.sin(2 * np.pi * 10 * t) + np.random.default_rng(1).normal(0, 2e-6, t.size)   # SYNTHETIC
+    clean = eeg_statistics(x, fs)
+    y = x.copy()
+    y[int(30 * fs):int(31 * fs)] += 2e-3                       # one 1 s electrode pop, 100x the signal
+    pop = eeg_statistics(y, fs)
+    assert pop['spectral_segments_rejected'] >= 1
+    assert pop['alpha_power'] == pytest.approx(clean['alpha_power'], rel=0.1)
+    assert pop['delta_power'] < 3 * clean['delta_power']
+
+
+
+def test_erd_averages_power_over_trials_before_the_percentage(tmp_path):
+    import mne
+    import numpy as np
+    from neurobuddy_v2 import analysis
+    from neurobuddy_v2.events import Event
+    fs = 250.0
+    amp = [0.1e-6, 2e-6]                      # trial 1 tiny mu, trial 2 large (SYNTHETIC)
+    post = [0.3e-6, 1e-6]                     # trial 1 +800 % power, trial 2 -75 %
+    t = np.arange(0, 40, 1 / fs)
+    x = np.zeros_like(t)
+    onsets = [10.0, 25.0]
+    for on, a, b in zip(onsets, amp, post):
+        pre_m = (t >= on - 1.5) & (t < on - 0.25)
+        post_m = (t >= on + 0.5) & (t < on + 2.5)
+        x[pre_m] = a * np.sin(2 * np.pi * 10 * t[pre_m])
+        x[post_m] = b * np.sin(2 * np.pi * 10 * t[post_m])
+    raw = mne.io.RawArray(np.vstack([x, x]), mne.create_info(['C3', 'C4'], fs, ['eeg', 'eeg']), verbose='ERROR')
+    ev = [Event(on, None, None, 'x', 'left_hand', 'motor', 'test', i) for i, on in enumerate(onsets)]
+    for e in ev:
+        e.alignment = 'verified_within_recording'
+    r = analysis.motor(raw, raw, ev, tmp_path, ['C3', 'C4'], 'imagery')
+    got = r['metrics']['per_condition']['left_hand']['C3_mu_mean_erd_ers_pct']
+    pre_p = np.mean([a ** 2 for a in amp]); post_p = np.mean([b ** 2 for b in post])
+    assert got == pytest.approx(100 * (post_p - pre_p) / pre_p, rel=0.05)   # about -73 %; per-trial mean said about +360 %

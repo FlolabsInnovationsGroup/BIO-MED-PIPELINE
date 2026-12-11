@@ -167,8 +167,53 @@ def band_power(f: np.ndarray, psd: np.ndarray, low: float, high: float) -> float
     return float(np.sum(psd[mask]) * df)
 
 
+SEG_S, SEG_REJECT_X = 4.0, 5.0
+
+
+def clean_welch(x: np.ndarray, sfreq: float):
+    """Welch PSD from 4 s Hann segments (50 % overlap), each linearly detrended. Segments whose peak-to-peak is more
+    than 5x the median segment's are artefacts (movement, electrode pops) and are left out (research review
+    2026-12-11: one full-record periodogram of raw EEG let drift and artefacts dominate the bands).
+    -> (f, psd, segments used, segments rejected)."""
+    n = max(8, min(int(SEG_S * sfreq), len(x)))
+    step = max(1, n // 2)
+    starts = list(range(0, len(x) - n + 1, step)) or [0]
+    segs = [signal.detrend(x[i:i + n], type="linear") for i in starts]
+    ptp = np.array([np.ptp(sg) for sg in segs])
+    keep = [sg for sg, p in zip(segs, ptp) if len(segs) < 3 or p <= SEG_REJECT_X * float(np.median(ptp))]
+    win = signal.get_window("hann", n)
+    scale = 1.0 / (sfreq * float(np.sum(win ** 2)))
+    f = np.fft.rfftfreq(n, 1.0 / sfreq)
+    psd = np.mean([np.abs(np.fft.rfft(sg * win)) ** 2 for sg in keep], axis=0) * scale
+    if n % 2 == 0:
+        psd[1:-1] *= 2
+    else:
+        psd[1:] *= 2
+    return f, psd, len(keep), len(segs) - len(keep)
+
+
+def alpha_peak(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Individual alpha peak: a true local maximum of the PSD inside 7-14 Hz (not a band edge), refined by a
+    parabola through the peak bin and its neighbours. None when the spectrum has no alpha peak, instead of
+    reporting the edge of the band (research review 2026-12-11)."""
+    idx = np.where((f >= lo) & (f <= hi))[0]
+    if len(idx) < 3:
+        return None
+    best = None
+    for i in idx:
+        if 0 < i < len(psd) - 1 and psd[i] > psd[i - 1] and psd[i] >= psd[i + 1]:
+            if best is None or psd[i] > psd[best]:
+                best = i
+    if best is None:
+        return None
+    a, b, c = np.log(psd[best - 1:best + 2] + 1e-300)
+    den = a - 2 * b + c
+    shift = 0.5 * (a - c) / den if den != 0 else 0.0
+    return float(f[best] + max(-0.5, min(0.5, shift)) * (f[1] - f[0]))
+
+
 def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
-    """All original EEG statistical and spectral metric families, on RAW EEG."""
+    """All original EEG statistical metric families on RAW EEG; spectral metrics on the cleaned Welch PSD."""
     finite = np.isfinite(x)
     finite_fraction = float(np.mean(finite))
     if not np.all(finite):
@@ -184,7 +229,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     median = float(np.median(x))
     rms = float(np.sqrt(np.mean(x*x)))
     crossings = int(np.count_nonzero(np.diff(np.signbit(x))))
-    f, psd = signal.periodogram(x, fs=sfreq, detrend="constant", scaling="density")
+    f, psd, n_seg, n_rej = clean_welch(x, sfreq)
     full_power = float(np.sum(psd) * (f[1] - f[0])) if len(f) > 1 else 0.0
     band = {name: band_power(f, psd, lo, hi) for name, (lo, hi) in BANDS.items()}
     valid_band = [v for v in band.values() if np.isfinite(v)]
@@ -205,8 +250,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     entropy_total = np.sum(entropy_psd)
     p = entropy_psd / entropy_total if entropy_total > 0 else np.zeros_like(entropy_psd)
     p_nonzero = p[p > 0]
-    alpha_mask = (f >= 8) & (f < 13)
-    peak_alpha = float(f[alpha_mask][np.argmax(psd[alpha_mask])]) if np.any(alpha_mask) else None
+    peak_alpha = alpha_peak(f, psd)
     spectral_edge = None
     if np.sum(psd) > 0:
         idx = np.searchsorted(np.cumsum(psd), 0.95 * np.sum(psd))
@@ -228,6 +272,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
         "spectral_entropy": float(-np.sum(p_nonzero * np.log2(p_nonzero))),
         "spectral_edge": spectral_edge,
         "total_band_power": total_band,
+        "spectral_segments_used": n_seg, "spectral_segments_rejected": n_rej,
     }
     for name, v in band.items():
         res[name + "_power"] = v
