@@ -41,13 +41,14 @@ def test_exact_three_baselines_sample_sd_and_abnormal():
     assert a['cv_percent']==pytest.approx(100/11)
     assert 'p_uncorrected' not in scalar_metrics(test)
     assert 'n_target_epochs' not in scalar_metrics(test)
-    assert comp['abnormal_rule']=='abs(z) > threshold'
+    assert comp['abnormal_rule']=='abs(z) >= threshold'
 
 
-def test_strict_threshold_exact_three_is_within_range():
+def test_exact_three_sd_is_flagged():
+    # owner decision 2026-12-11: |z| >= 3 is flagged, the same edge as the Atlas baseline (P01, P03-P11)
     _,comp=build_comparison([fake_report(i,v) for i,v in enumerate([10,11,12],1)],fake_report(4,14))
     row=next(r for r in comp['metrics'] if r['metric']=='shared.channel.C3.alpha_power')
-    assert row['z_score']==3 and row['status']=='Within range' and row['flag'] is None
+    assert row['z_score']==3 and row['status']=='Abnormal' and row['flag']=='elevated'
 
 
 def test_two_oddball_baselines_use_sample_sd_and_other_families_stay_at_three():
@@ -58,7 +59,7 @@ def test_two_oddball_baselines_use_sample_sd_and_other_families_stay_at_three():
     row = next(item for item in comp['metrics'] if item['metric'] == 'shared.channel.C3.alpha_power')
     mean, sd = statistics.mean([10, 14]), statistics.stdev([10, 14])
     assert (row['baseline_n'], row['baseline_mean'], row['baseline_sd'], row['z_score']) == (2, mean, sd, (18 - mean) / sd)
-    for family, subtype in (('SLEEP', 'scored_sleep'), ('MOTOR', 'imagery'), ('GENERAL', None)):
+    for family, subtype in (('MOTOR', 'imagery'), ('GENERAL', None)):   # sleep needs 2 since 2026-12-11
         with pytest.raises(ComparisonError, match='At least 3 distinct baseline'):
             build_comparison(
                 [fake_report(1, 10, fam=family, subtype=subtype), fake_report(2, 14, fam=family, subtype=subtype)],

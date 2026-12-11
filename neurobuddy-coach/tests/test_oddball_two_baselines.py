@@ -1,4 +1,4 @@
-"""Oddball longitudinal jobs accept two baselines. Other families still need three."""
+"""Oddball and sleep longitudinal jobs accept two baselines. Other families still need three."""
 import importlib.util
 import io
 import json
@@ -38,7 +38,7 @@ def test_two_oddball_baselines_keep_the_sample_sd_z_score():
 
 
 def test_two_baselines_still_refused_for_other_families():
-    families = (('SLEEP', 'scored_sleep'), ('MOTOR', 'imagery'), ('GENERAL', None))
+    families = (('MOTOR', 'imagery'), ('GENERAL', None))
     for family, subtype in families:
         baselines = [fake_report(1, 10, fam=family, subtype=subtype),
                      fake_report(2, 14, fam=family, subtype=subtype)]
@@ -105,7 +105,7 @@ def test_oddball_job_with_two_baselines_is_accepted_and_other_jobs_are_refused(t
     accepted = client.post('/api/v2/shelf-jobs', json={'mode': 'athlete', 'target_id': athlete['id'], 'task_type': 'oddball'})
     assert accepted.status_code == 202, accepted.text
 
-    for task in ('sleep', 'motor', 'unspecified'):
+    for task in ('motor', 'unspecified'):          # sleep accepts 2 since 2026-12-11 (test_sleep_lineup)
         team = client.post('/api/v2/shelf-teams', json={'name': task}).json()
         person = client.post(
             f"/api/v2/shelf-teams/{team['id']}/athletes?task_type={task}",

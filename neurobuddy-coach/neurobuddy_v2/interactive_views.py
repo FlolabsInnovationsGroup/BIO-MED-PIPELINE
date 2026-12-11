@@ -81,7 +81,7 @@ def heatmap_html(comparison: dict, element_id: str = 'nb-compare-heatmap') -> st
     safe=re.sub('[^a-zA-Z0-9_-]','_',element_id)
     return f'''<section id="{safe}" style="background:#102c3e;border:1px solid #34586c;border-radius:12px;padding:18px;margin:18px 0">
 <h2>Baseline vs. Test Brain Heatmap</h2>
-<p class="muted">Each cell is one electrode/channel and EEG statistic. Blue = below baseline, red = above baseline, gray = unavailable. Darker color means larger |z|. Abnormal when |z| &gt; {_json(comparison.get('z_threshold',3))}; color alone is not a diagnosis.</p>
+<p class="muted">Each cell is one electrode/channel and EEG statistic. Blue = below baseline, red = above baseline, gray = unavailable. Darker color means larger |z|. Abnormal when |z| &ge; {_json(comparison.get('z_threshold',3))}; color alone is not a diagnosis.</p>
 <label>Metric group <select data-role="group"><option value="">All metrics</option></select></label>
 <div style="overflow:auto;max-width:100%"><canvas data-role="plot" width="1050" height="440" style="max-width:none;cursor:crosshair" aria-label="Interactive baseline versus test channel metric heatmap"></canvas></div>
 <div data-role="detail" style="margin-top:12px;padding:12px;border:1px solid #34586c;border-radius:8px">Click a heatmap cell for baseline mean, SD, test value, z-score and status.</div>

@@ -349,7 +349,7 @@ def install(app, base):
                 with ThreadPoolExecutor(max_workers=max(1,min(len(athletes),8)),thread_name_prefix='neurobuddy-team') as pool:
                     members=list(pool.map(member,athletes))
                 if not any(m['status']=='completed' for m in members):
-                    raise ValueError('No athletes have enough compatible uploaded baseline EEGs and 1 testing EEG for this task. Oddball needs 2 baselines; sleep, motor, and unspecified need 3.')
+                    raise ValueError('No athletes have enough compatible uploaded baseline EEGs and 1 testing EEG for this task. Oddball and sleep need 2 baselines; motor and unspecified need 3.')
                 result={'mode':'team','team_id':req['target_id'],'members':members,'task_type':req.get('task_type'),'entrypoint':None}
             with LOCK,dbconn() as db:
                 db.execute("UPDATE jobs SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",

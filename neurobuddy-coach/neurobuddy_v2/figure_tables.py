@@ -154,16 +154,17 @@ def hypnogram_table(intervals, metrics):
            'onset_hours':float(a/3600),'end_hours':float(b/3600),
            'stage':s,'duration_s':float(b-a)} for i,(a,b,s) in enumerate(intervals)]
     summary={k:v for k,v in metrics.items() if k in (
-        'time_by_stage_s','total_sleep_time_s','stage_transitions','scored_intervals',
+        'time_by_stage_s','total_sleep_time_s','stage_transitions','stage_shifts_per_h','scored_intervals',
         'sleep_efficiency','sleep_efficiency_unavailable_reason')}
     return spec(rows,'Every scored sleep-stage interval used to render the hypnogram. Times are relative to EEG recording start.',summary=summary)
 
 
 def sleep_band_table(stage_psd, channel, metrics):
     rows=[{'stage':stage, 'channel':channel,
-           **{f'{band}_power_v2':values.get(band) for band in ('delta','theta','sigma','beta')}}
+           **{f'{band}_power_uv2':values.get(band) for band in ('delta','theta','sigma','beta','total')}}
           for stage,values in stage_psd.items()]
-    return spec(rows,'Stage-average Welch band powers displayed by the grouped bar graph; all reported powers use V².',
+    return spec(rows,'Stage-average Welch band powers displayed by the grouped bar graph; all reported powers use µV² (30 s epochs in the sleep period, artifact epochs left out; same method as P05).',
                 summary={'channel':channel,'window_s':metrics.get('stage_psd_window_s'),
                          'samples_per_interval_max':metrics.get('stage_psd_max_samples_per_interval'),
+                         'rejected_epochs':metrics.get('stage_psd_rejected_epochs'),
                          'total_sleep_time_s':metrics.get('total_sleep_time_s')})
