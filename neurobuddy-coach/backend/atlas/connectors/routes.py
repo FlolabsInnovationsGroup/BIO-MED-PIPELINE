@@ -15,6 +15,9 @@ Provider side:
   POST   /connectors/polar/webhook                     Polar AccessLink webhook (signed) -> check that athlete's account
   HEAD/POST /connectors/withings/notify?k=             Withings notifications -> check that athlete's account
   POST   /connectors/concept2/webhook                  Concept2 Logbook webhook -> check that athlete's account
+  POST   /connectors/wahoo/webhook                     Wahoo webhook (webhook_token in the body) -> check that athlete's account
+  GET/POST /connectors/dropbox/webhook                Dropbox challenge + signed notification -> check that athlete's Atlas folder
+  POST   /connectors/intervals/webhook                 Intervals.icu webhook (secret in the body) -> check that athlete's account
   GET    /connectors/setup                             what to paste into each provider's developer portal
 Athlete side:
   GET    /connect/{token}, /connect/{token}/go         the emailed link: what is shared, then the provider sign-in
@@ -28,13 +31,14 @@ import json
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 from email.message import EmailMessage
 from uuid import uuid4
 
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -449,7 +453,7 @@ def install(app, router, ctx):
                 if pid == 'withings' and a.get('notify'):      # stop the notifications first (needs the key)
                     p.unsubscribe(t, vault.open_(a['notify'], f'notify:{a["id"]}')['callback'])
                 p.revoke(t)
-                notified = pid in ('polar', 'garmin')
+                notified = pid in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox')
             except (ConnectorError, Exception) as exc:   # never keep the tokens because the provider call failed
                 note = f'{p.name} could not be told ({exc}); the Atlas deleted its key anyway.'
         if pid in ('withings', 'concept2'):
@@ -1774,7 +1778,7 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'garmin')               # garmin is listed only when set up
+    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin')  # garmin: only when set up
     sync_guard = threading.Lock()
     sync_locks: dict[str, threading.Lock] = {}
     pending: set[str] = set()
@@ -1858,6 +1862,8 @@ def install(app, router, ctx):
             t = tokens_of(p, a)
         except HTTPException as exc:
             return {'error': str(exc.detail), 'new': 0}
+        if getattr(p, 'file_source', False):
+            return sync_files(a, p, t, why, now)
         start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
                  dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
         found, errors = [], []
@@ -1893,6 +1899,51 @@ def install(app, router, ctx):
                 db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), acc_id))
         return {'new': len(fresh), 'counts': counts, 'errors': errors}
+
+    class _Upload:          # what auto_file expects from an upload: .file
+        def __init__(self, fh):
+            self.file = fh
+
+    def sync_files(a, p, t, why, now):
+        """A file app (Dropbox): each new file in the athlete's Atlas folder goes through the any-file sorter, like a file
+        the athlete drops on their page. Sent once per version (file id + content hash)."""
+        key = f'{a["athlete_id"]}:{p.id}'
+        errors, sent = [], 0
+        with database() as db:
+            link = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
+                              (a['athlete_id'],)).fetchone()
+            seen = {x['item_id'] for x in db.execute("SELECT item_id FROM connector_synced WHERE account_id=? AND kind='file'", (key,))}
+        try:
+            files = p.list_files(t) if link else []
+            if not link:
+                errors.append('The athlete has no Atlas link: files wait in Dropbox until the coach makes one.')
+        except ConnectorError as exc:
+            files, errors = [], [str(exc)]
+        for f in files:
+            fid = f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}'
+            if fid in seen:
+                continue
+            name = str(f.get('name') or 'file')[:200]
+            res = {}
+            try:
+                with tempfile.TemporaryFile() as fh:
+                    p.download(t, str(f.get('id')), fh)
+                    fh.seek(0)
+                    res = auto_file(dict(link), _Upload(fh), name)
+            except (ConnectorError, HTTPException) as exc:
+                res = {'error': str(getattr(exc, 'detail', exc))}
+            if res.get('ok'):
+                sent += 1
+            elif res.get('error'):
+                errors.append(f'{name}: {res["error"]}')
+            with LOCK, database() as db:          # sent once: a file the Atlas cannot sort is not fetched again either
+                db.execute('INSERT OR IGNORE INTO connector_synced VALUES(?,?,?,?,?)',
+                           (key, 'file', fid, str(f.get('client_modified') or now.isoformat())[:10], now.isoformat()))
+        note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {'file': sent} if sent else {}, 'errors': errors[:3]})
+        with LOCK, database() as db:
+            db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                       (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
+        return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors}
 
     def kick(acc_id):
         """A webhook said there is something new: check this account once, a few seconds later (bursts collapse)."""
@@ -2022,6 +2073,63 @@ def install(app, router, ctx):
             kick(acc)
         return {'ok': True}
 
+    @router.post('/connectors/intervals/webhook', include_in_schema=False)
+    async def intervals_webhook(request: Request):
+        """Intervals.icu: {"secret": <Manage App secret>, "events": [{"athlete_id", "type", ...}]}. Only names whose account to check."""
+        want = os.environ.get('ATLAS_INTERVALS_WEBHOOK_SECRET', '').strip()
+        try:
+            d = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        got = str(d.get('secret') or '') if isinstance(d, dict) else ''
+        if not want or not secrets.compare_digest(got, want):
+            raise HTTPException(401, 'Not from Intervals.icu.')
+        from .intervals import EVENTS
+        for ev in d.get('events') or []:
+            if isinstance(ev, dict) and ev.get('type') in EVENTS and ev.get('athlete_id') is not None:
+                acc = account_by_ext('intervals', ev['athlete_id'])
+                if acc:
+                    kick(acc)
+        return {'ok': True}
+
+    @router.post('/connectors/wahoo/webhook', include_in_schema=False)
+    async def wahoo_webhook(request: Request):
+        """Wahoo: {"event": "workout_summary", "webhook_token": ..., "user": {"id"}, ...}. Only names whose account to check."""
+        want = os.environ.get('ATLAS_WAHOO_WEBHOOK_TOKEN', '').strip()
+        try:
+            d = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        d = d if isinstance(d, dict) else {}
+        if not want or not secrets.compare_digest(str(d.get('webhook_token') or ''), want):
+            raise HTTPException(401, 'Not from Wahoo.')
+        uid = (d.get('user') or {}).get('id') if isinstance(d.get('user'), dict) else None
+        acc = account_by_ext('wahoo', uid) if uid is not None and d.get('event') == 'workout_summary' else None
+        if acc:
+            kick(acc)
+        return {'ok': True}
+
+    @router.get('/connectors/dropbox/webhook', include_in_schema=False)
+    def dropbox_verify(challenge: str = ''):
+        return PlainTextResponse(challenge[:200], headers={'X-Content-Type-Options': 'nosniff'})
+
+    @router.post('/connectors/dropbox/webhook', include_in_schema=False)
+    async def dropbox_webhook(request: Request):
+        """Dropbox: signed body {"list_folder": {"accounts": [...]}}. Only names whose folder to check."""
+        from .dropbox import signature_ok
+        body = await request.body()
+        if not signature_ok(body, request.headers.get('x-dropbox-signature'), provider('dropbox').credentials()[1]):
+            raise HTTPException(401, 'Not signed by Dropbox.')
+        try:
+            d = json.loads(body or b'{}')
+        except ValueError:
+            d = {}
+        for ext in ((d.get('list_folder') or {}).get('accounts') or [])[:500]:
+            acc = account_by_ext('dropbox', ext)
+            if acc:
+                kick(acc)
+        return {'ok': True}
+
     @router.post('/connectors/athletes/{aid}/{pid}/sync')
     def coach_sync(aid: str, pid: str):
         with database() as db:
@@ -2036,7 +2144,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'garmin'):
+        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -2044,6 +2152,12 @@ def install(app, router, ctx):
         out['withings']['notify_url'] = f'{base}/api/v3/connectors/withings/notify (the Atlas subscribes each athlete by itself)'
         ck = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip()
         out['concept2']['webhook_url'] = f'{base}/api/v3/connectors/concept2/webhook' + (f'?k={ck}' if ck else '')
+        out['intervals']['webhook_url'] = (f'{base}/api/v3/connectors/intervals/webhook (paste on the Intervals.icu Manage App page; '
+                                           'copy its webhook secret to ATLAS_INTERVALS_WEBHOOK_SECRET)')
+        out['wahoo']['webhook_url'] = (f'{base}/api/v3/connectors/wahoo/webhook (paste in the Wahoo developer portal; '
+                                       'put the same webhook token in ATLAS_WAHOO_WEBHOOK_TOKEN)')
+        out['dropbox']['webhook_url'] = f'{base}/api/v3/connectors/dropbox/webhook (paste in the Dropbox app console; signed with the app secret)'
+        out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read.'
         return {'base_url': base, 'base_url_set': bool(mailer.config()['base_url']), 'apps': out, 'hourly_check_min': POLL_MIN}
 
     # ------------------------------------------------------------------ provider side

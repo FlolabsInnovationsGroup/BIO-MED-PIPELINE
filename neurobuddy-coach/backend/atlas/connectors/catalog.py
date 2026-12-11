@@ -54,8 +54,8 @@ WEAR_PLANNED = [
     {'name': 'Oura', 'url': 'https://cloud.ouraring.com',
      'why': 'Oura terms forbid using API data in AI; would need a no-AI setting for this source first.'},
     {'name': 'WHOOP', 'url': 'https://app.whoop.com', 'why': 'Needs WHOOP developer approval (manual review).'},
-    {'name': 'COROS', 'url': 'https://training.coros.com', 'why': 'Needs an approved COROS API application.'},
-    {'name': 'Suunto', 'url': 'https://www.suunto.com', 'why': 'Needs an approved Suunto API application.'},
+    {'name': 'COROS', 'url': 'https://training.coros.com', 'why': 'Needs an approved COROS API application. Until then: link the watch to Intervals.icu and connect that.'},
+    {'name': 'Suunto', 'url': 'https://www.suunto.com', 'why': 'Needs an approved Suunto API application. Until then: link the watch to Intervals.icu and connect that.'},
 ]
 
 

@@ -125,6 +125,73 @@ def concept2_results(today=None):
     return {'data': rows, 'meta': {'pagination': {'total': len(rows), 'total_pages': 1, 'current_page': 1}}}
 
 
+def intervals_activities(today=None):
+    """Intervals.icu activity list: sessions from a Garmin and a COROS watch, plus a Strava stub the API withholds."""
+    r, rows = _rng('icu-act'), []
+    for i, d in enumerate(_days(28, today)):
+        if i % 3:
+            continue
+        garmin = i % 2 == 0
+        secs = int(1500 + r.uniform(-60, 60))
+        rows.append({'id': f'i{90000 + i}', 'start_date_local': f'{d.isoformat()}T07:15:00', 'type': 'Run' if garmin else 'Ride',
+                     'name': 'Morning run' if garmin else 'Endurance ride', 'moving_time': secs if garmin else secs * 2,
+                     'elapsed_time': secs + 60, 'distance': 5000.0 if garmin else 20000.0,
+                     'average_heartrate': 150 + r.randint(-5, 5), 'device_name': 'SYNTHETIC Garmin Forerunner' if garmin
+                     else 'SYNTHETIC COROS PACE', 'source': 'GARMIN_CONNECT' if garmin else 'COROS', 'synthetic': True})
+    rows.append({'id': 'i-strava', 'start_date_local': f'{_days(2, today)[0].isoformat()}T18:00:00', 'type': 'Run',
+                 'source': 'STRAVA', '_note': 'Strava stub: not available via the API', 'synthetic': True})
+    return rows
+
+
+def intervals_wellness(today=None):
+    r, rows = _rng('icu-well'), []
+    for d in _days(28, today):
+        rows.append({'id': d.isoformat(), 'weight': round(70.4 + r.uniform(-.4, .4), 1), 'restingHR': 48 + r.randint(-3, 3),
+                     'hrv': round(68 + r.uniform(-8, 8), 1), 'sleepSecs': int((7.3 + r.uniform(-.6, .6)) * 3600), 'synthetic': True})
+    return rows
+
+
+def wahoo_workouts(today=None):
+    """Wahoo workout list (newest first), each with a FIT file the Atlas reads for sport, time, distance and HR."""
+    r, rows = _rng('wahoo'), []
+    for i, d in enumerate(_days(28, today)):
+        if i % 4:
+            continue
+        rows.append({'id': 5000 + i, 'starts': f'{d.isoformat()}T16:00:00.000Z', 'minutes': 40, 'name': 'SYNTHETIC KICKR ride',
+                     'workout_type_id': 0, 'synthetic': True,
+                     'workout_summary': {'id': 6000 + i, 'distance_accum': 20000.0 + r.randint(-300, 300),
+                                         'duration_active_accum': 2400.0, 'heart_rate_avg': 142.0,
+                                         'file': {'url': f'https://cdn.wahooligan.com/syn/{5000 + i}.fit'}}})
+    rows.reverse()
+    return {'workouts': rows, 'total': len(rows), 'page': 1, 'per_page': 30}
+
+
+def wahoo_fit(workout_id: int, today=None) -> bytes | None:
+    from .synthetic_exports import fit_activity
+    for w in wahoo_workouts(today)['workouts']:
+        if w['id'] == workout_id:
+            start = dt.datetime.fromisoformat(w['starts'].replace('Z', '+00:00'))
+            s = w['workout_summary']
+            return fit_activity('cycling', start, s['duration_active_accum'], s['distance_accum'], int(s['heart_rate_avg']))
+    return None
+
+
+def _mp4(day: dt.date) -> bytes:
+    """A tiny SYNTHETIC MP4 header (ftyp + mvhd with the recording date): enough for the sorter, not a playable clip."""
+    import struct
+    secs = int((dt.datetime(day.year, day.month, day.day, 9) - dt.datetime(1904, 1, 1)).total_seconds())
+    return (b'\x00\x00\x00\x18ftypisom' + b'\x00' * 12 + b'\x00\x00\x00\x6cmvhd' + b'\x00\x00\x00\x00'
+            + struct.pack('>II', secs, secs) + b'\x00' * 92)
+
+
+def dropbox_files(today=None):
+    """The athlete's Atlas folder in Dropbox: two SYNTHETIC sprint clips."""
+    days = _days(6, today)
+    return [{'.tag': 'file', 'id': f'id:SYNTHETIC-clip-{i}', 'name': f'SYNTHETIC sprint {d.isoformat()}.mp4',
+             'path_lower': f'/synthetic sprint {d.isoformat()}.mp4', 'content_hash': f'h{i}', 'size': 160,
+             'client_modified': f'{d.isoformat()}T09:00:00Z', '_day': d.isoformat()} for i, d in enumerate(days[::3])]
+
+
 # ---------------------------------------------------------------- transports
 def _json(obj, status=200):
     return httpx.Response(status, content=json.dumps(obj).encode(), headers={'Content-Type': 'application/json'})
@@ -189,5 +256,41 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json({'data': {'id': 1, 'username': 'synthetic'}})
             if path == '/api/users/me/results':
                 return _json(concept2_results(today))
+        if provider_id == 'dropbox':
+            if path == '/oauth2/token':
+                return _json({'access_token': 'syn-dbx-token', 'refresh_token': 'syn-dbx-refresh', 'expires_in': 14400,
+                              'token_type': 'bearer', 'account_id': 'dbid:SYNTHETIC', 'scope': 'files.metadata.read files.content.read'}) \
+                    if token_ok else _json({'error': 'invalid_grant'}, 400)
+            if path == '/2/files/list_folder':
+                return _json({'entries': dropbox_files(today), 'cursor': 'c1', 'has_more': False})
+            if path == '/2/files/download':
+                want = json.loads(request.headers.get('dropbox-api-arg') or '{}').get('path')
+                f = next((x for x in dropbox_files(today) if x['id'] == want), None)
+                return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
+            if path == '/2/auth/token/revoke':
+                return _json(None)
+        if provider_id == 'wahoo':
+            if path == '/oauth/token':
+                return _json({'access_token': 'syn-wahoo-token', 'refresh_token': 'syn-wahoo-refresh', 'expires_in': 7199,
+                              'token_type': 'Bearer'}) if token_ok else _json({'error': 'invalid_grant'}, 400)
+            if path == '/v1/user':
+                return _json({'id': 60606, 'first': 'SYNTHETIC'})
+            if path == '/v1/workouts':
+                return _json(wahoo_workouts(today))
+            if path.startswith('/syn/') and path.endswith('.fit'):
+                data = wahoo_fit(int(path[5:-4]), today)
+                return httpx.Response(200, content=data) if data else httpx.Response(404)
+            if path == '/v1/permissions' and request.method == 'DELETE':
+                return httpx.Response(204)
+        if provider_id == 'intervals':
+            if path == '/api/oauth/token':
+                return _json({'token_type': 'Bearer', 'access_token': 'syn-icu-token', 'scope': 'ACTIVITY:READ,WELLNESS:READ',
+                              'athlete': {'id': 'i777', 'name': 'SYNTHETIC athlete'}}) if token_ok else _json({'error': 'invalid_grant'}, 400)
+            if path == '/api/v1/athlete/0/activities':
+                return _json(intervals_activities(today))
+            if path == '/api/v1/athlete/0/wellness':
+                return _json(intervals_wellness(today))
+            if path == '/api/v1/disconnect-app' and request.method == 'DELETE':
+                return httpx.Response(200)
         return _json({'error': f'SYNTHETIC demo: no answer for {request.method} {path}'}, 404)
     return httpx.MockTransport(handle)

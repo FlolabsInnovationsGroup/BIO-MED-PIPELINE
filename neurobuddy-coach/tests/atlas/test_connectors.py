@@ -131,7 +131,7 @@ def test_polar_skips_sessions_with_no_p11_sport():
 def test_provider_list_and_consent_text(dcli):
     body = dcli.get('/api/v3/connectors').json()
     ids = {p['id']: p for p in body['providers']}
-    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2'} and body['demo']
+    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox'} and body['demo']
     assert all(p['configured'] for p in ids.values())
     assert any('password' in line.lower() for line in ids['polar']['consent'])
 
@@ -353,7 +353,7 @@ def test_every_part_has_a_route_and_file_routes_only_where_files_are_read(dcli):
 def test_signin_routes_match_the_built_connectors(dcli):
     r = dcli.get('/api/v3/connectors/parts/P05/sleep').json()
     assert {e['provider'] for e in r['signin']} == {'garmin', 'polar', 'withings'}
-    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P11/event').json()['signin']} == {'garmin', 'polar', 'concept2'}
-    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P07/intake').json()['signin']} == {'garmin', 'polar', 'withings'}   # Polar profile weight (2026-12-11)
+    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P11/event').json()['signin']} == {'garmin', 'polar', 'concept2', 'intervals', 'wahoo'}
+    assert {e['provider'] for e in dcli.get('/api/v3/connectors/parts/P07/intake').json()['signin']} == {'garmin', 'polar', 'withings', 'intervals'}   # Polar profile weight (2026-12-11)
     assert any(e['name'] == 'Oura' and 'AI' in e['why'] for e in r['planned'])
     assert dcli.get('/api/v3/connectors/parts/P01/vo2max').json()['file'][0]['fit'] == 'template'

@@ -15,6 +15,7 @@ def p11_sport(label: str | None) -> str | None:
         return 'cycling'
     if 'SWIM' in s:
         return 'swimming'
-    if s in ('SKIERG', 'SKI_ERG', 'CROSS_COUNTRY_SKIING', 'XC_SKIING', 'SKATE_SKIING', 'ROLLERSKI', 'SNOW', 'PADDLE', 'WALKING', 'HIKING'):
+    if s in ('SKIERG', 'SKI_ERG', 'CROSS_COUNTRY_SKIING', 'XC_SKIING', 'SKATE_SKIING', 'ROLLERSKI', 'SNOW', 'PADDLE', 'WALKING', 'HIKING',
+             'NORDICSKI', 'NORDIC_SKI', 'BACKCOUNTRYSKI', 'WALK', 'HIKE'):   # last five: Intervals.icu type names
         return 'other_timed'
     return None

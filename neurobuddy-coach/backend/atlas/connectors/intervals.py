@@ -1,0 +1,137 @@
+"""Intervals.icu (intervals.icu) as a hub: one connector for the watches athletes already link there for free
+(Garmin, COROS, Suunto, Wahoo, Polar, Zwift ...). Owner 2026-12-11.
+
+OAuth 2.0 authorization code (register at intervals.icu/oauth/apply; the app stays "Pending" until Intervals.icu
+approves it). Scopes ACTIVITY:READ,WELLNESS:READ. The token answer carries athlete.id (kept as the account's user id,
+the webhook names it); there are no refresh tokens. Disconnect = DELETE /api/v1/disconnect-app, which also stops the
+webhooks for that athlete. Webhook: POST {"secret": ..., "events": [{"athlete_id", "type", "timestamp", ...}]}; the
+secret is the one shown on the app's Manage App page (ATLAS_INTERVALS_WEBHOOK_SECRET).
+
+API terms (effective 2026-12-31, checked 2026-12-11): AI use allowed if disclosed (10.3-10.4, the consent text says
+it); Strava-derived data is excluded from the API (Schedule 1), so Strava activities are skipped; Garmin data needs
+attribution, so the device name stays on every session (11.2).
+
+Activities -> P11 timed sessions (summary values, like Polar and Concept2). Wellness -> weigh-ins (P07 form prefill)
+and a nightly list item with HRV, resting HR and hours asleep (shown to the coach only: Intervals.icu has no bedtime
+or wake time, which the P05 sleep form needs, and the Atlas computes HRV from a recording).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+
+from .base import ConnectorError, Item, Provider, TokenSet
+from .sports import p11_sport
+from .timeutil import clock, from_iso_local, hhmm
+
+SCOPE = 'ACTIVITY:READ,WELLNESS:READ'
+EVENTS = ('ACTIVITY_UPLOADED', 'ACTIVITY_UPDATED', 'ACTIVITY_ANALYZED', 'WELLNESS_UPDATED')
+
+
+def _base() -> str:
+    return os.environ.get('ATLAS_INTERVALS_BASE', 'https://intervals.icu').rstrip('/')
+
+
+def _num(v, lo, hi):
+    return float(v) if isinstance(v, (int, float)) and lo <= v <= hi else None
+
+
+class Intervals(Provider):
+    id, name = 'intervals', 'Intervals.icu'
+    kinds = ('activity', 'weight', 'hrv')
+    pipelines = {'activity': 'P11/event', 'weight': 'P07/intake'}
+    docs_url = 'https://forum.intervals.icu/t/intervals-icu-api-integration-cookbook/80090'
+    register_url = 'https://intervals.icu/oauth/apply'
+    terms_note = ('Intervals.icu API terms (effective 31 Dec 2026): free today, AI use allowed when disclosed, Strava '
+                  'activities are not available, Garmin sessions keep their device name. The app needs Intervals.icu approval.')
+    history_note = 'Sessions from any watch the athlete links to Intervals.icu (Garmin, COROS, Suunto, Wahoo ...), except Strava.'
+
+    def _auth(self, tokens):
+        return {'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'}
+
+    def authorize_url(self, redirect_uri, state, code_challenge):
+        cid, _ = self.credentials()
+        return self._q(f'{_base()}/oauth/authorize', {'client_id': cid, 'redirect_uri': redirect_uri, 'scope': SCOPE,
+                                                      'response_type': 'code', 'state': state})
+
+    def exchange_code(self, code, redirect_uri, code_verifier):
+        cid, secret = self.credentials()
+        with self.http() as c:      # the code is valid for 2 minutes
+            r = self._check(c.post(f'{_base()}/api/oauth/token', headers={'Accept': 'application/json'},
+                                   data={'client_id': cid, 'client_secret': secret, 'code': code,
+                                         'redirect_uri': redirect_uri, 'grant_type': 'authorization_code'}), 'the sign-in')
+        d = r.json() or {}
+        ath = d.get('athlete') or {}
+        if not d.get('access_token') or not ath.get('id'):
+            raise ConnectorError('Intervals.icu did not return an access key.')
+        return TokenSet(d['access_token'], None, None, str(ath['id']), d.get('scope') or SCOPE)
+
+    def refresh(self, tokens):
+        raise ConnectorError('Intervals.icu access ended; connect again.')
+
+    def revoke(self, tokens):
+        with self.http() as c:
+            r = c.delete(f'{_base()}/api/v1/disconnect-app', headers=self._auth(tokens))
+        if r.status_code not in (200, 204, 401, 404):
+            self._check(r, 'disconnecting')
+
+    def list_items(self, tokens, kind, start, end, cached=None):
+        params = {'oldest': start.isoformat(), 'newest': end.isoformat()}
+        with self.http() as c:
+            if kind == 'activity':
+                rows = self._check(c.get(f'{_base()}/api/v1/athlete/0/activities', params=params, headers=self._auth(tokens)),
+                                   'activities').json() or []
+                items = [self._activity(x) for x in rows]
+            elif kind in ('weight', 'hrv'):
+                rows = self._check(c.get(f'{_base()}/api/v1/athlete/0/wellness', params=params, headers=self._auth(tokens)),
+                                   'wellness').json() or []
+                items = [(self._weight if kind == 'weight' else self._night)(w) for w in rows]
+            else:
+                return []
+        return [i for i in items if i and start.isoformat() <= i.date <= end.isoformat()]
+
+    # ---- records
+    def _activity(self, x: dict) -> Item | None:
+        if str(x.get('source') or '').upper() == 'STRAVA':
+            return None           # API terms: Strava-derived data is excluded (the record is a stub)
+        sport = p11_sport(x.get('type'))
+        secs = x.get('moving_time') or x.get('elapsed_time')
+        try:
+            start = from_iso_local(x['start_date_local'])
+        except (KeyError, ValueError, TypeError):
+            return None
+        if not sport or not isinstance(secs, (int, float)) or secs <= 0:
+            return None
+        dist = _num(x.get('distance'), 1, 1_000_000)
+        dev = str(x.get('device_name') or '').strip() or 'device not named'
+        summary = {'sport': sport, 'distance_m': dist, 'time_s': float(secs),
+                   'avg_hr_bpm': _num(x.get('average_heartrate'), 30, 230), 'name': str(x.get('name') or x.get('type')),
+                   'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu',
+                   'source': str(x.get('source') or '')}
+        km = f'{dist / 1000:.2f} km · ' if dist else ''
+        return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{summary["name"]} {km}{clock(secs)}', summary,
+                    raw=x, synthetic=bool(x.get('synthetic')))
+
+    def _weight(self, w: dict) -> Item | None:
+        kg, date = _num(w.get('weight'), 25, 250), str(w.get('id') or '')[:10]
+        if kg is None or len(date) < 10:
+            return None
+        fat = _num(w.get('bodyFat'), 2, 60)
+        s = {'body_mass_kg': round(kg, 2), 'body_fat_pct': fat, 'body_fat_method': 'as recorded in Intervals.icu' if fat else None,
+             'device': 'Intervals.icu wellness'}
+        return Item(f'weight-{date}', 'weight', date, f'{kg:.1f} kg', s, raw=w, synthetic=bool(w.get('synthetic')))
+
+    def _night(self, w: dict) -> Item | None:
+        """HRV (as the watch reports it), resting HR and hours asleep for the morning of `id`. Listed only."""
+        date = str(w.get('id') or '')[:10]
+        hrv, rhr = _num(w.get('hrv'), 1, 300), _num(w.get('restingHR'), 25, 130)
+        secs = _num(w.get('sleepSecs'), 600, 24 * 3600)
+        if len(date) < 10 or (hrv is None and rhr is None and secs is None):
+            return None
+        s = {'hrv_ms': round(hrv, 1) if hrv is not None else None, 'hrv_metric': 'HRV as the watch reports it (Intervals.icu)',
+             'resting_hr': round(rhr) if rhr is not None else None, 'sleeping_hr': _num(w.get('avgSleepingHR'), 25, 130),
+             'sleep_h': round(secs / 3600, 2) if secs else None, 'device': 'Intervals.icu wellness'}
+        parts = [f'HRV {hrv:.0f} ms' if hrv is not None else '', f'resting HR {rhr:.0f}' if rhr is not None else '',
+                 f'{secs / 3600:.1f} h asleep' if secs else '']
+        return Item(f'night-{date}', 'hrv', date, f'{date} ' + ' · '.join(p for p in parts if p), s, raw=w,
+                    synthetic=bool(w.get('synthetic')))
