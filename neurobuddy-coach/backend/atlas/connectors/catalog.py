@@ -36,6 +36,7 @@ VIDEO_APPS = [
     {'name': 'Hudl', 'url': 'https://www.hudl.com', 'export': 'the clip as MP4'},
 ]
 EEG_FILES = [
+    {'name': 'Muse headband + Mind Monitor app', 'url': 'https://mind-monitor.com', 'export': 'the CSV recording (Settings > Recording Interval: Constant) into the Atlas folder in Dropbox, or the any-file box; the Atlas turns it into EDF'},
     {'name': 'EmotivPRO', 'url': 'https://www.emotiv.com/emotivpro', 'export': 'the recording as EDF'},
     {'name': 'OpenBCI GUI', 'url': 'https://openbci.com', 'export': 'the recording as BDF'},
     {'name': 'Lab EEG system', 'url': None, 'export': 'the recording as EDF or BDF'},

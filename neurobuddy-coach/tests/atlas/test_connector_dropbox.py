@@ -34,9 +34,11 @@ def test_clips_in_the_dropbox_folder_land_on_the_sprint_shelf(ath, monkeypatch):
     assert 'Atlas folder' in page.text
     connect(c, drop, 'dropbox')
     got = sprint_trials(c, aid)
-    files = demo.dropbox_files()
+    files = [f for f in demo.dropbox_files() if not f.get('_muse')]
     assert sorted(got) == sorted(('baseline', f['_day']) for f in files)                 # dates from the clips
-    assert '2 files sent to your Atlas' in c.get(drop).text
+    assert '3 files sent to your Atlas' in c.get(drop).text
+    eeg = [t for t in c.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['trials'] if t['pipeline_id'] == 'P02']
+    assert len(eeg) == 1 and eeg[0]['module_id'] == 'eeg'                               # the Muse CSV, as EDF
 
     # a third clip appears; Dropbox signs its notification with the app secret
     monkeypatch.setenv('ATLAS_DROPBOX_CLIENT_ID', 'syn-id')

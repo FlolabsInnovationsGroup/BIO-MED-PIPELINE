@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -34,6 +35,7 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from email.message import EmailMessage
 from uuid import uuid4
 
@@ -43,7 +45,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, pages, sorter, vault
+from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, mindmonitor, pages, sorter, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -1038,6 +1040,15 @@ def install(app, router, ctx):
             data = fh.read(11 * 1024 * 1024)
             fh.seek(0)
             return data
+        if name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
+            fh.seek(0)
+            try:                    # Muse / Mind Monitor CSV -> EDF, then sorted like any EEG recording (P02, P09)
+                edf, name, _ = mindmonitor.to_edf(name, fh.read())
+            except (mindmonitor.MindMonitorError, zipfile.BadZipFile) as exc:
+                return {'filename': name, 'error': str(exc)}
+            fh = io.BytesIO(edf)
+            f = type('Converted', (), {'file': fh})()
+            head, tail = edf[:65536], edf[-4 * 1024 * 1024:] if len(edf) > 65536 else b''
         c = sorter.classify(name, head, tail, whole)
         fh.seek(0)
         if c['kind'] == 'export':

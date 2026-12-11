@@ -185,11 +185,33 @@ def _mp4(day: dt.date) -> bytes:
 
 
 def dropbox_files(today=None):
-    """The athlete's Atlas folder in Dropbox: two SYNTHETIC sprint clips."""
+    """The athlete's Atlas folder in Dropbox: two SYNTHETIC sprint clips and a Muse recording saved by Mind Monitor."""
     days = _days(6, today)
     return [{'.tag': 'file', 'id': f'id:SYNTHETIC-clip-{i}', 'name': f'SYNTHETIC sprint {d.isoformat()}.mp4',
              'path_lower': f'/synthetic sprint {d.isoformat()}.mp4', 'content_hash': f'h{i}', 'size': 160,
-             'client_modified': f'{d.isoformat()}T09:00:00Z', '_day': d.isoformat()} for i, d in enumerate(days[::3])]
+             'client_modified': f'{d.isoformat()}T09:00:00Z', '_day': d.isoformat()} for i, d in enumerate(days[::3])] + [
+        {'.tag': 'file', 'id': 'id:SYNTHETIC-muse', 'name': f'mindMonitor_{days[-1].isoformat()}--07-30-00.csv',
+         'content_hash': 'hm', 'client_modified': f'{days[-1].isoformat()}T07:35:00Z', '_day': days[-1].isoformat(), '_muse': True}]
+
+
+def mind_monitor_csv(start: dt.datetime, seconds: int = 120, fs: int = 256, alpha_uv: float = 12.0, seed: str = 'mm') -> bytes:
+    """A SYNTHETIC Mind Monitor recording (Recording Interval = Constant): raw TP9/AF7/AF8/TP10 around the Muse's
+    ~800 uV offset with a 10 Hz alpha rhythm, band columns left empty as on raw rows, and one marker row."""
+    import math
+    r = _rng(seed)
+    cols = (['TimeStamp'] + [f'{b}_{c}' for b in ('Delta', 'Theta', 'Alpha', 'Beta', 'Gamma') for c in ('TP9', 'AF7', 'AF8', 'TP10')]
+            + ['RAW_TP9', 'RAW_AF7', 'RAW_AF8', 'RAW_TP10', 'AUX_RIGHT', 'HeadBandOn', 'HSI_TP9', 'HSI_AF7', 'HSI_AF8', 'HSI_TP10',
+               'Battery', 'Elements'])
+    lines = [','.join(cols)]
+    for i in range(seconds * fs):
+        t = start + dt.timedelta(seconds=i / fs)
+        a = alpha_uv * math.sin(2 * math.pi * 10 * i / fs)
+        raw = [800 + a * k + r.gauss(0, 6) for k in (1.0, .5, .5, 1.0)]
+        lines.append(','.join([t.strftime('%Y-%m-%d %H:%M:%S.%f')[:23]] + [''] * 20 + [f'{v:.3f}' for v in raw]
+                              + ['', '1', '1', '1', '1', '1', '90', '']))
+        if i == fs * 5:
+            lines.append(','.join([t.strftime('%Y-%m-%d %H:%M:%S.%f')[:23]] + [''] * 31 + ['/Marker/1']))
+    return ('\n'.join(lines) + '\n').encode()
 
 
 # ---------------------------------------------------------------- transports
@@ -266,6 +288,8 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
             if path == '/2/files/download':
                 want = json.loads(request.headers.get('dropbox-api-arg') or '{}').get('path')
                 f = next((x for x in dropbox_files(today) if x['id'] == want), None)
+                if f and f.get('_muse'):
+                    return httpx.Response(200, content=mind_monitor_csv(dt.datetime.fromisoformat(f['_day'] + 'T07:30:00'), seconds=90))
                 return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
             if path == '/2/auth/token/revoke':
                 return _json(None)
