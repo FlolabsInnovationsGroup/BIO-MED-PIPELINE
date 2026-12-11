@@ -24,10 +24,12 @@ Sources and formulas (all deterministic, nothing guessed). Weather for the sessi
   Steadman form below 80 F). Categories from the NWS: caution 80-90 F, extreme caution 90-103 F, danger 103-124 F,
   extreme danger 125 F or more.
 - Estimated WBGT: Australian Bureau of Meteorology approximation WBGT = 0.567 T + 0.393 e + 3.94 (e = water vapour
-  pressure, hPa). It assumes moderately strong sun and light wind, so it is an estimate, not a measured WBGT.
+  pressure, hPa). It has no sun or wind term and no traceable source, overestimates indoors (Lemke & Kjellstrom,
+  Ind Health 2012), so it is shown outdoors only and never flagged.
+- Heat index: only from 27 C (80 F), where the NWS formula applies.
 - Jet lag: expected for flights across 3 or more time zones (Roach & Sargent, Front Physiol 2019;10:927); symptoms
-  usually last about 1 day per time zone crossed, longer after eastward flights (Lee & Galvez, Sports Health
-  2012;4:211-216). Atlas reports this as an estimate, together with the athlete's own 0-10 rating if given.
+  adaptation takes about 4 days for 3 zones, 6 for 6, 7 (westward) or 8 (eastward) for 9 and 10 for 12 (Roach &
+  Sargent 2019, interpolated). Atlas reports this as an estimate, together with the athlete's own 0-10 rating.
 
 Entry JSON: {"atlas_entry": "p08.conditions/1", "date", "setting", "place_id", "place", "weather": {"temp_c",
 "rh_pct", "wind_ms", "precip_mm", "cloud_pct", "source" (met_norway | meteostat | nasa_power | typed), "kind" (observed |
@@ -61,13 +63,18 @@ SETTINGS = ('outdoor', 'indoor')
 MET_URL = 'https://api.met.no/weatherapi/locationforecast/2.0/compact'
 MET_CREDIT = 'Data from MET Norway (api.met.no), CC BY 4.0'
 JETLAG_MIN_ZONES = 3
+HEAT_INDEX_MIN_C = 26.7   # NWS heat index applies from about 80 F; below it the formula still returns a number
+# Days to complete adaptation by zones crossed, Roach & Sargent 2019 (Front Physiol 10:927, schedules assuming their
+# light and melatonin advice): eastward (advance) is slower than westward at 9 zones (review 2026-12-11).
+ADAPT_DAYS = {'westward': [(3, 4), (6, 6), (9, 7), (12, 10)], 'eastward': [(3, 4), (6, 6), (9, 8), (12, 10)]}
 
 METRICS = [
     MetricConfig('env.temp_c', 'Air temperature', 'C', pct_meaningful=False),
     MetricConfig('env.rh_pct', 'Relative humidity', '%'),
     MetricConfig('env.dew_point_c', 'Dew point', 'C', pct_meaningful=False),
-    MetricConfig('env.heat_index_c', 'Heat index (feels-like)', 'C', pct_meaningful=False),
-    MetricConfig('env.wbgt_est_c', 'Estimated WBGT (sun, light wind)', 'C', pct_meaningful=False),
+    MetricConfig('env.heat_index_c', 'Heat index (feels-like, from 27 C)', 'C', pct_meaningful=False),
+    MetricConfig('env.wbgt_est_c', 'Estimated WBGT (BoM formula: no sun or wind term, outdoors only; shown, not flagged)', 'C',
+                 pct_meaningful=False, descriptive=True),
     MetricConfig('env.wind_ms', 'Wind speed', 'm/s'),
     MetricConfig('env.altitude_m', 'Altitude of the place', 'm', pct_meaningful=False),
     MetricConfig('travel.zones_crossed', 'Time zones crossed (last flight)', 'h', pct_meaningful=False),
@@ -124,6 +131,16 @@ def wbgt_estimate_c(t_c: float, rh: float) -> float:
     return 0.567 * t_c + 0.393 * vapour_pressure_hpa(t_c, rh) + 3.94
 
 
+def adapt_days(zones: float, direction: str) -> float:
+    """Days to adapt, interpolated in Roach & Sargent's schedule (3 to 12 zones)."""
+    tab = ADAPT_DAYS['eastward' if direction == 'eastward' else 'westward']
+    z = min(max(zones, tab[0][0]), tab[-1][0])
+    for (z0, d0), (z1, d1) in zip(tab, tab[1:]):
+        if z0 <= z <= z1:
+            return round(d0 + (d1 - d0) * (z - z0) / (z1 - z0), 1)
+    return float(tab[-1][1])
+
+
 def _local(dt_text: str, tz: str, label: str) -> datetime:
     try:
         d = datetime.fromisoformat(str(dt_text).strip())
@@ -138,11 +155,14 @@ def flight_summary(f: dict, session_date: str | None) -> dict:
         raise AdapterInputError('Flight: pick the start and end city from the list.')
     dep = _local(f['depart_local'], a['timezone'], 'Departure (local time)')
     arr = _local(f['arrive_local'], b['timezone'], 'Arrival (local time)')
-    hours = (arr - dep).total_seconds() / 3600
+    # in UTC: Python subtracts two times of the SAME zone on the wall clock, ignoring a daylight-saving change
+    hours = (arr.astimezone(timezone.utc) - dep.astimezone(timezone.utc)).total_seconds() / 3600
     if not 0.3 <= hours <= 30:
         raise AdapterInputError(f'Flight time works out at {hours:.1f} h from the local times: check the dates and times '
                                 '(each is in the local time of its own city).')
-    shift = (arr.utcoffset() - dep.utcoffset()).total_seconds() / 3600
+    # Both offsets at the SAME instant (arrival): a daylight-saving change during the flight is not a time-zone shift
+    # for the body clock (review 2026-12-11).
+    shift = (arr.utcoffset() - arr.astimezone(ZoneInfo(a['timezone'])).utcoffset()).total_seconds() / 3600
     if shift > 12:
         shift -= 24
     elif shift < -12:
@@ -152,7 +172,7 @@ def flight_summary(f: dict, session_date: str | None) -> dict:
     days_since = None
     if session_date:
         days_since = (date.fromisoformat(session_date) - arr.date()).days
-    est = zones if zones >= JETLAG_MIN_ZONES else 0.0
+    est = adapt_days(zones, direction) if zones >= JETLAG_MIN_ZONES else 0.0
     left = None if days_since is None else max(0.0, est - days_since)
     return {'from': places.label(a), 'to': places.label(b), 'from_tz': a['timezone'], 'to_tz': b['timezone'],
             'depart': dep.isoformat(timespec='minutes'), 'arrive': arr.isoformat(timespec='minutes'),
@@ -463,12 +483,13 @@ class EnvironmentAdapter(_TypedAdapter):
         'is better when heat matters.',
         'The last few hours before now can be missing from the station records for up to a day; forecasts more than '
         '2-3 days ahead come in 6-hour steps and change as the day gets closer, so source them again near the session.',
-        'The WBGT here is the Bureau of Meteorology estimate from temperature and humidity, assuming strong sun and light '
-        'wind. It is not a measured wet-bulb globe temperature and should not replace one for heat-policy decisions.',
+        'The WBGT here is the Bureau of Meteorology formula from temperature and humidity only: it has no sun or wind '
+        'term and reads too high indoors (Lemke & Kjellstrom 2012), so it is shown for outdoor days and never flagged. It '
+        'is not a measured wet-bulb globe temperature and should not replace one for heat-policy decisions.',
         'Heat risk depends on acclimatisation, clothing, intensity and the athlete; heat policies (for example the ACSM '
         'consensus, Roberts et al., Curr Sports Med Rep 2021;20:470-484) use measured WBGT with local thresholds.',
-        'Days of adjustment after a flight are a rule of thumb (about 1 day per time zone, longer eastward; Lee & Galvez '
-        '2012). People differ, and light exposure, sleep and timing of the flight change it. The athlete\'s own jet-lag '
+        'Days of adjustment after a flight are an estimate from Roach & Sargent 2019 (which assumes timed light and '
+        'melatonin; without them it can take longer). People differ, and light exposure, sleep and timing of the flight change it. The athlete\'s own jet-lag '
         'rating is the better signal.',
         'Comparing weather with the athlete\'s own baseline days says how unusual today\'s conditions are for this athlete; '
         'it is context for the other pipelines, not a judgement of the athlete.',
@@ -479,9 +500,9 @@ class EnvironmentAdapter(_TypedAdapter):
                    'Locationforecast 2.0 step nearest that hour. Dew point: Magnus formula (Alduchov &amp; Eskridge 1996). Heat index: '
                    'NWS algorithm (Rothfusz regression with NWS adjustments). Estimated WBGT = 0.567 T + 0.393 e + 3.94 '
                    '(Australian Bureau of Meteorology). Time zones crossed = difference of the two cities\' UTC offsets at '
-                   'the departure and arrival times (IANA time zones, daylight saving included). Jet lag is expected from 3 '
-                   'time zones (Roach &amp; Sargent 2019); estimated adjustment = 1 day per time zone (Lee &amp; Galvez 2012) '
-                   'minus the days since arrival. Each day is compared with the athlete\'s own baseline days of the same '
+                   'the arrival time (IANA time zones; a daylight-saving change during the flight is not counted). Jet lag is '
+                   'expected from 3 time zones; estimated adjustment = Roach &amp; Sargent 2019 days for the zones and '
+                   'direction (interpolated) minus the days since arrival. Each day is compared with the athlete\'s own baseline days of the same '
                    'setting. Places: GeoNames (CC BY 4.0). ' + esc(MET_CREDIT) + '. ' + esc(METEOSTAT_CREDIT) + '. '
                    + esc(POWER_CREDIT) + '.</p>')
 
@@ -544,9 +565,11 @@ class EnvironmentAdapter(_TypedAdapter):
         if t is not None and rh is not None:
             v['env.temp_c'], v['env.rh_pct'] = t, rh
             v['env.dew_point_c'] = dew_point_c(t, rh)
-            v['env.heat_index_c'] = heat_index_c(t, rh)
-            v['env.wbgt_est_c'] = wbgt_estimate_c(t, rh)
-            cat = heat_index_category(v['env.heat_index_c'])
+            if t >= HEAT_INDEX_MIN_C:
+                v['env.heat_index_c'] = heat_index_c(t, rh)
+            if e['setting'] != 'indoor':
+                v['env.wbgt_est_c'] = wbgt_estimate_c(t, rh)
+            cat = heat_index_category(v['env.heat_index_c']) if v['env.heat_index_c'] is not None else 'below'
             if not cat.startswith('below'):
                 notes.append(f'Heat index {v["env.heat_index_c"]:.1f} C: {cat}. Check a measured WBGT at the venue and the '
                              'heat policy before hard sessions.')
@@ -571,12 +594,12 @@ class EnvironmentAdapter(_TypedAdapter):
             if fs['zones'] >= JETLAG_MIN_ZONES and fs['days_left']:
                 notes.append(f'Likely still adjusting to the new time zone (estimate): {fs["zones"]:g} time zones '
                              f'{fs["direction"]}, {fs["days_since"]} day(s) since arrival, about {fs["days_left"]:g} day(s) '
-                             'of adjustment left' + (' (eastward trips usually take longer)' if fs['direction'] == 'eastward' else '') + '.')
+                             'of adjustment left (Roach & Sargent 2019 schedule, which assumes timed light and melatonin; eastward '
+                             'is slower).')
             elif fs['zones'] < JETLAG_MIN_ZONES:
                 notes.append(f'{fs["zones"]:g} time zone(s) crossed: jet lag is not expected below 3; travel fatigue from '
                              f'a {fs["flight_h"]:.1f} h flight can still matter.')
-        else:
-            v['travel.zones_crossed'] = 0.0
+        # no flight entered = unknown, not 0 zones (review 2026-12-11)
         v['travel.jet_lag_rating'] = e['jet_lag_rating']
         if e['jet_lag_rating'] is not None and e['jet_lag_rating'] >= 5:
             notes.append(f'The athlete rates jet lag {e["jet_lag_rating"]:g}/10.')
@@ -614,10 +637,11 @@ class EnvironmentAdapter(_TypedAdapter):
             rows = []
             hi = v.get('env.heat_index_c')
             ctx = {'env.heat_index_c': heat_index_category(hi) if hi is not None else '',
-                   'env.wbgt_est_c': 'Estimate from temperature and humidity (sun, light wind); not a measured WBGT.',
+                   'env.wbgt_est_c': 'Formula from temperature and humidity only (no sun or wind term); not a measured WBGT.',
                    'env.altitude_m': 'Effects on endurance usually start above about 1,500 m.' if (v.get('env.altitude_m') or 0) >= 1000 else '',
                    'travel.zones_crossed': 'Jet lag is expected from 3 time zones (Roach & Sargent 2019).',
-                   'travel.adjust_days_left': 'Estimate: about 1 day per time zone, longer eastward (Lee & Galvez 2012).'}
+                   'travel.adjust_days_left': 'Estimate from Roach & Sargent 2019: 3 zones about 4 days, 6 zones 6, 9 zones '
+                                              '7 westward or 8 eastward, 12 zones 10 days.'}
             for m in METRICS:
                 if v.get(m.metric_id) is None:
                     continue

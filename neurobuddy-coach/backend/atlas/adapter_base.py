@@ -220,7 +220,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     pairs.append(('Sessions in this shelf', len(a.get('sessions') or [])))
     body.append(render.kv(pairs))
     body.append('<h2>3. Measured and derived values</h2>')
-    body.append(adapter.values_html(a))
+    body.append(adapter.values_html({**a, '_history_sessions': ctx.get('history_sessions') or []}))
     body.append('<h2>4. Baseline and comparison</h2>')
     if not compared:
         body.append('<p><strong>Baseline: Not established.</strong> This is a single-dataset descriptive report; '

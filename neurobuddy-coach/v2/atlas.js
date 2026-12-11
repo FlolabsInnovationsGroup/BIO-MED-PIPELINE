@@ -517,7 +517,8 @@
         ${fld('bm', 'Body weight (kg)', 'type="number" step="0.1" min="25" max="250" required', 'Morning, after the toilet, before eating.')}
         ${fld('bf', 'Body fat % (optional)', 'type="number" step="0.1" min="2" max="60"')}
         <label class="field">Body fat measured by<select id="ent-bfm"><option value="">–</option>${(o.bf_methods || []).map(x => opt(x.id, x.label, (st.last.p07_bfm || {})[st.entryAthlete] || '')).join('')}</select></label>
-        <label class="field">Sex (for reference intakes, optional)<select id="ent-sex"><option value="">–</option>${opt('female', 'Female', (st.last.p07_sex || {})[st.entryAthlete] || '')}${opt('male', 'Male', (st.last.p07_sex || {})[st.entryAthlete] || '')}</select></label></div>
+        <label class="field">Sex (for reference intakes, optional)<select id="ent-sex"><option value="">–</option>${opt('female', 'Female', (st.last.p07_sex || {})[st.entryAthlete] || '')}${opt('male', 'Male', (st.last.p07_sex || {})[st.entryAthlete] || '')}</select></label>
+        ${fld('age', 'Age (years, for reference intakes, optional)', `type="number" step="1" min="10" max="100" value="${esc(String((st.last.p07_age || {})[st.entryAthlete] || ''))}"`)}</div>
       <div class="group-heading">FOODS EATEN THIS DAY</div>
       <div id="ent-foods" class="atlas-food-rows"></div>
       <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-add-food">+ Add food</button></div>
@@ -723,9 +724,9 @@
       if (numv('bm') === null) throw new Error('Type the body weight.');
       if (numv('bf') !== null && !val('bfm')) throw new Error('Say how body fat % was measured.');
       const dt = val('daytype') || 'training';
-      remember({p07_sex: {...(st.last.p07_sex || {}), [st.entryAthlete]: val('sex') || ''}, p07_bfm: {...(st.last.p07_bfm || {}), [st.entryAthlete]: val('bfm') || ''}});
+      remember({p07_age: {...(st.last.p07_age || {}), [st.entryAthlete]: val('age') || ''}, p07_sex: {...(st.last.p07_sex || {}), [st.entryAthlete]: val('sex') || ''}, p07_bfm: {...(st.last.p07_bfm || {}), [st.entryAthlete]: val('bfm') || ''}});
       const kcal = Math.round(foodTotal().kcal);
-      return {entry: {date, body_mass_kg: numv('bm'), body_fat_pct: numv('bf'), body_fat_method: val('bfm'), sex: val('sex'), day_type: dt, foods: items},
+      return {entry: {date, body_mass_kg: numv('bm'), body_fat_pct: numv('bf'), body_fat_method: val('bfm'), sex: val('sex'), age: numv('age'), day_type: dt, foods: items},
               protocol: `day_${dt}`, label: `${dt[0].toUpperCase() + dt.slice(1)} day ${date} · ${numv('bm')} kg · ${kcal} kcal`};
     }
     if (part === 'sleep') {

@@ -268,3 +268,33 @@ def test_hop_lsi_note_only_after_acl():
     assert not any('Hop limb symmetry' in n for n in notes)
     _, notes, _ = A.values_for(A.clean({'hop_left_cm': 150, 'hop_right_cm': 120, 'previous_injury': 'Right ACL reconstruction 2025'}))
     assert any('Hop limb symmetry 80 %' in n for n in notes)
+
+
+# ------------------------------------------------------------------ P07 / P08
+def test_reference_intakes_by_age():
+    from backend.atlas import nutrition
+    assert nutrition.dri_for('magnesium_mg', 'male', 35) == 420 and nutrition.dri_for('magnesium_mg', 'male', None) == 400
+    assert nutrition.dri_for('calcium_mg', 'female', 16) == 1300 and nutrition.dri_for('iron_mg', 'female', 55) == 8
+
+
+def test_jet_lag_east_is_slower_and_dst_is_not_a_zone():
+    from backend.atlas import environment as env
+    assert env.adapt_days(9, 'eastward') == 8 and env.adapt_days(9, 'westward') == 7 and env.adapt_days(4.5, 'eastward') == 5
+
+
+def test_dst_change_during_a_flight_is_not_a_time_zone():
+    from backend.atlas import environment as env
+    from test_p08_environment import LON
+    # inside one zone across the October clock change: 00:30 BST -> 02:00 GMT is 2.5 h and 0 zones (was -1)
+    f = env.flight_summary({'from_id': LON, 'to_id': LON, 'depart_local': '2026-10-25T00:30', 'arrive_local': '2026-10-25T02:00'}, None)
+    assert f['flight_h'] == pytest.approx(2.5) and f['shift_h'] == 0
+
+
+def test_heat_index_and_wbgt_only_where_they_apply():
+    from backend.atlas import environment as env
+    from test_p08_environment import LON
+    A = env.ADAPTER
+    v, _, _ = A.values_for(A.clean({'date': '2026-12-04', 'place_id': LON, 'weather': {'temp_c': 5, 'rh_pct': 80}}))
+    assert v['env.heat_index_c'] is None and v['env.wbgt_est_c'] is not None
+    v, _, _ = A.values_for(A.clean({'date': '2026-12-04', 'place_id': LON, 'setting': 'indoor', 'weather': {'temp_c': 30, 'rh_pct': 50}}))
+    assert v['env.heat_index_c'] is not None and v['env.wbgt_est_c'] is None

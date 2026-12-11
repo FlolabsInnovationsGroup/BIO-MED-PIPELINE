@@ -43,7 +43,7 @@ OTHER = [k for k in foods.KEYS if k not in {m for m, *_ in MACROS} and k != 'wat
 LABEL = {k: (lab, unit) for k, _, lab, unit in foods.NUTRIENTS}
 
 METRICS = (
-    [MetricConfig('body.mass_kg', 'Body weight', 'kg')]
+    [MetricConfig('body.mass_kg', 'Body weight', 'kg', min_change=0.5)   # normal day-to-day change ~0.5 kg (Cheuvront 2004)]
     + [MetricConfig(f'body.fat_pct_{m}', f'Body fat % ({lab})', '%') for m, lab in BF_METHODS.items()]
     + [MetricConfig('diet.energy_kcal', 'Energy intake', 'kcal'),
        MetricConfig('diet.energy_kcal_per_kg', 'Energy intake per kg body weight', 'kcal/kg'),
@@ -66,6 +66,26 @@ DRI = {   # key: (male, female, kind)
     'niacin_mg': (16, 14, 'RDA'), 'vit_b6_mg': (1.3, 1.3, 'RDA'), 'folate_dfe_ug': (400, 400, 'RDA'),
     'vit_b12_ug': (2.4, 2.4, 'RDA'),
 }
+# Age bands that differ from 19-30 (NIH ODS fact sheets, Table 1, checked 2026-12-11): key -> [(min age, max age,
+# male, female)]. Vitamin D 20 ug from 71 y (NASEM 2011).
+DRI_AGE = {
+    'calcium_mg': [(14, 18, 1300, 1300), (51, 70, 1000, 1200), (71, 200, 1200, 1200)],
+    'iron_mg': [(14, 18, 11, 15), (51, 200, 8, 8)],
+    'magnesium_mg': [(14, 18, 410, 360), (31, 200, 420, 320)],
+    'vit_d_ug': [(71, 200, 20, 20)],
+}
+
+
+def dri_for(k: str, sex: str, age) -> float:
+    m_, f_, _ = DRI[k]
+    for lo, hi, am, af in DRI_AGE.get(k, []):
+        if age is not None and lo <= age <= hi:
+            m_, f_ = am, af
+    return m_ if sex == 'male' else f_
+
+
+MIN_DAYS_PCT = 3   # % of a reference intake only from an average of 3+ days (NASEM 2000: one day is not usual intake)
+
 DRI_NOTE = {'sodium_mg': 'Chronic-disease risk reduction intake 2,300 mg/day for the general population (NASEM 2019); '
                          'athletes who sweat heavily lose more sodium, so this is not a target for them.',
             'niacin_mg': 'The table gives preformed niacin only; niacin made from tryptophan in protein is not counted.',
@@ -121,6 +141,7 @@ class NutritionAdapter(_TypedAdapter):
                'body_fat_pct': _num(e.get('body_fat_pct'), 'Body fat %', 2, 60),
                'body_fat_method': str(e.get('body_fat_method') or '').strip().lower() or None,
                'sex': str(e.get('sex') or '').strip().lower() or None,
+               'age': _num(e.get('age'), 'Age (years, for reference intakes)', 10, 100),
                'day_type': str(e.get('day_type') or 'training').strip().lower()}
         if out['body_fat_pct'] is not None and out['body_fat_method'] not in BF_METHODS:
             raise AdapterInputError('Say how body fat % was measured (DXA, Bod Pod, skinfolds, bioimpedance or other): '
@@ -213,10 +234,12 @@ class NutritionAdapter(_TypedAdapter):
         return super().qc_rows(a) + [('Food table', a['source']['food_table']), ('Kind of day', e['day_type']),
                                      ('Foods / total grams', f'{len(e["foods"])} / {s["grams"]:.0f} g'),
                                      ('Body weight', f'{e["body_mass_kg"]:g} kg'), ('Body fat', bf),
-                                     ('Sex for reference intakes', e['sex'] or 'not given (both shown)')]
+                                     ('Sex for reference intakes', e['sex'] or 'not given (both shown)'),
+                                     ('Age for reference intakes', f'{e["age"]:g} y' if e.get('age') else 'not given (19-30 values)')]
 
     def values_html(self, a):
         out = []
+        hist = [h for h in a.get('_history_sessions') or [] if h.get('values')]
         for sess in a['sessions']:
             d, v = sess['detail'], sess['values']
             e = d['entry']
@@ -238,15 +261,22 @@ class NutritionAdapter(_TypedAdapter):
                 ref = ''
                 if k in DRI:
                     m_, f_, kind = DRI[k]
-                    sex = e['sex']
+                    sex, age = e['sex'], e.get('age')
                     if sex:
-                        r = m_ if sex == 'male' else f_
-                        ref = f'{kind} {r:g} {unit} ({sex})' + (f' · {val / r * 100:.0f} % of it' if val is not None else '')
+                        r = dri_for(k, sex, age)
+                        days = [x for x in [v.get(f'diet.{k}')] + [(h.get('values') or {}).get(f'diet.{k}') for h in hist]
+                                if x is not None]
+                        if len(days) >= MIN_DAYS_PCT:
+                            avg = sum(days) / len(days)
+                            pct = f' · mean of {len(days)} days {num(avg)} {unit} = {avg / r * 100:.0f} % of it'
+                        else:
+                            pct = f' · % not shown: one day is not usual intake (needs {MIN_DAYS_PCT}+ days)'
+                        ref = f'{kind} {r:g} {unit} ({sex}{", " + format(age, "g") + " y" if age else ", age not given: 19-30"})' + pct
                     else:
                         ref = f'{kind} {m_:g} (male) / {f_:g} (female) {unit}'
                 ref = (ref + ' ' + DRI_NOTE.get(k, '')).strip()
                 mrows.append([esc(lab), f'{num(val)} {esc(unit)}' if val is not None else 'not computed', esc(ref)])
-            out.append(render.table(['Nutrient', 'This day', 'Dietary Reference Intake, adults 19-30 (context only)'], mrows))
+            out.append(render.table(['Nutrient', 'This day', 'Dietary Reference Intake by sex and age (context only)'], mrows))
             out.append('<h3>Foods entered</h3>')
             out.append(render.table(['Food (USDA FoodData Central)', 'Grams', 'Energy', 'Carb', 'Protein', 'Fat'],
                                     [[f'{esc(f["name"])} <small>FDC {esc(f["fdc_id"])}</small>', f'{f["grams"]:g}',
