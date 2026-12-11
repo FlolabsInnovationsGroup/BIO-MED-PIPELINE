@@ -226,7 +226,8 @@ class CheckinAdapter(_TypedAdapter):
         'earlier check-ins and does not use population norms or severity bands. The motivation, mindset and workload '
         'items were written by Atlas and are NOT a validated scale: read them as structured conversation prompts.',
         'This is monitoring, not a mental-health assessment. Atlas does not diagnose anything and does not interpret the '
-        'written answers. The athlete never sees any score.',
+        'written answers. The athlete never sees any score. One rule is applied: a WHO-5 score under 50 adds a note '
+        'for the coach to talk with the athlete (the commonly used cut-off for poor well-being); it is not a diagnosis.',
         'BRUMS asks about mood "right now", DASS stress about the past week and WHO-5 about the last two weeks, so a single '
         'hard day moves BRUMS more than the others.',
     ]

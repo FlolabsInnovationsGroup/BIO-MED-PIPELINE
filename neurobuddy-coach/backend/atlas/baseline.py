@@ -34,6 +34,7 @@ class MetricConfig:
     higher_is: str | None = None          # optional context only; flags stay purely directional
     descriptive: bool = False             # shown with its change but never flagged (for example pace = 1 / speed,
                                           # so one change would otherwise raise two flags; review 2026-12-11)
+    min_change: float | None = None       # single rating items: a flag also needs at least this many points of change
 
 
 @dataclass
@@ -120,11 +121,12 @@ def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot
         return row
     z = (_forward(value, cfg.transform) - snap.mean) / snap.sd
     row['z'] = z
+    small = cfg.min_change is not None and abs(value - ref) < cfg.min_change
     if cfg.descriptive:
         row['flag'] = 'descriptive'
-    elif z >= cfg.threshold_sd:
+    elif z >= cfg.threshold_sd and not small:
         row['flag'] = 'above_personal_range'
-    elif z <= -cfg.threshold_sd:
+    elif z <= -cfg.threshold_sd and not small:
         row['flag'] = 'below_personal_range'
     elif z > 0:
         row['flag'] = 'within_range_higher'

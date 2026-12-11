@@ -109,12 +109,12 @@ SLEEP_METRICS = [
     MetricConfig('sleep.efficiency_pct', 'Sleep efficiency (sleep / time in bed)', '%'),
     MetricConfig('sleep.latency_min', 'Time to fall asleep', 'min'),
     MetricConfig('sleep.awakenings', 'Awakenings', 'count'),
-    MetricConfig('sleep.quality_1_5', 'Sleep quality rating (1 poor - 5 excellent)', 'points'),
+    MetricConfig('sleep.quality_1_5', 'Sleep quality rating (1 poor - 5 excellent)', 'points', min_change=1.0),
     MetricConfig('sleep.midpoint_h', 'Sleep midpoint (hours after midnight)', 'h', pct_meaningful=False),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in SLEEP_METRICS})
-KIND_BY_METRIC.update({'sleep.time_in_bed_h': 'measured-derived', 'sleep.efficiency_pct': 'measured-derived',
-                       'sleep.midpoint_h': 'measured-derived'})
+KIND_BY_METRIC.update({'sleep.time_in_bed_h': 'self-reported-derived', 'sleep.efficiency_pct': 'self-reported-derived',
+                       'sleep.midpoint_h': 'self-reported-derived'})   # from typed clock times, not a device
 
 
 class SleepAdapter(_TypedAdapter):
@@ -175,7 +175,9 @@ class SleepAdapter(_TypedAdapter):
         notes = []
         v['sleep.time_in_bed_h'] = e['tib_min'] / 60
         mid = (e['bed_min'] + e['tib_min'] / 2) % 1440
-        v['sleep.midpoint_h'] = (mid - 1440 if mid > 720 else mid) / 60
+        # Wrap at 18:00, not noon: a day sleep after a night shift or a flight (midpoint 13:00) stays +13 h instead of
+        # jumping to -11 h; an early night (midpoint 23:30) is -0.5 h (review 2026-12-11).
+        v['sleep.midpoint_h'] = (mid - 1440 if mid >= 1080 else mid) / 60
         if e['sleep_h'] is not None:
             v['sleep.total_sleep_h'] = e['sleep_h']
             v['sleep.efficiency_pct'] = e['sleep_h'] * 60 / e['tib_min'] * 100
@@ -201,7 +203,7 @@ WELLNESS_ITEMS = [   # McLean et al. 2010: 1-5, higher = better
     ('mood', 'Mood', '1 highly annoyed / irritable - 5 very positive'),
 ]
 WELLNESS_METRICS = [MetricConfig('wellness.total', 'Wellness total (5-25, higher = better)', 'points')] + [
-    MetricConfig(f'wellness.{k}', f'{label} ({anchors})', 'points') for k, label, anchors in WELLNESS_ITEMS]
+    MetricConfig(f'wellness.{k}', f'{label} ({anchors})', 'points', min_change=1.0) for k, label, anchors in WELLNESS_ITEMS]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in WELLNESS_METRICS})
 
 
@@ -251,7 +253,7 @@ SORENESS_ITEMS = [   # 0 = not sore at all, 10 = severely sore; higher = MORE so
     ('lower_body', 'Legs / lower body', False),
     ('upper_body', 'Upper body', False),
 ]
-SORENESS_METRICS = [MetricConfig(f'soreness.{k}', f'{label} (0 not sore - 10 severely sore)', 'points')
+SORENESS_METRICS = [MetricConfig(f'soreness.{k}', f'{label} (0 not sore - 10 severely sore)', 'points', min_change=2.0)
                     for k, label, _ in SORENESS_ITEMS]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in SORENESS_METRICS})
 
@@ -302,7 +304,8 @@ class SorenessAdapter(_TypedAdapter):
 
 
 # ------------------------------------------------------------------ perceived recovery (PRS 0-10)
-RECOVERY_METRICS = [MetricConfig('recovery.prs', 'Perceived recovery (PRS, 0 very poorly - 10 very well recovered)', 'points')]
+RECOVERY_METRICS = [MetricConfig('recovery.prs', 'Perceived recovery (PRS, 0 very poorly - 10 very well recovered)', 'points',
+                                 min_change=2.0)]   # single 0-10 item: a flag needs 2 points or more (review 2026-12-11)
 KIND_BY_METRIC.update({'recovery.prs': 'self-reported'})
 PRS_ANCHORS = {0: 'very poorly recovered / extremely tired', 5: 'adequately recovered',
                10: 'very well recovered / highly energetic'}

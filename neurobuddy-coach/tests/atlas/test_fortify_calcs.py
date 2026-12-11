@@ -242,3 +242,29 @@ def test_riegel_stops_at_the_half_marathon():
     from backend.atlas import endurance
     e = endurance.clean_entry({'distance_m': 42195, 'duration_s': 3 * 3600, 'effort': 'race'})
     assert endurance.analyse_entry(e)['values']['endurance.riegel_10k_s'] is None
+
+
+# ------------------------------------------------------------------ P05 / P06 / P09
+def test_single_rating_item_needs_two_points_to_flag():
+    cfg = baseline.MetricConfig('recovery.prs', 'PRS', 'points', min_change=2.0)
+    snap = baseline.fit(cfg, [('1', 7.0, 'valid'), ('2', 7.0, 'valid'), ('3', 7.0, 'valid'), ('4', 7.2, 'valid')])
+    assert baseline.compare(cfg, 6.0, 'valid', snap)['flag'] == 'within_range_lower'      # z about -8.5, but only 1.05 points
+    assert baseline.compare(cfg, 5.0, 'valid', snap)['flag'] == 'below_personal_range'
+
+
+def test_day_sleep_midpoint_does_not_jump_negative():
+    from backend.atlas import recovery
+    a = recovery.SLEEP
+    v, _, _ = a.values_for(a.clean({'bedtime': '09:00', 'wake_time': '17:00', 'sleep_h': 7}))
+    assert v['sleep.midpoint_h'] == pytest.approx(13.0)
+    v, _, _ = a.values_for(a.clean({'bedtime': '19:00', 'wake_time': '04:00', 'sleep_h': 8}))
+    assert v['sleep.midpoint_h'] == pytest.approx(-0.5)
+
+
+def test_hop_lsi_note_only_after_acl():
+    from backend.atlas import injury
+    A = injury.SCREEN
+    _, notes, _ = A.values_for(A.clean({'hop_left_cm': 150, 'hop_right_cm': 120}))
+    assert not any('Hop limb symmetry' in n for n in notes)
+    _, notes, _ = A.values_for(A.clean({'hop_left_cm': 150, 'hop_right_cm': 120, 'previous_injury': 'Right ACL reconstruction 2025'}))
+    assert any('Hop limb symmetry 80 %' in n for n in notes)

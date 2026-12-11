@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import re
+
 import numpy as np
 
 from . import render
@@ -241,7 +243,7 @@ class InjuryEegAdapter(_TypedAdapter):
 SCREEN_FIELDS = [   # field, metric id, label, unit, lo, hi
     ('nordic_left_n', 'scr.nordic_left_n', 'Nordic hamstring eccentric force, left', 'N', 50, 1500),
     ('nordic_right_n', 'scr.nordic_right_n', 'Nordic hamstring eccentric force, right', 'N', 50, 1500),
-    ('hip_add_n', 'scr.hip_add_n', 'Hip adduction strength (squeeze)', 'N', 20, 1500),
+    ('hip_add_n', 'scr.hip_add_n', 'Hip adduction strength (squeeze or one leg; same method each time)', 'N', 20, 1500),
     ('hip_abd_n', 'scr.hip_abd_n', 'Hip abduction strength', 'N', 20, 1500),
     ('hop_left_cm', 'scr.hop_left_cm', 'Single-leg hop distance, left', 'cm', 10, 400),
     ('hop_right_cm', 'scr.hop_right_cm', 'Single-leg hop distance, right', 'cm', 10, 400),
@@ -259,12 +261,20 @@ KIND_BY_METRIC.update({m.metric_id: 'measured' for m in SCREEN_METRICS})
 KIND_BY_METRIC.update({k: 'measured-derived' for k in ('scr.nordic_asym_pct', 'scr.add_abd_ratio', 'scr.hop_lsi_pct', 'scr.ybal_ant_diff_cm')})
 SCREEN_EVIDENCE = {
     'scr.nordic_left_n': 'Lower eccentric hamstring force at the start of pre-season was linked to more hamstring strains in '
-                         'Australian football (Opar et al., Med Sci Sports Exerc 2015).',
-    'scr.add_abd_ratio': 'Ratio below 80 % went with a 17-fold groin strain risk in one NHL team (Tyler et al., Am J Sports Med 2001).',
-    'scr.hop_lsi_pct': 'After ACL reconstruction, passing return-to-sport tests including hop LSI >= 90 % cut re-injury (Grindem et al., '
-                       'Br J Sports Med 2016).',
-    'scr.ybal_ant_diff_cm': 'More than 4 cm went with a 2.5-fold lower-limb injury risk in high school basketball (Plisky et al., '
-                            'J Orthop Sports Phys Ther 2006).',
+                         'Australian football (Opar et al., Med Sci Sports Exerc 2015), but a later meta-analysis of 6 studies '
+                         'found no clear difference between injured and uninjured athletes (Opar et al., Sports Med 2021).',
+    'scr.nordic_right_n': 'As for the left side: linked in one cohort (Opar 2015), not confirmed by the 2021 meta-analysis '
+                          '(Opar et al., Sports Med 2021).',
+    'scr.nordic_asym_pct': 'A left-right difference over 10 % did not raise hamstring injury risk (Opar et al. 2015); shown as '
+                           'a change from the athlete\'s own baseline only.',
+    'scr.add_abd_ratio': 'Ratio below 80 % went with a 17-fold groin strain risk in one NHL team (Tyler et al., Am J Sports Med '
+                         '2001), measured as one-leg adduction over one-leg abduction; a both-legs squeeze over one-leg '
+                         'abduction is a different number.',
+    'scr.hop_lsi_pct': 'Only after ACL reconstruction: passing return-to-sport tests including hop LSI >= 90 % cut re-injury '
+                       '(Grindem et al., Br J Sports Med 2016). It is not a validated first-injury predictor.',
+    'scr.ybal_ant_diff_cm': '4 cm or more went with more lower-limb injury in high school basketball (Plisky et al., J Orthop '
+                            'Sports Phys Ther 2006); a 2021 review found few studies that confirm general cut points '
+                            '(Plisky et al., Int J Sports Phys Ther 2021).',
     'scr.reaction_ms': 'Athletes who later injured an ACL had slower reaction time at baseline testing (Swanik et al., Am J Sports '
                        'Med 2007).',
 }
@@ -315,15 +325,19 @@ class InjuryScreenAdapter(_TypedAdapter):
         if e['hip_add_n'] and e['hip_abd_n']:
             v['scr.add_abd_ratio'] = e['hip_add_n'] / e['hip_abd_n'] * 100
             if v['scr.add_abd_ratio'] < 80:
-                notes.append(f'Hip adduction : abduction {v["scr.add_abd_ratio"]:.0f} % (below 80 %, Tyler et al. 2001): context.')
+                notes.append(f'Hip adduction : abduction {v["scr.add_abd_ratio"]:.0f} % (below 80 %, Tyler et al. 2001, one NHL '
+                             'team, one-leg adduction): context only; a squeeze test over one-leg abduction is not the same ratio.')
         if e['hop_left_cm'] and e['hop_right_cm']:
             v['scr.hop_lsi_pct'] = min(e['hop_left_cm'], e['hop_right_cm']) / max(e['hop_left_cm'], e['hop_right_cm']) * 100
-            if v['scr.hop_lsi_pct'] < 90:
-                notes.append(f'Hop limb symmetry {v["scr.hop_lsi_pct"]:.0f} % (below 90 %, Grindem et al. 2016): context.')
+            if v['scr.hop_lsi_pct'] < 90 and re.search(r'\bacl\b|cruciate', e['previous_injury'].lower()):
+                # the 90 % rule is a return-to-sport criterion after ACL reconstruction, not a screen (review 2026-12-11)
+                notes.append(f'Hop limb symmetry {v["scr.hop_lsi_pct"]:.0f} % after a noted ACL injury (below the 90 % '
+                             'return-to-sport criterion, Grindem et al. 2016): context.')
         if e['ybal_ant_left_cm'] and e['ybal_ant_right_cm']:
             v['scr.ybal_ant_diff_cm'] = abs(e['ybal_ant_left_cm'] - e['ybal_ant_right_cm'])
-            if v['scr.ybal_ant_diff_cm'] > 4:
-                notes.append(f'Y-balance anterior difference {v["scr.ybal_ant_diff_cm"]:.1f} cm (over 4 cm, Plisky et al. 2006): context.')
+            if v['scr.ybal_ant_diff_cm'] >= 4:
+                notes.append(f'Y-balance anterior difference {v["scr.ybal_ant_diff_cm"]:.1f} cm (4 cm or more, Plisky et al. 2006; '
+                             'the 2021 review found general cut points may not predict injury): context.')
         if e['previous_injury']:
             notes.append(f'Previous injury noted: {e["previous_injury"]}.')
         return v, notes, 'valid'

@@ -31,7 +31,7 @@ def test_screen_derived_values():
     v, notes, _ = ad.values_for(e)
     assert v['scr.nordic_asym_pct'] == pytest.approx(20.0) and v['scr.add_abd_ratio'] == pytest.approx(70.0)
     assert v['scr.hop_lsi_pct'] == pytest.approx(145 / 170 * 100) and v['scr.ybal_ant_diff_cm'] == pytest.approx(5.5)
-    assert len(notes) == 3
+    assert len(notes) == 2   # hop LSI note only after a noted ACL injury (review 2026-12-11)
     with pytest.raises(AdapterInputError, match='at least one'):
         ad.clean({'date': '2026-12-01'})
 
