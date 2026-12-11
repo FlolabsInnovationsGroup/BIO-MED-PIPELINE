@@ -58,3 +58,49 @@ def test_modified_dmax_starts_after_the_first_rise():
     g = np.linspace(200, 400, 2001)
     dist = ((ys[-1] - ys[2]) * g - 200 * np.polyval(c, g)) / math.hypot(ys[-1] - ys[2], 200)
     assert m == pytest.approx(g[np.argmax(dist)], abs=1e-9)
+
+
+# ------------------------------------------------------------------ P07: energy availability and weight trend
+def test_energy_availability_known_answer():
+    from backend.atlas import foods, nutrition
+    AD = nutrition.ADAPTER
+    e = AD.clean({'date': '2026-12-01', 'body_mass_kg': 60, 'body_fat_pct': 20, 'body_fat_method': 'dxa',
+                  'training_kcal': 800, 'foods': [{'fdc_id': '173944', 'grams': 500}]})
+    v, notes, _ = AD.values_for(e)
+    kcal = foods.get('173944')['n']['energy_kcal'] * 5
+    assert v['diet.ea_kcal_per_kg_ffm'] == pytest.approx((kcal - 800) / 48)          # FFM = 60 x 0.8 = 48 kg
+    assert any('Energy availability' in n for n in notes) == ((kcal - 800) / 48 < 30)
+    e = AD.clean({'date': '2026-12-01', 'body_mass_kg': 60, 'training_kcal': 800, 'foods': [{'fdc_id': '173944', 'grams': 500}]})
+    assert AD.values_for(e)[0]['diet.ea_kcal_per_kg_ffm'] is None                     # no body fat: no FFM
+
+
+def test_weight_7_day_mean():
+    from backend.atlas import nutrition
+    days = [('2026-12-01', 70.0), ('2026-12-03', 71.0), ('2026-12-07', 72.0), ('2026-12-09', 70.0)]
+    m = dict(nutrition.weight_means(days))
+    assert m['2026-12-07'] == pytest.approx(71.0)                # 1st, 3rd and 7th are within 7 days
+    assert m['2026-12-09'] == pytest.approx((71 + 72 + 70) / 3)  # the 1st has left the window
+
+
+# ------------------------------------------------------------------ P05: weekly HRV and sleep regularity
+def test_rolling_ln_rmssd_mean_and_cv():
+    import statistics
+    from backend.atlas import recovery
+    days = [('2026-12-01', 4.0), ('2026-12-02', 4.2), ('2026-12-03', 3.8), ('2026-12-09', 4.4)]
+    r = {d: (m, cv, n) for d, m, cv, n in recovery.rolling_ln_rmssd(days)}
+    assert r['2026-12-03'][0] == pytest.approx(4.0) and r['2026-12-03'][2] == 3
+    assert r['2026-12-03'][1] == pytest.approx(statistics.stdev([4.0, 4.2, 3.8]) / 4.0 * 100)
+    assert r['2026-12-09'] == (pytest.approx(4.1), None, 2)          # 12-03 is 6 days back (inside), 12-01/02 are out
+
+
+def test_sleep_regularity_index():
+    from backend.atlas import recovery
+    same = [('2026-12-01', 23 * 60, 7 * 60), ('2026-12-02', 23 * 60, 7 * 60), ('2026-12-03', 23 * 60, 7 * 60)]
+    sri, pairs = recovery.sleep_regularity_index(same)
+    # pairs (12-01, 12-02) and (12-02, 12-03); day 12-03 has no night to 12-04, so 23:00-24:00 differs on that pair
+    assert pairs == 2 and sri == pytest.approx(200 * (1440 + 1380) / 2880 - 100)
+    nights = [('2026-12-02', 23 * 60, 7 * 60), ('2026-12-03', 1 * 60, 9 * 60)]
+    sri, pairs = recovery.sleep_regularity_index(nights)
+    # 12-02: in bed 00:00-07:00 and 01:00-... no: 23:00-24:00 (night to 12-03 starts 01:00 on 12-03, so 12-02 has only
+    # 00:00-07:00); 12-03: in bed 01:00-09:00. Differ 00:00-01:00 and 07:00-09:00 = 180 minutes.
+    assert pairs == 1 and sri == pytest.approx(200 * (1440 - 180) / 1440 - 100)

@@ -47,6 +47,8 @@ METRICS = (
     + [MetricConfig(f'body.fat_pct_{m}', f'Body fat % ({lab})', '%') for m, lab in BF_METHODS.items()]
     + [MetricConfig('diet.energy_kcal', 'Energy intake', 'kcal'),
        MetricConfig('diet.energy_kcal_per_kg', 'Energy intake per kg body weight', 'kcal/kg'),
+       MetricConfig('diet.ea_kcal_per_kg_ffm', 'Energy availability (intake minus training energy, per kg fat-free mass)',
+                    'kcal/kg FFM'),
        MetricConfig('diet.carb_g', 'Carbohydrate', 'g'), MetricConfig('diet.carb_g_per_kg', 'Carbohydrate per kg body weight', 'g/kg'),
        MetricConfig('diet.protein_g', 'Protein', 'g'), MetricConfig('diet.protein_g_per_kg', 'Protein per kg body weight', 'g/kg'),
        MetricConfig('diet.fat_g', 'Fat', 'g'), MetricConfig('diet.fat_pct_energy', 'Fat, share of energy', '%')]
@@ -84,6 +86,8 @@ def dri_for(k: str, sex: str, age) -> float:
     return m_ if sex == 'male' else f_
 
 
+EA_LOW = 30   # kcal/kg FFM/day
+WEIGHT_MEAN_DAYS = 7
 MIN_DAYS_PCT = 3   # % of a reference intake only from an average of 3+ days (NASEM 2000: one day is not usual intake)
 
 DRI_NOTE = {'sodium_mg': 'Chronic-disease risk reduction intake 2,300 mg/day for the general population (NASEM 2019); '
@@ -97,7 +101,41 @@ SPORT = {   # metric: (low, high, text) from Thomas, Erdman & Burke 2016 and Jag
     'diet.protein_g_per_kg': (1.2, 2.0, 'Daily protein about 1.2-2.0 g/kg for athletes (Thomas et al. 2016); 1.4-2.0 g/kg '
                                         '(ISSN, Jager et al. 2017).'),
     'diet.fat_pct_energy': (20, 35, 'Fat usually 20-35 % of energy; below 20 % is not recommended (Thomas et al. 2016).'),
+    'diet.ea_kcal_per_kg_ffm': (30, 45, 'About 45 kcal/kg FFM supports energy balance; under 30 is the usual low-energy-'
+                                        'availability line (REDs consensus, Mountjoy et al. 2023).'),
 }
+
+
+def weight_means(days: list[tuple[str, float]], window: int = WEIGHT_MEAN_DAYS) -> list[tuple[str, float]]:
+    """(date, kg) sorted -> (date, mean of the weigh-ins in the window days ending that date). Day-to-day weight moves
+    about 0.5 kg with water and food, so the trailing mean shows the real trend (Cheuvront et al. 2004)."""
+    from datetime import date as _d
+    out = []
+    pts = [(_d.fromisoformat(d), kg) for d, kg in days]
+    for d, _ in pts:
+        w = [kg for d2, kg in pts if 0 <= (d - d2).days < window]
+        out.append((d.isoformat(), sum(w) / len(w)))
+    return out
+
+
+def weight_trend_html(sess, hist) -> str:
+    days = {}
+    for h in list(hist) + [sess]:
+        kg, d = (h.get('values') or {}).get('body.mass_kg'), str(h.get('date') or '')[:10]
+        if kg is not None and len(d) == 10:
+            days[d] = kg
+    if len(days) < 3:
+        return ''
+    pts = sorted(days.items())
+    means = weight_means(pts)
+    from datetime import date as _d
+    d0 = _d.fromisoformat(pts[0][0])
+    day = lambda d: (_d.fromisoformat(d) - d0).days
+    svg = render.line_svg([(day(d), kg) for d, kg in pts], title='Body weight and 7-day mean', x_label=f'Days since {pts[0][0]}',
+                          y_label='Body weight (kg)', dots=True, overlays=[[(day(d), m) for d, m in means]])
+    return (svg + f'<p class="note">Dots: weigh-ins on file. Dashed: mean of the weigh-ins in the last {WEIGHT_MEAN_DAYS} '
+            f'days ({num(means[-1][1])} kg on {esc(means[-1][0])}). Day-to-day weight moves about 0.5 kg with water and '
+            'food; the mean shows the trend.</p>')
 
 
 class NutritionAdapter(_TypedAdapter):
@@ -142,6 +180,7 @@ class NutritionAdapter(_TypedAdapter):
                'body_fat_method': str(e.get('body_fat_method') or '').strip().lower() or None,
                'sex': str(e.get('sex') or '').strip().lower() or None,
                'age': _num(e.get('age'), 'Age (years, for reference intakes)', 10, 100),
+               'training_kcal': _num(e.get('training_kcal'), 'Training energy expenditure (kcal)', 0, 8000),
                'day_type': str(e.get('day_type') or 'training').strip().lower()}
         if out['body_fat_pct'] is not None and out['body_fat_method'] not in BF_METHODS:
             raise AdapterInputError('Say how body fat % was measured (DXA, Bod Pod, skinfolds, bioimpedance or other): '
@@ -195,6 +234,15 @@ class NutritionAdapter(_TypedAdapter):
         v['diet.carb_g'], v['diet.protein_g'], v['diet.fat_g'] = carb, prot, fat
         if kcal is not None:
             v['diet.energy_kcal_per_kg'] = kcal / bm
+        # Energy availability (Loucks; IOC REDs consensus, Mountjoy et al. 2023): (intake - exercise energy expenditure)
+        # / fat-free mass. Needs the day's training kcal and a body fat % (FFM = mass x (1 - fat %)).
+        if kcal is not None and e.get('training_kcal') is not None and e['body_fat_pct'] is not None:
+            ffm = bm * (1 - e['body_fat_pct'] / 100)
+            v['diet.ea_kcal_per_kg_ffm'] = (kcal - e['training_kcal']) / ffm
+            if v['diet.ea_kcal_per_kg_ffm'] < EA_LOW:
+                notes.append(f'Energy availability {v["diet.ea_kcal_per_kg_ffm"]:.0f} kcal/kg FFM is under {EA_LOW} (often '
+                             'used as the low-energy-availability line, REDs consensus 2023): one day is not a diagnosis; '
+                             'repeat days matter, and training kcal from a watch are an estimate.')
         if carb is not None:
             v['diet.carb_g_per_kg'] = carb / bm
         if prot is not None:
@@ -246,6 +294,7 @@ class NutritionAdapter(_TypedAdapter):
             out.append(f'<h3>Day {esc(sess.get("date") or "undated")} ({esc(e["day_type"])} day)</h3>')
             rows = []
             for mid in ('body.mass_kg', *[f'body.fat_pct_{m}' for m in BF_METHODS], 'diet.energy_kcal', 'diet.energy_kcal_per_kg',
+                        'diet.ea_kcal_per_kg_ffm',
                         'diet.carb_g', 'diet.carb_g_per_kg', 'diet.protein_g', 'diet.protein_g_per_kg', 'diet.fat_g', 'diet.fat_pct_energy'):
                 if v.get(mid) is None:
                     continue
@@ -253,6 +302,7 @@ class NutritionAdapter(_TypedAdapter):
                 ctx = SPORT.get(mid, (None, None, ''))[2]
                 rows.append([esc(m.label), f'{num(v[mid])} {esc(m.unit)}', esc(ctx)])
             out.append(render.table(['Value', 'Result', 'Sport-nutrition context (not a target)'], rows))
+            out.append(weight_trend_html(sess, hist))
             out.append('<h3>Vitamins, minerals and other nutrients</h3>')
             mrows = []
             for k in OTHER:

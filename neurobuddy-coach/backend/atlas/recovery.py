@@ -37,6 +37,58 @@ def _hhmm(v, label) -> int:
     return h * 60 + m
 
 
+# ------------------------------------------------------------------ multi-day views added 2026-12-11 (new calculations)
+def _dated(hist, sess, key):
+    days = {}
+    for h in list(hist) + [sess]:
+        val, d = (h.get('values') or {}).get(key), str(h.get('date') or '')[:10]
+        if val is not None and len(d) == 10:
+            days[d] = float(val)
+    return sorted(days.items())
+
+
+def rolling_ln_rmssd(days: list[tuple[str, float]], window: int = 7) -> list[tuple[str, float, float | None, int]]:
+    """(date, lnRMSSD) -> (date, 7-day mean, CV % of lnRMSSD over the same days, n). Plews et al. 2012/2013: the weekly
+    mean and its coefficient of variation track adaptation better than single mornings. CV needs 3+ mornings."""
+    from datetime import date as _d
+    import statistics as st
+    pts = [(_d.fromisoformat(d), v) for d, v in days]
+    out = []
+    for d, _ in pts:
+        w = [v for d2, v in pts if 0 <= (d - d2).days < window]
+        mean = sum(w) / len(w)
+        cv = st.stdev(w) / mean * 100 if len(w) >= 3 and mean else None
+        out.append((d.isoformat(), mean, cv, len(w)))
+    return out
+
+
+def sleep_regularity_index(nights: list[tuple[str, int, int]]) -> tuple[float | None, int]:
+    """nights: (wake date, bed minute after midnight, wake minute). Sleep Regularity Index (Phillips et al. 2017): the
+    chance of being in the same state (in bed / up) at two times 24 h apart, scaled to -100..100 (100 = identical days).
+    Computed over pairs of consecutive days that both have a night entered; time in bed stands in for sleep (typed).
+    -> (SRI, number of day pairs)."""
+    from datetime import date as _d, timedelta
+    asleep = {}
+    for wd, bed, wake in nights:
+        end = _d.fromisoformat(wd)
+        tib = (wake - bed) % 1440
+        start = wake - tib                       # minutes relative to midnight of the wake day (may be negative)
+        for m in range(start, wake):
+            day = end + timedelta(days=m // 1440)
+            asleep[(day, m % 1440)] = True
+    days = sorted({_d.fromisoformat(wd) for wd, *_ in nights})
+    same = total = pairs = 0
+    for d in days:
+        n = d + timedelta(days=1)
+        if n not in days:
+            continue
+        pairs += 1
+        for m in range(1440):
+            same += asleep.get((d, m), False) == asleep.get((n, m), False)
+            total += 1
+    return ((200.0 * same / total - 100.0) if total else None), pairs
+
+
 class _TypedAdapter(Adapter):
     """Shared intake for the P05 typed parts (one entry per shelf, no files to upload)."""
     pipeline_id = 'P05'
@@ -193,6 +245,22 @@ class SleepAdapter(_TypedAdapter):
         e = a['sessions'][0]['detail']['entry']
         return super().qc_rows(a) + [('Bedtime / wake time', f'{e["bedtime"]} / {e["wake_time"]}'), ('Where slept', e['setting'])]
 
+    def values_html(self, a):
+        out = super().values_html(a)
+        hist = a.get('_history_sessions') or []
+        nights = []
+        for h in list(hist) + list(a['sessions']):
+            e, d = (h.get('detail') or {}).get('entry') or {}, str(h.get('date') or '')[:10]
+            if len(d) == 10 and e.get('bed_min') is not None and e.get('wake_min') is not None:
+                nights.append((d, int(e['bed_min']), int(e['wake_min'])))
+        nights = list({n[0]: n for n in nights}.values())
+        sri, pairs = sleep_regularity_index(nights)
+        if sri is None:
+            return out + ('<p class="note">Sleep Regularity Index: needs nights on consecutive days (none on file yet).</p>')
+        return out + (f'<h3>Sleep regularity</h3><p>Sleep Regularity Index {num(sri)} over {pairs} pair(s) of consecutive '
+                      'days (100 = the same bed and wake times every day, 0 = random).</p><p class="note">Phillips et al., '
+                      'Sci Rep 2017: the chance of being in bed (or up) at the same clock time on consecutive days, from '
+                      'the typed bed and wake times, so time in bed stands in for sleep. Shown for context, not flagged.</p>')
 
 # ------------------------------------------------------------------ wellness questionnaire
 WELLNESS_ITEMS = [   # McLean et al. 2010: 1-5, higher = better
@@ -205,7 +273,6 @@ WELLNESS_ITEMS = [   # McLean et al. 2010: 1-5, higher = better
 WELLNESS_METRICS = [MetricConfig('wellness.total', 'Wellness total (5-25, higher = better)', 'points')] + [
     MetricConfig(f'wellness.{k}', f'{label} ({anchors})', 'points', min_change=1.0) for k, label, anchors in WELLNESS_ITEMS]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in WELLNESS_METRICS})
-
 
 class WellnessAdapter(_TypedAdapter):
     module_id, name, part, noun = 'wellness', 'Wellness', 'wellness', 'wellness questionnaire'
@@ -502,6 +569,24 @@ class MorningHeartAdapter(_TypedAdapter):
             ('Position (from the shelf\'s compatibility key)', e['position']),
             ('Recording quality', rec['quality'])]
 
+    def values_html(self, a):
+        out = super().values_html(a)
+        days = _dated(a.get('_history_sessions') or [], a['sessions'][0], 'heart.ln_rmssd') if a['sessions'] else []
+        if len(days) < 3:
+            return out
+        roll = rolling_ln_rmssd(days)
+        from datetime import date as _d
+        d0 = _d.fromisoformat(days[0][0])
+        x = lambda d: (_d.fromisoformat(d) - d0).days
+        svg = render.line_svg([(x(d), v) for d, v in days], title='ln RMSSD and 7-day mean', x_label=f'Days since {days[0][0]}',
+                              y_label='ln RMSSD (ln ms)', dots=True, overlays=[[(x(d), m) for d, m, _, _ in roll]])
+        last = roll[-1]
+        cv = f'{last[2]:.1f} %' if last[2] is not None else 'needs 3 mornings in the week'
+        return out + ('<h3>Weekly HRV trend</h3>' + svg +
+                      f'<p>7-day mean ln RMSSD {num(last[1])} ({last[3]} morning(s)); week-to-week variation (CV) {cv}.</p>'
+                      '<p class="note">Dots: mornings on file. Dashed: mean of the mornings in the last 7 days. The weekly '
+                      'mean and its coefficient of variation follow training adaptation better than single mornings (Plews '
+                      'et al., Sports Med 2013). Shown for context, not flagged.</p>')
 
 # ------------------------------------------------------------------ recovery blood markers (typed lab results)
 BLOOD_MARKERS = [   # (field, catalogue key in P01 biomarkers, metric id, label, units offered)
@@ -522,7 +607,6 @@ BLOOD_METRICS = [
 KIND_BY_METRIC.update({m.metric_id: 'measured' for m in BLOOD_METRICS})
 KIND_BY_METRIC.update({'blood.t_c_ratio': 'measured-derived'})
 SAMPLE_TIMES = ('morning_fasted', 'after_training')
-
 
 class RecoveryBloodAdapter(_TypedAdapter):
     module_id, name, part, noun = 'recovery_blood', 'Recovery blood markers', 'recovery_blood', 'blood test'
