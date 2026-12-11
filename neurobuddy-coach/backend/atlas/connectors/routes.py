@@ -1063,7 +1063,7 @@ def install(app, router, ctx):
     def one_file(r, part, f, name, trial=None):
         if part is None:
             if not name.lower().endswith(DROP_EXT):
-                return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
+                return {'filename': name, 'error': 'Only .zip, .fit, .tcx, .gpx, .csv, .xml or .json files from a watch, ring or rowing app.'}
             got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
         else:
             if not name.lower().endswith(tuple(part['accept'].split(','))):

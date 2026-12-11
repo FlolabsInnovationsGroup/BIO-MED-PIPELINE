@@ -20,7 +20,7 @@ from . import athlete_folder, exports
 
 VIDEO = tuple(athlete_folder.VIDEO.split(','))
 EEG_ONLY = ('.bdf', '.set', '.fdt', '.vhdr', '.eeg', '.vmrk', '.fif')
-EXPORT_EXT = ('.zip', '.xml', '.fit', '.json')
+EXPORT_EXT = ('.zip', '.xml', '.fit', '.json', '.tcx', '.gpx')
 TEXT = ('.csv', '.txt', '.tsv')
 ACCEPT = sorted(set(athlete_folder.EXPORT.split(',') + athlete_folder.VIDEO.split(',') + athlete_folder.EEG.split(',')
                     + ['.pdf', '.txt', '.tsv']))

@@ -14,6 +14,12 @@ until they are filed or the upload expires.
   whoop          WHOOP app data export: sleeps.csv, workouts.csv, physiological_cycles.csv.
   oura           Oura export: sleep.csv (bedtime_start / bedtime_end ...), or the older one-file CSV ("Bedtime
                  Start" ...). Oura data is marked no-AI (Oura's terms), on every Item and on the filed shelf.
+  tcx / gpx      one activity file (2026-12-11) as Polar Flow, Strava, Suunto, Garmin and most apps export it: TCX
+                 (Garmin Training Center v2: Activity Sport, Lap TotalTimeSeconds / DistanceMeters / AverageHeartRateBpm)
+                 or GPX 1.1 (track points with time; distance by the haversine formula; sport from the track's <type>;
+                 heart rate from the Garmin TrackPointExtension). A GPX without a sport type is not filed.
+  concept2_csv   Concept2 online logbook CSV ("Log ID, Date, Description, Work Time (Seconds), Work Distance, Avg Heart
+                 Rate, Type ..."; header as reported by users on the Concept2 forum, 2025): one row per workout.
 
 HONEST LIMITS: every layout below follows public descriptions and open-source parsers; none was checked against a real
 export of a real account. Field names are matched loosely (case, spaces, units in brackets) and units are checked
@@ -46,7 +52,8 @@ class ExportError(ValueError):
 
 
 SOURCE_NAMES = {'apple_health': 'Apple Health export', 'garmin_export': 'Garmin Connect export', 'fit': 'FIT activity file',
-                'fitbit_takeout': 'Fitbit (Google Takeout)', 'whoop': 'WHOOP export', 'oura': 'Oura export'}
+                'fitbit_takeout': 'Fitbit (Google Takeout)', 'whoop': 'WHOOP export', 'oura': 'Oura export',
+                'tcx': 'TCX activity file', 'gpx': 'GPX activity file', 'concept2_csv': 'Concept2 Logbook export'}
 OURA_NOTE = "Oura's terms forbid using Oura data in AI: sessions filed from it are kept out of the AI analysis."
 
 
@@ -452,6 +459,124 @@ def read_oura_csv(name: str, text: str, synthetic=False) -> list[Item]:
 
 
 # ---------------------------------------------------------------- dispatcher
+# ---------------------------------------------------------------- single activity files: TCX, GPX (2026-12-11)
+def _local_tag(tag: str) -> str:
+    return tag.rsplit('}', 1)[-1]
+
+
+def _xml_root(data: bytes, name: str):
+    from xml.etree.ElementTree import fromstring, ParseError
+    if b'<!DOCTYPE' in data[:2048] or b'<!ENTITY' in data[:4096]:
+        raise ExportError(f'{name}: XML with a DOCTYPE is not read.')          # no entity expansion from uploads
+    try:
+        return fromstring(data)
+    except ParseError as exc:
+        raise ExportError(f'{name}: not readable XML ({exc}).') from None
+
+
+def _utc(s: str):
+    t = _parse_local(s)
+    if t is None:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def read_tcx(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item]:
+    root = _xml_root(data, name)
+    out = []
+    for act in (e for e in root.iter() if _local_tag(e.tag) == 'Activity'):
+        sport = act.get('Sport') or ''
+        start = next((_utc(e.text) for e in act if _local_tag(e.tag) == 'Id' and e.text), None)
+        secs = dist = hr_w = 0.0
+        has_dist = False
+        for lap in (e for e in act if _local_tag(e.tag) == 'Lap'):
+            if start is None and lap.get('StartTime'):
+                start = _utc(lap.get('StartTime'))
+            f = {_local_tag(c.tag): c for c in lap}
+            t = float(f['TotalTimeSeconds'].text) if 'TotalTimeSeconds' in f and f['TotalTimeSeconds'].text else 0.0
+            secs += t
+            if 'DistanceMeters' in f and f['DistanceMeters'].text:
+                dist += float(f['DistanceMeters'].text)
+                has_dist = True
+            hr = f.get('AverageHeartRateBpm')
+            v = next((c.text for c in hr if _local_tag(c.tag) == 'Value'), None) if hr is not None else None
+            if v:
+                hr_w += float(v) * t
+        if start is None or not secs:
+            continue
+        label = sport if sport.lower() != 'other' else ''
+        it = _activity_item('tcx', start.isoformat(), start.astimezone(tz), label.upper(), secs, dist if has_dist else None,
+                            hr_w / secs if hr_w else None, device=name, synthetic=synthetic)
+        if it:
+            out.append(it)
+    return out
+
+
+def _haversine(a, b):
+    import math
+    r = 6371008.8
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(h))
+
+
+def read_gpx(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item]:
+    root = _xml_root(data, name)
+    out = []
+    for trk in (e for e in root.iter() if _local_tag(e.tag) == 'trk'):
+        typ = next((e.text for e in trk if _local_tag(e.tag) == 'type' and e.text), '') or ''
+        if typ.strip().isdigit():
+            typ = ''                                   # numeric app codes are not a sport name we can trust
+        pts, hrs = [], []
+        for pt in (e for e in trk.iter() if _local_tag(e.tag) == 'trkpt'):
+            t = next((_utc(e.text) for e in pt if _local_tag(e.tag) == 'time' and e.text), None)
+            try:
+                lat, lon = float(pt.get('lat')), float(pt.get('lon'))
+            except (TypeError, ValueError):
+                continue
+            if t is not None:
+                pts.append((lat, lon, t))
+            hr = next((e.text for e in pt.iter() if _local_tag(e.tag) == 'hr' and e.text), None)
+            if hr:
+                hrs.append(float(hr))
+        if len(pts) < 2:
+            continue
+        pts.sort(key=lambda x: x[2])
+        secs = (pts[-1][2] - pts[0][2]).total_seconds()
+        dist = sum(_haversine(a, b) for a, b in zip(pts, pts[1:]))
+        it = _activity_item('gpx', pts[0][2].isoformat(), pts[0][2].astimezone(tz), typ.upper(), secs, dist,
+                            sum(hrs) / len(hrs) if hrs else None, device=name, synthetic=synthetic)
+        if it:
+            out.append(it)
+    return out
+
+
+C2_COLS = ('Work Time (Seconds)', 'Work Distance', 'Date', 'Type')
+
+
+def read_concept2_csv(name: str, text: str, tz: ZoneInfo, synthetic=False) -> list[Item]:
+    """Concept2 logbook CSV: one row per workout. Date is the local start time; work time and distance exclude rest."""
+    out = []
+    for r in csv.DictReader(io.StringIO(text)):
+        r = {str(k).strip(): (v or '').strip() for k, v in r.items() if k}
+        start = _parse_local(r.get('Date'))
+        try:
+            secs = float(r.get('Work Time (Seconds)') or 0)
+            dist = float(r.get('Work Distance') or 0) or None
+        except ValueError:
+            continue
+        hr = _num(r.get('Avg Heart Rate'))
+        if start is None or not secs:
+            continue
+        start = start.astimezone(tz) if start.tzinfo else start
+        label = r.get('Type') or 'RowErg'
+        it = _activity_item('concept2_csv', r.get('Log ID') or start.isoformat(), start, label.upper(), secs, dist,
+                            hr if hr and hr > 0 else None, device='Concept2 ' + label, synthetic=synthetic)
+        if it:
+            out.append(it)
+    return out
+
+
 def _decode(b: bytes) -> str:
     return b.decode('utf-8-sig', errors='replace')
 
@@ -462,6 +587,9 @@ def _kind_of_csv(name: str, text: str):
         return 'whoop'
     if 'bedtime_start' in head:
         return 'oura'
+    first = text.split('\n', 1)[0]
+    if all(c in first for c in C2_COLS):
+        return 'concept2'
     return None
 
 
@@ -515,6 +643,17 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
                 take('whoop', read_whoop_csv(name, text, synthetic))
             elif kind == 'oura':
                 take('oura', read_oura_csv(name, text, synthetic))
+            elif kind == 'concept2':
+                take('concept2_csv', read_concept2_csv(name, text, tz, synthetic))
+        elif n.endswith(('.tcx', '.gpx')):
+            try:
+                its = (read_tcx if n.endswith('.tcx') else read_gpx)(read_bytes(), Path(name).name, tz, synthetic)
+            except ExportError as exc:
+                notes.append(str(exc))
+                return
+            take('tcx' if n.endswith('.tcx') else 'gpx', its)
+            if not its:
+                notes.append(f'{Path(name).name}: no session with a sport type and a duration was found in it.')
         elif n.endswith('.zip'):                              # Garmin keeps the original .fit files in nested zips
             data = read_bytes()
             try:
@@ -540,10 +679,10 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
         size = path.stat().st_size
         def rb(stream=False):
             return open(path, 'rb') if stream else path.read_bytes()
-        member(low if low.endswith(('.xml', '.fit', '.json', '.csv')) else filename, rb, size)
+        member(low if low.endswith(('.xml', '.fit', '.json', '.csv', '.tcx', '.gpx')) else filename, rb, size)
     if not sources:
         raise ExportError('Not a recognised export. Accepted: Apple Health export.zip or export.xml, a Garmin Connect '
-                          'export zip, .fit files, Google Takeout (Fitbit), WHOOP or Oura CSV exports.')
+                          'export zip, .fit, .tcx or .gpx activity files, Google Takeout (Fitbit), WHOOP, Oura or Concept2 logbook CSV exports.')
     # one session per start (a Garmin export has both the summary and the .fit of the same activity)
     seen, uniq = set(), []
     for it in sorted(items, key=lambda i: (0 if i.id.startswith('fit:') else 1)):
