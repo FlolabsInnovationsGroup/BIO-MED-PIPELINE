@@ -34,9 +34,12 @@ PIPELINES = [
                  _m('reaction_time', 'Reaction time'),
                  _m('neurofeedback', 'Neurofeedback', DEFERRED)]},
     {'id': 'P03', 'slug': 'biomechanical', 'name': 'Biomechanical',
-     'scope': 'Gait, running, joint kinematics, force, EMG and symmetry.',
-     'modules': [_m('gait', 'Gait / running', IMPLEMENTED, engine='atlas.gait'), _m('kinematics', 'Joint kinematics'), _m('force', 'Force'),
-                 _m('emg', 'EMG'), _m('symmetry', 'Symmetry')]},
+     'scope': 'Movement form in TRAINING for four sports: running (gait), lifting, cycling and swimming, from side-view '
+              'video. P11 measures the same movements in competition with the same engine.',
+     'modules': [_m('gait', 'Running form (gait)', IMPLEMENTED, engine='atlas.gait'),
+                 _m('lifting', 'Lifting form', IMPLEMENTED, engine='atlas.training_form'),
+                 _m('cycling', 'Cycling form', IMPLEMENTED, engine='atlas.training_form'),
+                 _m('swimming', 'Swimming form', IMPLEMENTED, engine='atlas.training_form')]},
     {'id': 'P04', 'slug': 'performance', 'name': 'Endurance and performance',
      'scope': 'Strength (exercise + weight per session), sprints (distance, time and a video of the athlete sprinting) and '
               'endurance (distance, time and a running video; running economy only with oxygen uptake, otherwise labelled proxies).',
@@ -93,8 +96,8 @@ PIPELINES = [
      'modules': [_m('ai_analysis', 'AI evidence analysis', IMPLEMENTED, engine='atlas.ai')]},
     {'id': 'P11', 'slug': 'competition', 'name': 'Competition',
      'scope': 'Athletic comparison per sport and event: time over a distance (running, cycling, swimming, rowing) or weight '
-              'lifted, with an optional side-view video of the movement (running, cycling and lifting analysed with the '
-              'P03 pose engine), against the athlete\'s own baselines of the same event.',
+              'lifted, with an optional side-view video of the movement (running, cycling, lifting and swimming stroke rate, '
+              'the same engine as P03 training form), against the athlete\'s own baselines of the same event.',
      'modules': [_m('event', 'Sport and event performance', IMPLEMENTED, engine='atlas.competition'),
                  _m('history', 'Historical comparison')]},
 ]

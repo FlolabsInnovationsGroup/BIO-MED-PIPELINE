@@ -19,6 +19,8 @@ Video (optional, side view, camera still, whole body in frame): pose tracking wi
   swimming joint angles; it uses only the periodic arm recovery it can see, and refuses the value when the arm is
   tracked in too few frames or the rhythm is unclear. Stroke rate x distance per stroke = swimming speed (Craig &
   Pendergast 1979), so a change in stroke rate at a similar time is a change in stroke length.
+The movement analysis lives in sport_form.py and is shared with P03 training form (owner 2026-12-11), so a
+competition clip and a training clip are measured the same way.
 The "standard" each video is compared with is the athlete's own baseline videos of the same event (same as every
 other pipeline), plus the published reference where one exists.
 """
@@ -27,14 +29,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import numpy as np
-
-from . import gait, render
+from . import gait, render, sport_form
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .perf_common import VIDEO_DEFAULTS, date as _date, num as _num, read_entry, split_files, truthy  # noqa: F401
 from .recovery import _TypedAdapter
 from .render import esc, num
+from .sport_form import angles_from_track, swim_stroke  # noqa: F401 (shared engine, kept importable from here)
 
 FAMILY = 'p11'
 SPORTS = {'running': 'timed', 'swimming': 'timed', 'cycling': 'timed', 'weightlifting': 'lift', 'rowing': 'timed', 'other_timed': 'timed'}
@@ -47,9 +48,6 @@ VIDEO_WHAT = {'running': 'Running video: cadence, ground contact (50+ fps), knee
               'weightlifting': 'Lifting video: deepest knee and hip flexion and the largest trunk lean.',
               'rowing': 'Rowing video: stored for viewing, not analysed yet.',
               'other_timed': 'Video stored for viewing, not analysed.'}
-SWIM_PERIOD_S = (0.8, 3.0)      # 20-75 arm cycles per minute covers sprint to distance swimming in all four strokes
-RUN_KEYS = ('cadence_spm', 'contact_time_ms', 'knee_flex_peak_deg', 'trunk_lean_deg', 'vertical_osc_pct_leg')
-CYCLE_BDC = (25.0, 35.0)   # STATIC bike-fit range (Bini et al. 2011); dynamic video angles run some degrees higher
 OLYMPIC = re.compile(r'snatch|clean|jerk')
 
 METRICS = [
@@ -58,20 +56,10 @@ METRICS = [
     MetricConfig('comp.pace_s_per_km', 'Pace (shown; speed is flagged)', 's/km', descriptive=True),
     MetricConfig('comp.weight_kg', 'Weight lifted', 'kg'),
     MetricConfig('comp.e1rm_kg', 'Estimated 1RM (Epley)', 'kg'),
-    MetricConfig('vid.run_cadence_spm', 'Running cadence (video)', 'steps/min'),
-    MetricConfig('vid.run_contact_time_ms', 'Ground contact time (video)', 'ms'),
-    MetricConfig('vid.run_knee_flex_peak_deg', 'Peak knee flexion in contact (video)', 'deg'),
-    MetricConfig('vid.run_trunk_lean_deg', 'Trunk forward lean, running (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.run_vertical_osc_pct_leg', 'Vertical oscillation (video)', '% leg length'),
-    MetricConfig('vid.cyc_knee_bdc_deg', 'Knee flexion at the bottom of the pedal stroke (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.cyc_knee_tdc_deg', 'Knee flexion at the top of the pedal stroke (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.lift_knee_max_deg', 'Deepest knee flexion (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.lift_hip_max_deg', 'Deepest hip flexion (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.lift_trunk_max_deg', 'Largest trunk lean (video)', 'deg', pct_meaningful=False),
-    MetricConfig('vid.swim_stroke_rate_cpm', 'Stroke rate (video)', 'cycles/min'),
+    *[m for sport in ('running', 'cycling', 'weightlifting', 'swimming') for m in sport_form.VIDEO_METRICS[sport]],
+    sport_form.SWIM_TYPED_METRICS[1],   # distance per stroke cycle (the speed is comp.speed_ms)
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured' for m in METRICS})
-KIND_BY_METRIC.update({m.metric_id: 'video-derived' for m in METRICS if m.metric_id.startswith('vid.')})
 KIND_BY_METRIC.update({'comp.speed_ms': 'measured-derived', 'comp.pace_s_per_km': 'measured-derived', 'comp.e1rm_kg': 'measured-derived'})
 
 
@@ -101,98 +89,6 @@ def best_marks(hist, sess):
 
 def slug(s: str) -> str:
     return re.sub(r'[^a-z0-9]+', '_', s.lower()).strip('_')[:40]
-
-
-def angles_from_track(track: dict, sport: str) -> tuple[dict, list[str]]:
-    """Cycling and lifting angles from a pose track (P03 cleaning: gaps, resampling, low-pass)."""
-    t, seg, _, vis = gait._clean(track)
-    side = 'left' if vis['left_knee'] + vis['left_hip'] >= vis['right_knee'] + vis['right_hip'] else 'right'
-    face = seg['nose'][:, 0] - (seg['left_ear'][:, 0] + seg['right_ear'][:, 0]) / 2
-    d = 1 if np.nanmedian(face) >= 0 else -1
-    js = gait.joint_series(seg, d)
-    knee = js[f'knee_{side}']
-    knee = knee[np.isfinite(knee)]
-    if len(knee) < 30:
-        raise AdapterInputError('The joints were not tracked long enough (side view, whole body in frame).')
-    notes = [f'Angles from the {side} side (the side nearer the camera).']
-    if sport == 'cycling':
-        return {'vid.cyc_knee_bdc_deg': float(np.percentile(knee, 5)), 'vid.cyc_knee_tdc_deg': float(np.percentile(knee, 95))}, notes
-    hip = js[f'hip_{side}']
-    trunk = np.abs(js['trunk'])
-    return {'vid.lift_knee_max_deg': float(np.percentile(knee, 98)), 'vid.lift_hip_max_deg': float(np.nanpercentile(hip, 98)),
-            'vid.lift_trunk_max_deg': float(np.nanpercentile(trunk, 98))}, notes
-
-
-def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
-    """Stroke rate from the wrist moving round the shoulder (horizontal wrist-shoulder offset), per side.
-    Only frames where shoulder and wrist are both visible are used; gaps up to 0.6 s (the arm under water) are bridged,
-    longer gaps are not. The period is the autocorrelation peak between 0.8 and 3.0 s; a shorter lag that is nearly as
-    strong wins (so two cycles are never read as one). Refused when the arm is tracked in under 35 % of the frames,
-    fewer than 3 cycles are in the clip, or the rhythm is unclear (autocorrelation below 0.4)."""
-    t = np.asarray(track['t'], float)
-    fps = float(track['fps'])
-    if len(t) < 2:
-        raise AdapterInputError('The clip is too short.')
-    tu = t[0] + np.arange(int(round((t[-1] - t[0]) * fps)) + 1) / fps
-    best = None
-    for side in ('left', 'right'):
-        sh, wr = track['xy'].get(f'{side}_shoulder'), track['xy'].get(f'{side}_wrist')
-        if sh is None or wr is None:
-            continue
-        ok = (np.isfinite(sh).all(axis=1) & np.isfinite(wr).all(axis=1)
-              & (track['vis'][f'{side}_shoulder'] >= gait.VIS_OK) & (track['vis'][f'{side}_wrist'] >= gait.VIS_OK))
-        coverage = float(ok.mean())
-        if ok.sum() < 10:
-            continue
-        sig = np.interp(tu, t[ok], (wr[ok, 0] - sh[ok, 0]))
-        okt = np.interp(tu, t, ok.astype(float)) > 0.5
-        gap = max(1, int(round(0.6 * fps)))
-        run, start = 0, 0
-        for i, g in enumerate(~okt):
-            if g:
-                start = i if run == 0 else start
-                run += 1
-            if (not g or i == len(tu) - 1) and run:
-                if run > gap:
-                    sig[start:start + run] = np.nan
-                run = 0
-        sig = sig - np.nanmean(sig)
-        lags = range(int(SWIM_PERIOD_S[0] * fps), int(SWIM_PERIOD_S[1] * fps) + 1)
-        r = {}
-        for L in lags:
-            a, b = sig[:-L], sig[L:]
-            m = np.isfinite(a) & np.isfinite(b)
-            if m.sum() >= max(20, int(fps)) and np.std(a[m]) > 0 and np.std(b[m]) > 0:
-                r[L] = float(np.corrcoef(a[m], b[m])[0, 1])
-        if not r:
-            continue
-        # local maxima only; the shortest strong one is the period
-        peaks = [L for L in r if r[L] >= r.get(L - 1, -2) and r[L] >= r.get(L + 1, -2)]
-        if not peaks:
-            continue
-        top = max(r[L] for L in peaks)
-        L = min(L for L in peaks if r[L] >= 0.85 * top)
-        frac = 0.0
-        if L - 1 in r and L + 1 in r:          # parabolic interpolation between frames
-            den = r[L - 1] - 2 * r[L] + r[L + 1]
-            frac = 0.5 * (r[L - 1] - r[L + 1]) / den if den < 0 else 0.0
-        cand = {'side': side, 'coverage': coverage, 'r': r[L], 'period_s': (L + max(-0.5, min(0.5, frac))) / fps,
-                'cycles_in_clip': float((tu[-1] - tu[0]) * fps / L)}
-        if best is None or cand['r'] > best['r']:
-            best = cand
-    if best is None:
-        raise AdapterInputError('The arm was not tracked (shoulder and wrist must be visible above the water, side view).')
-    if best['coverage'] < 0.35:
-        raise AdapterInputError(f'The arm is tracked in only {best["coverage"] * 100:.0f} % of the frames (35 % needed).')
-    if best['cycles_in_clip'] < 3:
-        raise AdapterInputError('Fewer than 3 arm cycles are in the clip; film at least 3 full strokes.')
-    if best['r'] < 0.4:
-        raise AdapterInputError(f'The stroke rhythm is unclear (autocorrelation {best["r"]:.2f}, 0.40 needed).')
-    rate = 60.0 / best['period_s']
-    notes = [f'Stroke rate from the {best["side"]} arm: {rate:.1f} cycles/min (one cycle = one full turn of that arm; '
-             f'arm tracked in {best["coverage"] * 100:.0f} % of the frames, rhythm autocorrelation {best["r"]:.2f}).',
-             'Swimming joint angles are not measured: pose models lose the arm and legs under water.']
-    return {'vid.swim_stroke_rate_cpm': rate}, notes, best
 
 
 class CompetitionAdapter(_TypedAdapter):
@@ -296,7 +192,7 @@ class CompetitionAdapter(_TypedAdapter):
         video = {'file': vids[0] if vids else None, 'status': 'none'}
         if vids:
             sport = e['sport']
-            if sport not in ('running', 'cycling', 'weightlifting', 'swimming'):
+            if sport not in sport_form.SPORTS:
                 video['status'] = 'stored, not analysed (no movement model for this sport yet)'
             else:
                 try:
@@ -306,30 +202,14 @@ class CompetitionAdapter(_TypedAdapter):
                         track = gait.parse_pose_csv((folder / vids[0]).read_text(encoding='utf-8', errors='replace'))
                         video['form'] = 'pose landmark CSV (SYNTHETIC)'
                     video['fps'] = float(track['fps'])
-                    if sport == 'swimming':
-                        vals, n2, sw = swim_stroke(track)
-                        v.update(vals)
-                        notes += n2
-                        video['swim'] = {k: (round(x, 3) if isinstance(x, float) else x) for k, x in sw.items()}
-                    elif sport == 'running':
-                        res = gait.analyze_track(track)
-                        for k, val in res['values'].items():
-                            short = k.split('.')[1] if k.count('.') >= 2 else k
-                            if short in RUN_KEYS and val is not None:
-                                v[f'vid.run_{short}'] = val
-                        notes += res['notes']
-                    else:
-                        vals, n2 = angles_from_track(track, sport)
-                        v.update(vals)
-                        notes += n2
-                        if sport == 'cycling':
-                            bdc = vals['vid.cyc_knee_bdc_deg']
-                            # The 25-35 deg range is for a STATIC measurement; pedalling angles from video differ by
-                            # several degrees, so this is information for a fitter, never a warning (review 2026-12-11).
-                            notes.append(f'Knee flexion at the bottom of the stroke, measured while pedalling: {bdc:.0f} deg. '
-                                         f'Bike fits use {CYCLE_BDC[0]:.0f}-{CYCLE_BDC[1]:.0f} deg measured STATICALLY '
-                                         '(Bini et al. 2011); a pedalling 2D value is not the same measure, so only a bike '
-                                         'fitter should act on it. Changes against your own earlier videos are compared.')
+                    vals, n2, extra = sport_form.movement(track, sport)   # same engine as P03 training form
+                    v.update(vals)
+                    notes += n2
+                    video.update(extra)
+                    if sport == 'swimming':   # same calculation as P03 swimming form
+                        sv, n3 = sport_form.swim_typed(e['distance_m'], e['time_s'], vals.get('vid.swim_stroke_rate_cpm'))
+                        v['swim.dist_per_cycle_m'] = sv['swim.dist_per_cycle_m']
+                        notes += n3
                     video['status'] = 'analysed'
                 except (AdapterInputError, ValueError) as exc:
                     video['status'] = f'not analysed: {exc}'

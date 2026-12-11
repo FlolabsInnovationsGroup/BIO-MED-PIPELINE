@@ -94,6 +94,9 @@ CATALOG: dict[str, list[dict]] = {
                 + _p([{'name': 'OpenCap', 'url': 'https://app.opencap.ai', 'why': 'Its kinematics files (.mot) are not read yet; its videos are stored by Stanford in the US.'},
                       {'name': 'Kinovea', 'url': 'https://www.kinovea.org', 'why': 'Its trajectory CSV is not the pose-landmark CSV this part reads yet.'},
                       {'name': 'Stryd / RunScribe', 'url': None, 'why': 'Foot-pod files need device samples and validation first.'}]),
+    'P03/lifting': _f(VIDEO_APPS, 'native', 'Side view of the lift, whole body in frame, camera still at hip height.'),
+    'P03/cycling': _f(VIDEO_APPS, 'native', 'Side view of the rider on the bike, whole body in frame, camera still.'),
+    'P03/swimming': _f(VIDEO_APPS, 'native', 'Above-water side view, camera still, at least 3 full strokes (stroke rate only).'),
     'P04/strength': _l([{'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com'}], 'the exercise, weight and reps')
                     + _p([{'name': 'Hawkin Dynamics', 'url': 'https://www.hawkindynamics.com', 'why': "Needs the club's own API token and a jump-test part (planned)."}]),
     'P04/sprint': _f(VIDEO_APPS, 'native', 'Side-on, camera still, 60 frames/s or more; the time is typed in the form.'),
