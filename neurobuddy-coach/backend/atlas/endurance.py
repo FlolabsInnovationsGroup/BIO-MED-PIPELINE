@@ -19,7 +19,7 @@ Methods:
   terrain and caffeine (Vesterinen et al., J Strength Cond Res 2014;28:902-908, used the heart-rate/speed
   relationship of constant-speed runs to monitor training adaptation). It is not running economy.
 - Race-time equivalent (Riegel, Am Sci 1981;69:285-290): T10k = T x (10 000 / D)^1.06, only for race or
-  time-trial efforts of 1.5 to 42.2 km, so a 5 km race and a 10 km race can be put on one scale.
+  time-trial efforts of 1.5 to 21.1 km (it overpredicts marathon speed, Vickers & Vertosick 2016), so a 5 km race and a 10 km race can be put on one scale.
 - Video (P03 gait engine, MediaPipe Pose 2D): cadence, ground contact time and duty factor (50 frames/s or
   more), vertical oscillation of the pelvis (% leg length), trunk lean and peak knee flexion in contact. Step length =
   speed / cadence, using the speed while filmed (or the run's average speed, said so in the report). These
@@ -45,10 +45,10 @@ RIEGEL_EXP = 1.06
 
 METRICS = [
     MetricConfig('endurance.speed_kmh', 'Average speed', 'km/h'),
-    MetricConfig('endurance.pace_s_km', 'Average pace', 's/km'),
+    MetricConfig('endurance.pace_s_km', 'Average pace (shown; speed is flagged)', 's/km', descriptive=True),
     MetricConfig('endurance.m_per_beat', 'Metres per heartbeat (heart-rate proxy, not running economy)', 'm/beat'),
     MetricConfig('endurance.o2_cost_ml_kg_km', 'Running economy, oxygen cost', 'ml O2/kg/km'),
-    MetricConfig('endurance.riegel_10k_s', 'Riegel 10 km equivalent time', 's'),
+    MetricConfig('endurance.riegel_10k_s', 'Riegel 10 km equivalent time (shown; same-event time is flagged)', 's', descriptive=True),
     MetricConfig('endurance.cadence_spm', 'Cadence (video)', 'steps/min'),
     MetricConfig('endurance.step_length_m', 'Step length (video + speed)', 'm'),
     MetricConfig('endurance.contact_time_ms', 'Ground contact time (video)', 'ms'),
@@ -123,12 +123,15 @@ def analyse_entry(e: dict) -> dict:
             notes.append(f'RER {e["rer"]:g} (1.0 or more): not a steady submaximal state, so the oxygen cost is not computed.')
         else:
             vals['endurance.o2_cost_ml_kg_km'] = e['steady_vo2_ml_kg_min'] / (speed * 60.0) * 1000.0
+            notes.append('Oxygen cost uses the run\'s average speed: it is valid only when the whole entered run was the '
+                         'constant-speed stage in which VO2 was measured (enter that stage alone otherwise).')
             if e['rer'] is None:
                 notes.append('No RER entered: steady state is assumed for the oxygen cost.')
     else:
         notes.append('No oxygen uptake (gas analyser): true running economy cannot be measured; only the heart-rate proxy and '
                      'the technique indicators are shown.')
-    if e['effort'] in ('race', 'time_trial') and 1500 <= e['distance_m'] <= 42195:
+    # Riegel holds to the half marathon; it was miscalibrated for the marathon (Vickers & Vertosick 2016)
+    if e['effort'] in ('race', 'time_trial') and 1500 <= e['distance_m'] <= 21097.5:
         vals['endurance.riegel_10k_s'] = riegel(e['duration_s'], e['distance_m'])
     if e['elevation_gain_m'] and e['elevation_gain_m'] / e['distance_m'] > 0.01:
         quality = 'limited'

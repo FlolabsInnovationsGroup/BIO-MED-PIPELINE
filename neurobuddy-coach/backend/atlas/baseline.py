@@ -32,6 +32,8 @@ class MetricConfig:
     threshold_sd: float = 3.0             # flag when |z| >= threshold (configurable hypothesis, not a validated cut-off)
     pct_meaningful: bool = True           # False for metrics where % of the mean is not meaningful
     higher_is: str | None = None          # optional context only; flags stay purely directional
+    descriptive: bool = False             # shown with its change but never flagged (for example pace = 1 / speed,
+                                          # so one change would otherwise raise two flags; review 2026-12-11)
 
 
 @dataclass
@@ -118,7 +120,9 @@ def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot
         return row
     z = (_forward(value, cfg.transform) - snap.mean) / snap.sd
     row['z'] = z
-    if z >= cfg.threshold_sd:
+    if cfg.descriptive:
+        row['flag'] = 'descriptive'
+    elif z >= cfg.threshold_sd:
         row['flag'] = 'above_personal_range'
     elif z <= -cfg.threshold_sd:
         row['flag'] = 'below_personal_range'

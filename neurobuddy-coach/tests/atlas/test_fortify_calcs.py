@@ -206,3 +206,39 @@ def test_erd_averages_power_over_trials_before_the_percentage(tmp_path):
     got = r['metrics']['per_condition']['left_hand']['C3_mu_mean_erd_ers_pct']
     pre_p = np.mean([a ** 2 for a in amp]); post_p = np.mean([b ** 2 for b in post])
     assert got == pytest.approx(100 * (post_p - pre_p) / pre_p, rel=0.05)   # about -73 %; per-trial mean said about +360 %
+
+
+# ------------------------------------------------------------------ P04 / P11
+def test_sprint_fits_the_clock_start_delay_from_4_points():
+    from scipy.optimize import brentq
+    true = [(d, brentq(lambda t: float(sprint.position(t, 9.0, 1.2)) - d, 1e-6, 30)) for d in (5, 10, 20, 30)]
+    late = [(d, t - 0.25) for d, t in true]      # gates start the clock 0.25 s after the first movement (SYNTHETIC)
+    m = sprint.fit_profile(late, fit_shift=True)
+    assert m['shift_s'] == pytest.approx(0.25, abs=1e-3) and m['vmax'] == pytest.approx(9.0, abs=1e-3)
+    assert m['tau'] == pytest.approx(1.2, abs=1e-3)
+    naive = sprint.fit_profile(late)
+    assert naive['f0'] > 1.2 * m['f0']           # without the shift F0 is inflated
+
+
+def test_p11_e1rm_follows_p04_rules():
+    from backend.atlas import competition as comp
+    AD = comp.ADAPTER
+    v, _, _ = AD.values_for(AD.clean({'sport': 'weightlifting', 'event': 'Back squat', 'weight_kg': 100, 'reps': 12}))
+    assert v['comp.e1rm_kg'] is None and v['_metric_quality'] == {'comp.weight_kg': 'limited'}
+    v, _, _ = AD.values_for(AD.clean({'sport': 'weightlifting', 'event': 'Snatch', 'weight_kg': 80, 'reps': 3}))
+    assert v['comp.e1rm_kg'] is None
+    v, _, _ = AD.values_for(AD.clean({'sport': 'weightlifting', 'event': 'Back squat', 'weight_kg': 150, 'reps': 1}))
+    assert v['comp.e1rm_kg'] == 150 and v['_metric_quality'] == {}
+
+
+def test_pace_is_shown_but_never_flagged():
+    cfg = baseline.MetricConfig('p', 'Pace', 's/km', descriptive=True)
+    snap = baseline.fit(cfg, [('1', 300.0, 'valid'), ('2', 302.0, 'valid')])
+    row = baseline.compare(cfg, 250.0, 'valid', snap)
+    assert row['flag'] == 'descriptive' and row['delta'] == pytest.approx(-51.0)
+
+
+def test_riegel_stops_at_the_half_marathon():
+    from backend.atlas import endurance
+    e = endurance.clean_entry({'distance_m': 42195, 'duration_s': 3 * 3600, 'effort': 'race'})
+    assert endurance.analyse_entry(e)['values']['endurance.riegel_10k_s'] is None

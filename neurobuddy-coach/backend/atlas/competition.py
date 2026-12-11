@@ -49,12 +49,13 @@ VIDEO_WHAT = {'running': 'Running video: cadence, ground contact (50+ fps), knee
               'other_timed': 'Video stored for viewing, not analysed.'}
 SWIM_PERIOD_S = (0.8, 3.0)      # 20-75 arm cycles per minute covers sprint to distance swimming in all four strokes
 RUN_KEYS = ('cadence_spm', 'contact_time_ms', 'knee_flex_peak_deg', 'trunk_lean_deg', 'vertical_osc_pct_leg')
-CYCLE_BDC = (25.0, 35.0)
+CYCLE_BDC = (25.0, 35.0)   # STATIC bike-fit range (Bini et al. 2011); dynamic video angles run some degrees higher
+OLYMPIC = re.compile(r'snatch|clean|jerk')
 
 METRICS = [
     MetricConfig('comp.time_s', 'Time', 's'),
     MetricConfig('comp.speed_ms', 'Average speed', 'm/s'),
-    MetricConfig('comp.pace_s_per_km', 'Pace', 's/km'),
+    MetricConfig('comp.pace_s_per_km', 'Pace (shown; speed is flagged)', 's/km', descriptive=True),
     MetricConfig('comp.weight_kg', 'Weight lifted', 'kg'),
     MetricConfig('comp.e1rm_kg', 'Estimated 1RM (Epley)', 'kg'),
     MetricConfig('vid.run_cadence_spm', 'Running cadence (video)', 'steps/min'),
@@ -194,7 +195,8 @@ class CompetitionAdapter(_TypedAdapter):
         'Swimming: only the stroke rate is measured, from the arm above the water (side view, camera still, at least 3 '
         'strokes). Joint angles in water are not measured: land-trained pose models lose the limbs under water. Stroke '
         'rate depends on the event and pace: compare the same event.',
-        'Estimated 1RM (Epley) is less accurate above about 10 reps.',
+        'Estimated 1RM (Epley) only for 10 reps or fewer and never for Olympic lifts; a single counts as the 1RM. The '
+        'weight itself is compared only between singles.',
     ]
     method_html = ('<p class="note">Speed = distance / time; pace = time / distance x 1000. Estimated 1RM = weight x (1 + '
                    'reps / 30) (Epley). Video: MediaPipe Pose (P03 engine), gaps up to 0.15 s filled, low-pass filtered; '
@@ -233,11 +235,28 @@ class CompetitionAdapter(_TypedAdapter):
             if e['distance_m']:
                 v['comp.speed_ms'] = e['distance_m'] / e['time_s']
                 v['comp.pace_s_per_km'] = e['time_s'] / e['distance_m'] * 1000
+        notes, mq = [], {}
         if e['weight_kg'] is not None:
             v['comp.weight_kg'] = e['weight_kg']
-            if e['reps'] and e['reps'] > 1:
-                v['comp.e1rm_kg'] = e['weight_kg'] * (1 + e['reps'] / 30)
-        return v, [], 'valid'
+            reps = e['reps'] or 1
+            olympic = bool(OLYMPIC.search(e['event'].lower()))
+            # Same rules as P04 strength (research review 2026-12-11): e1RM only up to 10 reps (Reynolds et al. 2006),
+            # never for Olympic lifts (technique limits them, not strength); a single IS the 1RM, so singles and
+            # multi-rep sets meet on e1RM. The weight itself is compared only between singles (like reps).
+            if olympic:
+                notes.append('Olympic lift: no estimated 1RM (rep equations do not hold for technique-limited lifts).')
+            elif reps == 1:
+                v['comp.e1rm_kg'] = e['weight_kg']
+            elif reps <= 10:
+                v['comp.e1rm_kg'] = e['weight_kg'] * (1 + reps / 30)
+            else:
+                notes.append(f'{reps:g} reps: estimated 1RM needs 10 reps or fewer, so it is not computed.')
+            if reps > 1:
+                mq['comp.weight_kg'] = 'limited'
+                notes.append(f'Weight lifted for {reps:g} reps is not compared with other sessions (a weight is only '
+                             'comparable at the same reps); the estimated 1RM is compared instead.')
+        v['_metric_quality'] = mq   # popped in analyze (kept out of the values)
+        return v, notes, 'valid'
 
     def analyze(self, folder: Path, names: list[str], params: dict) -> dict:
         entry_name, vid_name = split_files(folder, names)
@@ -249,6 +268,7 @@ class CompetitionAdapter(_TypedAdapter):
             raise AdapterInputError('Upload the video itself; pose landmark CSVs are used only for SYNTHETIC test athletes.')
         e = self.clean(doc)
         v, notes, quality = self.values_for(e)
+        mq = v.pop('_metric_quality', {})
         video = {'file': vids[0] if vids else None, 'status': 'none'}
         if vids:
             sport = e['sport']
@@ -280,15 +300,18 @@ class CompetitionAdapter(_TypedAdapter):
                         notes += n2
                         if sport == 'cycling':
                             bdc = vals['vid.cyc_knee_bdc_deg']
-                            if not CYCLE_BDC[0] <= bdc <= CYCLE_BDC[1]:
-                                notes.append(f'Knee flexion at the bottom of the stroke {bdc:.0f} deg is outside the usual '
-                                             f'{CYCLE_BDC[0]:.0f}-{CYCLE_BDC[1]:.0f} deg fitting range (Bini et al. 2011): '
-                                             'check with a bike fitter (2D video, camera angle matters).')
+                            # The 25-35 deg range is for a STATIC measurement; pedalling angles from video differ by
+                            # several degrees, so this is information for a fitter, never a warning (review 2026-12-11).
+                            notes.append(f'Knee flexion at the bottom of the stroke, measured while pedalling: {bdc:.0f} deg. '
+                                         f'Bike fits use {CYCLE_BDC[0]:.0f}-{CYCLE_BDC[1]:.0f} deg measured STATICALLY '
+                                         '(Bini et al. 2011); a pedalling 2D value is not the same measure, so only a bike '
+                                         'fitter should act on it. Changes against your own earlier videos are compared.')
                     video['status'] = 'analysed'
                 except (AdapterInputError, ValueError) as exc:
                     video['status'] = f'not analysed: {exc}'
                     notes.append(f'Video not analysed: {exc} The typed result is still compared.')
         sess = {'session_id': f'{jsons[0]}#{e["date"] or 1}', 'date': e['date'], 'quality': quality, 'values': v,
+                'metric_quality': mq,
                 'detail': {'entry': e, 'video': video}}
         return {'engine_version': self.engine_version, 'params': params, 'sessions': [sess],
                 'source': {'form': fmeta['form'], 'file': jsons[0], 'video': vids[0] if vids else None,

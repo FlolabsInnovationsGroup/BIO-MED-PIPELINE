@@ -583,6 +583,7 @@ def analyze_track(track: dict) -> dict:
               'legs_used': good, 'symmetry': both, 'strike': strike_pattern(foot), 'curves': curves,
               'steps': len(steps), 'pelvis_y': [round(float(y), 1) for y in pel[:, 1][:: max(1, int(fps / 30))]],
               'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]],
+              'trace_dt_s': max(1, int(fps / 30)) / fps,   # real time between trace points (fps need not be 30 or a multiple)
               'quality_reasons': reasons}
     return {'values': v, 'quality': quality, 'notes': notes, 'detail': detail}
 
@@ -684,9 +685,10 @@ LITERATURE = {   # metric key -> (mean, SD or None, cohort, what the research sa
 REF_Z = 2.0   # reference-footage flag: more than 2 SD from the reference clips' mean
 # Smallest SD used for the reference footage: about the repeat precision of 2D video measures (one frame at 60 fps,
 # a few degrees of marker-less joint angle), so near-identical reference clips do not flag tiny differences.
+# Angles: markerless 2D joint angles differ from 3D lab values by about 5-8 degrees, so the floor is 6 (trunk 5).
 REF_MIN_SD = {'cadence_spm': 2.0, 'stride_time_s': 0.01, 'contact_time_ms': 15.0, 'duty_factor_pct': 2.0,
-              'knee_flex_contact_deg': 3.0, 'knee_flex_peak_deg': 3.0, 'hip_ext_peak_deg': 3.0, 'trunk_lean_deg': 2.0,
-              'foot_angle_contact_deg': 3.0, 'vertical_osc_pct_leg': 1.0, 'step_time_si_pct': 4.0, 'knee_flex_si_pct': 4.0}
+              'knee_flex_contact_deg': 6.0, 'knee_flex_peak_deg': 6.0, 'hip_ext_peak_deg': 6.0, 'trunk_lean_deg': 5.0,
+              'foot_angle_contact_deg': 6.0, 'vertical_osc_pct_leg': 1.0, 'step_time_si_pct': 4.0, 'knee_flex_si_pct': 4.0}
 
 
 def lit_position(value, mean, sd):
@@ -866,7 +868,8 @@ class GaitAdapter(Adapter):
                 'of the same foot (100 %). Blue = left, orange = right.</p>')
         tr = d.get('knee_trace') or []
         if tr:
-            out += render.line_svg([(i / 30.0, y) for i, y in enumerate(tr)], title='Knee flexion over time (tracked leg)',
+            dt = d.get('trace_dt_s') or (max(1, int(d['fps'] / 30)) / d['fps'] if d.get('fps') else 1 / 30.0)
+            out += render.line_svg([(i * dt, y) for i, y in enumerate(tr)], title='Knee flexion over time (tracked leg)',
                                    x_label='Time (s)', y_label='Knee flexion (deg)')
         rows = []
         for side in ('left', 'right'):
@@ -889,6 +892,12 @@ class GaitAdapter(Adapter):
                'conversations, not a target and not a diagnosis.</p>',
                '<h4>(a) Published reference</h4>']
         rows, used = [], set()
+        speed = (test.get('detail') or {}).get('speed_kmh')
+        # Cadence, contact time, duty factor and joint angles change with speed: compare only near the cohort's
+        # 10-12 km/h (9-13 allowed), and say when the session is 2D (research review 2026-12-11).
+        speed_ok = speed is not None and 9.0 <= speed <= 13.0
+        why_not = ('not compared: running speed not given (the cohort ran 10-12 km/h)' if speed is None else
+                   f'not compared: {num(speed)} km/h is outside the cohort\'s 10-12 km/h')
         for m in METRICS:
             if not m.metric_id.endswith('.' + str(method)):
                 continue
@@ -900,11 +909,17 @@ class GaitAdapter(Adapter):
             used.update(src)
             ref = f'{num(mean)} +- {num(sd)} {esc(m.unit)}' if mean is not None else '-'
             rows.append([esc(m.label), f'{num(v)} {esc(m.unit)}' if v is not None else 'not available', ref,
-                         esc(lit_position(v, mean, sd)) if v is not None else '-', esc(cohort), esc(says),
+                         (esc(lit_position(v, mean, sd) + (' (2D vs 3D)' if method == 'pose2d' and mean is not None else ''))
+                          if speed_ok else esc(why_not)) if v is not None else '-', esc(cohort), esc(says),
                          ', '.join(esc(x.title()) for x in src)])
         out.append(render.table(['Metric', 'This session', 'Published mean +- SD', 'Position', 'Reference group',
                                  'What the research says', 'Source'], rows))
         if method == 'pose2d':
+            out.append('<p class="note">Cautions for one side camera: the foot-strike label comes from the 2D foot angle at '
+                       'first contact and can be wrong within a few degrees of flat; the pose model can swap the left and '
+                       'right legs for a few frames (strides with implausible times are dropped, but check the knee trace); '
+                       'the reference-footage position (more than 2 SD) means little with fewer than about 5 reference '
+                       'clips.</p>')
             out.append('<p class="note">The published values were measured in 3D in a lab at 10-12 km/h; values from one '
                        'side camera are 2D and change with speed, camera angle and definition, so treat the comparison '
                        'as orientation only.</p>')

@@ -45,6 +45,7 @@ from .render import esc, num
 
 ENGINE_VERSION = 'atlas-sprint/1.0.0'
 MIN_FPS_VIDEO = 60.0
+MIN_FPS_CONTACT = 100.0   # contact/flight only from 100 fps (research review 2026-12-11)
 G = 9.81
 CD = 0.9
 STARTS = ('standing', 'crouch', 'block', 'flying')
@@ -85,12 +86,21 @@ def air_k(mass, height, temp_c=20.0, p_torr=760.0):
     return 0.5 * rho * af * CD
 
 
-def fit_profile(points, *, mass=None, height=None, temp_c=20.0, p_torr=760.0, wind=0.0, t_end=None):
-    """points [(distance_m, time_s)] incl. the finish -> model values. Known-answer tested in test_p04."""
+def fit_profile(points, *, mass=None, height=None, temp_c=20.0, p_torr=760.0, wind=0.0, t_end=None, fit_shift=False):
+    """points [(distance_m, time_s)] incl. the finish -> model values. Known-answer tested in test_p04.
+    fit_shift: also fit the time between the first movement and the clock start (0-1 s; needs 4+ timed points),
+    as recommended when gates start the clock after the first movement (research review 2026-12-11)."""
     from scipy.optimize import curve_fit
     d = np.array([p[0] for p in points], float)
     t = np.array([p[1] for p in points], float)
-    (vmax, tau), _ = curve_fit(position, t, d, p0=(9.0, 1.0), bounds=([2.0, 0.2], [13.0, 4.0]), maxfev=20000)
+    shift = 0.0
+    if fit_shift and len(points) >= 4:
+        (vmax, tau, shift), _ = curve_fit(lambda tt, vm, ta, dt: position(tt + dt, vm, ta), t, d, p0=(9.0, 1.0, 0.2),
+                                          bounds=([2.0, 0.2, 0.0], [13.0, 4.0, 1.0]), maxfev=20000)
+        t = t + shift
+        t_end = (t_end + shift) if t_end is not None else None
+    else:
+        (vmax, tau), _ = curve_fit(position, t, d, p0=(9.0, 1.0), bounds=([2.0, 0.2], [13.0, 4.0]), maxfev=20000)
     rmse = float(np.sqrt(np.mean((position(t, vmax, tau) - d) ** 2)))
     drag = mass is not None and height is not None
     k_per_kg = air_k(mass, height, temp_c, p_torr) / mass if drag else 0.0
@@ -105,6 +115,7 @@ def fit_profile(points, *, mass=None, height=None, temp_c=20.0, p_torr=760.0, wi
     drf = float(np.polyfit(v[late], rf[late], 1)[0]) if late.sum() >= 3 else None
     return {'vmax': float(vmax), 'tau': float(tau), 'f0': f0, 'v0': v0, 'pmax': f0 * v0 / 4.0,
             'rfmax': float(rf[late][0]) if late.any() else None, 'drf': drf, 'rmse_m': rmse, 'drag': drag,
+            'shift_s': float(shift),
             'curve': [(round(float(x), 2), round(float(y), 3)) for x, y in zip(tt, v)],
             'fv': [(round(float(x), 3), round(float(y), 3)) for x, y in zip(v, fh)]}
 
@@ -162,8 +173,9 @@ def analyse_entry(e: dict) -> dict:
     elif len(pts) < 3:
         notes.append(f'{len(pts)} timed position(s): the acceleration profile needs at least 3 (two splits and the finish).')
     else:
+        shift = not e['time_offset_s'] and e['timing'] in ('gates', 'laser') and len(pts) >= 4
         model = fit_profile(pts, mass=e['body_mass_kg'], height=e['height_m'], temp_c=e['temperature_c'] or 20.0,
-                            p_torr=e['pressure_torr'] or 760.0, wind=e['wind_m_s'], t_end=pts[-1][1])
+                            p_torr=e['pressure_torr'] or 760.0, wind=e['wind_m_s'], t_end=pts[-1][1], fit_shift=shift)
         vals.update({'sprint.vmax_m_s': model['vmax'], 'sprint.tau_s': model['tau'], 'sprint.f0_n_kg': model['f0'],
                      'sprint.v0_m_s': model['v0'], 'sprint.pmax_w_kg': model['pmax'], 'sprint.rfmax_pct': model['rfmax'],
                      'sprint.drf_pct': model['drf']})
@@ -176,7 +188,10 @@ def analyse_entry(e: dict) -> dict:
         if model['rmse_m'] > 0.3:
             mq.update({m: 'limited' for m in MODEL_METRICS})
             notes.append(f'The model fits the timed positions loosely (RMSE {model["rmse_m"]:.2f} m): check the split times.')
-        if not e['time_offset_s'] and e['timing'] in ('gates', 'laser'):
+        if shift:
+            notes.append(f'No time offset entered: the time from the first movement to the clock start was fitted from the '
+                         f'splits ({model["shift_s"]:.2f} s). Enter your setup\'s offset to fix it instead.')
+        elif not e['time_offset_s'] and e['timing'] in ('gates', 'laser'):
             notes.append('No time offset entered: if the first gate starts the clock after the first movement, the model '
                          'overestimates acceleration. Enter the offset your setup uses, and keep it the same every session.')
     if e['timing'] == 'stopwatch':
@@ -303,13 +318,18 @@ class SprintAdapter(Adapter):
                 notes.append('The clip shows the acceleration phase: step length is not computed (speed in the clip unknown).')
             else:
                 notes.append('No maximal speed from split times: step length is not computed.')
+        if video['fps'] < MIN_FPS_CONTACT:
+            # at < 100 fps one frame is >= 10 ms, a large share of a ~100 ms sprint contact: not reported
+            out.pop('sprint.flight_time_ms', None)
+            ct = None
         out['sprint.contact_time_ms'] = ct
         out['sprint.trunk_lean_deg'] = v.get('gait.trunk_lean_deg.pose2d')
         out['sprint.knee_flex_contact_deg'] = v.get('gait.knee_flex_contact_deg.pose2d')
         q = 'valid'   # tracking checked above; frame-rate limits are stated in the notes
-        if video['fps'] < 100:
-            notes.append(f'Video at {video["fps"]:g} frames/s: contact and flight times are coarse (one frame = '
-                         f'{1000 / video["fps"]:.0f} ms). 120-240 frames/s is better for sprints.')
+        if video['fps'] < MIN_FPS_CONTACT:
+            notes.append(f'Video at {video["fps"]:g} frames/s: one frame is {1000 / video["fps"]:.0f} ms, too coarse for a '
+                         'sprint contact of about 100 ms, so contact and flight times are not reported. Film at 120-240 '
+                         'frames/s for them.')
         notes += [f'Video: {n}' for n in video['notes']]
         return q
 
