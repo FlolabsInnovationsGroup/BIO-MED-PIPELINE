@@ -2594,22 +2594,8 @@ Thanks,
     ...x.exports.map(e => `${e.n} ${EXPORT_KINDS[e.kind] || 'entries'} in ${e.source_name}`)].filter(Boolean).join(', ');
   // "New from the athlete": the connector step again (owner 2026-12-09: imports go through the athlete's Atlas)
   function newFromAthlete() { say('coach', 'Connector'); cancelAsk(); safe(() => intakeGo('folder', true)); }
-  // Owner 2026-12-11: the athlete's files are filed, run and sent to the AI by the server itself (auto_file.py).
-  // The chat reports each automatic pass once.
-  const autoSeen = {};
-  async function autoNote(aid) {
-    const r = await api(`/v3/connectors/athletes/${aid}/auto-log?limit=5`).catch(() => null);
-    const fresh = (r?.passes || []).filter(x => x.at > (autoSeen[aid] || '')).reverse();
-    if (!fresh.length) return;
-    autoSeen[aid] = fresh[fresh.length - 1].at;
-    const list = (h, xs) => xs.length ? `\n${h}:\n${xs.map(x => `• ${x}`).join('\n')}` : '';
-    for (const x of fresh) say('bot', `Filed automatically from ${athleteName()}'s Atlas (${x.at.slice(0, 16).replace('T', ' ')} UTC):`
-      + list('Filed', x.filed) + list('Analysed', x.runs) + list('Not analysed yet', x.not_run) + list('Left for you', x.left)
-      + list('Problems', x.errors) + (x.ai ? `\nAI report: ${x.ai === 'not_configured' ? 'the AI is not set up on this server' : 'made automatically when the runs finish'}.` : ''));
-  }
   async function newFilesStep(force) {
     const aid = st.intake.athlete_id; if (!aid) return false;
-    await autoNote(aid);
     const n = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
     if (!n || !n.total) { if (force) say('bot', `Nothing new from ${athleteName()}: everything in their folder is already imported.`); return false; }
     const sig = newSig(n);

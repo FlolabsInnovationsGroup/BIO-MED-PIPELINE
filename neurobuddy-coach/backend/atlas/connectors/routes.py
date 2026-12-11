@@ -39,7 +39,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, auto_file as autofile_mod, demo, drop_page, exports, face_lock, mapping, pages, sorter, vault
+from . import athlete_folder, demo, drop_page, exports, face_lock, mapping, pages, sorter, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -222,9 +222,6 @@ def install(app, router, ctx):
           account_id TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, item_date TEXT, at TEXT NOT NULL,
           PRIMARY KEY(account_id, kind, item_id));
         CREATE TABLE IF NOT EXISTS connector_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS auto_file_log (
-          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, at TEXT NOT NULL, log TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS ix_auto_file_log ON auto_file_log(athlete_id, at);
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -1001,7 +998,6 @@ def install(app, router, ctx):
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
                         now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
                         trial.get('role'), trial.get('id') or iid, trial.get('date')))
-        auto.schedule(aid)
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}, 'iid': iid}
 
     # ---- the box for any file (owner 2026-12-10): sorter.py says what it is; it goes on the right shelf by itself
@@ -1069,7 +1065,6 @@ def install(app, router, ctx):
             if not name.lower().endswith(DROP_EXT):
                 return {'filename': name, 'error': 'Only .zip, .fit, .csv, .xml or .json files from a watch or ring app.'}
             got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
-            auto.schedule(r['athlete_id'])
         else:
             if not name.lower().endswith(tuple(part['accept'].split(','))):
                 return {'filename': name, 'error': f"{part['name']} takes {part['accept'].replace(',', ', ')} files."}
@@ -1082,7 +1077,6 @@ def install(app, router, ctx):
                            'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
                            (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
                             got['export_id'], now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()))
-        auto.schedule(r['athlete_id'])
         return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
 
     async def receive(token, request, part_key=None):
@@ -1798,41 +1792,6 @@ def install(app, router, ctx):
                 print(f'[atlas connectors] {name}: {type(exc).__name__}: {exc}', flush=True)
         threading.Thread(target=run, daemon=True, name=name).start()
 
-    # ---- automatic filing, runs and AI report (owner 2026-12-11 06:06Z; see auto_file.py)
-    def _auto_filer():
-        from starlette.testclient import TestClient     # in-process client: the same routes as the coach's browser
-        return autofile_mod.AutoFiler(TestClient(app, base_url='http://atlas.internal', raise_server_exceptions=False))
-
-    def _auto_save(log_id, aid, at, log):
-        with LOCK, database() as db:
-            db.execute('INSERT INTO auto_file_log VALUES(?,?,?,?)', (log_id, aid, at, log))
-
-    auto = autofile_mod.Scheduler(_auto_filer, _auto_save)
-    ctx.auto_file = auto
-
-    @router.get('/connectors/athletes/{aid}/auto-log')
-    def auto_log(aid: str, limit: int = 20):
-        """What was filed, run and left for the coach automatically, newest first."""
-        with database() as db:
-            must(db, 'athletes', aid, 'Athlete')
-            rows = db.execute('SELECT * FROM auto_file_log WHERE athlete_id=? ORDER BY at DESC LIMIT ?',
-                              (aid, max(1, min(100, limit)))).fetchall()
-        return {'enabled': autofile_mod.enabled(), 'passes': [{'at': r['at'], **json.loads(r['log'])} for r in rows]}
-
-    @router.post('/connectors/athletes/{aid}/auto-file', status_code=202)
-    def auto_file_now(aid: str):
-        """Run the automatic pass for one athlete now (the coach's "File now"; also used by tests)."""
-        with database() as db:
-            must(db, 'athletes', aid, 'Athlete')
-        if not autofile_mod.enabled():
-            raise HTTPException(409, 'Automatic filing is turned off on this server (ATLAS_AUTO_FILE=0).')
-        auto.delay_s, d = 0.0, auto.delay_s
-        try:
-            auto.schedule(aid)
-        finally:
-            auto.delay_s = d
-        return {'scheduled': True}
-
     def setting(key):
         with database() as db:
             row = db.execute('SELECT value FROM connector_settings WHERE key=?', (key,)).fetchone()
@@ -1920,7 +1879,6 @@ def install(app, router, ctx):
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
         if fresh:
             merge_live(a['athlete_id'], p, fresh)
-            auto.schedule(a['athlete_id'])
         counts = {}
         for i in fresh:
             counts[i.kind] = counts.get(i.kind, 0) + 1
