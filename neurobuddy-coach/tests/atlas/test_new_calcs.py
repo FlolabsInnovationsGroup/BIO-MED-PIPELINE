@@ -157,3 +157,22 @@ def test_hrv_hr_pattern_known_answer():
     d, x, y, n = pat[-1]                                          # last 7 days = all 6 mornings -> equals the overall mean
     assert d == '2026-11-06' and n == 6 and x == pytest.approx(0) and y == pytest.approx(0)
     assert pat[0][0] == '2026-11-03' and pat[0][1] == pytest.approx((50 - 47.5) / 47.5 * 100)
+
+
+def test_aperiodic_fit_and_alpha_cog_known_answer():
+    from neurobuddy_v2.legacy_combined import aperiodic_fit, alpha_cog
+    f = np.arange(0.25, 50, 0.25)
+    psd = 10 ** 1.5 * f ** -2.0                                    # pure 1/f^2: exponent 2, offset 1.5
+    ap = aperiodic_fit(f, psd)
+    assert ap['exponent'] == pytest.approx(2.0) and ap['offset'] == pytest.approx(1.5)
+    assert alpha_cog(f, psd) is None                               # nothing above the 1/f line
+    bump = psd + 5 * np.exp(-0.5 * ((f - 10.0) / 0.8) ** 2)        # symmetric alpha bump at 10 Hz
+    assert alpha_cog(f, bump) == pytest.approx(10.0, abs=0.05)
+
+
+def test_eeg_rejection_summary():
+    from backend.atlas import injury
+    bad = [np.array([False, False])] * 25 + [np.array([True, False])] * 5 + [np.array([False, False])] * 30
+    r = injury.rejection_summary(bad, 2.0)                         # 30 epochs per minute
+    assert r['per_minute'] == [(1, pytest.approx(100 * 5 / 30)), (2, 0.0)]
+    assert r['per_channel_pct'] == [pytest.approx(100 * 5 / 60), 0.0]

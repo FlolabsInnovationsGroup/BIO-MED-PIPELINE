@@ -126,10 +126,27 @@ EEG_METRICS = [
     MetricConfig('eeg.rel_beta', 'Relative beta power (13-30 Hz)', '% of 1-30 Hz'),
     MetricConfig('eeg.theta_beta', 'Theta / beta power ratio', 'ratio', transform='log'),
     MetricConfig('eeg.alpha_peak_hz', 'Alpha peak frequency', 'Hz', pct_meaningful=False),
+    MetricConfig('eeg.alpha_cog_hz', 'Alpha centre of gravity, 7-14 Hz above the 1/f line (shown, not flagged)', 'Hz',
+                 pct_meaningful=False, descriptive=True),
+    MetricConfig('eeg.aperiodic_exponent', '1/f slope (aperiodic exponent, 3-30 Hz; shown, not flagged)', '',
+                 pct_meaningful=False, descriptive=True),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in EEG_METRICS})
 EPOCH_S = 2.0
 REJECT_UV = 150.0
+
+
+def rejection_summary(bad_ch: list, epoch_s: float) -> dict:
+    """bad_ch: per epoch, a bool per channel (True = over the peak-to-peak limit). An epoch is rejected when any channel
+    is bad. -> per minute: % of epochs rejected; per channel: % of epochs in which that channel was over the limit."""
+    per_min = {}
+    for k, b in enumerate(bad_ch):
+        m = int(k * epoch_s // 60)
+        per_min.setdefault(m, []).append(bool(np.any(b)))
+    n = len(bad_ch)
+    chans = np.array(bad_ch, dtype=bool) if n else np.zeros((0, 0), dtype=bool)
+    return {'per_minute': [(m + 1, 100.0 * sum(v) / len(v)) for m, v in sorted(per_min.items())],
+            'per_channel_pct': [float(x) * 100 for x in chans.mean(axis=0)] if n else []}
 
 
 def eeg_features(data_v: np.ndarray, fs: float) -> dict:
@@ -141,7 +158,8 @@ def eeg_features(data_v: np.ndarray, fs: float) -> dict:
         raise AdapterInputError(f'The EEG is {data_v.shape[1] / fs:.0f} s long; at least 60 s of resting EEG is needed.')
     x = data_v * 1e6
     ep = [x[:, i:i + n] for i in range(0, x.shape[1] - n + 1, n)]
-    keep = [e for e in ep if np.all(np.ptp(e, axis=1) <= REJECT_UV)]
+    bad_ch = [np.ptp(e, axis=1) > REJECT_UV for e in ep]
+    keep = [e for e, b in zip(ep, bad_ch) if not np.any(b)]
     if len(keep) < 30:
         raise AdapterInputError(f'Only {len(keep)} of {len(ep)} 2-s segments are clean (under {REJECT_UV:.0f} uV peak to '
                                 'peak); at least 30 are needed. Record again with less movement or better contact.')
@@ -150,8 +168,10 @@ def eeg_features(data_v: np.ndarray, fs: float) -> dict:
     df = f[1] - f[0]
     tot = psd[(f >= 1) & (f < 30)].sum() * df
     band = {b: psd[(f >= lo) & (f < hi)].sum() * df for b, lo, hi in BANDS}
-    from neurobuddy_v2.legacy_combined import alpha_peak
-    return {'eeg.rel_delta': band['delta'] / tot * 100, 'eeg.rel_theta': band['theta'] / tot * 100,
+    from neurobuddy_v2.legacy_combined import alpha_peak, alpha_cog, aperiodic_fit
+    ap = aperiodic_fit(f, psd)
+    return {'eeg.alpha_cog_hz': alpha_cog(f, psd), 'eeg.aperiodic_exponent': ap['exponent'] if ap else None,
+            '_rejection': rejection_summary(bad_ch, EPOCH_S), 'eeg.rel_delta': band['delta'] / tot * 100, 'eeg.rel_theta': band['theta'] / tot * 100,
             'eeg.rel_alpha': band['alpha'] / tot * 100, 'eeg.rel_beta': band['beta'] / tot * 100,
             'eeg.theta_beta': band['theta'] / band['beta'], 'eeg.alpha_peak_hz': alpha_peak(f, psd),   # None when there is no alpha peak
             '_kept': len(keep), '_epochs': len(ep)}
@@ -183,7 +203,10 @@ class InjuryEegAdapter(_TypedAdapter):
     method_html = ('<p class="note">All EEG channels are used (MNE reader). The signal is cut into 2-s segments; segments '
                    'over 150 uV peak to peak in any channel are dropped. Power spectra (Welch, Hann window, 0.5 Hz '
                    'resolution) are averaged over segments and channels. Relative power = band power / 1-30 Hz power x 100. '
-                   'Alpha peak = frequency of the highest 8-13 Hz power. Each recording is compared with the athlete\'s own '
+                   'Alpha peak = a true local maximum of 7-14 Hz power (none when the spectrum has no peak). Alpha centre of gravity '
+                   '(Klimesch 1999, shown) = power-weighted mean frequency over 7-14 Hz above the 1/f line, which is steadier '
+                   'when the peak is flat or split. 1/f slope (shown) = least-squares line of log power on log frequency over '
+                   '3-30 Hz without 7-14 Hz (a simplified Donoghue et al. 2020 fit). Each recording is compared with the athlete\'s own '
                    'baseline recordings of the same condition.</p>')
 
     def describe_inputs(self, names):
@@ -210,13 +233,14 @@ class InjuryEegAdapter(_TypedAdapter):
         raw.filter(1.0, 40.0, picks=picks, verbose='ERROR')
         feats = eeg_features(raw.get_data(picks=picks), fs)
         kept, total = feats.pop('_kept'), feats.pop('_epochs')
+        rej = feats.pop('_rejection')
         meas = raw.info.get('meas_date')
         d = meas.date().isoformat() if meas else None
         quality = 'valid' if kept / total >= 0.7 else 'limited'
         notes = [] if quality == 'valid' else [f'Only {kept} of {total} segments were clean: treat the values with caution.']
         sess = {'session_id': f'{eeg[0]}#{d or 1}', 'date': d, 'quality': quality, 'values': feats,
                 'detail': {'channels': [raw.ch_names[i] for i in picks][:64], 'fs': fs, 'kept': kept, 'epochs': total,
-                           'duration_s': raw.n_times / fs}}
+                           'duration_s': raw.n_times / fs, 'rejection': rej}}
         return {'engine_version': self.engine_version, 'params': params, 'sessions': [sess],
                 'source': {'form': 'EEG file', 'file': eeg[0], 'synthetic': 'synthetic' in eeg[0].lower()},
                 'detail': {'quality': quality}, 'notes': notes}
@@ -233,6 +257,16 @@ class InjuryEegAdapter(_TypedAdapter):
             out.append(f'<h3>{esc(sess.get("date") or "Undated")}</h3>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"].get(m.metric_id))} {esc(m.unit)}']
                                                          for m in self.metrics]))
+            rej = sess['detail'].get('rejection')
+            if rej and rej['per_minute']:
+                out.append(render.bars_svg([(str(m), v) for m, v in rej['per_minute']], title='Segments rejected as artefact',
+                                           y_label='% of 2-s segments rejected, per minute of recording'))
+                worst = sorted(zip(sess['detail']['channels'], rej['per_channel_pct']), key=lambda x: -x[1])[:5]
+                worst = [f'{esc(c)} {v:.0f} %' for c, v in worst if v > 0]
+                out.append('<p class="note">A segment is rejected when any channel is over 150 uV peak to peak. '
+                           + (('Channels most often over the limit: ' + ', '.join(worst) + '. ') if worst else 'No channel went over the limit. ')
+                           + 'A change between recordings that comes with many more rejected segments may be about data '
+                           'quality rather than the brain.</p>')
         out.append('<div class="card"><strong>Not a prediction or a diagnosis.</strong> No EEG measure is validated to predict '
                    'injury. A clear change from the athlete\'s own baseline (for example slower alpha or more slow-wave '
                    'power) is a reason to check recent head impacts, sleep and illness with the medical team.</div>')

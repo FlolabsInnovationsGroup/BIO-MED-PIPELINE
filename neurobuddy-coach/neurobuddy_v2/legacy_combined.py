@@ -212,6 +212,44 @@ def alpha_peak(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0
     return float(f[best] + max(-0.5, min(0.5, shift)) * (f[1] - f[0]))
 
 
+def alpha_cog(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Alpha centre of gravity (Klimesch, Brain Res Rev 1999;29:169-195): sum(f x P) / sum(P) over 7-14 Hz, after the
+    aperiodic 1/f line is removed so the slope does not pull it toward 7 Hz. It does not need one clear peak, so it is steadier than
+    the peak when the spectrum has a flat or split alpha peak. None when nothing remains above the 1/f line."""
+    ap = aperiodic_fit(f, psd)
+    idx = (f >= lo) & (f <= hi)
+    if not np.any(idx):
+        return None
+    p = psd[idx]
+    floor = 0.0
+    if ap is not None:
+        line = 10 ** (ap["offset"] - ap["exponent"] * np.log10(f[idx]))
+        p = np.clip(p - line, 0, None)
+        floor = 0.01 * float(np.sum(line))      # less than 1 % above the 1/f line = no alpha activity
+    tot = float(np.sum(p))
+    return float(np.sum(f[idx] * p) / tot) if tot > floor and tot > 0 else None
+
+
+APERIODIC_RANGE = (3.0, 30.0)
+APERIODIC_SKIP = (7.0, 14.0)
+
+
+def aperiodic_fit(f: np.ndarray, psd: np.ndarray, lo: float = APERIODIC_RANGE[0], hi: float = APERIODIC_RANGE[1]):
+    """1/f (aperiodic) part of the spectrum: least-squares line of log10 power on log10 frequency over 3-30 Hz with the
+    alpha range (7-14 Hz) left out. exponent = -slope (higher = steeper), offset = intercept. A simple fit in the spirit
+    of Donoghue et al. 2020 (specparam) without its peak modelling, so a strong beta peak can bias it a little.
+    -> {'exponent', 'offset', 'r2'} or None."""
+    hi = min(hi, float(f[-1]) - 1.0) if len(f) else hi
+    idx = (f >= lo) & (f <= hi) & ~((f >= APERIODIC_SKIP[0]) & (f <= APERIODIC_SKIP[1])) & (psd > 0)
+    if np.count_nonzero(idx) < 6:
+        return None
+    x, y = np.log10(f[idx]), np.log10(psd[idx])
+    b, a = np.polyfit(x, y, 1)
+    res = y - (a + b * x)
+    ss = float(np.sum((y - y.mean()) ** 2))
+    return {"exponent": float(-b), "offset": float(a), "r2": float(1 - np.sum(res ** 2) / ss) if ss > 0 else None}
+
+
 def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     """All original EEG statistical metric families on RAW EEG; spectral metrics on the cleaned Welch PSD."""
     finite = np.isfinite(x)
@@ -273,6 +311,8 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
         "spectral_edge": spectral_edge,
         "total_band_power": total_band,
         "spectral_segments_used": n_seg, "spectral_segments_rejected": n_rej,
+        "alpha_centre_of_gravity": alpha_cog(f, psd),
+        "aperiodic_exponent": (aperiodic_fit(f, psd) or {}).get("exponent"),
     }
     for name, v in band.items():
         res[name + "_power"] = v
