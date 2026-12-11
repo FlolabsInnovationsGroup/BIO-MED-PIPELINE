@@ -373,50 +373,56 @@ def sleep(raw, filtered, events, out, channels, *, staging_policy="if_missing", 
         figs[fig_label]=_plot(out,'sleep_hypnogram.png',fig)
     else:
         warnings.append('No usable stages available; supplied scores or successful YASA automatic staging are required.')
-    # Stage-specific EEG PSD on a representative EEG channel. Each scored interval
-    # contributes one comparable, bounded window; metrics are descriptive.
-    eeg_channels = [ch for ch,typ in zip(raw.ch_names,raw.get_channel_types()) if typ=='eeg']
-    reference = next((ch for ch in ('C3','C4','Cz') if ch in eeg_channels), eeg_channels[0] if eeg_channels else None)
-    stage_samples = {stage: [] for stage in ('W','N1','N2','N3','REM')}
+    # Stage-specific EEG band power, the same calculation as P05 Sleep study (sleep_stats, 2026-12-11):
+    # reference channel from the shared ranking, every full 30 s epoch inside the sleep period (first to
+    # last sleep epoch), artifact epochs left out, Welch 4 s segments, uV².
+    from . import sleep_stats as ss
+    try:
+        eeg_channels = ss.sleep_eeg_channels(raw)
+    except Exception:
+        eeg_channels = []
+    reference = eeg_channels[0] if eeg_channels else None
+    sleep_iv = [(a, b) for a, b, s in intervals if s in ss.SLEEP]
+    period = (sleep_iv[0][0], max(b for _, b in sleep_iv)) if sleep_iv else None
+    acc = ss.StageBandPower()
     sf=float(raw.info['sfreq'])
-    if reference:
-        # One sequential read of the reference channel covers many 30 s epochs.
-        # Each Welch window is the same sample range a per-epoch get_data used.
+    if reference and period:
+        n_ep=int(round(ss.EPOCH_S*sf))
         windows=[]
-        min_samples=int(2*sf)
         for a,b,stage in intervals:
-            # every 30 s epoch of the interval (research review 2026-12-11: only the first 30 s of each merged
-            # interval was used, so long N3 or REM runs counted as one epoch)
-            t=a
-            while b-t>=2:
-                start=int(t*sf);stop=min(raw.n_times,int(min(b,t+30)*sf))
-                if stop-start>=min_samples: windows.append((start,stop,stage))
-                t+=30
+            t=max(a,period[0])
+            while t+ss.EPOCH_S<=min(b,period[1])+1e-6:
+                start=int(round(t*sf))
+                if start+n_ep<=raw.n_times: windows.append((start,start+n_ep,stage))
+                t+=ss.EPOCH_S
+        # One sequential read of the reference channel covers many 30 s epochs.
         block=None;block_start=0;block_stop=0
         span=int(1200*sf)
         for start,stop,stage in windows:
             if block is None or start<block_start or stop>block_stop:
                 block_start=start
                 block_stop=min(raw.n_times,max(stop,start+span))
-                block=raw.get_data(picks=[reference],start=block_start,stop=block_stop)[0]
-            sig=block[start-block_start:stop-block_start]
-            f,psd=signal.welch(sig,fs=sf,nperseg=min(len(sig),int(4*sf)))
-            bands={}
-            for label,(lo,hi) in {'delta':(.5,4),'theta':(4,8),'sigma':(11,16),'beta':(13,30)}.items():
-                bands[label]=legacy.band_power(f,psd,lo,hi)
-            stage_samples[stage].append(bands)
-    stage_psd={stage:{band:_safe(np.mean([x[band] for x in vals])) for band in ('delta','theta','sigma','beta')}
-               for stage,vals in stage_samples.items() if vals}
+                block=raw.get_data(picks=[reference],start=block_start,stop=block_stop)[0]*1e6
+            acc.add(stage,block[start-block_start:stop-block_start],sf)
+    stage_psd={stage:{band:_safe(v) for band,v in row.items()} for stage,row in acc.table().items()}
+    period_labels=[]
+    if period:
+        for a,b,stage in intervals:
+            if a>=period[0]-1e-6 and b<=period[1]+1e-6:
+                period_labels+= [stage]*max(1,int(round((b-a)/ss.EPOCH_S)))
+    shifts_per_h=(ss.stage_shifts(period_labels)/((period[1]-period[0])/3600)) if period and period[1]>period[0] else None
     if stage_psd:
         fig,ax=plt.subplots(figsize=(9,4));names=list(stage_psd);width=.18;x=np.arange(len(names))
         for i,band in enumerate(('delta','theta','sigma','beta')):
             ax.bar(x+(i-1.5)*width,[np.nan if stage_psd[s][band] is None else stage_psd[s][band] for s in names],width,label=band)
-        ax.set_xticks(x,names);ax.set(ylabel='Welch band power (V²)',title=f'Stage-specific EEG band power at {reference}')
+        ax.set_xticks(x,names);ax.set(ylabel='Welch band power (µV²)',title=f'Stage-specific EEG band power at {reference}')
         ax.legend();figs['Stage band powers']=_plot(out,'sleep_stage_bandpowers.png',fig)
     stages_are = 'manual' if stage_source == 'provided_scoring' else 'estimated' if stage_source.startswith('automated') else 'missing'
     metrics={'stage_intervals':[{'start_s':float(a),'end_s':float(b),'stage':stage} for a,b,stage in intervals],
-             'stage_origin':stage_source,'stages_are':stages_are,'stage_bandpower_v2':stage_psd,'stage_psd_channel':reference,
-             'stage_psd_window_s':30,'stage_psd_max_samples_per_interval':None,'stage_psd_epochs':{k:len(v) for k,v in stage_samples.items()},
+             'stage_origin':stage_source,'stages_are':stages_are,'stage_bandpower_uv2':stage_psd,'stage_psd_channel':reference,
+             'stage_psd_window_s':30,'stage_psd_max_samples_per_interval':None,'stage_psd_epochs':{k:len(v) for k,v in acc.rows.items()},
+             'stage_psd_rejected_epochs':dict(acc.rejected),
+             'sleep_period_s':list(period) if period else None,'stage_shifts_per_h':shifts_per_h,
              'final_epoch_duration_inferred_from_verified_cadence':last_duration_inferred,
              'verified_scoring_cadence_s':cadence,
              'time_by_stage_s':by_stage,'total_sleep_time_s':tst if intervals else None,
@@ -445,6 +451,12 @@ def sleep(raw, filtered, events, out, channels, *, staging_policy="if_missing", 
             'windows_skipped':len(micro['skipped_windows']),
             'chunk_seconds':micro['chunk_seconds']}
         metrics['sleep_detection_skipped_windows']=micro['skipped_windows']
+        # Reference-channel values, the same numbers P05 Sleep study reports for this night.
+        if reference and period:
+            in_p=[(max(a,period[0]),min(b,period[1]),s) for a,b,s in intervals if b>period[0] and a<period[1]]
+            n2_min=sum(b-a for a,b,s in in_p if s=='N2')/60;n3_min=sum(b-a for a,b,s in in_p if s=='N3')/60
+            metrics['reference_channel_events']=ss.reference_events(micro['spindle']['events'],micro['slow_wave']['events'],
+                                                                    reference,n2_min,n3_min)
         extension_warnings.extend(micro['warnings'])
     else:
         metrics['sleep_event_detection']={'available':False,'reason':micro.get('reason')}

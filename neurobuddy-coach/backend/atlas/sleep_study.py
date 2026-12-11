@@ -8,7 +8,9 @@ theta 4-8, sigma 11-16, beta 13-30 Hz; one 30 s window per scored epoch, 4 s Wel
 ``legacy_combined.band_power``), its mains-noise audit (``line_noise_audit``), its EEG channel choice
 (``sleep_advanced._eeg_candidates``) and its YASA spindle / slow-wave detector (``sleep_advanced.microstructure``,
 N2/N3 only, 2-min windows, gross-artifact windows skipped). The same artifact rule as that detector (any sample
-beyond +-500 uV, or a flat epoch with SD < 0.3 uV) excludes an epoch from band power.
+beyond +-500 uV, or a flat epoch with SD < 0.3 uV) excludes an epoch from band power. Since 2026-12-11 the stats both
+pipelines report (band power by stage, stage shifts per hour, reference-channel spindles and slow waves) come from one
+shared module, ``neurobuddy_v2.sleep_stats``, so the same night gives the same numbers in P02 and P05.
 
 Inputs (one night per shelf):
 - PSG signal EDF (``*-PSG.edf`` in the PhysioNet Sleep-EDF layout, or any EDF with EEG channels);
@@ -34,26 +36,23 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-from scipy import signal
 
 from . import edf_io, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .render import esc, num
+from neurobuddy_v2 import sleep_stats as shared   # one implementation of the stats P02 and P05 both report
 
 ENGINE_VERSION = 'atlas-sleep-study/1.0.0'
-EPOCH_S = 30.0
-SLEEP = ('N1', 'N2', 'N3', 'REM')
-STAGES = ('W', 'N1', 'N2', 'N3', 'REM')
+EPOCH_S, SLEEP, STAGES = shared.EPOCH_S, shared.SLEEP, shared.STAGES
 EDF_STAGE = {'Sleep stage W': 'W', 'Sleep stage 1': 'N1', 'Sleep stage 2': 'N2', 'Sleep stage 3': 'N3',
              'Sleep stage 4': 'N3', 'Sleep stage R': 'REM', 'Movement time': 'MT', 'Sleep stage ?': '?',
              'Sleep stage N1': 'N1', 'Sleep stage N2': 'N2', 'Sleep stage N3': 'N3'}
 TEXT_STAGE = {'W': 'W', 'WAKE': 'W', '0': 'W', 'N1': 'N1', '1': 'N1', 'S1': 'N1', 'N2': 'N2', '2': 'N2', 'S2': 'N2',
               'N3': 'N3', '3': 'N3', '4': 'N3', 'S3': 'N3', 'S4': 'N3', 'R': 'REM', 'REM': 'REM', '5': 'REM',
               'MT': 'MT', 'M': 'MT', '?': '?', 'UNSCORED': '?', 'U': '?'}
-BANDS = {'delta': (0.5, 4.0), 'theta': (4.0, 8.0), 'sigma': (11.0, 16.0), 'beta': (13.0, 30.0)}   # Neuro-Buddy analysis.sleep
-TOTAL_BAND = (0.5, 30.0)
-ART_MAX_UV, ART_FLAT_SD_UV = 500.0, 0.3                                                         # Neuro-Buddy microstructure rule
+BANDS, TOTAL_BAND = shared.BANDS, shared.TOTAL_BAND                       # imported, never copied (2026-12-11)
+ART_MAX_UV, ART_FLAT_SD_UV = shared.ART_MAX_UV, shared.ART_FLAT_SD_UV
 PROTOCOLS = ('psg_manual', 'psg_auto_yasa')
 
 M = MetricConfig
@@ -192,8 +191,7 @@ def night_metrics(epochs: list[str], start: datetime, lights_off: str = '', ligh
         vals[f'psg.{key}_pct'] = 100.0 * counts[st] * EPOCH_S / 60 / tst if tst else None
     vals['psg.n3_min'] = counts['N3'] * EPOCH_S / 60
     vals['psg.rem_min'] = counts['REM'] * EPOCH_S / 60
-    scored = [s for s in period if s in STAGES]
-    vals['psg.stage_shifts_per_h'] = sum(a != b for a, b in zip(scored, scored[1:])) / (spt / 60) if spt else None
+    vals['psg.stage_shifts_per_h'] = shared.stage_shifts_per_hour(period)
     window = (onset, last + 1)
     if lights_off or lights_on:
         if not (lights_off and lights_on):
@@ -229,8 +227,7 @@ def _nb():
 
 
 def pick_eeg(raw) -> list[str]:
-    _, sa = _nb()
-    return [c for c in sa._eeg_candidates(raw) if not re.search(r'(?i)TEMP|EVENT|MARK|SAO2|SPO2|PLETH|POS|LIGHT', c)]
+    return shared.sleep_eeg_channels(raw)
 
 
 def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], mains_hz: float) -> dict:
@@ -238,9 +235,8 @@ def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], main
     sf = float(raw.info['sfreq'])
     n_ep = int(EPOCH_S * sf)
     a, b = window
-    per_stage = {s: [] for s in STAGES}
+    acc = shared.StageBandPower()
     nrem_by_pos, nrem_by_epoch = [], []
-    rejected = {s: 0 for s in STAGES}
     block_epochs = 120                      # read one hour at a time: bounded memory on long PSG files
     for blk in range(a, b, block_epochs):
         stop = min(b, blk + block_epochs)
@@ -255,16 +251,11 @@ def eeg_features(raw, ref: str, epochs: list[str], window: tuple[int, int], main
             x = data[(k - blk) * n_ep:(k - blk + 1) * n_ep]
             if len(x) < n_ep:
                 continue
-            if not np.isfinite(x).all() or np.max(np.abs(x)) > ART_MAX_UV or np.std(x) < ART_FLAT_SD_UV:
-                rejected[st] += 1
-                continue
-            f, psd = signal.welch(x, fs=sf, nperseg=min(len(x), int(4 * sf)))
-            bands = {k2: legacy.band_power(f, psd, lo2, hi2) for k2, (lo2, hi2) in BANDS.items()}
-            bands['total'] = legacy.band_power(f, psd, *TOTAL_BAND)
-            per_stage[st].append(bands)
-            if st in ('N2', 'N3'):
+            bands = acc.add(st, x, sf)
+            if bands is not None and st in ('N2', 'N3'):
                 nrem_by_pos.append(((k - a) / max(1, b - a), bands['delta']))
                 nrem_by_epoch.append((k - a, bands['delta']))
+    per_stage, rejected = acc.rows, acc.rejected
     mean = lambda rows, band: float(np.mean([r[band] for r in rows])) if rows else None
     nrem = per_stage['N2'] + per_stage['N3']
     stage_table = {s: {band: mean(rows, band) for band in (*BANDS, 'total')} | {'epochs': len(rows), 'rejected': rejected[s]}
@@ -315,16 +306,11 @@ def micro_features(raw, channels: list[str], epochs: list[str], window: tuple[in
     ref = channels[0]
     n2_min = sum(1 for s in epochs[a:b] if s == 'N2') * EPOCH_S / 60
     n3_min = sum(1 for s in epochs[a:b] if s == 'N3') * EPOCH_S / 60
-    sp = [e for e in res['spindle']['events'] if e['channel'] == ref]
-    sw = [e for e in res['slow_wave']['events'] if e['channel'] == ref]
-    amp = lambda rows, key: float(np.mean([r[key] for r in rows if r.get(key) is not None])) if any(r.get(key) is not None for r in rows) else None
+    r = shared.reference_events(res['spindle']['events'], res['slow_wave']['events'], ref, n2_min, n3_min)
     return {'available': True, 'channel': ref, 'yasa_version': res['yasa_version'],
             'skipped_windows': len(res['skipped_windows']),
-            'values': {'eeg.spindle_density_n2': sum(1 for e in sp if e['stage'] == 'N2') / n2_min if n2_min else None,
-                       'eeg.spindle_amplitude_uv': amp(sp, 'amplitude_uv'),
-                       'eeg.sw_density_n3': sum(1 for e in sw if e['stage'] == 'N3') / n3_min if n3_min else None,
-                       'eeg.sw_amplitude_uv': amp(sw, 'peak_to_peak_uv')},
-            'counts': {'spindles': len(sp), 'slow_waves': len(sw)}}
+            'values': {f'eeg.{k}': r[k] for k in ('spindle_density_n2', 'spindle_amplitude_uv', 'sw_density_n3', 'sw_amplitude_uv')},
+            'counts': {'spindles': r['n_spindles'], 'slow_waves': r['n_slow_waves']}}
 
 
 # ------------------------------------------------------------------ adapter
@@ -580,11 +566,13 @@ def swa_by_cycle(stages, nrem_delta):
 
 
 def stage_transitions(stages: list[str]) -> dict:
-    """Counts of changes between W, N1, N2, N3 and REM (unscored epochs break a run) and stage shifts per hour of the
-    sleep period: a simple sleep-fragmentation index (more shifts = more fragmented sleep)."""
+    """Counts of changes between W, N1, N2, N3 and REM and stage shifts per hour of the sleep period: a simple
+    sleep-fragmentation index (more shifts = more fragmented sleep). Unscored and movement epochs are skipped, as in
+    psg.stage_shifts_per_h and Neuro-Buddy (shared.stage_shifts), so the table total equals the flagged value."""
     labels = ['W', 'N1', 'N2', 'N3', 'REM']
     m = {f: {t: 0 for t in labels} for f in labels}
-    for a, b in zip(stages, stages[1:]):
+    scored = [s for s in stages if s in m]
+    for a, b in zip(scored, scored[1:]):
         if a in m and b in m and a != b:
             m[a][b] += 1
     total = sum(sum(r.values()) for r in m.values())
