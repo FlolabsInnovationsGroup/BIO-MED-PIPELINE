@@ -43,7 +43,7 @@ OTHER = [k for k in foods.KEYS if k not in {m for m, *_ in MACROS} and k != 'wat
 LABEL = {k: (lab, unit) for k, _, lab, unit in foods.NUTRIENTS}
 
 METRICS = (
-    [MetricConfig('body.mass_kg', 'Body weight', 'kg', min_change=0.5)   # normal day-to-day change ~0.5 kg (Cheuvront 2004)]
+    [MetricConfig('body.mass_kg', 'Body weight', 'kg', min_change=0.5)]   # normal day-to-day change ~0.5 kg (Cheuvront 2004)
     + [MetricConfig(f'body.fat_pct_{m}', f'Body fat % ({lab})', '%') for m, lab in BF_METHODS.items()]
     + [MetricConfig('diet.energy_kcal', 'Energy intake', 'kcal'),
        MetricConfig('diet.energy_kcal_per_kg', 'Energy intake per kg body weight', 'kcal/kg'),
