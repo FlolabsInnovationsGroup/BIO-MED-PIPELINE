@@ -2187,12 +2187,14 @@
       // baselines first (oldest first), then the test(s)
       const trials = inbox.trials.filter(t => !t.imported_at).sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.date).localeCompare(String(b.date)));
       let k = 0;
-      if (trials.length && !auto) later.push(`${p.id} ${m.name} (${trials.length} file(s): the form needs values you type)`);
-      for (const t of auto ? trials : []) {
+      const typed = trials.filter(t => !isFormTrial(t));      // athlete form entries carry their typed values
+      if (typed.length && !auto) later.push(`${p.id} ${m.name} (${typed.length} file(s): the form needs values you type)`);
+      for (const t of auto ? trials : trials.filter(isFormTrial)) {
         const role = t.role === 'testing' ? 'testing' : 'baseline';
         try {
           const files = await trialFiles(aid, t);
-          const ok = form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
+          const ok = isFormTrial(t) ? await formEntry(aid, p, m, role, files)
+            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
           if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role}); if (p.id === 'P02') eeg = true; }
         } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
       }
@@ -2682,8 +2684,33 @@ Thanks,
     return 'done';
   }
   let presetDate = null;
+  // The athlete's form (owner 2026-12-11) sends a typed part as the entry JSON this app's own form writes (+ its video):
+  // it is filed exactly as a typed session, with the protocol and label the form worked out.
+  const FORM_ENTRY = /_entry_\d{8}\.json$/i;
+  const isFormTrial = t => t.files.some(f => FORM_ENTRY.test(f.filename));
+  async function formEntry(aid, p, m, role, files) {
+    const ej = files.find(f => FORM_ENTRY.test(f.name)), doc = JSON.parse(await ej.text()), meta = doc.atlas_form || {};
+    delete doc.atlas_form;
+    let shelf = null;
+    try {
+      shelf = await post('/v3/shelves', {athlete_id: aid, pipeline_id: p.id, module_id: m.id, role, protocol: (meta.protocol || 'form').slice(0, 40),
+        label: (meta.label || ej.name).slice(0, 120), measurement_date: doc.date || null});
+      const fd = new FormData();
+      fd.append('uploads', new File([JSON.stringify(doc, null, 1)], ej.name, {type: 'application/json'}));
+      files.filter(f => f !== ej).forEach(f => fd.append('uploads', f));
+      await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      return true;
+    } catch (e) {
+      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
+      throw e;
+    }
+  }
   async function chatImport(p, m, role, files, date = null) {
     const f = files[0], names = files.map(x => x.name).join(', ');
+    if (files.some(x => FORM_ENTRY.test(x.name))) {
+      say('bot', `Importing ${m.name} from the athlete's form${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
+      return formEntry(st.intake.athlete_id, p, m, role, files);
+    }
     say('bot', `Importing ${names}${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
     if (p.id === 'P02') {
       const fd = new FormData(); fd.append('classification', role); files.forEach(x => fd.append('uploads', x));

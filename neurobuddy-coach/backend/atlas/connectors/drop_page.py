@@ -261,7 +261,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                     act = so_far + (f'<p class="small">Next: {escape(nxt)}. About 8 minutes; your answers go to your coach only.</p>'
                            f'<a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a>')
             else:
-                act = '<p class="small">Your coach types this in with you; nothing to send.</p>'
+                act = f'<a class="btn checkin" href="/drop/{escape(token)}/form#f-{escape(key.replace("/", "-"))}">Fill it in on my form</a>'
             ask = asked.get(key)
             if ask:
                 mine = trials.get(key, [])
@@ -284,6 +284,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
 {_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
+<p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {_apps(apps or [], token, tz)}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>

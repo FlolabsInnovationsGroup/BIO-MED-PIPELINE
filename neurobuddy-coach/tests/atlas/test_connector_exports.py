@@ -388,7 +388,7 @@ def test_coach_instructions_saved_sent_and_shown_in_the_folder(acli):
                       {'pipeline_id': 'P05', 'module_id': 'sleep', 'baselines': 7, 'conditions': ''}], 'note': 'Thanks!', 'tz': 'Europe/Berlin'}
     assert acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json={**body, 'items': [{**body['items'][0], 'baselines': 1}]}).status_code == 422
     assert acli.post(f'/api/v3/connectors/athletes/{aid}/instructions',
-                     json={**body, 'items': [{'pipeline_id': 'P05', 'module_id': 'wellness', 'baselines': 2}]}).status_code == 422   # typed part
+                     json={**body, 'items': [{'pipeline_id': 'P05', 'module_id': 'ai_analysis', 'baselines': 2}]}).status_code == 422   # not a part (typed parts are on the athlete's form since 2026-12-11)
     r = acli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json=body)
     assert r.status_code == 201, r.text
     out = r.json()

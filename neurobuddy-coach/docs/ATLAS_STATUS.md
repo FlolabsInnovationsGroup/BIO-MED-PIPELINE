@@ -303,6 +303,19 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | Web Share Target manifest on the drop page (Android: add to home screen, then share a file from the watch app to it) | built, **not tested on a phone** |
 | Health Connect (Android) export, Fitbit weight files (unit not stated in the export), Polar Flow whole-account download (JSON) | not built: format not documented / not checked |
 
+## Athlete form: everything no app sends, on one page (owner request 2026-12-11)
+
+| Item | Status |
+|---|---|
+| `/drop/<token>/form`, linked in the instruction email and on the athlete's folder; plain HTML, no script, same link and face scan, no login | implemented/tested (SYNTHETIC, browser run) |
+| One section per part of the athlete's plan that no app sends: typed P04 strength/sprint/endurance, P05 wellness/soreness/perceived recovery, P07 day (weight + foods), P08 conditions, P09 screening, P11 event; file parts (P01, P02, P03, P05 files, P09 files); P06 links its own check-in | implemented/tested |
+| P05 typed sleep night shown only when no connected app sends sleep | implemented/tested |
+| Typed answers saved as the coach form's own entry JSON (+ `atlas_form` protocol/label, removed at import) in the athlete's folder; baseline until the planned number, then the test | implemented/tested; strength entry read by the strength adapter |
+| Food names and cities matched on the server; the athlete picks the match before anything is saved | implemented/tested (food); city fixture-only (no network to GeoNames here) |
+| P08 weather looked up on Send when the athlete leaves it empty | fixture-only: lookup needs the network, falls back to asking for typed values |
+| Coach Import files form entries like typed sessions (button unchanged); plans and team plans now include typed parts | implemented/tested (browser: strength + wellness ran to reports) |
+| P09 resting EEG eyes and P05 morning position are not asked on the form (coach defaults: eyes closed, supine) | deferred |
+
 ## Not in this release
 
 | Item | Status |
