@@ -75,6 +75,30 @@ KIND_BY_METRIC.update({m.metric_id: 'video-derived' for m in METRICS if m.metric
 KIND_BY_METRIC.update({'comp.speed_ms': 'measured-derived', 'comp.pace_s_per_km': 'measured-derived', 'comp.e1rm_kg': 'measured-derived'})
 
 
+def best_marks(hist, sess):
+    """Personal best and season best (calendar year of this result) of the same event, from every dated result on file up
+    to and including this one. Timed events: lower time is better, % = 100 x best / this time; lifts: higher e1RM (weight
+    for singles) is better, % = 100 x this / best. 100 % = equals the best. -> dict or None."""
+    d = str(sess.get('date') or '')[:10]
+    v = sess.get('values') or {}
+    timed = v.get('comp.time_s') is not None
+    key = 'comp.time_s' if timed else 'comp.e1rm_kg'
+    me = v.get(key)
+    if me is None or len(d) != 10:
+        return None
+    rows = []
+    for h in list(hist) + [sess]:
+        hd, x = str(h.get('date') or '')[:10], (h.get('values') or {}).get(key)
+        if len(hd) == 10 and x is not None and hd <= d:
+            rows.append((hd, float(x)))
+    pick = min if timed else max
+    pb = pick(x for _, x in rows)
+    sb = pick(x for hd, x in rows if hd[:4] == d[:4])
+    pct = (lambda best: 100.0 * best / me) if timed else (lambda best: 100.0 * me / best)
+    return {'timed': timed, 'key': key, 'pb': pb, 'sb': sb, 'pct_pb': pct(pb), 'pct_sb': pct(sb), 'n': len(rows),
+            'series': sorted(rows)}
+
+
 def slug(s: str) -> str:
     return re.sub(r'[^a-z0-9]+', '_', s.lower()).strip('_')[:40]
 
@@ -331,11 +355,37 @@ class CompetitionAdapter(_TypedAdapter):
             out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {esc(SPORT_LABEL[e["sport"]])} · {esc(e["event"])}</h3>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"][m.metric_id])} {esc(m.unit)}']
                                                          for m in METRICS if sess['values'].get(m.metric_id) is not None]))
+            out.append(self._best_html(a.get('_history_sessions') or [], sess))
         out.append('<div class="card"><strong>How to read it.</strong> The result and the movement are compared with the '
                    'athlete\'s own baseline performances of the same event. Video angles are 2D estimates: a change of a few '
                    'degrees can come from the camera. For running, P03 also compares the stride with the published '
                    'running-form reference.</div>')
         return ''.join(out)
+
+
+    @staticmethod
+    def _best_html(hist, sess):
+        b = best_marks(hist, sess)
+        if not b:
+            return ''
+        unit = 's' if b['timed'] else 'kg'
+        what = 'time' if b['timed'] else 'estimated 1RM (a single counts as the 1RM)'
+        out = (f'<p><strong>{b["pct_pb"]:.1f} % of personal best</strong> ({num(b["pb"])} {unit}) and <strong>{b["pct_sb"]:.1f} % '
+               f'of season best</strong> ({num(b["sb"])} {unit}; season = calendar year), from {b["n"]} result(s) of this event '
+               f'on file. 100 % = equals the best. Based on the {what}. Shown, not flagged.</p>')
+        if len(b['series']) >= 2:
+            from datetime import date as _d
+            d0 = _d.fromisoformat(b['series'][0][0])
+            x = lambda dd: (_d.fromisoformat(dd) - d0).days
+            best, run = [], None
+            for dd, v in b['series']:
+                run = v if run is None else (min(run, v) if b['timed'] else max(run, v))
+                best.append((x(dd), run))
+            out += render.line_svg([(x(dd), v) for dd, v in b['series']], title='Results over time and the best so far',
+                                   x_label=f'Days since {b["series"][0][0]}', y_label=f'{what.split(" (")[0].capitalize()} ({unit})',
+                                   dots=True, overlays=[best])
+            out += '<p class="note">Dots: results of this event on file. Dashed: the personal best up to each date.</p>'
+        return out
 
 
 ADAPTER = CompetitionAdapter()

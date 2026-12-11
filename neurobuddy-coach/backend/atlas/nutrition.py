@@ -51,7 +51,9 @@ METRICS = (
                     'kcal/kg FFM'),
        MetricConfig('diet.carb_g', 'Carbohydrate', 'g'), MetricConfig('diet.carb_g_per_kg', 'Carbohydrate per kg body weight', 'g/kg'),
        MetricConfig('diet.protein_g', 'Protein', 'g'), MetricConfig('diet.protein_g_per_kg', 'Protein per kg body weight', 'g/kg'),
-       MetricConfig('diet.fat_g', 'Fat', 'g'), MetricConfig('diet.fat_pct_energy', 'Fat, share of energy', '%')]
+       MetricConfig('diet.fat_g', 'Fat', 'g'), MetricConfig('diet.fat_pct_energy', 'Fat, share of energy', '%'),
+       MetricConfig('diet.caffeine_mg_per_kg', 'Caffeine per kg body weight (foods entered; shown, not flagged)', 'mg/kg',
+                    descriptive=True)]
     + [MetricConfig(f'diet.{k}', LABEL[k][0], LABEL[k][1]) for k in OTHER]
 )
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in METRICS})
@@ -96,6 +98,8 @@ DRI_NOTE = {'sodium_mg': 'Chronic-disease risk reduction intake 2,300 mg/day for
             'vit_d_ug': 'Food is a minor source of vitamin D; sun exposure is not counted here.',
             'caffeine_mg': 'Up to about 400 mg/day is not associated with adverse effects in healthy adults (EFSA 2015).'}
 SPORT = {   # metric: (low, high, text) from Thomas, Erdman & Burke 2016 and Jager et al. 2017
+    'diet.caffeine_mg_per_kg': (3, 6, 'Performance studies mostly use 3-6 mg/kg about 60 min before exercise (ISSN position '
+                                'stand, Guest et al. 2021); counts caffeine in the foods entered only, not tablets or gels.'),
     'diet.carb_g_per_kg': (3, 12, 'Daily carbohydrate 3-5 g/kg for light, 5-7 moderate, 6-10 high, 8-12 very high training '
                                   'load (Thomas, Erdman & Burke 2016).'),
     'diet.protein_g_per_kg': (1.2, 2.0, 'Daily protein about 1.2-2.0 g/kg for athletes (Thomas et al. 2016); 1.4-2.0 g/kg '
@@ -104,6 +108,47 @@ SPORT = {   # metric: (low, high, text) from Thomas, Erdman & Burke 2016 and Jag
     'diet.ea_kcal_per_kg_ffm': (30, 45, 'About 45 kcal/kg FFM supports energy balance; under 30 is the usual low-energy-'
                                         'availability line (REDs consensus, Mountjoy et al. 2023).'),
 }
+
+
+MULTI_DAY_WINDOW = 7
+MULTI_DAY_KEYS = ['diet.energy_kcal', 'diet.energy_kcal_per_kg', 'diet.carb_g_per_kg', 'diet.protein_g_per_kg',
+                  'diet.fat_pct_energy', 'diet.ea_kcal_per_kg_ffm']
+
+
+def multi_day_means(sess, hist, keys, window=MULTI_DAY_WINDOW):
+    """For each key: mean, n, min, max over the days on file in the `window` days ending on this session's date (one value
+    per date; MIN_DAYS_PCT+ days needed). A few days describe usual intake far better than one (NASEM 2000)."""
+    from datetime import date as _d
+    d_end = str(sess.get('date') or '')[:10]
+    if len(d_end) != 10:
+        return {}
+    end = _d.fromisoformat(d_end)
+    out = {}
+    for k in keys:
+        by_day = {}
+        for h in list(hist) + [sess]:
+            d, x = str(h.get('date') or '')[:10], (h.get('values') or {}).get(k)
+            if len(d) == 10 and x is not None and 0 <= (end - _d.fromisoformat(d)).days < window:
+                by_day[d] = float(x)
+        if len(by_day) >= MIN_DAYS_PCT:
+            vals = list(by_day.values())
+            out[k] = {'mean': sum(vals) / len(vals), 'n': len(vals), 'min': min(vals), 'max': max(vals)}
+    return out
+
+
+def multi_day_html(sess, hist):
+    keys = MULTI_DAY_KEYS + [f'diet.{k}' for k in OTHER]
+    res = multi_day_means(sess, hist, keys)
+    if not res:
+        return ('<p class="note">Multi-day averages: need ' + str(MIN_DAYS_PCT) + '+ days entered within the last '
+                + str(MULTI_DAY_WINDOW) + ' days.</p>')
+    unit = {m.metric_id: (m.label, m.unit) for m in METRICS}
+    rows = [[esc(unit[k][0]), f'{num(r["mean"])} {esc(unit[k][1])}', str(r['n']), f'{num(r["min"])} to {num(r["max"])}']
+            for k, r in res.items()]
+    return ('<h3>Multi-day averages (last ' + str(MULTI_DAY_WINDOW) + ' days)</h3>'
+            + render.table(['Nutrient', 'Mean per day', 'Days', 'Lowest to highest day'], rows)
+            + '<p class="note">Usual intake is better described by several days than by one (NASEM, Dietary Reference Intakes: '
+              'Applications in Dietary Assessment, 2000). Shown for context, not flagged.</p>')
 
 
 def weight_means(days: list[tuple[str, float]], window: int = WEIGHT_MEAN_DAYS) -> list[tuple[str, float]]:
@@ -251,6 +296,8 @@ class NutritionAdapter(_TypedAdapter):
             v['diet.fat_pct_energy'] = fat * 9 / kcal * 100
         for k in OTHER:
             v[f'diet.{k}'] = ok(k)
+        if v.get('diet.caffeine_mg') is not None:
+            v['diet.caffeine_mg_per_kg'] = v['diet.caffeine_mg'] / bm
         if skipped:
             notes.append('Not computed for this day because foods without a value in the table make up more than 10 % of the '
                          'grams: ' + ', '.join(skipped) + '.')
@@ -295,7 +342,8 @@ class NutritionAdapter(_TypedAdapter):
             rows = []
             for mid in ('body.mass_kg', *[f'body.fat_pct_{m}' for m in BF_METHODS], 'diet.energy_kcal', 'diet.energy_kcal_per_kg',
                         'diet.ea_kcal_per_kg_ffm',
-                        'diet.carb_g', 'diet.carb_g_per_kg', 'diet.protein_g', 'diet.protein_g_per_kg', 'diet.fat_g', 'diet.fat_pct_energy'):
+                        'diet.carb_g', 'diet.carb_g_per_kg', 'diet.protein_g', 'diet.protein_g_per_kg', 'diet.fat_g', 'diet.fat_pct_energy',
+                        'diet.caffeine_mg_per_kg'):
                 if v.get(mid) is None:
                     continue
                 m = next(x for x in METRICS if x.metric_id == mid)
@@ -303,6 +351,7 @@ class NutritionAdapter(_TypedAdapter):
                 rows.append([esc(m.label), f'{num(v[mid])} {esc(m.unit)}', esc(ctx)])
             out.append(render.table(['Value', 'Result', 'Sport-nutrition context (not a target)'], rows))
             out.append(weight_trend_html(sess, hist))
+            out.append(multi_day_html(sess, hist))
             out.append('<h3>Vitamins, minerals and other nutrients</h3>')
             mrows = []
             for k in OTHER:

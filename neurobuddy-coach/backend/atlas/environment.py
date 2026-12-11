@@ -141,6 +141,16 @@ def adapt_days(zones: float, direction: str) -> float:
     return float(tab[-1][1])
 
 
+def jetlag_curve(zones: float, est_days: float, step: float = 0.5) -> list[tuple[float, float]]:
+    """Estimated body-clock misalignment left (hours) by day after arrival: the time shift falls in a straight line to 0
+    over Roach & Sargent's adaptation days (their schedule gives the total, not the shape; a straight line is the simplest
+    reading of it)."""
+    if not est_days or zones < JETLAG_MIN_ZONES:
+        return []
+    n = int(math.ceil(est_days / step))
+    return [(round(k * step, 2), round(max(0.0, zones * (1 - k * step / est_days)), 3)) for k in range(n + 1)]
+
+
 def _local(dt_text: str, tz: str, label: str) -> datetime:
     try:
         d = datetime.fromisoformat(str(dt_text).strip())
@@ -660,11 +670,39 @@ class EnvironmentAdapter(_TypedAdapter):
                     ['Time shift', f'{fl["shift_h"]:+g} h ({esc(fl["direction"])})'],
                     ['Days since arrival', num(fl['days_since'])],
                     ['Estimated days of adjustment left', num(fl['days_left'])]]))
+                out.append(self._jetlag_html(fl, a.get('_history_sessions') or [], sess))
         out.append('<div class="card"><strong>Context, not a diagnosis.</strong> Weather comes from the nearest station, a '
                    'reanalysis or a forecast for the city, not a reading at the venue, and the '
                    'heat measures are estimates; jet-lag days are a rule of thumb. Read them with the athlete\'s sleep, '
                    'wellness and performance results from the other pipelines.</div>')
         return ''.join(out)
+
+
+    @staticmethod
+    def _jetlag_html(fl, hist, sess):
+        curve = jetlag_curve(fl['zones'], fl['est_days'])
+        if not curve:
+            return ''
+        mark = []
+        if fl.get('days_since') is not None and 0 <= fl['days_since'] <= curve[-1][0]:
+            ds = fl['days_since']
+            mark = [(ds, max(0.0, fl['zones'] * (1 - ds / fl['est_days'])))]
+        ratings = []
+        for h in list(hist) + [sess]:
+            hf = ((h.get('detail') or {}).get('flight')) or {}
+            r = (((h.get('detail') or {}).get('entry')) or {}).get('jet_lag_rating')
+            if hf.get('arrive') == fl['arrive'] and hf.get('to') == fl['to'] and r is not None and hf.get('days_since') is not None:
+                ratings.append((hf['days_since'], r))
+        out = ('<h3>Jet-lag recovery, day by day</h3>'
+               + render.line_svg(curve, title='Estimated body-clock shift left', x_label='Days after arrival',
+                                 y_label='Hours of shift left (estimate)', markers=mark)
+               + f'<p class="note">{fl["zones"]:g} time zones {esc(fl["direction"])}: about {fl["est_days"]:g} days to adjust '
+                 '(Roach &amp; Sargent 2019, which assumes timed light and melatonin; without them it can take longer). The line '
+                 'falls evenly over those days; the red dot is this day. Shown, not flagged.</p>')
+        if ratings:
+            out += render.table(['Day after arrival', 'Jet-lag rating (0-10)'],
+                                [[num(dd), num(rr)] for dd, rr in sorted(set(ratings))])
+        return out
 
 
 ADAPTER = EnvironmentAdapter()

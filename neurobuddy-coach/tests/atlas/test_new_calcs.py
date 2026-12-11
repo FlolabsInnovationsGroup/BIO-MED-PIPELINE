@@ -236,3 +236,31 @@ def test_wellness_z_and_raster_rows():
     z = rc.wellness_z(days, ['mood', 'fatigue'])
     assert z[('mood', '2026-11-03')] == pytest.approx(1.0) and ('fatigue', '2026-11-01') not in z
     assert rc.sleep_raster_rows([('2026-11-02', 23 * 60, 7 * 60)]) == [('2026-11-02', 300.0, 780.0)]
+
+
+def test_caffeine_per_kg_and_multi_day_means():
+    from backend.atlas import nutrition as nu
+    hist = [{'date': '2026-11-01', 'values': {'diet.energy_kcal': 2000}}, {'date': '2026-11-03', 'values': {'diet.energy_kcal': 2600}},
+            {'date': '2026-10-20', 'values': {'diet.energy_kcal': 9999}}]           # outside the 7 days
+    sess = {'date': '2026-11-05', 'values': {'diet.energy_kcal': 2300}}
+    r = nu.multi_day_means(sess, hist, ['diet.energy_kcal'])['diet.energy_kcal']
+    assert r['n'] == 3 and r['mean'] == pytest.approx(2300) and (r['min'], r['max']) == (2000, 2600)
+    assert nu.multi_day_means(sess, hist[:1], ['diet.energy_kcal']) == {}            # 2 days only
+
+
+def test_jetlag_curve():
+    from backend.atlas import environment as env
+    c = env.jetlag_curve(6, 6.0, step=1.0)
+    assert c[0] == (0.0, 6.0) and c[3] == (3.0, 3.0) and c[-1] == (6.0, 0.0)
+    assert env.jetlag_curve(2, 0.0) == []
+
+
+def test_pb_and_season_best():
+    from backend.atlas import competition as cp
+    hist = [{'date': '2025-06-01', 'values': {'comp.time_s': 900.0}}, {'date': '2026-03-01', 'values': {'comp.time_s': 950.0}},
+            {'date': '2026-12-30', 'values': {'comp.time_s': 800.0}}]               # after this result: ignored
+    b = cp.best_marks(hist, {'date': '2026-06-01', 'values': {'comp.time_s': 1000.0}})
+    assert b['pb'] == 900 and b['sb'] == 950 and b['pct_pb'] == pytest.approx(90.0) and b['pct_sb'] == pytest.approx(95.0)
+    lift = cp.best_marks([{'date': '2026-01-01', 'values': {'comp.e1rm_kg': 200.0}}],
+                         {'date': '2026-02-01', 'values': {'comp.e1rm_kg': 180.0}})
+    assert lift['pct_pb'] == pytest.approx(90.0)
