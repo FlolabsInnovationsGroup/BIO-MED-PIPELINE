@@ -76,6 +76,24 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'force', 'label': 'Instrumented treadmill / force plate', 'formats': 'CSV', 'status': 'planned',
          'columns': 'needs a force threshold method for contact; would replace video contact time when present'},
     ],
+    ('P03', 'lifting'): [
+        {'id': 'video', 'label': 'Side-view lifting video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
+         'status': 'supported', 'columns': 'one athlete, whole body in frame, camera still at hip height, at least one full rep; values: deepest knee and hip flexion, largest trunk lean. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+        {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
+         'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
+    ],
+    ('P03', 'cycling'): [
+        {'id': 'video', 'label': 'Side-view cycling video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
+         'status': 'supported', 'columns': 'rider and bike in frame, camera still, at least a few pedal strokes; values: knee flexion at the bottom and top of the stroke. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+        {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
+         'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
+    ],
+    ('P03', 'swimming'): [
+        {'id': 'video', 'label': 'Side-view swimming video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
+         'status': 'supported', 'columns': 'above-water side view, camera still, at least 3 full strokes; value: stroke rate only (no joint angles in water). Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+        {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
+         'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
+    ],
     ('P04', 'strength'): [
         {'id': 'form', 'label': 'Entry form (exercise dropdown + weight)', 'formats': 'typed in the app', 'status': 'supported',
          'columns': 'exercise, date, weight (kg), optional reps; one session per entry, no files'},
@@ -137,8 +155,8 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
     ('P11', 'event'): [
         {'id': 'form', 'label': 'Performance typed in the app + optional video', 'formats': 'typed; MP4 / MOV / AVI / WEBM',
          'status': 'supported',
-         'columns': 'sport, event, distance and time or weight and reps; side-view video analysed for running, cycling and '
-                    'lifting (swimming stored only)'},
+         'columns': 'sport, event, distance and time or weight and reps; side-view video analysed for running, cycling, '
+                    'lifting and swimming (stroke rate only), the same engine as P03 training form'},
         {'id': 'results', 'label': 'Race result services and GPS files', 'formats': 'FIT / GPX / results APIs', 'status': 'planned',
          'columns': 'needs connectors'},
     ],

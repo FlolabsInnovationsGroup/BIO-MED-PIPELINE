@@ -156,7 +156,7 @@ def classify(name: str, head: bytes, tail: bytes = b'', whole=None) -> dict:
     low = name.lower()
     ext = '.' + low.rsplit('.', 1)[-1] if '.' in low else ''
     if ext in VIDEO:
-        return {'kind': 'file', 'parts': ['P03/gait', 'P04/sprint', 'P04/endurance', 'P11/event'], 'date': video_date(head, tail), 'what': 'a video'}
+        return {'kind': 'file', 'parts': ['P03/gait', 'P03/lifting', 'P03/cycling', 'P03/swimming', 'P04/sprint', 'P04/endurance', 'P11/event'], 'date': video_date(head, tail), 'what': 'a video'}
     if ext in EXPORT_EXT:
         return {'kind': 'export', 'parts': [], 'date': None, 'what': 'an app export'}
     if ext == '.pdf':
