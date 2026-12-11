@@ -62,6 +62,8 @@ METRICS = [
     MetricConfig('sprint.pmax_w_kg', 'Pmax, maximal horizontal power', 'W/kg'),
     MetricConfig('sprint.rfmax_pct', 'RFmax, maximal ratio of forces', '%'),
     MetricConfig('sprint.drf_pct', 'DRF, decrease in ratio of forces', '% per m/s', pct_meaningful=False),
+    MetricConfig('sprint.sfv', 'Force-velocity slope SFv = -F0 / V0 (shown, not flagged)', 'N/kg per m/s',
+                 pct_meaningful=False, descriptive=True),
     MetricConfig('sprint.step_freq_hz', 'Step frequency (video)', 'steps/s'),
     MetricConfig('sprint.step_length_m', 'Step length (video + vmax)', 'm'),
     MetricConfig('sprint.contact_time_ms', 'Ground contact time (video)', 'ms'),
@@ -70,7 +72,7 @@ METRICS = [
     MetricConfig('sprint.knee_flex_contact_deg', 'Knee flexion at contact (video)', 'deg', pct_meaningful=False),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in METRICS})
-KIND_BY_METRIC.update({'sprint.time_s': 'measured', 'sprint.vmax_m_s': 'modelled', 'sprint.tau_s': 'modelled',
+KIND_BY_METRIC.update({'sprint.sfv': 'modelled', 'sprint.time_s': 'measured', 'sprint.vmax_m_s': 'modelled', 'sprint.tau_s': 'modelled',
                        'sprint.f0_n_kg': 'modelled', 'sprint.v0_m_s': 'modelled', 'sprint.pmax_w_kg': 'modelled',
                        'sprint.rfmax_pct': 'modelled', 'sprint.drf_pct': 'modelled'})
 
@@ -160,6 +162,24 @@ MODEL_METRICS = ('sprint.vmax_m_s', 'sprint.tau_s', 'sprint.f0_n_kg', 'sprint.v0
                  'sprint.rfmax_pct', 'sprint.drf_pct')
 
 
+def fv_slope(f0, v0):
+    """Slope of the horizontal force-velocity line, SFv = -F0 / V0 (Samozino et al., Scand J Med Sci Sports 2016;
+    26:648-658). More negative = more force-oriented, less negative = more velocity-oriented. Shown, not flagged: there
+    is no agreed optimal horizontal profile, so it describes the profile rather than judging it."""
+    return -f0 / v0 if f0 and v0 else None
+
+
+def split_residuals(points, m):
+    """[(distance, measured time, model time, measured - model)] with the model on the same clock as the measured times
+    (the fitted start delay is taken off again)."""
+    out = []
+    for dist, t in points:
+        mt = _model_time(dist, m)
+        mt = mt - m.get('shift_s', 0.0) if mt is not None else None
+        out.append((dist, t, mt, t - mt if mt is not None else None))
+    return out
+
+
 def analyse_entry(e: dict) -> dict:
     vals = {m.metric_id: None for m in METRICS}
     vals['sprint.time_s'] = e['time_s']
@@ -178,7 +198,7 @@ def analyse_entry(e: dict) -> dict:
                             p_torr=e['pressure_torr'] or 760.0, wind=e['wind_m_s'], t_end=pts[-1][1], fit_shift=shift)
         vals.update({'sprint.vmax_m_s': model['vmax'], 'sprint.tau_s': model['tau'], 'sprint.f0_n_kg': model['f0'],
                      'sprint.v0_m_s': model['v0'], 'sprint.pmax_w_kg': model['pmax'], 'sprint.rfmax_pct': model['rfmax'],
-                     'sprint.drf_pct': model['drf']})
+                     'sprint.drf_pct': model['drf'], 'sprint.sfv': fv_slope(model['f0'], model['v0'])})
         if not model['drag']:
             notes.append('No height or body mass: air resistance is left out of the force values (F0, Pmax, RF are slightly lower).')
         if e['distance_m'] < 30:
@@ -360,8 +380,18 @@ class SprintAdapter(Adapter):
             d = sess['detail']
             e, m = d['entry'], d['model']
             out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {num(e["distance_m"])} m, {esc(e["start"])} start, {esc(e["timing"])}</h3>')
-            out.append(render.table(['Position (m)', 'Time used (s)', 'Model time (s)' if m else ''],
-                                    [[num(p[0]), num(p[1]), num(_model_time(p[0], m)) if m else ''] for p in d['points']]))
+            res = split_residuals(d['points'], m) if m else [(p[0], p[1], None, None) for p in d['points']]
+            out.append(render.table(['Position (m)', 'Time used (s)'] + (['Model time (s)', 'Measured minus model (s)'] if m else []),
+                                    [[num(r[0]), num(r[1])] + ([num(r[2]), f'{r[3]:+.3f}' if r[3] is not None else '-'] if m else [])
+                                     for r in res]))
+            if m:
+                sh = m.get('shift_s', 0.0)
+                curve = [(round(t - sh, 2), float(position(t, m['vmax'], m['tau']))) for t, _ in m['curve'] if t - sh >= 0]
+                out.append(render.line_svg([(r[1], r[0]) for r in res], title='Timed positions and the sprint model',
+                                           x_label='Time (s)', y_label='Distance (m)', dots=True, overlays=[curve]))
+                out.append('<p class="note">Dots: the measured splits and finish. Dashed: the fitted model. The table shows '
+                           'each split\'s time minus the model time; a split far off the others (more than about 0.05 s) '
+                           'points to a timing or gate problem rather than the athlete.</p>')
             out.append(render.table(['Value', 'Result'], [[esc(x.label), f'{num(sess["values"].get(x.metric_id))} {esc(x.unit)}']
                                                           for x in METRICS if sess['values'].get(x.metric_id) is not None]))
             if m:

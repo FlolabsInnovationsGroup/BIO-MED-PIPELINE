@@ -15,6 +15,8 @@ Methods:
   Med Open 2015;1:8). Lower is more economical. Typical day-to-day variation 1.3-5 %.
 - Critical speed and D' (shown, not flagged): least-squares line distance = CS x time + D' through 2+ race or time-trial
   efforts of 2-20 min within 60 days (durations at least 2 min apart; Jones et al., Med Sci Sports Exerc 2010;42:1876-1890).
+- Personal race-time exponent (shown): slope of ln(time) on ln(distance) through 2+ race or time-trial efforts of
+  1.5-42.2 km within 365 days (longest at least 1.5 x the shortest); Vickers & Vertosick 2016.
 - Without oxygen uptake, true running economy cannot be measured. Atlas then shows a heart-rate PROXY:
   metres per heartbeat = speed (m/min) / mean heart rate (bpm). Running faster at the same heart rate on a
   comparable run suggests better fitness or economy, but heart rate also changes with heat, hydration, fatigue,
@@ -30,6 +32,8 @@ Methods:
   with lower energy cost; still, no single technique is economical for everyone (Moore, Sports Med 2016).
 """
 from __future__ import annotations
+
+import math
 
 from pathlib import Path
 
@@ -103,7 +107,26 @@ def critical_speed(efforts):
     return {'cs_m_s': cs, 'd_prime_m': dp, 'r2': r2, 'n': n}
 
 
-def _cs_efforts(hist, sessions):
+EXP_WINDOW_DAYS, EXP_MIN_RATIO = 365, 1.5
+
+
+def personal_exponent(efforts):
+    """efforts [(distance_m, time_s)] -> {'b', 'n', 'r2'}: slope of ln(time) on ln(distance), the athlete's own version of
+    Riegel's 1.06 (Vickers & Vertosick, BMC Sports Sci Med Rehabil 2016;8:27: two prior races predicted better than the
+    fixed exponent). Needs 2+ efforts whose longest distance is 1.5+ times the shortest."""
+    pts = [(math.log(d), math.log(t)) for d, t in efforts if d and t and d > 0 and t > 0]
+    if len(pts) < 2 or math.exp(max(x for x, _ in pts) - min(x for x, _ in pts)) < EXP_MIN_RATIO:
+        return None
+    n = len(pts)
+    mx, my = sum(x for x, _ in pts) / n, sum(y for _, y in pts) / n
+    sxx = sum((x - mx) ** 2 for x, _ in pts)
+    b = sum((x - mx) * (y - my) for x, y in pts) / sxx
+    ss = sum((y - my) ** 2 for _, y in pts)
+    res = sum((y - (my + b * (x - mx))) ** 2 for x, y in pts)
+    return {'b': b, 'n': n, 'r2': 1 - res / ss if n >= 3 and ss else None}
+
+
+def _cs_efforts(hist, sessions, window=None):
     """Race / time-trial entries within CS_WINDOW_DAYS before the newest one; one per (date, distance)."""
     from datetime import date as _d
     rows = {}
@@ -115,7 +138,7 @@ def _cs_efforts(hist, sessions):
     if not rows:
         return []
     last = max(_d.fromisoformat(d) for d, _, _ in rows.values())
-    return sorted(r for r in rows.values() if 0 <= (last - _d.fromisoformat(r[0])).days <= CS_WINDOW_DAYS)
+    return sorted(r for r in rows.values() if 0 <= (last - _d.fromisoformat(r[0])).days <= (window or CS_WINDOW_DAYS))
 
 
 def clean_entry(e: dict) -> dict:
@@ -322,7 +345,27 @@ class EnduranceAdapter(Adapter):
                       'also moves with heat, fatigue and terrain, and video technique indicators linked with economy in '
                       'trained runners (Folland et al. 2017).') + '</div>')
         out.append(self._cs_html(a))
+        out.append(self._exponent_html(a))
         return ''.join(out)
+
+    @staticmethod
+    def _exponent_html(a):
+        effs = [(dist, t, d) for d, t, dist in _cs_efforts(a.get('_history_sessions') or [], a['sessions'], EXP_WINDOW_DAYS)
+                if 1500 <= dist <= 42195]
+        fit = personal_exponent([(dist, t) for dist, t, _ in effs])
+        if not fit:
+            return ''
+        dist, t, d = max(effs, key=lambda x: x[2])
+        pred = t * (10000.0 / dist) ** fit['b']
+        h, r = divmod(int(round(pred)), 3600)
+        clock = f'{h}:{r // 60:02d}:{r % 60:02d}' if h else f'{r // 60}:{r % 60:02d}'
+        return ('<div class="card"><strong>Personal race-time exponent (shown, not flagged).</strong> '
+                f'From {fit["n"]} race or time-trial efforts of 1.5-42.2 km in the last {EXP_WINDOW_DAYS} days: time grows with '
+                f'distance to the power <strong>{fit["b"]:.3f}</strong> (Riegel\'s fixed value is 1.06; lower = holds speed '
+                'better over longer distances)' + (f', R\u00b2 {fit["r2"]:.3f}' if fit['r2'] is not None else '')
+                + f'. With it, the {esc(d)} effort ({num(dist)} m in {num(t)} s) equals about {clock} for 10 km. Two races '
+                'predict better than the fixed exponent (Vickers &amp; Vertosick 2016), but only for distances near the '
+                'ones raced.</div>')
 
     @staticmethod
     def _cs_html(a):

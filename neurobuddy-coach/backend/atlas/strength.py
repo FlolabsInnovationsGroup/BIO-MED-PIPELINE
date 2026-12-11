@@ -10,7 +10,8 @@ Methods:
 - Weight lifted: the weight entered for the session (for pull-ups, chin-ups and dips: the ADDED weight). This is
   the main value compared with the baselines.
 - Only when the repetitions are entered: estimated one-repetition maximum (e1RM) from the best set with 1 to 10 repetitions:
-  Epley (1985): e1RM = load x (1 + reps / 30); Brzycki (1993): e1RM = load x 36 / (37 - reps).
+  Epley (1985): e1RM = load x (1 + reps / 30); Brzycki (1993): e1RM = load x 36 / (37 - reps). Both are shown as
+  a range (lower to upper) and the trend chart draws the band between them.
   A single (reps = 1) is the 1RM itself. Prediction is reasonably accurate up to about 10 repetitions to failure
   (Mayhew et al., J Strength Cond Res 2008;22:1570-1577); sets of more than 10 reps get no e1RM.
 - Repetitions in reserve: the formulas assume the set went to failure. When RPE is given (6 to 10 on the
@@ -72,6 +73,35 @@ def exercise_key(raw) -> str:
     if key.startswith('other_') and 6 < len(key) <= 40 and key.replace('_', '').isalnum():
         return key    # custom exercise from the form ("other_<name>"): treated as a barbell/machine lift
     raise AdapterInputError(f'Unknown exercise {str(raw)[:30]!r}. Pick one from the list or "other_<name>".')
+
+
+def e1rm_range(values):
+    """(lower, upper) of the Epley and Brzycki estimates, or None when either is missing."""
+    a, b = values.get('strength.e1rm_epley_kg'), values.get('strength.e1rm_brzycki_kg')
+    return (min(a, b), max(a, b)) if a is not None and b is not None else None
+
+
+def e1rm_trend_html(hist, sessions):
+    """Trend of the e1RM shown as a band between the two formulas, by date (2+ dated sessions)."""
+    from datetime import date as _d
+    rows = {}
+    for s in list(hist) + list(sessions):
+        r, d = e1rm_range(s.get('values') or {}), str(s.get('date') or '')[:10]
+        if r and len(d) == 10:
+            rows[d] = r
+    if len(rows) < 2:
+        return ''
+    ds = sorted(rows)
+    d0 = _d.fromisoformat(ds[0])
+    x = lambda d: (_d.fromisoformat(d) - d0).days
+    lo = [(x(d), rows[d][0]) for d in ds]
+    hi = [(x(d), rows[d][1]) for d in ds]
+    return (render.multi_line_svg([{'points': lo, 'label': 'lower estimate', 'color': '#7fb2ff'},
+                                   {'points': hi, 'label': 'upper estimate', 'color': '#ffb36b'}],
+                                  title='Estimated 1RM over time (range of two formulas)', x_label=f'Days since {ds[0]}',
+                                  y_label='Estimated 1RM (kg)', band=(lo, hi))
+            + '<p class="note">The shaded band spans the Epley and Brzycki estimates for each session, so the chart shows that '
+              'e1RM is an estimate, not a measured 1RM. Sessions with the same exercise only.</p>')
 
 
 def epley(load, reps):
@@ -232,6 +262,11 @@ class StrengthAdapter(Adapter):
                  for s in d['sets']]))
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"].get(m.metric_id))} {esc(m.unit)}']
                                                           for m in METRICS if sess['values'].get(m.metric_id) is not None]))
+            lo_hi = e1rm_range(sess['values'])
+            if lo_hi:
+                out.append(f'<p><strong>Estimated 1RM range: {num(lo_hi[0])} to {num(lo_hi[1])} kg</strong> (the two formulas '
+                           'disagree by this much; the true 1RM can lie outside it, more so above about 5 repetitions).</p>')
+        out.append(e1rm_trend_html(a.get('_history_sessions') or [], a['sessions']))
         return ''.join(out)
 
 

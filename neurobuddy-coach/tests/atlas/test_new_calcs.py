@@ -188,3 +188,28 @@ def test_stride_variability_known_answer():
     assert rows['Stride time']['right'] is None                    # only 4 strides
     assert rows['Peak knee flexion in contact']['left'] == pytest.approx(0)
     assert 'Ground contact time' not in rows                       # under 100 fps
+
+
+def test_sprint_fv_slope_and_split_residuals():
+    from backend.atlas import sprint
+    assert sprint.fv_slope(8.0, 10.0) == pytest.approx(-0.8) and sprint.fv_slope(None, 10) is None
+    m = {'vmax': 10.0, 'tau': 1.0, 'shift_s': 0.2}
+    # SYNTHETIC splits made from the model on the measured clock (model time minus the 0.2 s start delay): residuals 0
+    pts = [(d, sprint._model_time(d, m) - 0.2) for d in (10.0, 20.0, 30.0)]
+    assert all(abs(r[3]) < 1e-6 for r in sprint.split_residuals(pts, m))
+
+
+def test_e1rm_range():
+    from backend.atlas import strength
+    v = {'strength.e1rm_epley_kg': strength.epley(100, 5), 'strength.e1rm_brzycki_kg': strength.brzycki(100, 5)}
+    lo, hi = strength.e1rm_range(v)
+    assert lo == pytest.approx(100 * 36 / 32) and hi == pytest.approx(100 * (1 + 5 / 30))
+    assert strength.e1rm_range({'strength.e1rm_epley_kg': 110}) is None
+
+
+def test_personal_race_exponent():
+    from backend.atlas import endurance as en
+    # SYNTHETIC: T = 1000 x (D / 5000)^1.08 -> b = 1.08 exactly
+    fit = en.personal_exponent([(d, 1000 * (d / 5000) ** 1.08) for d in (3000, 5000, 10000)])
+    assert fit['b'] == pytest.approx(1.08) and fit['r2'] == pytest.approx(1)
+    assert en.personal_exponent([(5000, 1000), (6000, 1220)]) is None      # distances too close (ratio 1.2)
