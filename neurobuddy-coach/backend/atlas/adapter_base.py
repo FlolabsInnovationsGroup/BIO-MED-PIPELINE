@@ -220,7 +220,7 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     pairs.append(('Sessions in this shelf', len(a.get('sessions') or [])))
     body.append(render.kv(pairs))
     body.append('<h2>3. Measured and derived values</h2>')
-    body.append(adapter.values_html(a))
+    body.append(adapter.values_html({**a, '_history_sessions': ctx.get('history_sessions') or []}))
     body.append('<h2>4. Baseline and comparison</h2>')
     if not compared:
         body.append('<p><strong>Baseline: Not established.</strong> This is a single-dataset descriptive report; '
@@ -235,8 +235,8 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
         body.append(render.table(
             ['Date', 'Metric', 'Test', 'Baseline reference', 'Personal range (±SD threshold)', 'n', 'Model', 'Version'],
             [[esc(c.get('date') or ''), esc(c['label']), f'{esc((c.get("extra") or {}).get("censored") or num(c["value"]))} {esc(c["unit"])}', num(c.get('baseline')),
-              f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
-              esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
+              render.range_text(c.get('baseline_low'), c.get('baseline_high')),
+              esc(c.get('baseline_n')), model_text(c),
               f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
         for tr in ctx.get('trends') or []:
             body.append(render.trend_chart(tr))
@@ -275,6 +275,10 @@ def render_generic(adapter: Adapter, ctx: dict) -> str:
     body.append('<h2>8. Evidence identifiers for AI</h2>')
     body.append(render.evidence_table(ctx['evidence']))
     return render.page(ctx['title'], ''.join(body))
+
+
+def model_text(c: dict) -> str:
+    return 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)'
 
 
 def adapter_metric(adapter: Adapter, metric_id: str, ctx: dict | None = None) -> MetricConfig:

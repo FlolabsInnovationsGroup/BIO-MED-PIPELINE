@@ -37,6 +37,103 @@ def _hhmm(v, label) -> int:
     return h * 60 + m
 
 
+# ------------------------------------------------------------------ multi-day views added 2026-12-11 (new calculations)
+def _dated(hist, sess, key):
+    days = {}
+    for h in list(hist) + [sess]:
+        val, d = (h.get('values') or {}).get(key), str(h.get('date') or '')[:10]
+        if val is not None and len(d) == 10:
+            days[d] = float(val)
+    return sorted(days.items())
+
+
+def rolling_ln_rmssd(days: list[tuple[str, float]], window: int = 7) -> list[tuple[str, float, float | None, int]]:
+    """(date, lnRMSSD) -> (date, 7-day mean, CV % of lnRMSSD over the same days, n). Plews et al. 2012/2013: the weekly
+    mean and its coefficient of variation track adaptation better than single mornings. CV needs 3+ mornings."""
+    from datetime import date as _d
+    import statistics as st
+    pts = [(_d.fromisoformat(d), v) for d, v in days]
+    out = []
+    for d, _ in pts:
+        w = [v for d2, v in pts if 0 <= (d - d2).days < window]
+        mean = sum(w) / len(w)
+        cv = st.stdev(w) / mean * 100 if len(w) >= 3 and mean else None
+        out.append((d.isoformat(), mean, cv, len(w)))
+    return out
+
+
+def hrv_hr_pattern(lnr: list[tuple[str, float]], rhr: list[tuple[str, float]], window: int = 7) -> list[tuple[str, float, float, int]]:
+    """Buchheit 2014 (Front Physiol 5:73) HRV-HR pattern: for each morning, the 7-day mean of resting HR and of ln RMSSD,
+    as % difference from the mean of ALL mornings on file. Needs both values on the same mornings and 3+ mornings in
+    the window. Returns (date, % RHR change, % lnRMSSD change, n)."""
+    from datetime import date as _d
+    both = {d: (v, dict(rhr)[d]) for d, v in lnr if d in dict(rhr)}
+    if len(both) < 3:
+        return []
+    m_l = sum(v for v, _ in both.values()) / len(both)
+    m_h = sum(h for _, h in both.values()) / len(both)
+    pts = sorted((_d.fromisoformat(d), v, h) for d, (v, h) in both.items())
+    out = []
+    for d, _, _ in pts:
+        w = [(v, h) for d2, v, h in pts if 0 <= (d - d2).days < window]
+        if len(w) >= 3:
+            ml, mh = sum(v for v, _ in w) / len(w), sum(h for _, h in w) / len(w)
+            out.append((d.isoformat(), (mh - m_h) / m_h * 100, (ml - m_l) / m_l * 100, len(w)))
+    return out
+
+
+def wellness_z(days: dict[str, dict[str, float]], keys: list[str]) -> dict:
+    """days: date -> {item: value}. Within-athlete z for each item = (value - mean of all days) / SD (n-1), needs 3+ days
+    and SD > 0 for that item. -> {(item, date): z}."""
+    import statistics as st
+    out = {}
+    for k in keys:
+        vals = [d[k] for d in days.values() if d.get(k) is not None]
+        if len(vals) < 3 or st.stdev(vals) == 0:
+            continue
+        m, sd = st.fmean(vals), st.stdev(vals)
+        for dt, d in days.items():
+            if d.get(k) is not None:
+                out[(k, dt)] = (d[k] - m) / sd
+    return out
+
+
+def sleep_raster_rows(nights: list[tuple[str, int, int]]) -> list[tuple[str, float, float]]:
+    """(wake date, bed minute, wake minute) -> (date, start, end) in minutes after 18:00 the evening before."""
+    rows = []
+    for d, bed, wake in sorted(nights):
+        b = (bed - 1080) % 1440
+        rows.append((d, float(b), float(min(1440, b + (wake - bed) % 1440))))
+    return rows
+
+
+def sleep_regularity_index(nights: list[tuple[str, int, int]]) -> tuple[float | None, int]:
+    """nights: (wake date, bed minute after midnight, wake minute). Sleep Regularity Index (Phillips et al. 2017): the
+    chance of being in the same state (in bed / up) at two times 24 h apart, scaled to -100..100 (100 = identical days).
+    Computed over pairs of consecutive days that both have a night entered; time in bed stands in for sleep (typed).
+    -> (SRI, number of day pairs)."""
+    from datetime import date as _d, timedelta
+    asleep = {}
+    for wd, bed, wake in nights:
+        end = _d.fromisoformat(wd)
+        tib = (wake - bed) % 1440
+        start = wake - tib                       # minutes relative to midnight of the wake day (may be negative)
+        for m in range(start, wake):
+            day = end + timedelta(days=m // 1440)
+            asleep[(day, m % 1440)] = True
+    days = sorted({_d.fromisoformat(wd) for wd, *_ in nights})
+    same = total = pairs = 0
+    for d in days:
+        n = d + timedelta(days=1)
+        if n not in days:
+            continue
+        pairs += 1
+        for m in range(1440):
+            same += asleep.get((d, m), False) == asleep.get((n, m), False)
+            total += 1
+    return ((200.0 * same / total - 100.0) if total else None), pairs
+
+
 class _TypedAdapter(Adapter):
     """Shared intake for the P05 typed parts (one entry per shelf, no files to upload)."""
     pipeline_id = 'P05'
@@ -109,12 +206,12 @@ SLEEP_METRICS = [
     MetricConfig('sleep.efficiency_pct', 'Sleep efficiency (sleep / time in bed)', '%'),
     MetricConfig('sleep.latency_min', 'Time to fall asleep', 'min'),
     MetricConfig('sleep.awakenings', 'Awakenings', 'count'),
-    MetricConfig('sleep.quality_1_5', 'Sleep quality rating (1 poor - 5 excellent)', 'points'),
+    MetricConfig('sleep.quality_1_5', 'Sleep quality rating (1 poor - 5 excellent)', 'points', min_change=1.0),
     MetricConfig('sleep.midpoint_h', 'Sleep midpoint (hours after midnight)', 'h', pct_meaningful=False),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in SLEEP_METRICS})
-KIND_BY_METRIC.update({'sleep.time_in_bed_h': 'measured-derived', 'sleep.efficiency_pct': 'measured-derived',
-                       'sleep.midpoint_h': 'measured-derived'})
+KIND_BY_METRIC.update({'sleep.time_in_bed_h': 'self-reported-derived', 'sleep.efficiency_pct': 'self-reported-derived',
+                       'sleep.midpoint_h': 'self-reported-derived'})   # from typed clock times, not a device
 
 
 class SleepAdapter(_TypedAdapter):
@@ -175,7 +272,9 @@ class SleepAdapter(_TypedAdapter):
         notes = []
         v['sleep.time_in_bed_h'] = e['tib_min'] / 60
         mid = (e['bed_min'] + e['tib_min'] / 2) % 1440
-        v['sleep.midpoint_h'] = (mid - 1440 if mid > 720 else mid) / 60
+        # Wrap at 18:00, not noon: a day sleep after a night shift or a flight (midpoint 13:00) stays +13 h instead of
+        # jumping to -11 h; an early night (midpoint 23:30) is -0.5 h (review 2026-12-11).
+        v['sleep.midpoint_h'] = (mid - 1440 if mid >= 1080 else mid) / 60
         if e['sleep_h'] is not None:
             v['sleep.total_sleep_h'] = e['sleep_h']
             v['sleep.efficiency_pct'] = e['sleep_h'] * 60 / e['tib_min'] * 100
@@ -191,6 +290,28 @@ class SleepAdapter(_TypedAdapter):
         e = a['sessions'][0]['detail']['entry']
         return super().qc_rows(a) + [('Bedtime / wake time', f'{e["bedtime"]} / {e["wake_time"]}'), ('Where slept', e['setting'])]
 
+    def values_html(self, a):
+        out = super().values_html(a)
+        hist = a.get('_history_sessions') or []
+        nights = []
+        for h in list(hist) + list(a['sessions']):
+            e, d = (h.get('detail') or {}).get('entry') or {}, str(h.get('date') or '')[:10]
+            if len(d) == 10 and e.get('bed_min') is not None and e.get('wake_min') is not None:
+                nights.append((d, int(e['bed_min']), int(e['wake_min'])))
+        nights = list({n[0]: n for n in nights}.values())
+        if len(nights) >= 2:
+            out += ('<h3>Bed and wake times, night by night</h3>'
+                    + render.sleep_raster_svg([(d, b, e) for d, b, e in sleep_raster_rows(nights)][-60:],
+                                              title='Bed and wake times')
+                    + '<p class="note">Typed bedtimes and wake times (time in bed, not measured sleep). Bars that line up from '
+                      'night to night mean a regular schedule. Shown, not flagged.</p>')
+        sri, pairs = sleep_regularity_index(nights)
+        if sri is None:
+            return out + ('<p class="note">Sleep Regularity Index: needs nights on consecutive days (none on file yet).</p>')
+        return out + (f'<h3>Sleep regularity</h3><p>Sleep Regularity Index {num(sri)} over {pairs} pair(s) of consecutive '
+                      'days (100 = the same bed and wake times every day, 0 = random).</p><p class="note">Phillips et al., '
+                      'Sci Rep 2017: the chance of being in bed (or up) at the same clock time on consecutive days, from '
+                      'the typed bed and wake times, so time in bed stands in for sleep. Shown for context, not flagged.</p>')
 
 # ------------------------------------------------------------------ wellness questionnaire
 WELLNESS_ITEMS = [   # McLean et al. 2010: 1-5, higher = better
@@ -201,9 +322,8 @@ WELLNESS_ITEMS = [   # McLean et al. 2010: 1-5, higher = better
     ('mood', 'Mood', '1 highly annoyed / irritable - 5 very positive'),
 ]
 WELLNESS_METRICS = [MetricConfig('wellness.total', 'Wellness total (5-25, higher = better)', 'points')] + [
-    MetricConfig(f'wellness.{k}', f'{label} ({anchors})', 'points') for k, label, anchors in WELLNESS_ITEMS]
+    MetricConfig(f'wellness.{k}', f'{label} ({anchors})', 'points', min_change=1.0) for k, label, anchors in WELLNESS_ITEMS]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in WELLNESS_METRICS})
-
 
 class WellnessAdapter(_TypedAdapter):
     module_id, name, part, noun = 'wellness', 'Wellness', 'wellness', 'wellness questionnaire'
@@ -237,6 +357,27 @@ class WellnessAdapter(_TypedAdapter):
             out[k] = int(x)
         return out
 
+    def values_html(self, a):
+        out = super().values_html(a)
+        days = {}
+        for h in list(a.get('_history_sessions') or []) + list(a['sessions']):
+            d = str(h.get('date') or '')[:10]
+            if len(d) == 10:
+                days[d] = {k: (h.get('values') or {}).get(f'wellness.{k}') for k, _, _ in WELLNESS_ITEMS + [('total', '', '')]}
+        z = wellness_z(days, [k for k, _, _ in WELLNESS_ITEMS] + ['total'])
+        if not z:
+            return out
+        cols = sorted(days)[-42:]
+        labels = {k: lab for k, lab, _ in WELLNESS_ITEMS} | {'total': 'Total'}
+        cells = {(labels[k], d[5:]): v for (k, d), v in z.items() if d in cols}
+        return out + ('<h3>Wellness heatmap</h3>' + render.heatmap_svg(
+            [labels[k] for k, _, _ in WELLNESS_ITEMS] + ['Total'], [d[5:] for d in cols], cells,
+            title='Wellness by day and item (within-athlete z)', colors=('#ff6b6b', '#4cc38a'),
+            note='Green = better than this athlete usually rates, red = worse; stronger colour = further from usual (up to 3 SD).')
+            + '<p class="note">Each cell is that day\'s rating minus the athlete\'s mean of all mornings on file, divided by '
+              'the SD (needs 3+ mornings and some variation per item). A run of red across several items is the pattern to talk '
+              'about (Saw et al. 2016). Shown, not flagged.</p>')
+
     def values_for(self, e):
         v = {f'wellness.{k}': float(e[k]) for k, _, _ in WELLNESS_ITEMS}
         v['wellness.total'] = float(sum(e[k] for k, _, _ in WELLNESS_ITEMS))
@@ -251,7 +392,7 @@ SORENESS_ITEMS = [   # 0 = not sore at all, 10 = severely sore; higher = MORE so
     ('lower_body', 'Legs / lower body', False),
     ('upper_body', 'Upper body', False),
 ]
-SORENESS_METRICS = [MetricConfig(f'soreness.{k}', f'{label} (0 not sore - 10 severely sore)', 'points')
+SORENESS_METRICS = [MetricConfig(f'soreness.{k}', f'{label} (0 not sore - 10 severely sore)', 'points', min_change=2.0)
                     for k, label, _ in SORENESS_ITEMS]
 KIND_BY_METRIC.update({m.metric_id: 'self-reported' for m in SORENESS_METRICS})
 
@@ -302,7 +443,8 @@ class SorenessAdapter(_TypedAdapter):
 
 
 # ------------------------------------------------------------------ perceived recovery (PRS 0-10)
-RECOVERY_METRICS = [MetricConfig('recovery.prs', 'Perceived recovery (PRS, 0 very poorly - 10 very well recovered)', 'points')]
+RECOVERY_METRICS = [MetricConfig('recovery.prs', 'Perceived recovery (PRS, 0 very poorly - 10 very well recovered)', 'points',
+                                 min_change=2.0)]   # single 0-10 item: a flag needs 2 points or more (review 2026-12-11)
 KIND_BY_METRIC.update({'recovery.prs': 'self-reported'})
 PRS_ANCHORS = {0: 'very poorly recovered / extremely tired', 5: 'adequately recovered',
                10: 'very well recovered / highly energetic'}
@@ -499,6 +641,42 @@ class MorningHeartAdapter(_TypedAdapter):
             ('Position (from the shelf\'s compatibility key)', e['position']),
             ('Recording quality', rec['quality'])]
 
+    def values_html(self, a):
+        out = super().values_html(a)
+        days = _dated(a.get('_history_sessions') or [], a['sessions'][0], 'heart.ln_rmssd') if a['sessions'] else []
+        if len(days) < 3:
+            return out
+        roll = rolling_ln_rmssd(days)
+        from datetime import date as _d
+        d0 = _d.fromisoformat(days[0][0])
+        x = lambda d: (_d.fromisoformat(d) - d0).days
+        svg = render.line_svg([(x(d), v) for d, v in days], title='ln RMSSD and 7-day mean', x_label=f'Days since {days[0][0]}',
+                              y_label='ln RMSSD (ln ms)', dots=True, overlays=[[(x(d), m) for d, m, _, _ in roll]])
+        last = roll[-1]
+        cv = f'{last[2]:.1f} %' if last[2] is not None else 'needs 3 mornings in the week'
+        return out + ('<h3>Weekly HRV trend</h3>' + svg +
+                      f'<p>7-day mean ln RMSSD {num(last[1])} ({last[3]} morning(s)); week-to-week variation (CV) {cv}.</p>'
+                      '<p class="note">Dots: mornings on file. Dashed: mean of the mornings in the last 7 days. The weekly '
+                      'mean and its coefficient of variation follow training adaptation better than single mornings (Plews '
+                      'et al., Sports Med 2013). Shown for context, not flagged.</p>' + self._pattern_html(a))
+
+    @staticmethod
+    def _pattern_html(a):
+        hist, sess = a.get('_history_sessions') or [], a['sessions'][0]
+        pat = hrv_hr_pattern(_dated(hist, sess, 'heart.ln_rmssd'), _dated(hist, sess, 'heart.resting_hr_bpm'))
+        if not pat:
+            return ''
+        svg = render.scatter_svg([(x, y, f'{d}: resting HR {x:+.1f} %, ln RMSSD {y:+.1f} % ({n} mornings)') for d, x, y, n in pat],
+                                 title='HRV and resting heart rate pattern', x_label='Resting HR, 7-day mean vs all mornings (%)',
+                                 y_label='ln RMSSD, 7-day mean vs all mornings (%)',
+                                 quadrants=('HRV up, HR down: coping well', 'Both up', 'Both down: check fatigue (saturation)',
+                                            'HRV down, HR up: possible fatigue'))
+        d, x, y, _ = pat[-1]
+        return ('<h3>HRV and resting heart rate pattern</h3>' + svg +
+                f'<p>Latest week ({esc(d)}): resting HR {x:+.1f} %, ln RMSSD {y:+.1f} % against the mean of all mornings on file.</p>'
+                '<p class="note">Each dot is a rolling 7-day mean (red: latest). Reading HRV and resting HR together tells '
+                'apart patterns that one value alone hides (Buchheit, Front Physiol 2014). The labels are possibilities to '
+                'check with how the athlete feels and trains, not diagnoses. Shown, not flagged.</p>')
 
 # ------------------------------------------------------------------ recovery blood markers (typed lab results)
 BLOOD_MARKERS = [   # (field, catalogue key in P01 biomarkers, metric id, label, units offered)
@@ -519,7 +697,6 @@ BLOOD_METRICS = [
 KIND_BY_METRIC.update({m.metric_id: 'measured' for m in BLOOD_METRICS})
 KIND_BY_METRIC.update({'blood.t_c_ratio': 'measured-derived'})
 SAMPLE_TIMES = ('morning_fasted', 'after_training')
-
 
 class RecoveryBloodAdapter(_TypedAdapter):
     module_id, name, part, noun = 'recovery_blood', 'Recovery blood markers', 'recovery_blood', 'blood test'

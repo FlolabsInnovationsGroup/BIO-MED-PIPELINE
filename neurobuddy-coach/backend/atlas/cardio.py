@@ -16,6 +16,9 @@ Methods:
 - HRR30, HRR60, HRR120 = end-exercise HR minus HR 30, 60 and 120 s later (linear interpolation between
   samples). Each is computed only if the recording covers that time.
 - HR rise = exercise peak HR minus pre-exercise resting HR.
+- T30 (shown, not flagged) = -1 / slope of ln(HR) against time 10-40 s after exercise (Imai et al. 1994), with the
+  fitted curve drawn on the recovery chart. End-exercise HR as % of max (shown) = end HR / declared hr_max_bpm, else
+  / the test's peak: it shows whether two tests ended at the same intensity (Buchheit 2014).
 HRR depends strongly on exercise intensity, recovery posture (active, seated, supine) and time of day.
 Only tests with the same protocol (shelf protocol) are compared. Nothing here is a cardiac diagnosis.
 """
@@ -44,6 +47,8 @@ METRICS = [
     MetricConfig('hr.hrr60_bpm', 'HR recovery at 60 s (HRR60)', 'bpm'),
     MetricConfig('hr.hrr120_bpm', 'HR recovery at 120 s (HRR120)', 'bpm'),
     MetricConfig('hr.rise_bpm', 'HR rise (peak minus rest)', 'bpm'),
+    MetricConfig('hr.t30_s', 'T30, short-term HR recovery time constant (shown, not flagged)', 's', descriptive=True),
+    MetricConfig('hr.end_pct_max', 'End-exercise HR as % of max (shown, not flagged)', '%', descriptive=True),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in METRICS})
 KIND_BY_METRIC.update({'hr.end_exercise_bpm': 'measured'})
@@ -92,6 +97,39 @@ def parse(text: str) -> dict:
     return {'meta': meta, 'samples': samples}
 
 
+T30_FROM_S, T30_TO_S, T30_MIN_POINTS = 10.0, 40.0, 4
+
+
+def t30_fit(rec: list[tuple[float, float]], t_end: float) -> dict | None:
+    """T30 (Imai et al., J Am Coll Cardiol 1994;24:1529-1535): the negative reciprocal of the slope of the least-squares
+    line of ln(HR) against time from 10 to 40 s after exercise. Needs 4+ samples covering 20+ s of that window.
+    Returns {'t30_s', 'a', 'b'} with ln HR = a + b (t - t_end), or None."""
+    pts = [(t - t_end, math.log(h)) for t, h in rec if T30_FROM_S <= t - t_end <= T30_TO_S and h and h > 0]
+    if len(pts) < T30_MIN_POINTS or pts[-1][0] - pts[0][0] < 20.0:
+        return None
+    tm, ym = statistics.fmean(t for t, _ in pts), statistics.fmean(y for _, y in pts)
+    sxx = sum((t - tm) ** 2 for t, _ in pts)
+    b = sum((t - tm) * (y - ym) for t, y in pts) / sxx
+    if b >= 0:
+        return None
+    return {'t30_s': -1.0 / b, 'a': ym - b * tm, 'b': b}
+
+
+def end_pct_max(h_end, peak, declared_max=None):
+    """End-exercise HR as % of the declared HRmax, else of the test's own peak (Buchheit 2014: HRex is far more
+    reproducible than HRR, CV about 3 %, and tells whether two tests ended at the same intensity)."""
+    ref = declared_max or peak
+    return h_end / ref * 100.0 if h_end and ref else None
+
+
+def declared_hr_max(meta):
+    try:
+        v = float(meta.get('hr_max_bpm'))
+    except (TypeError, ValueError):
+        return None
+    return v if 120 <= v <= 230 else None
+
+
 def _at(points, t):
     for (ta, va), (tb, vb) in zip(points, points[1:]):
         if ta <= t <= tb:
@@ -127,6 +165,11 @@ def features(data: dict) -> dict:
                      'end-exercise HR and HRR not computed rather than guessed.')
     elif h_end is None:
         notes.append('No artifact-free HR in the last 10 s of exercise: end-exercise HR and HRR not computed.')
+    hrr_limited = bool(h_end is not None and vals['hr.exercise_peak_bpm'] and h_end < 0.9 * vals['hr.exercise_peak_bpm'])
+    if hrr_limited:
+        notes.append(f'HR at the end of exercise ({h_end:.0f} bpm) was under 90 % of the exercise peak '
+                     f'({vals["hr.exercise_peak_bpm"]:.0f} bpm): HRR starts from a lower HR, so HRR30/60/120 are not '
+                     'compared with the baseline (they depend on the HR they start from).')
     for lag, key in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm')):
         h = _at(after, t_end + lag) if after and after[-1][0] >= t_end + lag else None
         vals[key] = h_end - h if h is not None and h_end is not None else None
@@ -134,8 +177,13 @@ def features(data: dict) -> dict:
             notes.append(f'Recovery recording shorter than {lag} s: HRR{lag} not computed.')
     if vals['hr.exercise_peak_bpm'] is not None and vals['hr.rest_pre_exercise_bpm'] is not None:
         vals['hr.rise_bpm'] = vals['hr.exercise_peak_bpm'] - vals['hr.rest_pre_exercise_bpm']
+    fit = t30_fit(after, t_end) if h_end is not None else None
+    vals['hr.t30_s'] = fit['t30_s'] if fit else None
+    vals['hr.end_pct_max'] = end_pct_max(h_end, vals['hr.exercise_peak_bpm'], declared_hr_max(data['meta']))
     quality = 'valid' if vals['hr.hrr60_bpm'] is not None else 'limited'
-    return {'values': vals, 'quality': quality, 'notes': notes, 't_end': t_end, 'artifacts': len(bad)}
+    mq = {k: 'limited' for k in ('hr.hrr30_bpm', 'hr.hrr60_bpm', 'hr.hrr120_bpm')} if hrr_limited else {}
+    return {'values': vals, 'quality': quality, 'metric_quality': mq, 'notes': notes, 't_end': t_end, 'artifacts': len(bad),
+            't30_fit': fit}
 
 
 class CardioAdapter(Adapter):
@@ -167,10 +215,11 @@ class CardioAdapter(Adapter):
         meta = data['meta']
         return {'engine_version': ENGINE_VERSION, 'params': params,
                 'sessions': [{'session_id': meta.get('test_id') or name, 'date': meta.get('test_date'),
-                              'quality': f['quality'], 'values': f['values'], 'detail': {}}],
+                              'quality': f['quality'], 'metric_quality': f['metric_quality'], 'values': f['values'], 'detail': {}}],
                 'source': {'form': 'HR time series', 'file': name, 'meta': meta, 'n_samples': len(data['samples']),
                            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'},
-                'detail': {'samples': data['samples'], 't_end': f['t_end'], 'artifacts': f['artifacts']}, 'notes': f['notes']}
+                'detail': {'samples': data['samples'], 't_end': f['t_end'], 'artifacts': f['artifacts'], 't30_fit': f['t30_fit'],
+                           'hr_max_declared': declared_hr_max(meta)}, 'notes': f['notes']}
 
     def qc_rows(self, a):
         s, meta = a['source'], a['source'].get('meta', {})
@@ -196,8 +245,14 @@ class CardioAdapter(Adapter):
         marks = [(lag, v['hr.end_exercise_bpm'] - v[k]) for lag, k in ((30, 'hr.hrr30_bpm'), (60, 'hr.hrr60_bpm'), (120, 'hr.hrr120_bpm'))
                  if v[k] is not None]
         if len(rec) > 1:
+            fit = a['detail'].get('t30_fit')
+            over = [[(x, math.exp(fit['a'] + fit['b'] * x)) for x in range(int(T30_FROM_S), int(T30_TO_S) + 1, 2)]] if fit else None
             out += render.line_svg(rec, title='Heart-rate recovery', x_label='Time after end of exercise (s)', y_label='HR (bpm)',
-                                   markers=marks)
+                                   markers=marks, overlays=over)
+            if fit:
+                out += (f'<p class="note">Dashed: exponential fit of HR from 10 to 40 s after exercise, T30 = {fit["t30_s"]:.0f} s '
+                        '(Imai et al. 1994; shorter = faster vagal reactivation). Shown, not flagged: like HRR it depends on '
+                        'the intensity reached and the recovery posture.</p>')
             out += '' if not marks else ('<p class="note">Red dots: HR at +30, +60 and +120 s. '
                     + '; '.join(f'HRR{lag} = {num(v["hr.end_exercise_bpm"] - y)} bpm' for lag, y in marks) + '.</p>')
         return out

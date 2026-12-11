@@ -90,7 +90,9 @@ def test_recovery_blood_units_ranges_and_ratio():
     assert v['blood.cortisol'] == pytest.approx(550 / 27.59)
     assert v['blood.testosterone'] == pytest.approx(18 / 0.03467)
     assert v['blood.t_c_ratio'] == pytest.approx(18 / 550 * 1000, rel=1e-3)
-    assert any('Creatine kinase' in n and 'above' in n for n in notes)
+    assert not any('Creatine kinase' in n and 'above' in n for n in notes)   # 850 U/L is inside the male athlete range 82-1083
+    _, notes_f, _ = a.values_for(a.clean({'ck': 850, 'sex': 'female'}))
+    assert any('Creatine kinase' in n and 'above' in n for n in notes_f)      # above the female athlete range 47-513
     with pytest.raises(AdapterInputError, match='not supported'):
         a.clean({'urea': 30, 'urea_unit': 'g/L'})
     with pytest.raises(AdapterInputError, match='at least one'):

@@ -27,14 +27,14 @@ def test_heat_formulas_known_answers():
 
 def test_flight_time_zones_and_adjustment():
     f = env.flight_summary({'from_id': NYC, 'to_id': LON, 'depart_local': '2026-12-01T19:00', 'arrive_local': '2026-12-02T07:00'}, '2026-12-04')
-    assert (f['flight_h'], f['shift_h'], f['direction'], f['days_since'], f['days_left']) == (7.0, 5.0, 'eastward', 2, 3.0)
+    assert (f['flight_h'], f['shift_h'], f['direction'], f['days_since'], f['days_left']) == (7.0, 5.0, 'eastward', 2, 3.3)   # Roach & Sargent: 5 zones -> 5.3 days, minus 2
     # summer time: London is UTC+1 in July, New York UTC-4 -> still 5 h; Tokyo from London in October (BST) is 8 h
     f = env.flight_summary({'from_id': LON, 'to_id': TYO, 'depart_local': '2026-10-01T19:00', 'arrive_local': '2026-10-02T16:00'}, '2026-10-02')
     assert f['shift_h'] == 8.0 and f['flight_h'] == 13.0
     f = env.flight_summary({'from_id': LON, 'to_id': TYO, 'depart_local': '2026-11-01T19:00', 'arrive_local': '2026-11-02T16:00'}, '2026-11-02')
     assert f['shift_h'] == 9.0 and f['flight_h'] == 12.0    # after the clocks change in Europe
     w = env.flight_summary({'from_id': LON, 'to_id': NYC, 'depart_local': '2026-12-01T10:00', 'arrive_local': '2026-12-01T13:00'}, '2026-12-01')
-    assert w['direction'] == 'westward' and w['shift_h'] == -5.0 and w['days_left'] == 5.0
+    assert w['direction'] == 'westward' and w['shift_h'] == -5.0 and w['days_left'] == 5.3   # 5 zones west: 5.3 days (Roach & Sargent)
     short = env.flight_summary({'from_id': NYC, 'to_id': DEN, 'depart_local': '2026-12-01T08:00', 'arrive_local': '2026-12-01T10:30'}, '2026-12-03')
     assert short['zones'] == 2.0 and short['est_days'] == 0
     with pytest.raises(AdapterInputError, match='Flight time'):
@@ -46,7 +46,7 @@ def test_entry_values_and_notes():
                   'flight': {'from_id': NYC, 'to_id': LON, 'depart_local': '2026-12-01T19:00', 'arrive_local': '2026-12-02T07:00'},
                   'jet_lag_rating': 6})
     v, notes, _ = AD.values_for(e)
-    assert v['travel.zones_crossed'] == 5 and v['travel.adjust_days_left'] == 3 and v['env.altitude_m'] == 25
+    assert v['travel.zones_crossed'] == 5 and v['travel.adjust_days_left'] == 3.3 and v['env.altitude_m'] == 25
     assert any('still adjusting' in n for n in notes) and any('Heat index' in n for n in notes)
     with pytest.raises(AdapterInputError, match='humidity'):
         AD.clean({'weather': {'temp_c': 20}})
@@ -54,7 +54,7 @@ def test_entry_values_and_notes():
         AD.clean({'date': '2026-12-01'})
     e = AD.clean({'date': '2026-12-01', 'place_id': DEN, 'weather': {'temp_c': 10, 'rh_pct': 30}})
     v, notes, _ = AD.values_for(e)
-    assert v['env.altitude_m'] == 1609 and v['travel.zones_crossed'] == 0 and any('1,500 m' in n for n in notes)
+    assert v['env.altitude_m'] == 1609 and v['travel.zones_crossed'] is None and any('1,500 m' in n for n in notes)   # no flight = unknown
 
 
 class _Resp(io.BytesIO):
@@ -105,7 +105,7 @@ def test_synthetic_series_and_api(cli):
     assert j['status'] == 'completed', j
     rid = j['report_ids'][0]
     ev = {e['metric_id']: e for e in cli.get(f'/api/v3/reports/{rid}/evidence').json()['evidence']}
-    assert ev['travel.adjust_days_left']['value'] == 7.0     # 9 zones east, tested 2 days after landing
+    assert ev['travel.adjust_days_left']['value'] == 6.0     # 9 zones east: 8 days (Roach & Sargent), tested 2 days after landing
     html = cli.get(f'/api/v3/reports/{rid}/html').text
     assert 'SYNTHETIC' in html and 'still adjusting' in html and 'GeoNames' in html
 

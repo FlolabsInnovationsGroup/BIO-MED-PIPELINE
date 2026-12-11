@@ -9,14 +9,16 @@ Inputs (real files only, never summary scores):
 
 Methods (Task Force of ESC/NASPE 1996; Shaffer & Ginsberg 2017):
 - RR = time between consecutive beat annotations; NN = RR whose both beats are normal (N);
-- NN outside 300-2000 ms, or differing from the previous kept NN by more than 20 %, are excluded and
-  counted (corrected fraction reported);
+- NN outside 300-2000 ms, or differing from the median of the previous 5 normal intervals by more than 20 %,
+  are excluded and counted (corrected fraction reported); quality is valid only with 5 % or fewer excluded;
 - SDNN (sample SD, ddof=1), RMSSD and pNN50 use only successive differences between adjacent kept NN;
 - mean HR = 60000 / mean NN.
+- Poincare SD1/SD2 (Brennan et al. 2001) from the same successive differences (shown, not flagged: SD1 = RMSSD /
+  sqrt 2). DFA alpha1 (Peng et al. 1995) over boxes of 4-16 beats, from 128 kept beats.
 - Frequency domain (short-term only, Task Force 1996): kept NN intervals are placed at their beat times,
   interpolated with a cubic spline and resampled at 4 Hz, linearly detrended, and a Welch PSD is taken
   (Hann window, 256 s segments or the whole window if shorter, 50 % overlap). LF = 0.04-0.15 Hz and
-  HF = 0.15-0.40 Hz power (ms^2) by trapezoidal integration; LF/HF is their ratio. Computed only for
+  HF = 0.15-0.40 Hz power (ms^2) summed over half-open frequency bins (each bin counted once); LF/HF is their ratio. Computed only for
   windows of 120-600 s with valid quality; 24 h records and short or poor windows are refused.
   LF/HF is not a direct measure of sympathetic or parasympathetic balance.
 """
@@ -35,7 +37,8 @@ ENGINE_VERSION = 'atlas-hrv/1.1.0'
 RR_TABLE_SUFFIXES = ('.csv', '.txt', '.tsv')
 ANNOTATION_SUFFIXES = ('.ecg', '.atr', '.qrs', '.ann', '.ari', '.beat')
 NN_MIN_MS, NN_MAX_MS, NN_MAX_CHANGE = 300.0, 2000.0, 0.20
-MIN_NN_FOR_FEATURES, MIN_NN_VALID, MAX_EXCLUDED_VALID = 30, 100, 0.20
+MIN_NN_FOR_FEATURES, MIN_NN_VALID, MAX_EXCLUDED_VALID = 30, 100, 0.05   # > 5 % corrected beats biases RMSSD
+REF_BEATS = 5                                                                # beats in the local median reference
 
 METRICS = [
     MetricConfig('hrv.rmssd_ms', 'RMSSD', 'ms', transform='log'),
@@ -46,7 +49,12 @@ METRICS = [
     MetricConfig('hrv.lf_ms2', 'LF power (0.04-0.15 Hz)', 'ms²', transform='log'),
     MetricConfig('hrv.hf_ms2', 'HF power (0.15-0.40 Hz)', 'ms²', transform='log'),
     MetricConfig('hrv.lf_hf_ratio', 'LF/HF ratio', 'ratio', transform='log'),
+    # Added 2026-12-11. SD1 equals RMSSD / sqrt(2) and SD2 follows SDNN, so both are shown, never flagged (no double flags).
+    MetricConfig('hrv.sd1_ms', 'Poincare SD1 (short-term, = RMSSD / sqrt 2; shown)', 'ms', descriptive=True),
+    MetricConfig('hrv.sd2_ms', 'Poincare SD2 (long-term; shown)', 'ms', descriptive=True),
+    MetricConfig('hrv.dfa_a1', 'DFA alpha1 (4-16 beats, fractal correlation)', 'ratio', pct_meaningful=False),
 ]
+DFA_MIN_BEATS = 128   # DFA alpha1 needs enough beats for its 16-beat boxes
 FREQ_FS, FREQ_SEG_S, FREQ_MIN_S, FREQ_MAX_S = 4.0, 256.0, 120.0, 600.0
 LF_BAND, HF_BAND = (0.04, 0.15), (0.15, 0.40)
 METRIC_BY_ID = {m.metric_id: m for m in METRICS}
@@ -240,7 +248,7 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
     """Time-domain HRV features with exclusion bookkeeping. Pure function: tested with known numbers."""
     kept: list[tuple[int, float]] = []   # (index in series, nn_ms)
     reasons = {'non_normal_beat': 0, 'out_of_range': 0, 'sudden_change': 0}
-    prev = None
+    recent: list[float] = []   # last REF_BEATS normal, in-range intervals, kept or not (local median reference)
     for i, (_, rr, normal) in enumerate(series):
         if not normal:
             reasons['non_normal_beat'] += 1
@@ -248,11 +256,15 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
         if not NN_MIN_MS <= rr <= NN_MAX_MS:
             reasons['out_of_range'] += 1
             continue
-        if prev is not None and abs(rr - prev) > NN_MAX_CHANGE * prev:
+        # Compared with the median of the recent beats, not only the last KEPT beat: with the old reference one
+        # rejected step (a real change of rhythm) rejected every later beat. The median re-seeds itself after a
+        # sustained change and still rejects a lone ectopic-like beat (research review 2026-12-11).
+        ref = statistics.median(recent) if recent else None
+        recent = (recent + [rr])[-REF_BEATS:]
+        if ref is not None and abs(rr - ref) > NN_MAX_CHANGE * ref:
             reasons['sudden_change'] += 1
             continue
         kept.append((i, rr))
-        prev = rr
     n_rr = len(series)
     nn = [v for _, v in kept]
     diffs = [b[1] - a[1] for a, b in zip(kept, kept[1:]) if b[0] == a[0] + 1]
@@ -272,6 +284,12 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
         'hrv.pnn50_pct': 100.0 * sum(1 for d in diffs if abs(d) > 50.0) / len(diffs),
         'hr.resting_bpm': 60000.0 / mean_nn,
     }
+    # Poincare (Brennan et al. 2001): SD1^2 = var(successive differences) / 2, SD2^2 = 2 SDNN^2 - SD1^2.
+    sd1 = math.sqrt(statistics.variance(diffs) / 2.0)
+    sd2_sq = 2.0 * out['values']['hrv.sdnn_ms'] ** 2 - sd1 ** 2
+    out['values']['hrv.sd1_ms'] = sd1
+    out['values']['hrv.sd2_ms'] = math.sqrt(sd2_sq) if sd2_sq > 0 else None
+    out['values']['hrv.dfa_a1'] = dfa_alpha1(nn) if len(nn) >= DFA_MIN_BEATS else None
     nn_time = sum(nn) / 1000.0
     covered = (nn_time / params['window_s']) if params.get('window_s') else 1.0
     if len(nn) >= MIN_NN_VALID and out['excluded_fraction'] <= MAX_EXCLUDED_VALID and covered >= 0.8:
@@ -282,6 +300,31 @@ def features(series: list[tuple[float, float, bool]], params: dict) -> dict:
     out['frequency'] = frequency_domain(series, kept, out['quality'], params)
     out['values'].update({k: out['frequency'].get(k) for k in ('hrv.lf_ms2', 'hrv.hf_ms2', 'hrv.lf_hf_ratio')})
     return out
+
+
+def dfa_alpha1(nn: list[float], scales=range(4, 17)) -> float | None:
+    """Detrended fluctuation analysis, short-term exponent (Peng et al. 1995): integrate the mean-removed NN series,
+    split it into boxes of n beats (4-16), remove a linear fit per box, F(n) = RMS of the residuals; alpha1 is the slope
+    of log F(n) on log n. About 1.0 at rest in healthy adults; 0.5 = uncorrelated, 1.5 = Brownian."""
+    import numpy as np
+    x = np.asarray(nn, float)
+    y = np.cumsum(x - x.mean())
+    logs, logf = [], []
+    for n in scales:
+        k = len(y) // n
+        if k < 4:
+            continue
+        seg = y[:k * n].reshape(k, n)
+        t = np.arange(n)
+        coef = np.polyfit(t, seg.T, 1)
+        fit = np.outer(coef[0], t) + coef[1][:, None]
+        f = math.sqrt(float(np.mean((seg - fit) ** 2)))
+        if f > 0:
+            logs.append(math.log(n))
+            logf.append(math.log(f))
+    if len(logs) < 4:
+        return None
+    return float(np.polyfit(logs, logf, 1)[0])
 
 
 def frequency_domain(series, kept, quality, params) -> dict:
@@ -304,9 +347,12 @@ def frequency_domain(series, kept, quality, params) -> dict:
     nper = min(len(y), int(FREQ_SEG_S * FREQ_FS))
     f, pxx = welch(y, fs=FREQ_FS, window='hann', nperseg=nper, noverlap=nper // 2, detrend=False, scaling='density')
 
+    df = float(f[1] - f[0])
+
     def band(lo, hi):
-        m = (f >= lo) & (f <= hi)
-        return float(np.trapezoid(pxx[m], f[m])) if m.sum() >= 2 else None
+        # half-open bins [lo, hi): the 0.15 Hz bin is counted once (HF), not in both bands; power = sum(PSD) x df
+        m = (f >= lo) & (f < hi)
+        return float(pxx[m].sum() * df) if m.sum() >= 2 else None
     lf, hf = band(*LF_BAND), band(*HF_BAND)
     return {'hrv.lf_ms2': lf, 'hrv.hf_ms2': hf, 'hrv.lf_hf_ratio': (lf / hf) if lf and hf else None,
             'method': 'spline 4 Hz + Welch', 'resolution_hz': float(f[1] - f[0]), 'span_s': span, 'reason': None,

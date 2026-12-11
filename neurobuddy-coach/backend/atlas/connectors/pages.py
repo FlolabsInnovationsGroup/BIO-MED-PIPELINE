@@ -7,7 +7,8 @@ from ..checkin_page import _shell
 
 WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
         'activity': 'timed workouts (sport, distance, time, average heart rate)',
-        'weight': 'weigh-ins (body weight and body fat %)'}
+        'weight': 'weigh-ins (body weight and body fat %)',
+        'hrv': 'overnight heart rate variability and sleeping heart rate (shown to your coach, not used in calculations)'}
 
 
 def consent_text(provider) -> list[str]:
@@ -43,7 +44,8 @@ def result(ok: bool, provider_name: str, message: str, back: str | None = None) 
 {tail}</div>""")
 
 
-AUTO = {'sleep': 'each night of sleep', 'activity': 'each timed workout (a run, a ride, a row)', 'weight': 'each weigh-in'}
+AUTO = {'sleep': 'each night of sleep', 'activity': 'each timed workout (a run, a ride, a row)', 'weight': 'each weigh-in',
+        'hrv': "each night's heart rate variability"}
 
 
 def athlete_text(provider, backfill_days: int) -> list[str]:

@@ -14,7 +14,7 @@ def test_eeg_features_known_answer():
     x = (20 * np.sin(2 * np.pi * 10 * t) + 10 * np.sin(2 * np.pi * 6 * t) + 5 * np.sin(2 * np.pi * 20 * t)) * 1e-6
     f = injury.eeg_features(np.stack([x, x]), fs)
     # power of a sine = A^2/2: alpha 200, theta 50, beta 12.5 -> shares of 262.5
-    assert f['eeg.alpha_peak_hz'] == 10.0
+    assert f['eeg.alpha_peak_hz'] == pytest.approx(10.0, abs=0.05)   # parabola-refined peak
     assert f['eeg.rel_alpha'] == pytest.approx(200 / 262.5 * 100, abs=0.5)
     assert f['eeg.theta_beta'] == pytest.approx(4.0, rel=0.02)
     with pytest.raises(AdapterInputError, match='at least 60 s'):
@@ -31,7 +31,7 @@ def test_screen_derived_values():
     v, notes, _ = ad.values_for(e)
     assert v['scr.nordic_asym_pct'] == pytest.approx(20.0) and v['scr.add_abd_ratio'] == pytest.approx(70.0)
     assert v['scr.hop_lsi_pct'] == pytest.approx(145 / 170 * 100) and v['scr.ybal_ant_diff_cm'] == pytest.approx(5.5)
-    assert len(notes) == 3
+    assert len(notes) == 2   # hop LSI note only after a noted ACL injury (review 2026-12-11)
     with pytest.raises(AdapterInputError, match='at least one'):
         ad.clean({'date': '2026-12-01'})
 

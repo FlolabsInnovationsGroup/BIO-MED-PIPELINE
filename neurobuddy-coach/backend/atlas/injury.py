@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import re
+
 import numpy as np
 
 from . import render
@@ -124,10 +126,27 @@ EEG_METRICS = [
     MetricConfig('eeg.rel_beta', 'Relative beta power (13-30 Hz)', '% of 1-30 Hz'),
     MetricConfig('eeg.theta_beta', 'Theta / beta power ratio', 'ratio', transform='log'),
     MetricConfig('eeg.alpha_peak_hz', 'Alpha peak frequency', 'Hz', pct_meaningful=False),
+    MetricConfig('eeg.alpha_cog_hz', 'Alpha centre of gravity, 7-14 Hz above the 1/f line (shown, not flagged)', 'Hz',
+                 pct_meaningful=False, descriptive=True),
+    MetricConfig('eeg.aperiodic_exponent', '1/f slope (aperiodic exponent, 3-30 Hz; shown, not flagged)', '',
+                 pct_meaningful=False, descriptive=True),
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in EEG_METRICS})
 EPOCH_S = 2.0
 REJECT_UV = 150.0
+
+
+def rejection_summary(bad_ch: list, epoch_s: float) -> dict:
+    """bad_ch: per epoch, a bool per channel (True = over the peak-to-peak limit). An epoch is rejected when any channel
+    is bad. -> per minute: % of epochs rejected; per channel: % of epochs in which that channel was over the limit."""
+    per_min = {}
+    for k, b in enumerate(bad_ch):
+        m = int(k * epoch_s // 60)
+        per_min.setdefault(m, []).append(bool(np.any(b)))
+    n = len(bad_ch)
+    chans = np.array(bad_ch, dtype=bool) if n else np.zeros((0, 0), dtype=bool)
+    return {'per_minute': [(m + 1, 100.0 * sum(v) / len(v)) for m, v in sorted(per_min.items())],
+            'per_channel_pct': [float(x) * 100 for x in chans.mean(axis=0)] if n else []}
 
 
 def eeg_features(data_v: np.ndarray, fs: float) -> dict:
@@ -139,7 +158,8 @@ def eeg_features(data_v: np.ndarray, fs: float) -> dict:
         raise AdapterInputError(f'The EEG is {data_v.shape[1] / fs:.0f} s long; at least 60 s of resting EEG is needed.')
     x = data_v * 1e6
     ep = [x[:, i:i + n] for i in range(0, x.shape[1] - n + 1, n)]
-    keep = [e for e in ep if np.all(np.ptp(e, axis=1) <= REJECT_UV)]
+    bad_ch = [np.ptp(e, axis=1) > REJECT_UV for e in ep]
+    keep = [e for e, b in zip(ep, bad_ch) if not np.any(b)]
     if len(keep) < 30:
         raise AdapterInputError(f'Only {len(keep)} of {len(ep)} 2-s segments are clean (under {REJECT_UV:.0f} uV peak to '
                                 'peak); at least 30 are needed. Record again with less movement or better contact.')
@@ -148,10 +168,12 @@ def eeg_features(data_v: np.ndarray, fs: float) -> dict:
     df = f[1] - f[0]
     tot = psd[(f >= 1) & (f < 30)].sum() * df
     band = {b: psd[(f >= lo) & (f < hi)].sum() * df for b, lo, hi in BANDS}
-    a = (f >= 8) & (f <= 13)
-    return {'eeg.rel_delta': band['delta'] / tot * 100, 'eeg.rel_theta': band['theta'] / tot * 100,
+    from neurobuddy_v2.legacy_combined import alpha_peak, alpha_cog, aperiodic_fit
+    ap = aperiodic_fit(f, psd)
+    return {'eeg.alpha_cog_hz': alpha_cog(f, psd), 'eeg.aperiodic_exponent': ap['exponent'] if ap else None,
+            '_rejection': rejection_summary(bad_ch, EPOCH_S), 'eeg.rel_delta': band['delta'] / tot * 100, 'eeg.rel_theta': band['theta'] / tot * 100,
             'eeg.rel_alpha': band['alpha'] / tot * 100, 'eeg.rel_beta': band['beta'] / tot * 100,
-            'eeg.theta_beta': band['theta'] / band['beta'], 'eeg.alpha_peak_hz': float(f[a][np.argmax(psd[a])]),
+            'eeg.theta_beta': band['theta'] / band['beta'], 'eeg.alpha_peak_hz': alpha_peak(f, psd),   # None when there is no alpha peak
             '_kept': len(keep), '_epochs': len(ep)}
 
 
@@ -181,7 +203,10 @@ class InjuryEegAdapter(_TypedAdapter):
     method_html = ('<p class="note">All EEG channels are used (MNE reader). The signal is cut into 2-s segments; segments '
                    'over 150 uV peak to peak in any channel are dropped. Power spectra (Welch, Hann window, 0.5 Hz '
                    'resolution) are averaged over segments and channels. Relative power = band power / 1-30 Hz power x 100. '
-                   'Alpha peak = frequency of the highest 8-13 Hz power. Each recording is compared with the athlete\'s own '
+                   'Alpha peak = a true local maximum of 7-14 Hz power (none when the spectrum has no peak). Alpha centre of gravity '
+                   '(Klimesch 1999, shown) = power-weighted mean frequency over 7-14 Hz above the 1/f line, which is steadier '
+                   'when the peak is flat or split. 1/f slope (shown) = least-squares line of log power on log frequency over '
+                   '3-30 Hz without 7-14 Hz (a simplified Donoghue et al. 2020 fit). Each recording is compared with the athlete\'s own '
                    'baseline recordings of the same condition.</p>')
 
     def describe_inputs(self, names):
@@ -208,13 +233,14 @@ class InjuryEegAdapter(_TypedAdapter):
         raw.filter(1.0, 40.0, picks=picks, verbose='ERROR')
         feats = eeg_features(raw.get_data(picks=picks), fs)
         kept, total = feats.pop('_kept'), feats.pop('_epochs')
+        rej = feats.pop('_rejection')
         meas = raw.info.get('meas_date')
         d = meas.date().isoformat() if meas else None
         quality = 'valid' if kept / total >= 0.7 else 'limited'
         notes = [] if quality == 'valid' else [f'Only {kept} of {total} segments were clean: treat the values with caution.']
         sess = {'session_id': f'{eeg[0]}#{d or 1}', 'date': d, 'quality': quality, 'values': feats,
                 'detail': {'channels': [raw.ch_names[i] for i in picks][:64], 'fs': fs, 'kept': kept, 'epochs': total,
-                           'duration_s': raw.n_times / fs}}
+                           'duration_s': raw.n_times / fs, 'rejection': rej}}
         return {'engine_version': self.engine_version, 'params': params, 'sessions': [sess],
                 'source': {'form': 'EEG file', 'file': eeg[0], 'synthetic': 'synthetic' in eeg[0].lower()},
                 'detail': {'quality': quality}, 'notes': notes}
@@ -231,6 +257,16 @@ class InjuryEegAdapter(_TypedAdapter):
             out.append(f'<h3>{esc(sess.get("date") or "Undated")}</h3>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"].get(m.metric_id))} {esc(m.unit)}']
                                                          for m in self.metrics]))
+            rej = sess['detail'].get('rejection')
+            if rej and rej['per_minute']:
+                out.append(render.bars_svg([(str(m), v) for m, v in rej['per_minute']], title='Segments rejected as artefact',
+                                           y_label='% of 2-s segments rejected, per minute of recording'))
+                worst = sorted(zip(sess['detail']['channels'], rej['per_channel_pct']), key=lambda x: -x[1])[:5]
+                worst = [f'{esc(c)} {v:.0f} %' for c, v in worst if v > 0]
+                out.append('<p class="note">A segment is rejected when any channel is over 150 uV peak to peak. '
+                           + (('Channels most often over the limit: ' + ', '.join(worst) + '. ') if worst else 'No channel went over the limit. ')
+                           + 'A change between recordings that comes with many more rejected segments may be about data '
+                           'quality rather than the brain.</p>')
         out.append('<div class="card"><strong>Not a prediction or a diagnosis.</strong> No EEG measure is validated to predict '
                    'injury. A clear change from the athlete\'s own baseline (for example slower alpha or more slow-wave '
                    'power) is a reason to check recent head impacts, sleep and illness with the medical team.</div>')
@@ -241,7 +277,7 @@ class InjuryEegAdapter(_TypedAdapter):
 SCREEN_FIELDS = [   # field, metric id, label, unit, lo, hi
     ('nordic_left_n', 'scr.nordic_left_n', 'Nordic hamstring eccentric force, left', 'N', 50, 1500),
     ('nordic_right_n', 'scr.nordic_right_n', 'Nordic hamstring eccentric force, right', 'N', 50, 1500),
-    ('hip_add_n', 'scr.hip_add_n', 'Hip adduction strength (squeeze)', 'N', 20, 1500),
+    ('hip_add_n', 'scr.hip_add_n', 'Hip adduction strength (squeeze or one leg; same method each time)', 'N', 20, 1500),
     ('hip_abd_n', 'scr.hip_abd_n', 'Hip abduction strength', 'N', 20, 1500),
     ('hop_left_cm', 'scr.hop_left_cm', 'Single-leg hop distance, left', 'cm', 10, 400),
     ('hop_right_cm', 'scr.hop_right_cm', 'Single-leg hop distance, right', 'cm', 10, 400),
@@ -259,12 +295,20 @@ KIND_BY_METRIC.update({m.metric_id: 'measured' for m in SCREEN_METRICS})
 KIND_BY_METRIC.update({k: 'measured-derived' for k in ('scr.nordic_asym_pct', 'scr.add_abd_ratio', 'scr.hop_lsi_pct', 'scr.ybal_ant_diff_cm')})
 SCREEN_EVIDENCE = {
     'scr.nordic_left_n': 'Lower eccentric hamstring force at the start of pre-season was linked to more hamstring strains in '
-                         'Australian football (Opar et al., Med Sci Sports Exerc 2015).',
-    'scr.add_abd_ratio': 'Ratio below 80 % went with a 17-fold groin strain risk in one NHL team (Tyler et al., Am J Sports Med 2001).',
-    'scr.hop_lsi_pct': 'After ACL reconstruction, passing return-to-sport tests including hop LSI >= 90 % cut re-injury (Grindem et al., '
-                       'Br J Sports Med 2016).',
-    'scr.ybal_ant_diff_cm': 'More than 4 cm went with a 2.5-fold lower-limb injury risk in high school basketball (Plisky et al., '
-                            'J Orthop Sports Phys Ther 2006).',
+                         'Australian football (Opar et al., Med Sci Sports Exerc 2015), but a later meta-analysis of 6 studies '
+                         'found no clear difference between injured and uninjured athletes (Opar et al., Sports Med 2021).',
+    'scr.nordic_right_n': 'As for the left side: linked in one cohort (Opar 2015), not confirmed by the 2021 meta-analysis '
+                          '(Opar et al., Sports Med 2021).',
+    'scr.nordic_asym_pct': 'A left-right difference over 10 % did not raise hamstring injury risk (Opar et al. 2015); shown as '
+                           'a change from the athlete\'s own baseline only.',
+    'scr.add_abd_ratio': 'Ratio below 80 % went with a 17-fold groin strain risk in one NHL team (Tyler et al., Am J Sports Med '
+                         '2001), measured as one-leg adduction over one-leg abduction; a both-legs squeeze over one-leg '
+                         'abduction is a different number.',
+    'scr.hop_lsi_pct': 'Only after ACL reconstruction: passing return-to-sport tests including hop LSI >= 90 % cut re-injury '
+                       '(Grindem et al., Br J Sports Med 2016). It is not a validated first-injury predictor.',
+    'scr.ybal_ant_diff_cm': '4 cm or more went with more lower-limb injury in high school basketball (Plisky et al., J Orthop '
+                            'Sports Phys Ther 2006); a 2021 review found few studies that confirm general cut points '
+                            '(Plisky et al., Int J Sports Phys Ther 2021).',
     'scr.reaction_ms': 'Athletes who later injured an ACL had slower reaction time at baseline testing (Swanik et al., Am J Sports '
                        'Med 2007).',
 }
@@ -315,15 +359,19 @@ class InjuryScreenAdapter(_TypedAdapter):
         if e['hip_add_n'] and e['hip_abd_n']:
             v['scr.add_abd_ratio'] = e['hip_add_n'] / e['hip_abd_n'] * 100
             if v['scr.add_abd_ratio'] < 80:
-                notes.append(f'Hip adduction : abduction {v["scr.add_abd_ratio"]:.0f} % (below 80 %, Tyler et al. 2001): context.')
+                notes.append(f'Hip adduction : abduction {v["scr.add_abd_ratio"]:.0f} % (below 80 %, Tyler et al. 2001, one NHL '
+                             'team, one-leg adduction): context only; a squeeze test over one-leg abduction is not the same ratio.')
         if e['hop_left_cm'] and e['hop_right_cm']:
             v['scr.hop_lsi_pct'] = min(e['hop_left_cm'], e['hop_right_cm']) / max(e['hop_left_cm'], e['hop_right_cm']) * 100
-            if v['scr.hop_lsi_pct'] < 90:
-                notes.append(f'Hop limb symmetry {v["scr.hop_lsi_pct"]:.0f} % (below 90 %, Grindem et al. 2016): context.')
+            if v['scr.hop_lsi_pct'] < 90 and re.search(r'\bacl\b|cruciate', e['previous_injury'].lower()):
+                # the 90 % rule is a return-to-sport criterion after ACL reconstruction, not a screen (review 2026-12-11)
+                notes.append(f'Hop limb symmetry {v["scr.hop_lsi_pct"]:.0f} % after a noted ACL injury (below the 90 % '
+                             'return-to-sport criterion, Grindem et al. 2016): context.')
         if e['ybal_ant_left_cm'] and e['ybal_ant_right_cm']:
             v['scr.ybal_ant_diff_cm'] = abs(e['ybal_ant_left_cm'] - e['ybal_ant_right_cm'])
-            if v['scr.ybal_ant_diff_cm'] > 4:
-                notes.append(f'Y-balance anterior difference {v["scr.ybal_ant_diff_cm"]:.1f} cm (over 4 cm, Plisky et al. 2006): context.')
+            if v['scr.ybal_ant_diff_cm'] >= 4:
+                notes.append(f'Y-balance anterior difference {v["scr.ybal_ant_diff_cm"]:.1f} cm (4 cm or more, Plisky et al. 2006; '
+                             'the 2021 review found general cut points may not predict injury): context.')
         if e['previous_injury']:
             notes.append(f'Previous injury noted: {e["previous_injury"]}.')
         return v, notes, 'valid'

@@ -46,9 +46,12 @@ MAYO = 'Mayo Clinic Laboratories test catalogue'
 CATALOGUE = {
     'ferritin': {'name': 'Ferritin', 'aliases': ('ferritin', 'serum ferritin'), 'unit': 'ng/mL',
                  'factors': {'ng/ml': 1.0, 'ug/l': 1.0},
-                 'ranges': {'male': (31, 409), 'female': (6, 175), 'female_51': (11, 328)},
-                 'source': f'{MAYO}, FERR (https://www.mayocliniclabs.com/test-catalog/overview/619953): males 18+ '
-                           '31-409, females 18-50 6-175, females 51+ 11-328 mcg/L'},
+                 # athlete lower limit 35 ug/L (Peeling 2007 stage 1 iron deficiency, in Sim et al. 2019 IOC review);
+                 # upper limits from Mayo. The general-population lower limits (6 to 31) miss iron deficiency in athletes.
+                 'ranges': {'male': (35, 409), 'female': (35, 175), 'female_51': (35, 328)},
+                 'source': 'athlete lower limit 35 mcg/L (Peeling et al. 2007 iron-deficiency stage 1, cited in Sim et al. '
+                           '2019, Eur J Appl Physiol); upper limits ' + f'{MAYO}, FERR (https://www.mayocliniclabs.com/'
+                           'test-catalog/overview/619953): males 409, females 18-50 175, females 51+ 328 mcg/L'},
     'haemoglobin': {'name': 'Haemoglobin', 'aliases': ('haemoglobin', 'hemoglobin', 'hb', 'hgb'), 'unit': 'g/dL',
                     'factors': {'g/dl': 1.0, 'g/l': 0.1, 'mmol/l': 1.611},
                     'ranges': {'male': (13.2, 16.6), 'female': (11.6, 15.0)},
@@ -57,14 +60,16 @@ CATALOGUE = {
     'creatine_kinase': {'name': 'Creatine kinase', 'aliases': ('creatine kinase', 'ck', 'cpk', 'creatine kinase total',
                                                                'creatine phosphokinase'), 'unit': 'U/L',
                         'factors': {'u/l': 1.0, 'iu/l': 1.0, 'ukat/l': 60.0},
-                        'ranges': {'male': (39, 308), 'female': (26, 192)},
-                        'source': f'{MAYO}, CK (https://www.mayocliniclabs.com/test-catalog/overview/8336): males 39-308, '
-                                  'females 26-192 U/L; strenuous exercise raises CK for days'},
+                        # athlete range: general-population ranges flag most trained athletes (research review 2026-12-11)
+                        'ranges': {'male': (82, 1083), 'female': (47, 513)},
+                        'source': 'athlete reference interval, Mougios 2007 Br J Sports Med 41:674 '
+                                  '(https://pmc.ncbi.nlm.nih.gov/articles/PMC2465154): male athletes 82-1083, female '
+                                  'athletes 47-513 U/L (37 C, 2.5th-97.5th percentile); strenuous exercise raises CK for days'},
     '25_oh_vitamin_d': {'name': '25-OH vitamin D', 'aliases': ('25-oh vitamin d', '25-hydroxyvitamin d', '25(oh)d',
                                                                'vitamin d 25-oh', '25 oh vitamin d', 'vitamin d'),
                         'unit': 'nmol/L', 'factors': {'nmol/l': 1.0, 'ng/ml': 2.496, 'ug/l': 2.496},
-                        'ranges': {'any': (50, 125)},
-                        'source': 'NIH Office of Dietary Supplements, vitamin D fact sheet (NASEM): 50 nmol/L (20 ng/mL) and '
+                        'ranges': {'any': (50, 125)}, 'range_label': 'Adequacy band',
+                        'source': 'adequacy band, not a laboratory reference range: NIH Office of Dietary Supplements, vitamin D fact sheet (NASEM): 50 nmol/L (20 ng/mL) and '
                                   'above adequate, above 125 nmol/L (50 ng/mL) possible adverse effects '
                                   '(https://ods.od.nih.gov/factsheets/vitaminD-healthprofessional/)'},
     'c_reactive_protein': {'name': 'C-reactive protein', 'aliases': ('c-reactive protein', 'crp', 'c reactive protein'),
@@ -193,7 +198,7 @@ def parse(text: str) -> tuple[dict, list[dict]]:
         if not ref_source and std:
             sr = standard_range(std[0], (meta.get('sex') or '').strip().lower(), _num_or_none(meta.get('age')))
             if sr:
-                lo, hi, ref_source = sr[0], sr[1], f'Standard adult range: {sr[2]}'
+                lo, hi, ref_source = sr[0], sr[1], f'{CATALOGUE[std[0]].get("range_label", "Standard adult range")}: {sr[2]}'
         if censored and factor != 1.0:
             m2 = re.fullmatch(r'([<>])\s*([0-9.]+)', censored)
             censored = f'{m2.group(1)}{float(m2.group(2)) * factor:.4g}'
@@ -296,7 +301,8 @@ class BiomarkerAdapter(Adapter):
             r = sess['detail'].get('results', {}).get(cfg.metric_id)
             if r and (r['ref_low'] is not None or r['ref_high'] is not None):
                 src = (r['lab'] or 'lab') if r.get('ref_source') == 'lab' else r.get('ref_source', '')
-                return (f'Reference range {num(r["ref_low"])} to {num(r["ref_high"])} {r["unit"]} ({src}), '
+                label = 'Adequacy band' if 'vitamin d' in str(r.get('marker', '')).lower() and r.get('ref_source') != 'lab' else 'Reference range'
+                return (f'{label} {num(r["ref_low"])} to {num(r["ref_high"])} {r["unit"]} ({src}), '
                         'shown for context only.').replace('Not available', 'none')
         return 'No reference range (the lab gave none and no standard range applies; standard ranges for ferritin, haemoglobin and CK need the athlete\'s sex).'
 
@@ -369,7 +375,7 @@ class BiomarkerAdapter(Adapter):
                          esc(orig), esc(conv or 'not standardised'), esc(r['method']),
                          esc(rng.replace('Not available', '-')) + (f' <span class="note">({src})</span>' if src else ''),
                          esc(LAB_TEXT[flag]), esc(r['lab'])])
-        sources = sorted({r['ref_source'] for r in a['detail']['rows'] if r.get('ref_source', '').startswith('Standard')})
+        sources = sorted({r['ref_source'] for r in a['detail']['rows'] if r.get("ref_source", "").startswith(("Standard", "Adequacy"))})
         return (render.table(['Date', 'Marker', 'Value', 'Standard unit', 'As reported', 'Conversion', 'Method',
                               'Reference range', 'Range check', 'Lab'], rows)
                 + '<p class="note">Values are in one standard unit per marker; "As reported" is the lab\'s original value. '

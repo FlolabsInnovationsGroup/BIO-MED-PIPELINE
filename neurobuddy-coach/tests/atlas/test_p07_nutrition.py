@@ -90,6 +90,7 @@ def test_synthetic_nu01_under_fuelled_day_is_flagged(cli):
     assert ev['diet.energy_kcal']['flag'] == 'below_personal_range'
     assert 'SYNTHETIC DATA.' in html and 'FoodData Central' in html and 'Not a diagnosis.' in html
     assert 'Thomas, Erdman' in html and 'Dietary Reference Intake' in html
+    assert 'mean of 6 days' in html                # 5 baselines + the test day: % of a reference intake over 6 days
 
 
 def test_synthetic_nu03_more_protein(cli):

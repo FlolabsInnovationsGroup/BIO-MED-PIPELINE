@@ -33,6 +33,8 @@ Three input forms, each with its own metric IDs (never pooled in one baseline):
 - Vertical oscillation of the pelvis per step, in % of leg length (the video is not calibrated, so no centimetres).
 - Signed symmetry index (Robinson et al. 1987): SI = 100 x (left - right) / mean(left, right), for step time and
   peak knee flexion in contact; only when both legs are tracked with good visibility.
+- Stride-to-stride variability (shown, not flagged): CV (SD n-1 / mean) of stride time, contact time (100+ fps) and
+  peak knee flexion per leg, from 5+ strides; plus stride-by-stride left and right charts.
 """
 from __future__ import annotations
 
@@ -127,6 +129,30 @@ def _f(v):
     except (TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+VAR_MIN_STRIDES = 5
+
+
+def cv_pct(xs):
+    """Coefficient of variation (SD with n-1 / mean x 100) of 5+ finite values, else None."""
+    xs = [float(x) for x in xs if x is not None and math.isfinite(x)]
+    if len(xs) < VAR_MIN_STRIDES or not np.mean(xs):
+        return None
+    return float(np.std(xs, ddof=1) / np.mean(xs) * 100.0)
+
+
+def stride_variability(legs: dict, contact_ok: bool) -> list[dict]:
+    """Stride-to-stride variability per leg: CV of stride time, contact time (only at 100+ fps) and peak knee flexion.
+    Shown, not flagged: 2D video has no published norms for these CVs."""
+    rows = []
+    for key, label, ok in (('stride_s', 'Stride time', True), ('contact_s', 'Ground contact time', contact_ok),
+                           ('knee_peak', 'Peak knee flexion in contact', True)):
+        if not ok:
+            continue
+        rows.append({'what': label, **{s: cv_pct([x.get(key) for x in legs[s]['strides']]) for s in ('left', 'right')},
+                     'n': {s: len(legs[s]['strides']) for s in ('left', 'right')}})
+    return rows
 
 
 def _mean(xs):
@@ -541,7 +567,7 @@ def analyze_track(track: dict) -> dict:
     quality = 'valid'
     reasons = []   # why quality is limited: 'fps' (contact time missing only), 'few_strides', 'implausible'
     if not contact_ok:
-        quality = 'limited'
+        # contact time and duty factor are simply not reported; the other metrics are unaffected, so quality stays valid
         reasons.append('fps')
         notes.append(f'Video at {fps:g} frames/s: ground contact time and duty factor need at least {MIN_FPS_CONTACT:g} '
                      'frames/s and are not reported. Film in 60 or 120 fps (slow-motion) mode for contact time.')
@@ -583,7 +609,11 @@ def analyze_track(track: dict) -> dict:
               'legs_used': good, 'symmetry': both, 'strike': strike_pattern(foot), 'curves': curves,
               'steps': len(steps), 'pelvis_y': [round(float(y), 1) for y in pel[:, 1][:: max(1, int(fps / 30))]],
               'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]],
-              'quality_reasons': reasons}
+              'trace_dt_s': max(1, int(fps / 30)) / fps,   # real time between trace points (fps need not be 30 or a multiple)
+              'quality_reasons': reasons,
+              'variability': stride_variability(legs, contact_ok),
+              'stride_series': {s: [(round(x['start'], 3), round(x['stride_s'], 4), round(x['knee_peak'], 2))
+                                    for x in legs[s]['strides'][:300]] for s in ('left', 'right')}}
     return {'values': v, 'quality': quality, 'notes': notes, 'detail': detail}
 
 
@@ -684,9 +714,10 @@ LITERATURE = {   # metric key -> (mean, SD or None, cohort, what the research sa
 REF_Z = 2.0   # reference-footage flag: more than 2 SD from the reference clips' mean
 # Smallest SD used for the reference footage: about the repeat precision of 2D video measures (one frame at 60 fps,
 # a few degrees of marker-less joint angle), so near-identical reference clips do not flag tiny differences.
+# Angles: markerless 2D joint angles differ from 3D lab values by about 5-8 degrees, so the floor is 6 (trunk 5).
 REF_MIN_SD = {'cadence_spm': 2.0, 'stride_time_s': 0.01, 'contact_time_ms': 15.0, 'duty_factor_pct': 2.0,
-              'knee_flex_contact_deg': 3.0, 'knee_flex_peak_deg': 3.0, 'hip_ext_peak_deg': 3.0, 'trunk_lean_deg': 2.0,
-              'foot_angle_contact_deg': 3.0, 'vertical_osc_pct_leg': 1.0, 'step_time_si_pct': 4.0, 'knee_flex_si_pct': 4.0}
+              'knee_flex_contact_deg': 6.0, 'knee_flex_peak_deg': 6.0, 'hip_ext_peak_deg': 6.0, 'trunk_lean_deg': 5.0,
+              'foot_angle_contact_deg': 6.0, 'vertical_osc_pct_leg': 1.0, 'step_time_si_pct': 4.0, 'knee_flex_si_pct': 4.0}
 
 
 def lit_position(value, mean, sd):
@@ -866,14 +897,41 @@ class GaitAdapter(Adapter):
                 'of the same foot (100 %). Blue = left, orange = right.</p>')
         tr = d.get('knee_trace') or []
         if tr:
-            out += render.line_svg([(i / 30.0, y) for i, y in enumerate(tr)], title='Knee flexion over time (tracked leg)',
+            dt = d.get('trace_dt_s') or (max(1, int(d['fps'] / 30)) / d['fps'] if d.get('fps') else 1 / 30.0)
+            out += render.line_svg([(i * dt, y) for i, y in enumerate(tr)], title='Knee flexion over time (tracked leg)',
                                    x_label='Time (s)', y_label='Knee flexion (deg)')
+        out += self._variability_html(d)
         rows = []
         for side in ('left', 'right'):
             for x in d['legs'][side]['stride_rows']:
                 rows.append([side, num(x['start']), num(x['stride_s']), num(x['contact_s'] * 1000) if x.get('contact_s') else '-',
                              num(x['knee_contact']), num(x['knee_peak']), num(x['hip_ext']), num(x['foot'])])
         out += render.table(['Leg', 'Contact at (s)', 'Stride (s)', 'Contact (ms)', 'Knee at contact', 'Knee peak', 'Hip ext.', 'Foot angle'], rows)
+        return out
+
+    @staticmethod
+    def _variability_html(d):
+        var, ser = d.get('variability') or [], d.get('stride_series') or {}
+        out = ''
+        if any(r['left'] is not None or r['right'] is not None for r in var):
+            out += '<h3>Stride-to-stride variability</h3>' + render.table(
+                ['Value', 'Left leg CV', 'Right leg CV'],
+                [[esc(r['what'])] + [f'{r[s]:.1f} % ({r["n"][s]} strides)' if r[s] is not None else 'fewer than 5 strides'
+                                     for s in ('left', 'right')] for r in var])
+            out += ('<p class="note">CV = standard deviation / mean of each stride\'s value. Higher = less consistent from '
+                    'stride to stride. Shown, not flagged: 2D video has no published norms for these values, and the far '
+                    'leg is tracked less well from one side camera.</p>')
+        series = [{'points': [(t, v) for t, v, _ in ser.get(s) or []], 'label': f'{s} leg stride time (s)', 'color': c}
+                  for s, c in (('left', '#7fb2ff'), ('right', '#ffb36b')) if len(ser.get(s) or []) >= 2]
+        if len(series) == 2:
+            out += render.multi_line_svg(series, title='Left versus right, stride by stride', x_label='Time of foot contact (s)',
+                                         y_label='Stride time (s)')
+            knee = [{'points': [(t, k) for t, _, k in ser[s]], 'label': f'{s} leg peak knee flexion (deg)', 'color': c}
+                    for s, c in (('left', '#7fb2ff'), ('right', '#ffb36b'))]
+            out += render.multi_line_svg(knee, title='Peak knee flexion, stride by stride', x_label='Time of foot contact (s)',
+                                         y_label='deg')
+            out += ('<p class="note">One point per stride for each leg (blue left, orange right). Lines that stay apart show a '
+                    'steady left/right difference; lines that cross show the difference is within stride-to-stride noise.</p>')
         return out
 
     # ---- reference: literature ranges and the coach's reference footage
@@ -889,6 +947,12 @@ class GaitAdapter(Adapter):
                'conversations, not a target and not a diagnosis.</p>',
                '<h4>(a) Published reference</h4>']
         rows, used = [], set()
+        speed = (test.get('detail') or {}).get('speed_kmh')
+        # Cadence, contact time, duty factor and joint angles change with speed: compare only near the cohort's
+        # 10-12 km/h (9-13 allowed), and say when the session is 2D (research review 2026-12-11).
+        speed_ok = speed is not None and 9.0 <= speed <= 13.0
+        why_not = ('not compared: running speed not given (the cohort ran 10-12 km/h)' if speed is None else
+                   f'not compared: {num(speed)} km/h is outside the cohort\'s 10-12 km/h')
         for m in METRICS:
             if not m.metric_id.endswith('.' + str(method)):
                 continue
@@ -900,11 +964,17 @@ class GaitAdapter(Adapter):
             used.update(src)
             ref = f'{num(mean)} +- {num(sd)} {esc(m.unit)}' if mean is not None else '-'
             rows.append([esc(m.label), f'{num(v)} {esc(m.unit)}' if v is not None else 'not available', ref,
-                         esc(lit_position(v, mean, sd)) if v is not None else '-', esc(cohort), esc(says),
+                         (esc(lit_position(v, mean, sd) + (' (2D vs 3D)' if method == 'pose2d' and mean is not None else ''))
+                          if speed_ok else esc(why_not)) if v is not None else '-', esc(cohort), esc(says),
                          ', '.join(esc(x.title()) for x in src)])
         out.append(render.table(['Metric', 'This session', 'Published mean +- SD', 'Position', 'Reference group',
                                  'What the research says', 'Source'], rows))
         if method == 'pose2d':
+            out.append('<p class="note">Cautions for one side camera: the foot-strike label comes from the 2D foot angle at '
+                       'first contact and can be wrong within a few degrees of flat; the pose model can swap the left and '
+                       'right legs for a few frames (strides with implausible times are dropped, but check the knee trace); '
+                       'the reference-footage position (more than 2 SD) means little with fewer than about 5 reference '
+                       'clips.</p>')
             out.append('<p class="note">The published values were measured in 3D in a lab at 10-12 km/h; values from one '
                        'side camera are 2D and change with speed, camera angle and definition, so treat the comparison '
                        'as orientation only.</p>')

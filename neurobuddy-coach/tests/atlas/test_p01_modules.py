@@ -109,8 +109,8 @@ def test_biomarker_standard_units_and_ranges():
     hb, ck, fer, crp = by['Haemoglobin'], by['Creatine kinase'], by['Ferritin'], by['C-reactive protein']
     assert hb['value'] == pytest.approx(12.8) and hb['unit'] == 'g/dL' and (hb['ref_low'], hb['ref_high']) == (11.6, 15.0)
     assert hb['ref_source'].startswith('Standard adult range') and 'mayocliniclabs' in hb['ref_source']
-    assert ck['unit'] == 'U/L' and ck['metric_id'] == 'bio.creatine_kinase.u_l.enzymatic' and ck['ref_high'] == 192
-    assert fer['unit'] == 'ng/mL' and (fer['ref_low'], fer['ref_high']) == (6, 175)
+    assert ck['unit'] == 'U/L' and ck['metric_id'] == 'bio.creatine_kinase.u_l.enzymatic' and ck['ref_high'] == 513   # female athlete range (Mougios 2007)
+    assert fer['unit'] == 'ng/mL' and (fer['ref_low'], fer['ref_high']) == (35, 175)   # athlete lower limit 35
     assert crp['censored'] == '<1' and crp['value'] is None and crp['ref_high'] == 5.0
     assert by['Cortisol']['unit'] == 'nmol/L' and by['Cortisol']['ref_source'] == '' and not by['Cortisol']['standardised']
     _, rows = biomarkers.parse('date,marker,value,unit\n2026-01-01,Ferritin,40,ng/mL\n')
@@ -239,7 +239,7 @@ def test_statistics_rules_in_reports_duplicates_and_configurable_threshold(cli):
     assert hrr30['baseline_n'] == 3 and hrr30['threshold_sd'] == 3.0            # 18, 17, 19 -> SD 1; test 12 -> z -6
     html = cli.get(f'/api/v3/reports/{rid}/html').text
     assert 'Statistical method' in html and 'degrees of freedom = n - 1' in html and 'not an independent observation' in html
-    assert html.count('Session (baseline, then test)') == 3                         # HRR60, HRR30, resting HR trends
+    assert html.count('Days since ') == 3                                           # HRR60, HRR30, resting HR trends, by date
     # a ±2 SD hypothesis is a different, explicit run
     job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath['id'], 'pipeline_id': 'P01',
                                          'module_id': 'cardio_response', 'params': {'threshold_sd': 2.0}}).json()

@@ -13,13 +13,17 @@ Methods:
   speed: oxygen cost = VO2 (ml/kg/min) / speed (m/min) x 1000 = ml O2 per kg per km. RE is the steady-state
   VO2 at a submaximal speed, measured below the lactate threshold with RER below 1.0 (Barnes & Kilding, Sports
   Med Open 2015;1:8). Lower is more economical. Typical day-to-day variation 1.3-5 %.
+- Critical speed and D' (shown, not flagged): least-squares line distance = CS x time + D' through 2+ race or time-trial
+  efforts of 2-20 min within 60 days (durations at least 2 min apart; Jones et al., Med Sci Sports Exerc 2010;42:1876-1890).
+- Personal race-time exponent (shown): slope of ln(time) on ln(distance) through 2+ race or time-trial efforts of
+  1.5-42.2 km within 365 days (longest at least 1.5 x the shortest); Vickers & Vertosick 2016.
 - Without oxygen uptake, true running economy cannot be measured. Atlas then shows a heart-rate PROXY:
   metres per heartbeat = speed (m/min) / mean heart rate (bpm). Running faster at the same heart rate on a
   comparable run suggests better fitness or economy, but heart rate also changes with heat, hydration, fatigue,
   terrain and caffeine (Vesterinen et al., J Strength Cond Res 2014;28:902-908, used the heart-rate/speed
   relationship of constant-speed runs to monitor training adaptation). It is not running economy.
 - Race-time equivalent (Riegel, Am Sci 1981;69:285-290): T10k = T x (10 000 / D)^1.06, only for race or
-  time-trial efforts of 1.5 to 42.2 km, so a 5 km race and a 10 km race can be put on one scale.
+  time-trial efforts of 1.5 to 21.1 km (it overpredicts marathon speed, Vickers & Vertosick 2016), so a 5 km race and a 10 km race can be put on one scale.
 - Video (P03 gait engine, MediaPipe Pose 2D): cadence, ground contact time and duty factor (50 frames/s or
   more), vertical oscillation of the pelvis (% leg length), trunk lean and peak knee flexion in contact. Step length =
   speed / cadence, using the speed while filmed (or the run's average speed, said so in the report). These
@@ -28,6 +32,8 @@ Methods:
   with lower energy cost; still, no single technique is economical for everyone (Moore, Sports Med 2016).
 """
 from __future__ import annotations
+
+import math
 
 from pathlib import Path
 
@@ -45,10 +51,10 @@ RIEGEL_EXP = 1.06
 
 METRICS = [
     MetricConfig('endurance.speed_kmh', 'Average speed', 'km/h'),
-    MetricConfig('endurance.pace_s_km', 'Average pace', 's/km'),
+    MetricConfig('endurance.pace_s_km', 'Average pace (shown; speed is flagged)', 's/km', descriptive=True),
     MetricConfig('endurance.m_per_beat', 'Metres per heartbeat (heart-rate proxy, not running economy)', 'm/beat'),
     MetricConfig('endurance.o2_cost_ml_kg_km', 'Running economy, oxygen cost', 'ml O2/kg/km'),
-    MetricConfig('endurance.riegel_10k_s', 'Riegel 10 km equivalent time', 's'),
+    MetricConfig('endurance.riegel_10k_s', 'Riegel 10 km equivalent time (shown; same-event time is flagged)', 's', descriptive=True),
     MetricConfig('endurance.cadence_spm', 'Cadence (video)', 'steps/min'),
     MetricConfig('endurance.step_length_m', 'Step length (video + speed)', 'm'),
     MetricConfig('endurance.contact_time_ms', 'Ground contact time (video)', 'ms'),
@@ -77,6 +83,62 @@ ECONOMY_LINK = {   # Folland et al. 2017 (97 trained runners) and Moore 2016 rev
 
 def riegel(time_s, dist_m, target_m=10000.0):
     return time_s * (target_m / dist_m) ** RIEGEL_EXP
+
+
+# Critical speed (CS) and D' from 2+ maximal efforts: linear distance-time model D = CS x t + D' (Hill 1993; Jones et al.,
+# Med Sci Sports Exerc 2010;42:1876-1890; Jones et al. 2019 Sports Med 49 Suppl 2). Efforts of about 2-20 min give
+# valid estimates; durations must differ (best at least 2-3 minutes apart) and the efforts should be close in time.
+CS_MIN_S, CS_MAX_S, CS_WINDOW_DAYS, CS_MIN_SPREAD_S = 120.0, 1200.0, 60, 120.0
+
+
+def critical_speed(efforts):
+    """efforts: [(duration_s, distance_m)] -> dict(cs_m_s, d_prime_m, r2, n) or None. Least squares of distance on time."""
+    pts = [(float(t), float(d)) for t, d in efforts if t and d and CS_MIN_S <= t <= CS_MAX_S]
+    if len(pts) < 2 or max(t for t, _ in pts) - min(t for t, _ in pts) < CS_MIN_SPREAD_S:
+        return None
+    n = len(pts)
+    mt, md = sum(t for t, _ in pts) / n, sum(d for _, d in pts) / n
+    sxx = sum((t - mt) ** 2 for t, _ in pts)
+    cs = sum((t - mt) * (d - md) for t, d in pts) / sxx
+    dp = md - cs * mt
+    ss = sum((d - md) ** 2 for _, d in pts)
+    res = sum((d - (cs * t + dp)) ** 2 for t, d in pts)
+    r2 = 1 - res / ss if n >= 3 and ss else None
+    return {'cs_m_s': cs, 'd_prime_m': dp, 'r2': r2, 'n': n}
+
+
+EXP_WINDOW_DAYS, EXP_MIN_RATIO = 365, 1.5
+
+
+def personal_exponent(efforts):
+    """efforts [(distance_m, time_s)] -> {'b', 'n', 'r2'}: slope of ln(time) on ln(distance), the athlete's own version of
+    Riegel's 1.06 (Vickers & Vertosick, BMC Sports Sci Med Rehabil 2016;8:27: two prior races predicted better than the
+    fixed exponent). Needs 2+ efforts whose longest distance is 1.5+ times the shortest."""
+    pts = [(math.log(d), math.log(t)) for d, t in efforts if d and t and d > 0 and t > 0]
+    if len(pts) < 2 or math.exp(max(x for x, _ in pts) - min(x for x, _ in pts)) < EXP_MIN_RATIO:
+        return None
+    n = len(pts)
+    mx, my = sum(x for x, _ in pts) / n, sum(y for _, y in pts) / n
+    sxx = sum((x - mx) ** 2 for x, _ in pts)
+    b = sum((x - mx) * (y - my) for x, y in pts) / sxx
+    ss = sum((y - my) ** 2 for _, y in pts)
+    res = sum((y - (my + b * (x - mx))) ** 2 for x, y in pts)
+    return {'b': b, 'n': n, 'r2': 1 - res / ss if n >= 3 and ss else None}
+
+
+def _cs_efforts(hist, sessions, window=None):
+    """Race / time-trial entries within CS_WINDOW_DAYS before the newest one; one per (date, distance)."""
+    from datetime import date as _d
+    rows = {}
+    for s in list(hist) + list(sessions):
+        e = (s.get('detail') or {}).get('entry') or {}
+        d = str(e.get('date') or s.get('date') or '')[:10]
+        if e.get('effort') in ('race', 'time_trial') and len(d) == 10 and e.get('duration_s') and e.get('distance_m'):
+            rows[(d, round(float(e['distance_m'])))] = (d, float(e['duration_s']), float(e['distance_m']))
+    if not rows:
+        return []
+    last = max(_d.fromisoformat(d) for d, _, _ in rows.values())
+    return sorted(r for r in rows.values() if 0 <= (last - _d.fromisoformat(r[0])).days <= (window or CS_WINDOW_DAYS))
 
 
 def clean_entry(e: dict) -> dict:
@@ -123,12 +185,15 @@ def analyse_entry(e: dict) -> dict:
             notes.append(f'RER {e["rer"]:g} (1.0 or more): not a steady submaximal state, so the oxygen cost is not computed.')
         else:
             vals['endurance.o2_cost_ml_kg_km'] = e['steady_vo2_ml_kg_min'] / (speed * 60.0) * 1000.0
+            notes.append('Oxygen cost uses the run\'s average speed: it is valid only when the whole entered run was the '
+                         'constant-speed stage in which VO2 was measured (enter that stage alone otherwise).')
             if e['rer'] is None:
                 notes.append('No RER entered: steady state is assumed for the oxygen cost.')
     else:
         notes.append('No oxygen uptake (gas analyser): true running economy cannot be measured; only the heart-rate proxy and '
                      'the technique indicators are shown.')
-    if e['effort'] in ('race', 'time_trial') and 1500 <= e['distance_m'] <= 42195:
+    # Riegel holds to the half marathon; it was miscalibrated for the marathon (Vickers & Vertosick 2016)
+    if e['effort'] in ('race', 'time_trial') and 1500 <= e['distance_m'] <= 21097.5:
         vals['endurance.riegel_10k_s'] = riegel(e['duration_s'], e['distance_m'])
     if e['elevation_gain_m'] and e['elevation_gain_m'] / e['distance_m'] > 0.01:
         quality = 'limited'
@@ -279,7 +344,59 @@ class EnduranceAdapter(Adapter):
                       'gas analyser (Barnes &amp; Kilding 2015). Shown instead: metres per heartbeat, a heart-rate PROXY that '
                       'also moves with heat, fatigue and terrain, and video technique indicators linked with economy in '
                       'trained runners (Folland et al. 2017).') + '</div>')
+        out.append(self._cs_html(a))
+        out.append(self._exponent_html(a))
         return ''.join(out)
+
+    @staticmethod
+    def _exponent_html(a):
+        effs = [(dist, t, d) for d, t, dist in _cs_efforts(a.get('_history_sessions') or [], a['sessions'], EXP_WINDOW_DAYS)
+                if 1500 <= dist <= 42195]
+        fit = personal_exponent([(dist, t) for dist, t, _ in effs])
+        if not fit:
+            return ''
+        dist, t, d = max(effs, key=lambda x: x[2])
+        pred = t * (10000.0 / dist) ** fit['b']
+        h, r = divmod(int(round(pred)), 3600)
+        clock = f'{h}:{r // 60:02d}:{r % 60:02d}' if h else f'{r // 60}:{r % 60:02d}'
+        return ('<div class="card"><strong>Personal race-time exponent (shown, not flagged).</strong> '
+                f'From {fit["n"]} race or time-trial efforts of 1.5-42.2 km in the last {EXP_WINDOW_DAYS} days: time grows with '
+                f'distance to the power <strong>{fit["b"]:.3f}</strong> (Riegel\'s fixed value is 1.06; lower = holds speed '
+                'better over longer distances)' + (f', R\u00b2 {fit["r2"]:.3f}' if fit['r2'] is not None else '')
+                + f'. With it, the {esc(d)} effort ({num(dist)} m in {num(t)} s) equals about {clock} for 10 km. Two races '
+                'predict better than the fixed exponent (Vickers &amp; Vertosick 2016), but only for distances near the '
+                'ones raced.</div>')
+
+    @staticmethod
+    def _cs_html(a):
+        effs = _cs_efforts(a.get('_history_sessions') or [], a['sessions'])
+        if not effs:
+            return ''
+        fit = critical_speed([(t, dist) for _, t, dist in effs])
+        head = ('<div class="card"><strong>Critical speed and D\u2032 (shown, not flagged).</strong> Fitted from race or '
+                f'time-trial efforts of {CS_MIN_S / 60:g}-{CS_MAX_S / 60:g} min within {CS_WINDOW_DAYS} days: distance = '
+                'critical speed x time + D\u2032 (Jones et al. 2010, 2019). ')
+        if not fit:
+            return head + ('Needs at least two all-out efforts in that range whose durations differ by at least '
+                           f'{CS_MIN_SPREAD_S / 60:g} min (for example a 3 min and a 12 min effort).</div>')
+        used = [f'{esc(d)}: {num(dist)} m in {num(t)} s' for d, t, dist in effs if CS_MIN_S <= t <= CS_MAX_S]
+        if fit['d_prime_m'] <= 0 or fit['cs_m_s'] <= 0:
+            return head + ('The efforts do not fit the model (D\u2032 came out at or below zero), so no value is shown. '
+                           'Check that every effort was all-out. Efforts: ' + '; '.join(used) + '.</div>')
+        txt = (f'Critical speed <strong>{fit["cs_m_s"]:.2f} m/s</strong> ({fit["cs_m_s"] * 3.6:.1f} km/h, pace '
+               f'{_mmss(1000 / fit["cs_m_s"])} per km); D\u2032 <strong>{fit["d_prime_m"]:.0f} m</strong>; '
+               f'{fit["n"]} efforts' + (f', R\u00b2 {fit["r2"]:.3f}' if fit['r2'] is not None else
+                                        ' (two efforts fit exactly, so there is no goodness of fit; add a third)')
+               + '. Efforts: ' + '; '.join(used) + '. Critical speed sits near the boundary between the heavy and severe '
+               'intensity domains; it is a model value, and pacing or a sub-maximal effort lowers it.')
+        if fit['r2'] is not None and fit['r2'] < 0.95:
+            txt += ' The fit is loose (R\u00b2 below 0.95), so treat the values with caution.'
+        return head + txt + '</div>'
+
+
+def _mmss(sec):
+    m, s = divmod(int(round(sec)), 60)
+    return f'{m}:{s:02d}'
 
 
 def _clock(m, sess):

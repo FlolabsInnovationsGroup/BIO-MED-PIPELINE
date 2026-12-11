@@ -102,7 +102,8 @@ def test_synthetic_asymmetry_is_found_and_stable_runner_is_symmetric():
 def test_30_fps_video_reports_no_contact_time():
     got = _values('SR02', 1, fps_step=2)
     assert got['values']['gait.contact_time_ms.pose2d'] is None and got['values']['gait.duty_factor_pct.pose2d'] is None
-    assert got['quality'] == 'limited' and any('50' in n for n in got['notes'])
+    assert got['quality'] == 'valid'  # only contact metrics are missing; the rest stay comparable
+    assert any('50' in n for n in got['notes'])
     assert got['values']['gait.cadence_spm.pose2d'] == pytest.approx(175, abs=1.5)
 
 

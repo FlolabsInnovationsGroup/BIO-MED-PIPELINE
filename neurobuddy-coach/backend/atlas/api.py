@@ -1055,22 +1055,30 @@ def install(app, base):
         test_ids = {sess['session_id'] for sess in test['sessions']}
         hist_sessions = sorted(((s, sess) for s, r in history for sess in r['sessions']),
                                key=lambda x: (x[1].get('date') or '', x[0]['created_at']))
+        # A baseline is an EARLIER session: one dated after the test is left out (research review 2026-12-11).
+        kept, later, first_test = baseline.split_after_test(hist_sessions, test['sessions'])
+        if later and mode == 'comparison':
+            hist_sessions = kept
+            plan = {**plan, 'excluded': (plan.get('excluded') or []) + [
+                {'shelf_id': s['id'], 'label': f'{s["label"]} ({str(sess["date"])[:10]})',
+                 'reason': f'dated after the test ({first_test}); a baseline must come before the test'} for s, sess in later]}
+        mq = lambda sess, mid: (sess.get('metric_quality') or {}).get(mid, sess['quality'])
         comparisons, snapshots = [], []
         metrics = [dataclasses.replace(m, threshold_sd=params['threshold_sd']) for m in ad.metrics_for([test] + [r for _, r in history])]
         for cfg in metrics:
             snap = None
             if mode == 'comparison':
-                snap = baseline.fit(cfg, [(f'{s["id"]}:{sess["session_id"]}', sess['values'].get(cfg.metric_id), sess['quality'])
+                snap = baseline.fit(cfg, [(f'{s["id"]}:{sess["session_id"]}', sess['values'].get(cfg.metric_id), mq(sess, cfg.metric_id))
                                           for s, sess in hist_sessions if sess['session_id'] not in test_ids])
             for sess in test['sessions']:
                 value = sess['values'].get(cfg.metric_id)
                 if value is None and (snap is None or snap.n == 0):
                     continue   # metric not part of this input form (for example device estimate vs CPET)
                 if mode == 'single':
-                    row = baseline.compare(cfg, value, sess['quality'], baseline.fit(cfg, []))
+                    row = baseline.compare(cfg, value, mq(sess, cfg.metric_id), baseline.fit(cfg, []))
                     row['flag'] = 'descriptive' if value is not None else 'not_available'
                 else:
-                    row = baseline.compare(cfg, value, sess['quality'], snap)
+                    row = baseline.compare(cfg, value, mq(sess, cfg.metric_id), snap)
                 row.update(date=sess.get('date'), session_id=sess['session_id'], extra=ad.row_extra(sess, cfg))
                 comparisons.append(row)
             if snap is not None and snap.n:

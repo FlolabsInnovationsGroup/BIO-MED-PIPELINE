@@ -13,6 +13,8 @@ Methods (each threshold is a separate metric, never mixed):
 - Dmax (Cheng et al. 1992): least-squares 3rd-order polynomial of lactate on intensity; the point of the
   curve farthest (perpendicular) from the straight line joining the first and last exercise stages.
   Needs at least 4 exercise stages.
+- Modified Dmax (Bishop et al. 1998): the same, with the chord starting at the stage before the first rise of more
+  than 0.4 mmol/L between stages; closer to the maximal lactate steady state than Dmax in several studies.
 - Peak lactate = highest measured value. HR at 4.0 mmol/L by the same linear interpolation, if HR is given.
 Thresholds are protocol-dependent: compare only tests with the same protocol, stage length and sport.
 """
@@ -43,7 +45,8 @@ def _metrics():
         out += [MetricConfig(f'lactate.at_2mmol_{slug}', f'Intensity at 2.0 mmol/L ({unit})', unit),
                 MetricConfig(f'lactate.at_4mmol_{slug}', f'Intensity at 4.0 mmol/L, OBLA ({unit})', unit),
                 MetricConfig(f'lactate.at_baseline_plus1_{slug}', f'Intensity at baseline + 1.0 mmol/L ({unit})', unit),
-                MetricConfig(f'lactate.dmax_{slug}', f'Dmax threshold ({unit})', unit)]
+                MetricConfig(f'lactate.dmax_{slug}', f'Dmax threshold ({unit})', unit),
+                MetricConfig(f'lactate.moddmax_{slug}', f'Modified Dmax threshold ({unit})', unit)]
     out += [MetricConfig('lactate.peak_mmol_l', 'Peak lactate', 'mmol/L'),
             MetricConfig('lactate.hr_at_4mmol_bpm', 'Heart rate at 4.0 mmol/L', 'bpm')]
     return out
@@ -119,13 +122,25 @@ def interp(xs, ys, x):
     return None
 
 
-def dmax(xs, ys):
-    if len(xs) < 4:
+MODDMAX_RISE = 0.4   # Bishop et al. 1998: the chord starts at the stage before the first rise of more than 0.4 mmol/L
+
+
+def moddmax_start(ys) -> int | None:
+    for i in range(1, len(ys)):
+        if ys[i] - ys[i - 1] > MODDMAX_RISE:
+            return i - 1
+    return None
+
+
+def dmax(xs, ys, start: int = 0):
+    """Dmax (start 0, Cheng 1992) or modified Dmax (start = moddmax_start, Bishop 1998): the point of the fitted
+    3rd-order curve farthest from the chord from stage `start` to the last stage."""
+    if len(xs) < 4 or start is None or start >= len(xs) - 2:
         return None
     coef = np.polyfit(np.asarray(xs, float), np.asarray(ys, float), 3)
-    grid = np.linspace(xs[0], xs[-1], 2001)
+    grid = np.linspace(xs[start], xs[-1], 2001)
     curve = np.polyval(coef, grid)
-    x0, y0, x1, y1 = xs[0], ys[0], xs[-1], ys[-1]
+    x0, y0, x1, y1 = xs[start], ys[start], xs[-1], ys[-1]
     # perpendicular distance to the chord; the curve lies below it, so take the signed maximum
     dist = ((y1 - y0) * grid - (x1 - x0) * curve + x1 * y0 - y1 * x0) / math.hypot(y1 - y0, x1 - x0)
     k = int(np.argmax(dist))
@@ -150,6 +165,7 @@ def features(data: dict) -> dict:
     x = crossing(xs, ys, base + DELTA_BASELINE, imin)
     vals[f'lactate.at_baseline_plus1_{slug}'] = x
     vals[f'lactate.dmax_{slug}'] = dmax(xs, ys)
+    vals[f'lactate.moddmax_{slug}'] = dmax(xs, ys, moddmax_start(ys))
     if len(xs) < 4:
         notes.append('Dmax needs at least 4 exercise stages.')
     vals['lactate.peak_mmol_l'] = max(ys)
@@ -188,7 +204,7 @@ class LactateAdapter(Adapter):
     method_html = '<p class="note">' + esc(__doc__.split('Methods (each threshold is a separate metric, never mixed):')[1].strip()).replace('\n', '<br>') + '</p>'
 
     def trend_metrics(self, metrics):
-        order = ('at_4mmol', 'dmax', 'at_2mmol', 'at_baseline_plus1')
+        order = ('at_4mmol', 'dmax', 'at_2mmol', 'at_baseline_plus1', 'moddmax')
         return [m.metric_id for o in order for m in metrics if f'.{o}_' in m.metric_id][:3]
 
     def analyze(self, folder: Path, names: list[str], params: dict) -> dict:
@@ -229,16 +245,26 @@ class LactateAdapter(Adapter):
         xs, ys = [s['x'] for s in d['stages']], [s['lac'] for s in d['stages']]
         marks = []
         for key, name in ((f'lactate.at_2mmol_{sl}', '2.0 mmol/L'), (f'lactate.at_4mmol_{sl}', '4.0 mmol/L (OBLA)'),
-                          (f'lactate.at_baseline_plus1_{sl}', 'baseline + 1.0'), (f'lactate.dmax_{sl}', 'Dmax')):
+                          (f'lactate.at_baseline_plus1_{sl}', 'baseline + 1.0'), (f'lactate.dmax_{sl}', 'Dmax'),
+                          (f'lactate.moddmax_{sl}', 'modified Dmax')):
             if v.get(key) is not None:
                 y = interp(xs, ys, v[key])
-                if key.startswith('lactate.dmax'):
+                if key.startswith(('lactate.dmax', 'lactate.moddmax')):
                     c = np.polyfit(xs, ys, 3)
                     y = float(np.polyval(c, v[key]))
                 marks.append((v[key], y, name))
+        overlays = []
+        if v.get(f'lactate.dmax_{sl}') is not None:
+            c = np.polyfit(xs, ys, 3)
+            grid = np.linspace(min(xs), max(xs), 60)
+            overlays = [[(float(g), float(np.polyval(c, g))) for g in grid],          # the fitted curve Dmax is read from
+                        [(xs[0], ys[0]), (xs[-1], ys[-1])]]                          # the first-to-last stage line
         out += render.line_svg(list(zip(xs, ys)), title='Lactate curve with thresholds', x_label=f'Intensity ({d["unit"]})',
-                               y_label='Lactate (mmol/L)', markers=[(x, y) for x, y, _ in marks])
-        out += ('<p class="note">Line: measured stages joined. Red dots, left to right: '
+                               y_label='Lactate (mmol/L)', markers=[(x, y) for x, y, _ in marks], dots=True, overlays=overlays)
+        out += ('<p class="note">Blue line and dots: measured stages. '
+                + ('Dashed yellow: the 3rd-order polynomial fit and the straight line from the first to the last stage; '
+                   'Dmax is the point of the curve farthest from that line. ' if overlays else '')
+                + 'Red dots, left to right: '
                 + '; '.join(f'{esc(n)} at {num(x)} {esc(d["unit"])}' for x, _, n in sorted(marks)) + '.</p>')
         return out
 

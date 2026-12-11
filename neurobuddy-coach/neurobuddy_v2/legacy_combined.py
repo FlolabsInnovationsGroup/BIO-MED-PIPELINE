@@ -167,8 +167,91 @@ def band_power(f: np.ndarray, psd: np.ndarray, low: float, high: float) -> float
     return float(np.sum(psd[mask]) * df)
 
 
+SEG_S, SEG_REJECT_X = 4.0, 5.0
+
+
+def clean_welch(x: np.ndarray, sfreq: float):
+    """Welch PSD from 4 s Hann segments (50 % overlap), each linearly detrended. Segments whose peak-to-peak is more
+    than 5x the median segment's are artefacts (movement, electrode pops) and are left out (research review
+    2026-12-11: one full-record periodogram of raw EEG let drift and artefacts dominate the bands).
+    -> (f, psd, segments used, segments rejected)."""
+    n = max(8, min(int(SEG_S * sfreq), len(x)))
+    step = max(1, n // 2)
+    starts = list(range(0, len(x) - n + 1, step)) or [0]
+    segs = [signal.detrend(x[i:i + n], type="linear") for i in starts]
+    ptp = np.array([np.ptp(sg) for sg in segs])
+    keep = [sg for sg, p in zip(segs, ptp) if len(segs) < 3 or p <= SEG_REJECT_X * float(np.median(ptp))]
+    win = signal.get_window("hann", n)
+    scale = 1.0 / (sfreq * float(np.sum(win ** 2)))
+    f = np.fft.rfftfreq(n, 1.0 / sfreq)
+    psd = np.mean([np.abs(np.fft.rfft(sg * win)) ** 2 for sg in keep], axis=0) * scale
+    if n % 2 == 0:
+        psd[1:-1] *= 2
+    else:
+        psd[1:] *= 2
+    return f, psd, len(keep), len(segs) - len(keep)
+
+
+def alpha_peak(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Individual alpha peak: a true local maximum of the PSD inside 7-14 Hz (not a band edge), refined by a
+    parabola through the peak bin and its neighbours. None when the spectrum has no alpha peak, instead of
+    reporting the edge of the band (research review 2026-12-11)."""
+    idx = np.where((f >= lo) & (f <= hi))[0]
+    if len(idx) < 3:
+        return None
+    best = None
+    for i in idx:
+        if 0 < i < len(psd) - 1 and psd[i] > psd[i - 1] and psd[i] >= psd[i + 1]:
+            if best is None or psd[i] > psd[best]:
+                best = i
+    if best is None:
+        return None
+    a, b, c = np.log(psd[best - 1:best + 2] + 1e-300)
+    den = a - 2 * b + c
+    shift = 0.5 * (a - c) / den if den != 0 else 0.0
+    return float(f[best] + max(-0.5, min(0.5, shift)) * (f[1] - f[0]))
+
+
+def alpha_cog(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Alpha centre of gravity (Klimesch, Brain Res Rev 1999;29:169-195): sum(f x P) / sum(P) over 7-14 Hz, after the
+    aperiodic 1/f line is removed so the slope does not pull it toward 7 Hz. It does not need one clear peak, so it is steadier than
+    the peak when the spectrum has a flat or split alpha peak. None when nothing remains above the 1/f line."""
+    ap = aperiodic_fit(f, psd)
+    idx = (f >= lo) & (f <= hi)
+    if not np.any(idx):
+        return None
+    p = psd[idx]
+    floor = 0.0
+    if ap is not None:
+        line = 10 ** (ap["offset"] - ap["exponent"] * np.log10(f[idx]))
+        p = np.clip(p - line, 0, None)
+        floor = 0.01 * float(np.sum(line))      # less than 1 % above the 1/f line = no alpha activity
+    tot = float(np.sum(p))
+    return float(np.sum(f[idx] * p) / tot) if tot > floor and tot > 0 else None
+
+
+APERIODIC_RANGE = (3.0, 30.0)
+APERIODIC_SKIP = (7.0, 14.0)
+
+
+def aperiodic_fit(f: np.ndarray, psd: np.ndarray, lo: float = APERIODIC_RANGE[0], hi: float = APERIODIC_RANGE[1]):
+    """1/f (aperiodic) part of the spectrum: least-squares line of log10 power on log10 frequency over 3-30 Hz with the
+    alpha range (7-14 Hz) left out. exponent = -slope (higher = steeper), offset = intercept. A simple fit in the spirit
+    of Donoghue et al. 2020 (specparam) without its peak modelling, so a strong beta peak can bias it a little.
+    -> {'exponent', 'offset', 'r2'} or None."""
+    hi = min(hi, float(f[-1]) - 1.0) if len(f) else hi
+    idx = (f >= lo) & (f <= hi) & ~((f >= APERIODIC_SKIP[0]) & (f <= APERIODIC_SKIP[1])) & (psd > 0)
+    if np.count_nonzero(idx) < 6:
+        return None
+    x, y = np.log10(f[idx]), np.log10(psd[idx])
+    b, a = np.polyfit(x, y, 1)
+    res = y - (a + b * x)
+    ss = float(np.sum((y - y.mean()) ** 2))
+    return {"exponent": float(-b), "offset": float(a), "r2": float(1 - np.sum(res ** 2) / ss) if ss > 0 else None}
+
+
 def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
-    """All original EEG statistical and spectral metric families, on RAW EEG."""
+    """All original EEG statistical metric families on RAW EEG; spectral metrics on the cleaned Welch PSD."""
     finite = np.isfinite(x)
     finite_fraction = float(np.mean(finite))
     if not np.all(finite):
@@ -184,7 +267,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     median = float(np.median(x))
     rms = float(np.sqrt(np.mean(x*x)))
     crossings = int(np.count_nonzero(np.diff(np.signbit(x))))
-    f, psd = signal.periodogram(x, fs=sfreq, detrend="constant", scaling="density")
+    f, psd, n_seg, n_rej = clean_welch(x, sfreq)
     full_power = float(np.sum(psd) * (f[1] - f[0])) if len(f) > 1 else 0.0
     band = {name: band_power(f, psd, lo, hi) for name, (lo, hi) in BANDS.items()}
     valid_band = [v for v in band.values() if np.isfinite(v)]
@@ -205,8 +288,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     entropy_total = np.sum(entropy_psd)
     p = entropy_psd / entropy_total if entropy_total > 0 else np.zeros_like(entropy_psd)
     p_nonzero = p[p > 0]
-    alpha_mask = (f >= 8) & (f < 13)
-    peak_alpha = float(f[alpha_mask][np.argmax(psd[alpha_mask])]) if np.any(alpha_mask) else None
+    peak_alpha = alpha_peak(f, psd)
     spectral_edge = None
     if np.sum(psd) > 0:
         idx = np.searchsorted(np.cumsum(psd), 0.95 * np.sum(psd))
@@ -228,6 +310,9 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
         "spectral_entropy": float(-np.sum(p_nonzero * np.log2(p_nonzero))),
         "spectral_edge": spectral_edge,
         "total_band_power": total_band,
+        "spectral_segments_used": n_seg, "spectral_segments_rejected": n_rej,
+        "alpha_centre_of_gravity": alpha_cog(f, psd),
+        "aperiodic_exponent": (aperiodic_fit(f, psd) or {}).get("exponent"),
     }
     for name, v in band.items():
         res[name + "_power"] = v

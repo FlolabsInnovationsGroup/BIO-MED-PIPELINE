@@ -13,8 +13,8 @@ from html import escape
 from ..checkin_page import _shell
 from . import athlete_folder
 
-ACCEPT = '.zip,.xml,.fit,.csv,.json'
-SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
+ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx'
+SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
                '.mp4,.mov,.m4v,.webm,.avi')
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
