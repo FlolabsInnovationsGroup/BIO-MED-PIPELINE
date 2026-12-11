@@ -104,3 +104,26 @@ def test_sleep_regularity_index():
     # 12-02: in bed 00:00-07:00 and 01:00-... no: 23:00-24:00 (night to 12-03 starts 01:00 on 12-03, so 12-02 has only
     # 00:00-07:00); 12-03: in bed 01:00-09:00. Differ 00:00-01:00 and 07:00-09:00 = 180 minutes.
     assert pairs == 1 and sri == pytest.approx(200 * (1440 - 180) / 1440 - 100)
+
+
+def test_critical_speed_recovers_known_cs_and_d_prime():
+    from backend.atlas import endurance as en
+    # SYNTHETIC efforts made from CS 4.5 m/s and D' 200 m: the fit must give them back exactly
+    fit = en.critical_speed([(t, 4.5 * t + 200) for t in (180, 420, 720)])
+    assert fit['cs_m_s'] == pytest.approx(4.5) and fit['d_prime_m'] == pytest.approx(200) and fit['r2'] == pytest.approx(1)
+    # two efforts: exact line, no R2; outside 2-20 min dropped; durations too close -> None
+    two = en.critical_speed([(180, 1010), (720, 3440), (60, 400)])
+    assert two['n'] == 2 and two['r2'] is None and two['cs_m_s'] == pytest.approx(4.5)
+    assert en.critical_speed([(300, 1550), (360, 1820)]) is None
+
+
+def test_critical_speed_card_uses_history_within_60_days():
+    from backend.atlas import endurance as en
+
+    def sess(d, t, dist, effort='time_trial'):
+        return {'date': d, 'detail': {'entry': {'date': d, 'duration_s': t, 'distance_m': dist, 'effort': effort}}}
+    hist = [sess('2026-08-01', 300, 1550),            # more than 60 days before: dropped
+            sess('2026-11-01', 180, 4.5 * 180 + 200), sess('2026-11-10', 720, 4.5 * 720 + 200),
+            sess('2026-11-12', 600, 2000, 'steady')]  # not an all-out effort: dropped
+    html = en.EnduranceAdapter._cs_html({'_history_sessions': hist, 'sessions': [sess('2026-11-20', 420, 4.5 * 420 + 200)]})
+    assert '4.50 m/s' in html and '200 m' in html and '3 efforts' in html and '16.2 km/h' in html
