@@ -541,7 +541,7 @@ def analyze_track(track: dict) -> dict:
     quality = 'valid'
     reasons = []   # why quality is limited: 'fps' (contact time missing only), 'few_strides', 'implausible'
     if not contact_ok:
-        quality = 'limited'
+        # contact time and duty factor are simply not reported; the other metrics are unaffected, so quality stays valid
         reasons.append('fps')
         notes.append(f'Video at {fps:g} frames/s: ground contact time and duty factor need at least {MIN_FPS_CONTACT:g} '
                      'frames/s and are not reported. Film in 60 or 120 fps (slow-motion) mode for contact time.')

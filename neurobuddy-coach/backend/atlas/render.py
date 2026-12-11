@@ -53,6 +53,13 @@ def num(v, digits=4) -> str:
     return str(v)
 
 
+def range_text(lo, hi) -> str:
+    """Personal range as text; an edge too wide to be finite reads 'no upper limit'."""
+    if lo is None and hi is None:
+        return '-'
+    return f'{num(lo) if lo is not None else "no lower limit"} to {num(hi) if hi is not None else "no upper limit"}'
+
+
 def flag_tag(flag: str) -> str:
     cls = 'up' if flag == 'above_personal_range' else 'down' if flag == 'below_personal_range' else 'ok' if flag.startswith('within') else ''
     return f'<span class="tag {cls}">{esc(FLAG_TEXT.get(flag, flag))}</span>'
@@ -73,35 +80,67 @@ def kv(pairs: list[tuple[str, object]]) -> str:
     return table(['Field', 'Value'], [[esc(k), esc(v)] for k, v in pairs])
 
 
+def nice_ticks(lo: float, hi: float, n: int = 5) -> list[float]:
+    """About n round tick values covering [lo, hi] (1, 2, 2.5 or 5 x 10^k steps)."""
+    if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
+        return []
+    raw = (hi - lo) / max(1, n - 1)
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    t, out = math.ceil(lo / step) * step, []
+    while t <= hi + 1e-9 * step and len(out) < 12:
+        out.append(round(t, 10))
+        t += step
+    return out
+
+
 def line_svg(points: list[tuple[float, float]], *, title: str, x_label: str, y_label: str,
              markers: list[tuple[float, float]] | None = None, band: tuple[float, float] | None = None,
-             max_points: int = 2000) -> str:
-    """Simple line chart. Points are downsampled by stride (never smoothed or invented)."""
+             max_points: int = 2000, dots: bool = False) -> str:
+    """Simple line chart with y-axis ticks. Points are downsampled by stride (never smoothed or invented).
+    A band much wider than the data is clipped to the chart and the clipping is stated, so it never squashes the data."""
     if not points:
         return '<p class="note">No data to plot.</p>'
     if len(points) > max_points:
         stride = math.ceil(len(points) / max_points)
         points = points[::stride]
-    w, h, pad = 900, 260, 46
+    w, h, pad, left = 900, 260, 46, 70
     xs = [p[0] for p in points] + [m[0] for m in markers or []]
-    ys = [p[1] for p in points] + [m[1] for m in markers or []] + (list(band) if band else [])
+    data_ys = [p[1] for p in points] + [m[1] for m in markers or []]
     x0, x1 = min(xs), max(xs)
-    y0, y1 = min(ys), max(ys)
+    y0, y1 = min(data_ys), max(data_ys)
+    clipped = False
+    if band:
+        span = max(y1 - y0, abs(y1) * 0.05, 1e-9)
+        lo_lim, hi_lim = y0 - span, y1 + span
+        lo_b = band[0] if band[0] is not None else -math.inf
+        hi_b = band[1] if band[1] is not None else math.inf
+        b0, b1 = max(lo_b, lo_lim), min(hi_b, hi_lim)
+        clipped = b0 > lo_b or b1 < hi_b
+        y0, y1 = min(y0, b0), max(y1, b1)
+        band = (b0, b1)
     if x1 == x0:
         x1 = x0 + 1
     if y1 == y0:
         y0, y1 = y0 - 1, y1 + 1
-    sx = lambda x: pad + (x - x0) / (x1 - x0) * (w - 2 * pad)
+    sx = lambda x: left + (x - x0) / (x1 - x0) * (w - left - pad)
     sy = lambda y: h - pad - (y - y0) / (y1 - y0) * (h - 2 * pad)
     parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}"><title>{esc(title)}</title>']
+    for t in nice_ticks(y0, y1):
+        parts.append(f'<line x1="{left}" x2="{w - pad}" y1="{sy(t):.1f}" y2="{sy(t):.1f}" stroke="#222a44" stroke-width="1"/>'
+                     f'<text x="{left - 6}" y="{sy(t) + 4:.1f}" fill="#8b95b5" font-size="11" text-anchor="end">{num(t)}</text>')
     if band:
-        parts.append(f'<rect x="{pad}" y="{sy(band[1]):.1f}" width="{w - 2 * pad}" height="{max(1, sy(band[0]) - sy(band[1])):.1f}" fill="#1f6f4a" opacity=".25"/>')
+        parts.append(f'<rect x="{left}" y="{sy(band[1]):.1f}" width="{w - left - pad}" height="{max(1, sy(band[0]) - sy(band[1])):.1f}" fill="#1f6f4a" opacity=".25"/>')
     path = ' '.join(f'{sx(x):.1f},{sy(y):.1f}' for x, y in points)
     parts.append(f'<polyline fill="none" stroke="#7fb2ff" stroke-width="1.2" points="{path}"/>')
+    if dots:
+        for x, y in points:
+            parts.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="3" fill="#7fb2ff"/>')
     for x, y in markers or []:
         parts.append(f'<circle cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="5" fill="#ff8a9a"/>')
-    parts.append(f'<text x="{pad}" y="{h - 10}" fill="#8b95b5" font-size="12">{esc(x_label)}: {num(x0)} to {num(x1)}</text>')
-    parts.append(f'<text x="{pad}" y="18" fill="#8b95b5" font-size="12">{esc(y_label)}: {num(y0)} to {num(y1)}</text>')
+    parts.append(f'<text x="{left}" y="{h - 10}" fill="#8b95b5" font-size="12">{esc(x_label)}: {num(x0)} to {num(x1)}</text>')
+    parts.append(f'<text x="{left}" y="18" fill="#8b95b5" font-size="12">{esc(y_label)}'
+                 + (' (personal range extends beyond the chart)' if clipped else '') + '</text>')
     parts.append('</svg>')
     return ''.join(parts)
 
@@ -156,9 +195,10 @@ def stats_block(*, threshold_sd: float, min_sessions: int, log_metrics: list[str
         ('Log-scale metrics', (', '.join(log_metrics) + ': modelled as ln(value); the reference and range are reported '
                                'back-transformed (geometric mean).') if log_metrics else 'none'),
         ('Minimum sessions', f'{min_sessions} valid compatible sessions per metric. Fewer: the baseline reads "building" '
-                             'and nothing is flagged. Every earlier compatible session is used (no upper limit); one test per comparison. '
-                             'With only 2 sessions the SD rests on 1 degree of freedom, so the personal range is wide and '
-                             'imprecise: read early flags with care.'),
+                             'and nothing is flagged. Every earlier compatible session dated before the test is used (no upper '
+                             'limit); one test per comparison. With few sessions the SD itself is uncertain: from 2 sessions it '
+                             'rests on 1 degree of freedom and is often smaller than the true day-to-day spread, so the range can '
+                             'be narrow. Each added baseline makes the range more reliable.'),
         ('Flag threshold', f'±{threshold_sd:g} SD (configurable working hypothesis, not a validated clinical cut-off).'),
         ('Zero or no variance', 'z is not computed and nothing is flagged; no division by zero.'),
         ('Percent change', 'Only where the reference is a meaningful non-zero denominator.'),
@@ -174,21 +214,44 @@ def stats_block(*, threshold_sd: float, min_sessions: int, log_metrics: list[str
     return out
 
 
+def _day(v) -> int | None:
+    """Day number of an ISO date (YYYY-MM-DD...), or None."""
+    from datetime import date
+    try:
+        return date.fromisoformat(str(v)[:10]).toordinal()
+    except (TypeError, ValueError):
+        return None
+
+
 def trend_chart(tr: dict) -> str:
-    """Baseline sessions in order, test session(s) as red dots, personal range as a green band."""
-    pts = [(i, v) for i, (_, v) in enumerate(tr['history']) if v is not None]
-    if not pts and not tr['tests']:
+    """Baseline sessions against their dates (session order only when a date is missing), test session(s) as red
+    dots, personal range (prediction interval) as a green band."""
+    hist = [(d, v) for d, v in tr['history']]
+    pts_raw = [(d, v) for d, v in hist if v is not None]
+    if not pts_raw and not tr['tests']:
         return ''
-    if len(pts) < 2:   # one point is not a trend; say so instead of drawing an empty chart
-        return (f'<p class="note">{esc(tr["label"])}: no trend chart, only {len(pts)} numeric baseline value(s)'
-                + (' (censored or missing results are not plotted).' if len(tr['history']) > len(pts) else '.') + '</p>')
-    n = len(tr['history'])
-    markers = [(n + i, v) for i, (_, v) in enumerate(tr['tests']) if v is not None]
+    if len(pts_raw) < 2:   # one point is not a trend; say so instead of drawing an empty chart
+        return (f'<p class="note">{esc(tr["label"])}: no trend chart, only {len(pts_raw)} numeric baseline value(s)'
+                + (' (censored or missing results are not plotted).' if len(hist) > len(pts_raw) else '.') + '</p>')
+    tests = [(d, v) for d, v in tr['tests'] if v is not None]
+    days = [_day(d) for d, _ in pts_raw + tests]
+    by_date = all(d is not None for d in days)
+    if by_date:
+        d0 = min(days)
+        pts = [(_day(d) - d0, v) for d, v in pts_raw]
+        markers = [(_day(d) - d0, v) for d, v in tests]
+        first = min(pts_raw + tests, key=lambda x: _day(x[0]))[0]
+        x_label = f'Days since {str(first)[:10]}'
+    else:
+        n = len(hist)
+        pts = [(i, v) for i, (_, v) in enumerate(hist) if v is not None]
+        markers = [(n + i, v) for i, (_, v) in enumerate(tests)]
+        x_label = 'Session (baseline, then test; dates missing, so spacing is not to time)'
     label = f'{tr["label"]} ({tr["unit"]})'
-    return (line_svg(pts or markers, title=f'{tr["label"]}: baseline sessions and test', x_label='Session (baseline, then test)',
-                     y_label=label, markers=markers, band=tr.get('band'))
-            + f'<p class="note">{esc(tr["label"])}: blue line = {len(pts)} baseline session(s)'
-              + (f' from {esc(tr["history"][0][0])} to {esc(tr["history"][-1][0])}' if tr['history'] else '')
+    return (line_svg(pts or markers, title=f'{tr["label"]}: baseline sessions and test', x_label=x_label,
+                     y_label=label, markers=markers, band=tr.get('band'), dots=True)
+            + f'<p class="note">{esc(tr["label"])}: blue = {len(pts)} baseline session(s)'
+              + (f' from {esc(hist[0][0])} to {esc(hist[-1][0])}' if hist else '')
               + '; red dot(s) = test; green band = personal range.' + _z_text(tr)
               + (f' {esc(tr["caption"])}' if tr.get('caption') else '') + '</p>')
 
@@ -213,7 +276,7 @@ def cross_reference_block(rows: list[dict]) -> str:
         by_metric.setdefault(r['metric_id'], []).append(r)
     out = [head, table(['Date', 'Value', 'Result', 'P01 personal range', 'z', 'P01 flag', 'P01 report'],
                        [[esc(r.get('date') or ''), esc(r['label']), f'{num(r["value"])} {esc(r["unit"])}',
-                         f'{num(r.get("baseline_low"))} to {num(r.get("baseline_high"))}' if r.get('baseline_low') is not None else '-',
+                         range_text(r.get('baseline_low'), r.get('baseline_high')),
                          num(r.get('z')), esc(FLAG_TEXT.get(r.get('flag'), r.get('flag') or '')),
                          f'<a href="{esc(r["report_url"])}">{esc(r["report_title"])}</a>'
                          + (' (synthetic)' if r.get('synthetic') and 'synthetic' not in r['report_title'].lower() else '')]

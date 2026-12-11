@@ -17,7 +17,8 @@ import statistics
 
 METHOD_VERSION = 'atlas-baseline/2'
 # Owner decision 2026-12-05: at least 2 earlier sessions (any number more is used), exactly 1 test per comparison.
-# With n = 2 the sample SD has 1 degree of freedom, so the personal range is wide and imprecise; reports say so.
+# With n = 2 the sample SD has 1 degree of freedom: it is imprecise and often SMALLER than the true day-to-day spread,
+# so the range can be narrow. Reports say so; each added baseline makes it more reliable.
 MIN_BASELINE_SESSIONS = 2
 
 
@@ -128,3 +129,13 @@ def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot
     else:
         row['flag'] = 'within_range'
     return row
+
+
+def split_after_test(hist: list[tuple], test_sessions: list[dict]) -> tuple[list, list, str | None]:
+    """hist: (shelf, session) pairs. -> (kept, later, first test date). A baseline must come BEFORE the test: a session
+    dated after the earliest test date is moved to `later`. Undated sessions (either side) are kept, as before."""
+    dates = sorted(str(t['date'])[:10] for t in test_sessions if t.get('date'))
+    if not dates:
+        return list(hist), [], None
+    later = [x for x in hist if x[1].get('date') and str(x[1]['date'])[:10] > dates[0]]
+    return [x for x in hist if x not in later], later, dates[0]

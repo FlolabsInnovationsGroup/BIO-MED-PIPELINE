@@ -145,11 +145,16 @@ def clean_entry(e: dict) -> dict:
     return out
 
 
+MODEL_METRICS = ('sprint.vmax_m_s', 'sprint.tau_s', 'sprint.f0_n_kg', 'sprint.v0_m_s', 'sprint.pmax_w_kg',
+                 'sprint.rfmax_pct', 'sprint.drf_pct')
+
+
 def analyse_entry(e: dict) -> dict:
     vals = {m.metric_id: None for m in METRICS}
     vals['sprint.time_s'] = e['time_s']
     vals['sprint.avg_speed_m_s'] = e['distance_m'] / e['time_s']
     notes, model, quality = [], None, 'valid'
+    mq = {}   # per-metric quality: a weak part of the fit limits only the metrics it affects, not the whole sprint
     pts = [(d, t + e['time_offset_s']) for d, t in e['splits']] + [(e['distance_m'], e['time_s'] + e['time_offset_s'])]
     if e['start'] == 'flying':
         notes.append('Flying start: the acceleration profile (vmax, tau, F0, V0, Pmax, RF, DRF) needs a start from rest; '
@@ -165,11 +170,11 @@ def analyse_entry(e: dict) -> dict:
         if not model['drag']:
             notes.append('No height or body mass: air resistance is left out of the force values (F0, Pmax, RF are slightly lower).')
         if e['distance_m'] < 30:
-            quality = 'limited'
+            mq.update({m: 'limited' for m in ('sprint.vmax_m_s', 'sprint.v0_m_s', 'sprint.pmax_w_kg', 'sprint.drf_pct')})
             notes.append(f'{e["distance_m"]:g} m sprint: maximal speed is usually not reached before 30-40 m, so vmax, V0 and '
                          'DRF are extrapolated. Sprint 30 m or more for a full profile.')
         if model['rmse_m'] > 0.3:
-            quality = 'limited'
+            mq.update({m: 'limited' for m in MODEL_METRICS})
             notes.append(f'The model fits the timed positions loosely (RMSE {model["rmse_m"]:.2f} m): check the split times.')
         if not e['time_offset_s'] and e['timing'] in ('gates', 'laser'):
             notes.append('No time offset entered: if the first gate starts the clock after the first movement, the model '
@@ -178,7 +183,7 @@ def analyse_entry(e: dict) -> dict:
         quality = 'limited'
         notes.append('Hand timing (stopwatch): reaction time of the timer adds error of the order of a tenth of a second. '
                      'Use gates, radar, laser or video for comparisons.')
-    return {'values': vals, 'quality': quality, 'notes': notes, 'model': model, 'points': pts}
+    return {'values': vals, 'quality': quality, 'metric_quality': mq, 'notes': notes, 'model': model, 'points': pts}
 
 
 class SprintAdapter(Adapter):
@@ -255,6 +260,7 @@ class SprintAdapter(Adapter):
                 video = video_analysis(folder, vid, params)
                 q = worst_quality([q, self._video_values(video, e, r)])
             sessions.append({'session_id': f'{entry}#{e["date"] or k}', 'date': e['date'], 'quality': q, 'values': r['values'],
+                             'metric_quality': {m: worst_quality([q, mqual]) for m, mqual in r['metric_quality'].items()},
                              'detail': {'entry': e, 'model': r['model'], 'points': r['points']}})
             notes += [n for n in r['notes'] if n not in notes]
         if video:

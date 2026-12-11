@@ -1,7 +1,7 @@
 """HTML report and structured evidence for one HRV run (single or comparison)."""
 from __future__ import annotations
 
-from . import hrv, render
+from . import adapter_base, hrv, render
 from .render import esc, num
 
 LIMITATIONS = [
@@ -91,8 +91,8 @@ def render_report(ctx: dict) -> str:
                         f'at least {hrv.METRICS[0].min_sessions} needed. No deviation is computed.</p>')
         body.append(render.table(['Metric', 'Test', 'Baseline reference', f'Personal range (±SD threshold)', 'n', 'Model', 'Version'],
                                  [[esc(c['label']), f'{num(c["value"])} {esc(c["unit"])}', num(c.get('baseline')),
-                                   f'{num(c.get("baseline_low"))} to {num(c.get("baseline_high"))}' if c.get('baseline_low') is not None else '-',
-                                   esc(c.get('baseline_n')), 'ln-mean/SD, back-transformed' if c.get('transform') == 'log' else 'mean/SD (ddof=1)',
+                                   render.range_text(c.get('baseline_low'), c.get('baseline_high')),
+                                   esc(c.get('baseline_n')), adapter_base.model_text(c),
                                    f'<code>{esc(c.get("baseline_version"))}</code>'] for c in ctx['comparisons']]))
         histories = ctx.get('baseline_histories') or {}
         for mid in ('hrv.rmssd_ms', 'hr.resting_bpm', 'hrv.sdnn_ms', 'hrv.hf_ms2'):

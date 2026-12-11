@@ -239,7 +239,7 @@ def test_statistics_rules_in_reports_duplicates_and_configurable_threshold(cli):
     assert hrr30['baseline_n'] == 3 and hrr30['threshold_sd'] == 3.0            # 18, 17, 19 -> SD 1; test 12 -> z -6
     html = cli.get(f'/api/v3/reports/{rid}/html').text
     assert 'Statistical method' in html and 'degrees of freedom = n - 1' in html and 'not an independent observation' in html
-    assert html.count('Session (baseline, then test)') == 3                         # HRR60, HRR30, resting HR trends
+    assert html.count('Days since ') == 3                                           # HRR60, HRR30, resting HR trends, by date
     # a ±2 SD hypothesis is a different, explicit run
     job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath['id'], 'pipeline_id': 'P01',
                                          'module_id': 'cardio_response', 'params': {'threshold_sd': 2.0}}).json()

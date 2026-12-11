@@ -449,7 +449,7 @@ def _progression_table(items: list[dict]) -> str:
     for it in items:
         test = it.get('test') or {}
         files = '<br>'.join(f'{esc(f[1] or f[0])}: {render.num(f[2])}' for f in it.get('baseline_files') or []) or '-'
-        rng = (f'{render.num(it.get("baseline_mean"))} ({render.num(it.get("baseline_low"))} to {render.num(it.get("baseline_high"))})'
+        rng = (f'{render.num(it.get("baseline_mean"))} ({render.range_text(it.get("baseline_low"), it.get("baseline_high"))})'
                if it.get('baseline_low') is not None else render.num(it.get('baseline_mean')))
         rows.append([esc(it.get('label') or it.get('metric_id')) + (f' ({esc(it["unit"])})' if it.get('unit') else ''),
                      files + (f'<br><span class="note">{it["baseline_excluded"]} file(s) left out of the range</span>'
@@ -464,7 +464,7 @@ def _progression_charts(items: list[dict], limit: int = 4) -> str:
     out = []
     for it in items[:limit]:
         test = it.get('test') or {}
-        band = (it['baseline_low'], it['baseline_high']) if it.get('baseline_low') is not None and it.get('baseline_high') is not None else None
+        band = (it['baseline_low'], it['baseline_high']) if it.get('baseline_low') is not None else None
         out.append(render.trend_chart({'label': it.get('label') or it['metric_id'], 'unit': it.get('unit') or '', 'band': band,
                                        'history': [(f[1] or f[0], f[2]) for f in it.get('baseline_files') or []],
                                        'tests': [(test.get('date'), test.get('value'))] if test.get('value') is not None else [],
