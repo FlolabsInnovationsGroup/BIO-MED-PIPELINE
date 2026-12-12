@@ -1928,7 +1928,7 @@
   }
   // The sliding team menu (top right of the Input tab): teams, with their athletes as nested folders.
   async function renderConvoMenu() {
-    const [dir, fresh] = await Promise.all([api('/v3/directory?pipeline_id=P01'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
+    const [dir, fresh] = await Promise.all([api('/v3/directory'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
     const c = convoStore(), cur = c.current;
     const nw = id => fresh.athletes[id] ? ` <span class="convo-new" title="Trials the athlete added that are not imported yet">${fresh.athletes[id]} new</span>` : '';
     const has = k => c.convos[k]?.log?.length ? ' <span class="convo-dot" title="Conversation started">●</span>' : '';
@@ -2088,7 +2088,8 @@
 
   async function loadIntake() {
     if (!st.pipelines.length) await loadPipelines();
-    const dir = await api('/v3/directory?pipeline_id=P01').catch(() => null);
+    const [dir, waiting] = await Promise.all([api('/v3/directory').catch(() => null), api('/v3/connectors/new').catch(() => null)]);
+    if (waiting) { st.convoNew = waiting.athletes || {}; st.convoNewPipes = waiting.pipelines || {}; }
     if (dir) { if (st.intake) saveIntake(); pruneConvos(dir); st.convoDir = dir; st.convoDirAt = Date.now(); }
     const fresh = !loadIntakeState();
     st.intake = loadIntakeState() || {step: 'team', team_id: null, team_name: '', athlete_id: null, athlete_name: '', runs: {}, done: {}, log: []};
@@ -2100,6 +2101,25 @@
     await intakeGo(st.intake.step, true);
     watchIntake();
   }
+  // Pipelines that hold data for an athlete (owner 2026-12-12 23:37Z: populated pipelines must show on the side):
+  // files already imported into the pipeline's shelves, plus files the athlete added that are not imported yet.
+  function pipesOf(athletes) {
+    const out = {}, waiting = st.convoNewPipes || {};
+    for (const a of athletes) {
+      for (const sh of a.shelves || []) {
+        const o = out[sh.pipeline_id] ||= {files: 0, shelves: 0, waiting: 0};
+        o.shelves += 1; o.files += (sh.files || []).length;
+      }
+      for (const [pid, n] of Object.entries(waiting[a.id] || {})) (out[pid] ||= {files: 0, shelves: 0, waiting: 0}).waiting += n;
+    }
+    return Object.keys(out).sort().map(pid => ({pid, ...out[pid]}));
+  }
+  function pipesHTML(athletes) {
+    const rows = pipesOf(athletes);
+    if (!rows.length) return '';
+    const name = pid => st.pipelines.find(p => p.id === pid)?.name || pid;
+    return `<div class="convo-pipes">${rows.map(r => `<a class="convo-pipe" href="#pipeline/${esc(r.pid)}" title="Open ${esc(name(r.pid))}"><span>${esc(r.pid)} ${esc(name(r.pid))}</span><small>${r.files ? `${r.files} file(s)` : ''}${r.files && r.waiting ? ' · ' : ''}${r.waiting ? `<span class="convo-new">${r.waiting} new</span>` : ''}</small></a>`).join('')}</div>`;
+  }
   // The left column (owner 2026-12-09): the conversations, team by team with each athlete's conversation inside.
   function renderRail() {
     const dir = st.convoDir || {teams: []}, c = convoStore(), cur = c.current;
@@ -2108,15 +2128,15 @@
     $('intake-rail').innerHTML = `<div class="eyebrow">CONVERSATIONS</div><button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
       + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
           <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span><span aria-hidden="true">▱</span> ${esc(t.name)}</span><small>${t.athletes.length} athlete(s) <span class="convo-del" role="button" tabindex="0" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${t.athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</span></small></button>
-          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${nw(a.id)}<span class="convo-del" role="button" tabindex="0" data-del-athlete="${esc(a.id)}" data-name="${esc(a.name)}" title="Delete this athlete" aria-label="Delete athlete ${esc(a.name)}">🗑</span></button>`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
+          <div class="convo-athletes">${t.athletes.map(a => `<button type="button" class="convo-ath${cur === 'ath:' + a.id ? ' current' : ''}" data-convo="ath:${esc(a.id)}" data-team="${esc(t.id)}" data-athlete="${esc(a.id)}"><span aria-hidden="true">📁</span> ${esc(a.name)}${nw(a.id)}<span class="convo-del" role="button" tabindex="0" data-del-athlete="${esc(a.id)}" data-name="${esc(a.name)}" title="Delete this athlete" aria-label="Delete athlete ${esc(a.name)}">🗑</span></button>${pipesHTML([a])}`).join('') || '<p class="helper">No athletes yet.</p>'}</div></div>`).join('')
         : '<p class="helper">No teams yet.</p>')
       + `<button type="button" class="secondary-button small-btn intake-restart" id="intake-restart">Start this conversation over</button>`;
     $('intake-chip').textContent = athleteName() ? `${st.intake.team_name} · ${athleteName()}` : st.intake.team_name || 'Not started';
     if (!st.convoDirAt || Date.now() - st.convoDirAt > 8000) { st.convoDirAt = Date.now(); safe(refreshConvoList); }
   }
   async function refreshConvoList() {
-    const [dir, fresh] = await Promise.all([api('/v3/directory?pipeline_id=P01'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
-    st.convoDir = dir; st.convoNew = fresh.athletes || {}; st.convoDirAt = Date.now();
+    const [dir, fresh] = await Promise.all([api('/v3/directory'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
+    st.convoDir = dir; st.convoNew = fresh.athletes || {}; st.convoNewPipes = fresh.pipelines || {}; st.convoDirAt = Date.now();
     if (pruneConvos(dir)) { if (!$('view-intake')?.hidden) return switchConvo('new', freshConvo(null, null)); }
     renderRail();
   }
@@ -2632,7 +2652,7 @@ Thanks,
   }
   async function athleteStep() {
     for (;;) {
-      const dir = await api('/v3/directory?pipeline_id=P01'); st.convoDir = dir; saveIntake(); renderRail();
+      const dir = await api('/v3/directory'); st.convoDir = dir; saveIntake(); renderRail();
       const team = dir.teams.find(t => t.id === st.intake.team_id);
       if (!team) { say('bot', 'That team no longer exists.'); st.intake.team_id = null; return teamStep(); }
       const [pl, jc] = await Promise.all([api(`/v3/teams/${team.id}/plan`), api(`/v3/teams/${team.id}/join-code`)]);

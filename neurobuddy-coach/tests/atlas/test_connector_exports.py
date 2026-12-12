@@ -359,6 +359,7 @@ def test_new_files_over_the_season_only_lists_what_was_not_imported(acli):
     assert new['total'] == 3 and new['last_import_at'] is None
     assert [(p['pipeline_id'], p['baseline'], p['testing']) for p in new['parts']] == [('P02', ['2026-01-10', '2026-01-17'], ['2026-02-01'])]
     assert acli.get('/api/v3/connectors/new').json()['athletes'] == {aid: 3}
+    assert acli.get('/api/v3/connectors/new').json()['pipelines'] == {aid: {'P02': 3}}   # shown per pipeline on the Input side
     trials = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()['trials']
     for t in trials:
         r = acli.post(f'/api/v3/connectors/athletes/{aid}/inbox/{t["files"][0]["id"]}/imported', json={'role': t['role']}).json()
@@ -369,6 +370,7 @@ def test_new_files_over_the_season_only_lists_what_was_not_imported(acli):
     new = acli.get(f'/api/v3/connectors/athletes/{aid}/new').json()
     assert new['total'] == 0 and new['parts'] == [] and new['last_import_at']
     assert acli.get('/api/v3/connectors/new').json()['athletes'] == {}
+    assert acli.get('/api/v3/connectors/new').json()['pipelines'] == {}
     # months later: one more baseline and the next test; only those two are new
     send('baseline', '2026-05-02', 'SYNTHETIC_b3.edf')
     send('testing', '2026-05-20', 'SYNTHETIC_t2.edf')
