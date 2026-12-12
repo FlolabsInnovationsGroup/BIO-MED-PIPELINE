@@ -338,8 +338,12 @@ def _evidence_numbers(package: dict) -> list[float]:
 
 def unmatched_numbers(markdown: str, package: dict) -> list[str]:
     """Numbers in the AI text that match no evidence value at the precision written. Section and ID numbers are ignored."""
+    return unmatched_against(markdown, _evidence_numbers(package))
+
+
+def unmatched_against(markdown: str, known: list[float]) -> list[str]:
+    """The same check against any list of known values (the Reports chatbot passes the engine's recomputed rows)."""
     text = re.sub(r'\[[^\]]*\]|`[^`]*`|\bP\d{2}\b|P\d{2}[-–]P\d{2}|\b\d{4}-\d{2}-\d{2}\b|\b[0-9a-f]{8}-ev\d{3}\b', ' ', markdown)
-    known = _evidence_numbers(package)
     bad = []
     for m in _NUM.finditer(text):
         raw = m.group(0).replace('−', '-').replace(',', '.')

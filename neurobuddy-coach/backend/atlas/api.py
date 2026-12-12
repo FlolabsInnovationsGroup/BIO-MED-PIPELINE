@@ -22,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, versions
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -104,6 +104,22 @@ class JobBody(BaseModel):
     module_id: str = Field(min_length=1, max_length=40)
     test_shelf_id: str | None = None
     params: dict = Field(default_factory=dict)
+    version_id: str | None = Field(default=None, max_length=36)   # coach-made Atlas version (None = Standard Atlas)
+
+
+class VersionBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default='', max_length=2000)
+    settings: dict = Field(default_factory=dict)
+
+
+class VersionPreviewBody(BaseModel):
+    athlete_id: str = Field(min_length=36, max_length=36)
+    settings: dict = Field(default_factory=dict)
+
+
+class VersionRunBody(BaseModel):
+    athlete_id: str = Field(min_length=36, max_length=36)
 
 
 class AIItem(BaseModel):
@@ -201,6 +217,14 @@ def install(app, base):
             if col not in cols:
                 db.execute(f'ALTER TABLE atlas_reports ADD COLUMN {col} TEXT')
         db.execute('CREATE INDEX IF NOT EXISTS ix_atlas_reports_parent ON atlas_reports(parent_id)')
+        if 'version_id' not in cols:   # coach-made Atlas versions (owner 2026-12-12): NULL = Standard Atlas
+            db.execute('ALTER TABLE atlas_reports ADD COLUMN version_id TEXT')
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_versions (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, '
+                   'settings TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_version_chats (id TEXT PRIMARY KEY, turns TEXT NOT NULL, '
+                   'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
+        db.execute("UPDATE atlas_version_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
+                   "WHERE status='thinking'")
         if 'job_id' not in {r['name'] for r in db.execute('PRAGMA table_info(atlas_checkin_requests)')}:
             db.execute('ALTER TABLE atlas_checkin_requests ADD COLUMN job_id TEXT')   # the auto-run of an answered testing check-in
 
@@ -256,7 +280,7 @@ def install(app, base):
             info = ad.describe_inputs([f['name'] for f in files]) if ad else {'ready': False, 'missing': ['sub-pipeline has no adapter']}
         if not info['ready']:
             return 'Needs files', info['missing'], files
-        done = db.execute("SELECT 1 FROM atlas_reports WHERE active=1 AND inputs LIKE ? LIMIT 1",
+        done = db.execute("SELECT 1 FROM atlas_reports WHERE active=1 AND version_id IS NULL AND inputs LIKE ? LIMIT 1",
                           (f'%"test_shelf_id": "{shelf["id"]}"%',)).fetchone()   # a report was made FROM this shelf
         return ('Report ready' if done else 'Ready'), [], files
 
@@ -289,7 +313,7 @@ def install(app, base):
             shelf_counts = {(r['pipeline_id'], r['module_id']): r['n'] for r in db.execute(
                 'SELECT pipeline_id,module_id,COUNT(*) n FROM atlas_shelves GROUP BY pipeline_id,module_id')}
             report_counts = {(r['pipeline_id'], r['module_id']): r['n'] for r in db.execute(
-                'SELECT pipeline_id,module_id,COUNT(*) n FROM atlas_reports WHERE active=1 GROUP BY pipeline_id,module_id')}
+                'SELECT pipeline_id,module_id,COUNT(*) n FROM atlas_reports WHERE active=1 AND version_id IS NULL GROUP BY pipeline_id,module_id')}
             eeg_recordings = db.execute('SELECT COUNT(*) FROM recordings').fetchone()[0]
             eeg_reports = db.execute("SELECT COUNT(*) FROM jobs WHERE status='completed'").fetchone()[0]
         out = []
@@ -861,7 +885,7 @@ def install(app, base):
                 cross.append([aid, sorted(f"{r['report_id']}:{r.get('revision')}" for r in all_reports(
                     db, athlete_id=aid, pipeline_id='P01', include_references=False, include_children=True)
                     if r['module_id'] == 'hrv')])
-        raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'],
+        raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'], check.get('version'),
                           ad.engine_version if ad else hrv.ENGINE_VERSION] + ([cross] if cross else []), sort_keys=True)
         return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -871,6 +895,8 @@ def install(app, base):
             check = _validate(db, body)
             if not check['eligible']:
                 raise HTTPException(422, {'message': 'Not eligible for processing.', **check})
+            if body.version_id:
+                check['version'] = _version(db, body.version_id)
             key = _idempotency(db, body, check)
             existing = db.execute("SELECT * FROM atlas_jobs WHERE idempotency_key=? AND status IN ('queued','running','generating_report','completed') "
                                   'ORDER BY created_at DESC LIMIT 1', (key,)).fetchone()
@@ -884,7 +910,8 @@ def install(app, base):
             job_id = str(uuid4())
             db.execute('INSERT INTO atlas_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (job_id, body.mode, body.target_id, body.pipeline_id, body.module_id, body.test_shelf_id,
-                        json.dumps({'params': check['params'], 'plans': check['plans'], 'blocked': check.get('blocked', [])}),
+                        json.dumps({'params': check['params'], 'plans': check['plans'], 'blocked': check.get('blocked', []),
+                                    'version': check.get('version')}),
                         'queued', 'queued', None, key, None, check['team_id'], check['athlete_id'], base.now(), base.now()))
         workers.submit(_run_job, job_id)
         return {'id': job_id, 'status': 'queued', 'reused': False}
@@ -900,7 +927,7 @@ def install(app, base):
         res = hrv.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
         return shelf, files, res
 
-    def _run_hrv(job, plan, params, link=None):
+    def _run_hrv(job, plan, params, link=None, version=None):
         mode = 'single' if job['mode'] == 'single' else 'comparison'
         with database() as db:
             athlete = must(db, 'athletes', plan['athlete_id'], 'Athlete')
@@ -915,8 +942,10 @@ def install(app, base):
         _set_job(job['id'], stage='generating_report', status='generating_report')
         q = test['features']['quality']
         comparisons, snapshots = [], []
-        for cfg in hrv.METRICS:
-            cfg = dataclasses.replace(cfg, threshold_sd=params['threshold_sd'])
+        hrv_metrics = [dataclasses.replace(m, threshold_sd=params['threshold_sd']) for m in hrv.METRICS]
+        if version:
+            hrv_metrics = versions.apply_all(hrv_metrics, version['settings'], 'P01', 'hrv')
+        for cfg in hrv_metrics:
             value = test['features']['values'].get(cfg.metric_id)
             if mode == 'single':
                 snap = baseline.fit(cfg, [])
@@ -933,6 +962,8 @@ def install(app, base):
                 'source_label': test_shelf.get('source_id')}
         ev = hrv_report.evidence_rows(report_id, comparisons, meta)
         subject_key = link['subject_key'] if link else f'{athlete["id"]}|hrv|{mode}|{test_shelf["id"]}'
+        if version:
+            subject_key += f'|v={version["id"]}'
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
         title = f'HRV {"comparison" if mode == "comparison" else "single"}: {test_shelf["label"]}'
@@ -947,12 +978,13 @@ def install(app, base):
                'provenance': prov, 'analysis': test, 'comparisons': comparisons, 'evidence': ev, 'mode': mode,
                'excluded': plan.get('excluded') or [],
                'baseline_histories': {m.metric_id: [(s.get('measurement_date') or s['label'], r['features']['values'].get(m.metric_id))
-                                                    for s, r in history] for m in hrv.METRICS}}
-        html = hrv_report.render_report(ctx)
+                                                    for s, r in history] for m in hrv_metrics}}
+        html = _version_banner(hrv_report.render_report(ctx), version)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P01',
                         'module_id': 'hrv', 'role': 'descriptive' if mode == 'single' else 'comparison',
                         'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': hrv.ENGINE_VERSION,
                         'params': params, 'quality': q, 'features': test['features'], 'source': test['source'],
+                        'version': version,
                         'provenance': prov, 'baselines': [s.as_dict() for s in snapshots], 'evidence': ev}
         folder = report_dir(report_id)
         tmp = REPORTS / f'.{report_id}.part'
@@ -973,6 +1005,8 @@ def install(app, base):
                         test_shelf.get('measurement_date'), base.now(), hrv.ENGINE_VERSION, q,
                         test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
             _link_report(db, report_id, subject_key, mode, link)
+            if version:
+                db.execute('UPDATE atlas_reports SET version_id=? WHERE id=?', (version['id'], report_id))
         return report_id
 
     def _analyze_generic(db, ad, shelf_id, params):
@@ -1035,7 +1069,7 @@ def install(app, base):
             (tmp / name).write_text(text, encoding='utf-8')
         tmp.replace(folder)
 
-    def _run_generic(ad, job, plan, params, link=None):
+    def _run_generic(ad, job, plan, params, link=None, version=None):
         """Shared runner for every adapter: sessions -> per-metric baseline -> comparison -> HTML + evidence."""
         mode = 'single' if job['mode'] == 'single' else 'comparison'
         if getattr(ad, 'one_test_per_protocol', False) and plan.get('protocol'):
@@ -1065,6 +1099,8 @@ def install(app, base):
         mq = lambda sess, mid: (sess.get('metric_quality') or {}).get(mid, sess['quality'])
         comparisons, snapshots = [], []
         metrics = [dataclasses.replace(m, threshold_sd=params['threshold_sd']) for m in ad.metrics_for([test] + [r for _, r in history])]
+        if version:
+            metrics = versions.apply_all(metrics, version['settings'], ad.pipeline_id, ad.module_id)
         for cfg in metrics:
             snap = None
             if mode == 'comparison':
@@ -1093,6 +1129,8 @@ def install(app, base):
                 'source_label': test_shelf.get('source_id'), 'synthetic': synthetic}
         ev = adapter_base.evidence_rows(ad, report_id, comparisons, meta)
         subject_key = link['subject_key'] if link else f'{athlete["id"]}|{ad.pipeline_id}/{ad.module_id}|{mode}|{test_shelf["id"]}'
+        if version:
+            subject_key += f'|v={version["id"]}'
         with database() as db:
             prev = db.execute('SELECT MAX(revision) FROM atlas_reports WHERE subject_key=?', (subject_key,)).fetchone()[0] or 0
         tag = f' · {ad.title_tag(params)}' if hasattr(ad, 'title_tag') else ''
@@ -1126,11 +1164,12 @@ def install(app, base):
         if getattr(ad, 'cross_reference', False):
             with database() as db:
                 ctx['cross_refs'] = _p01_cross(db, athlete['id'])
-        html = ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx)
+        html = _version_banner(ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx), version)
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,
                         'module_id': ad.module_id, 'role': 'descriptive' if mode == 'single' else 'comparison',
                         'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': ad.engine_version,
                         'params': params, 'quality': quality, 'synthetic': synthetic, 'source': test['source'],
+                        'version': version,
                         'sessions': [{k: v for k, v in sess.items()} for sess in test['sessions']],
                         'provenance': prov, 'baselines': [x.as_dict() for x in snapshots], 'evidence': ev,
                         'reference_footage': [{k: r[k] for k in ('shelf_id', 'label', 'protocol', 'synthetic', 'values', 'error')}
@@ -1151,6 +1190,8 @@ def install(app, base):
                         mdate, base.now(), ad.engine_version, quality,
                         'synthetic_fixture' if synthetic else test_shelf.get('source_id'), json.dumps(inputs), 'pipeline'))
             _link_report(db, report_id, subject_key, mode, link)
+            if version:
+                db.execute('UPDATE atlas_reports SET version_id=? WHERE id=?', (version['id'], report_id))
         return report_id
 
     def _link_report(db, report_id, subject_key, mode, link):
@@ -1193,10 +1234,11 @@ def install(app, base):
         for plan in spec['plans']:
             try:
                 ad = adapters.get(job['pipeline_id'], job['module_id'])
-                rid = _run_generic(ad, job, plan, spec['params']) if ad else _run_hrv(job, plan, spec['params'])
+                ver = spec.get('version')
+                rid = _run_generic(ad, job, plan, spec['params'], version=ver) if ad else _run_hrv(job, plan, spec['params'], version=ver)
                 child = {'athlete_id': plan['athlete_id'], 'athlete_name': plan.get('athlete_name'),
                          'status': 'completed', 'report_id': rid}
-                if job['mode'] != 'single':
+                if job['mode'] != 'single' and not ver:   # per-file reports have no comparison, so versions reuse Standard's
                     child['file_report_ids'], child['file_report_errors'] = _run_children(ad, job, plan, spec['params'], rid)
                 children.append(child)
             except Exception as exc:
@@ -1339,14 +1381,19 @@ def install(app, base):
                 'role': r['role'], 'revision': r['revision'], 'active': bool(r['active']),
                 'measurement_date': r['measurement_date'], 'created_at': r['created_at'],
                 'engine_version': r['engine_version'], 'quality': r['quality'], 'source': r['source'], 'kind': r['kind'],
-                'parent_id': r.get('parent_id'), 'group_role': r.get('group_role'),
+                'parent_id': r.get('parent_id'), 'group_role': r.get('group_role'), 'version_id': r.get('version_id'),
                 'html_url': f'/api/v3/reports/{r["id"]}/html', 'evidence_url': f'/api/v3/reports/{r["id"]}/evidence'}
 
     def all_reports(db, athlete_id=None, team_id=None, pipeline_id=None, include_history=False, include_references=True,
-                    include_children=False):
+                    include_children=False, version_id=None):
         """Report index. Per-file reports (children of a longitudinal report) are only listed for the report
         folders; AI evidence and reference views use the main reports so nothing is counted twice."""
         q, args = 'SELECT * FROM atlas_reports WHERE 1=1', []
+        if version_id and version_id != versions.STANDARD_ID:
+            q += ' AND version_id=?'
+            args.append(version_id)
+        else:
+            q += ' AND version_id IS NULL'          # Standard Atlas: the AI analysis and the folders read only these
         if not include_children:
             q += ' AND parent_id IS NULL'
         for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
@@ -1356,11 +1403,12 @@ def install(app, base):
         if not include_history:
             q += ' AND active=1'
         items = [_report_out(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
-        if pipeline_id in (None, 'P02'):
+        if pipeline_id in (None, 'P02') and not (version_id and version_id != versions.STANDARD_ID):
             items += _eeg_reports(db, athlete_id, team_id, include_children)
         if include_references:
             refs = []
-            pool = items if pipeline_id is None else all_reports(db, athlete_id, team_id, None, include_history, False)
+            pool = items if pipeline_id is None else all_reports(db, athlete_id, team_id, None, include_history, False,
+                                                                 version_id=version_id)
             for r in pool:
                 if r.get('parent_id'):
                     continue
@@ -1374,9 +1422,10 @@ def install(app, base):
 
     @router.get('/reports')
     def list_reports(athlete_id: str | None = None, team_id: str | None = None, pipeline_id: str | None = None,
-                     include_history: bool = False, include_files: bool = False):
+                     include_history: bool = False, include_files: bool = False, version_id: str | None = None):
         with database() as db:
-            items = all_reports(db, athlete_id, team_id, pipeline_id, include_history, include_children=include_files)
+            items = all_reports(db, athlete_id, team_id, pipeline_id, include_history, include_children=include_files,
+                                version_id=version_id)
             teams = [dict(r) for r in db.execute('SELECT id,name FROM teams ORDER BY name COLLATE NOCASE')]
             athletes = [dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes ORDER BY name COLLATE NOCASE')]
             pending = [job_out(r) for r in db.execute("SELECT * FROM atlas_jobs WHERE status IN ('queued','running','generating_report') ORDER BY created_at")]
@@ -1470,6 +1519,7 @@ def install(app, base):
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
             db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in reports])
+            db.executemany('DELETE FROM atlas_version_chats WHERE id LIKE ?', [(f'{a}|%',) for a in aids])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am})', [tid, *aids, tid, *aids])
@@ -2217,6 +2267,290 @@ def install(app, base):
     connector_routes.install(app, router, SimpleNamespace(
         database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
         shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf))
+
+    # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
+    # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.
+    from . import reports_chat
+    from .render import esc as _esc
+
+    def _version(db, version_id):
+        if not version_id or version_id == versions.STANDARD_ID:
+            return None
+        row = must(db, 'atlas_versions', version_id, 'Version')
+        return {'id': row['id'], 'name': row['name'], 'settings': json.loads(row['settings'])}
+
+    def _version_out(row):
+        settings = json.loads(row['settings'])
+        return {'id': row['id'], 'name': row['name'], 'description': row['description'] or '', 'settings': settings,
+                'summary': versions.summary(settings), 'created_at': row['created_at'], 'updated_at': row['updated_at']}
+
+    def _version_banner(html, version):
+        if not version:
+            return html
+        lines = ''.join(f'<li>{_esc(x)}</li>' for x in versions.summary(version['settings']))
+        banner = (f'<div class="card" style="border-color:#6c7bd9"><strong>Atlas version: {_esc(version["name"])}.</strong> '
+                  'Same pipelines and data as the Standard Atlas; only these statistics differ:'
+                  f'<ul>{lines}</ul></div>')
+        i = html.find('<h1')
+        return html[:i] + banner + html[i:] if i >= 0 else banner + html
+
+    def _metric_index():
+        out = []
+        for ad in adapters.ADAPTERS.values():
+            for m in getattr(ad, 'metrics', None) or []:
+                out.append({'name': f'{ad.pipeline_id}/{ad.module_id}/{m.metric_id}', 'label': m.label, 'unit': m.unit,
+                            'log_by_default': m.transform == 'log', 'percent_ok': m.pct_meaningful})
+        for m in hrv.METRICS:
+            out.append({'name': f'P01/hrv/{m.metric_id}', 'label': m.label, 'unit': m.unit,
+                        'log_by_default': m.transform == 'log', 'percent_ok': m.pct_meaningful})
+        return out
+
+    def _known_metrics():
+        return {m['name'] for m in _metric_index()}
+
+    def _check_settings(db, settings):
+        try:
+            clean, problems = versions.validate(settings, None)
+        except versions.VersionError as exc:
+            raise HTTPException(422, {'message': str(exc), 'problems': [str(exc)]})
+        known = _known_metrics()
+        problems += [f'metrics: "{n}" is not a metric the Atlas computes.' for n in (clean.get('metrics') or {})
+                     if n not in known and '/biomarkers/' not in n]
+        if problems:
+            raise HTTPException(422, {'message': 'The Atlas cannot run some of these settings.', 'problems': problems})
+        return clean
+
+    def _version_rows(db, athlete_id, settings):
+        """Every comparison of the athlete's Standard reports, recomputed with a version's settings from the stored
+        baseline snapshots (the engine itself, no AI). Standard settings ({}) give back the stored numbers."""
+        out = []
+        for r in all_reports(db, athlete_id=athlete_id, include_references=False):
+            if r['role'] != 'comparison' or r['pipeline_id'] in ('P02', 'P10') or r.get('source') == 'neurobuddy':
+                continue
+            path = report_dir(r['report_id']) / 'evidence.json'
+            if not path.is_file():
+                continue
+            ev = json.loads(path.read_text(encoding='utf-8'))
+            snaps = {b['metric_id']: b for b in ev.get('baselines') or []}
+            thr = (ev.get('params') or {}).get('threshold_sd', 3.0)
+            ad = adapters.get(r['pipeline_id'], r['module_id'])
+            cfgs = {m.metric_id: m for m in ((getattr(ad, 'metrics', None) or []) if ad else hrv.METRICS)}
+            for row in ev.get('evidence') or []:
+                mid = row['metric_id']
+                snap = snaps.get(mid)
+                cfg = cfgs.get(mid) or baseline.MetricConfig(mid, row.get('label') or mid, row.get('unit') or '',
+                                                              transform=(snap or {}).get('transform'))
+                cfg = dataclasses.replace(cfg, threshold_sd=thr)
+                vcfg = versions.apply(cfg, settings, r['pipeline_id'], r['module_id'])
+                item = {'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'], 'metric': f'{r["pipeline_id"]}/{r["module_id"]}/{mid}',
+                        'label': row.get('label'), 'unit': row.get('unit'), 'date': row.get('date'), 'value': row.get('value'),
+                        'synthetic': bool(row.get('synthetic')), 'report': r['title'],
+                        'standard': {k: row.get(k) for k in ('baseline', 'baseline_low', 'baseline_high', 'baseline_n', 'z', 'delta_pct', 'flag')}}
+                if vcfg is None:
+                    item['version'] = {'flag': 'hidden'}
+                elif snap is None or not settings:
+                    item['version'] = dict(item['standard'])
+                else:
+                    snap2 = baseline.fit(vcfg, list(zip(snap.get('input_ids') or [], snap.get('values') or [],
+                                                        ['valid'] * len(snap.get('values') or []))))
+                    c = baseline.compare(vcfg, row.get('value'), row.get('quality') or 'valid', snap2)
+                    if row.get('flag') == 'descriptive' or cfg.descriptive:
+                        c['flag'] = 'descriptive'
+                    item['version'] = {'baseline': c['baseline'], 'baseline_low': c['baseline_low'],
+                                       'baseline_high': c['baseline_high'], 'baseline_n': c['baseline_n'],
+                                       'z': c['z'], 'delta_pct': c['delta_pct'], 'flag': c['flag'],
+                                       'method': baseline.method_label(vcfg), 'note': c.get('method_note')}
+                out.append(item)
+        return out
+
+    def _round_rows(rows):
+        def r5(v):
+            return float(f'{v:.5g}') if isinstance(v, float) else v
+        return [{k: ({kk: r5(vv) for kk, vv in v.items()} if isinstance(v, dict) else r5(v)) for k, v in row.items()} for row in rows]
+
+    FLAGGED = ('above_personal_range', 'below_personal_range')
+
+    @router.get('/versions')
+    def list_versions():
+        with database() as db:
+            rows = [_version_out(r) for r in db.execute('SELECT * FROM atlas_versions ORDER BY created_at')]
+        std = {'id': versions.STANDARD_ID, 'name': versions.STANDARD_NAME, 'description': 'The Atlas as built: flag at 3 x the '
+               'baseline SD, mean and SD of all baselines, at least 2 baselines.', 'settings': {},
+               'summary': versions.summary({}), 'created_at': None, 'updated_at': None}
+        return {'versions': [std] + rows, 'catalogue': versions.CATALOGUE, 'presets': versions.PRESETS,
+                'cannot_do': versions.CANNOT}
+
+    @router.post('/versions', status_code=201)
+    def create_version(body: VersionBody):
+        with LOCK, database() as db:
+            settings = _check_settings(db, body.settings)
+            if db.execute('SELECT 1 FROM atlas_versions WHERE lower(name)=lower(?)', (body.name.strip(),)).fetchone() \
+                    or body.name.strip().lower() == versions.STANDARD_NAME.lower():
+                raise HTTPException(409, 'A version with this name already exists.')
+            vid = str(uuid4())
+            db.execute('INSERT INTO atlas_versions VALUES(?,?,?,?,?,?)',
+                       (vid, body.name.strip(), body.description.strip(), json.dumps(settings), base.now(), base.now()))
+            return _version_out(must(db, 'atlas_versions', vid, 'Version'))
+
+    @router.put('/versions/{version_id}')
+    def update_version(version_id: str, body: VersionBody):
+        with LOCK, database() as db:
+            must(db, 'atlas_versions', version_id, 'Version')
+            settings = _check_settings(db, body.settings)
+            db.execute('UPDATE atlas_versions SET name=?, description=?, settings=?, updated_at=? WHERE id=?',
+                       (body.name.strip(), body.description.strip(), json.dumps(settings), base.now(), version_id))
+            return _version_out(must(db, 'atlas_versions', version_id, 'Version'))
+
+    @router.delete('/versions/{version_id}')
+    def delete_version(version_id: str):
+        """Removes the version, its reports and its chats. Uploads, teams, athletes and Standard reports stay."""
+        with LOCK, database() as db:
+            must(db, 'atlas_versions', version_id, 'Version')
+            ids = [r['id'] for r in db.execute('SELECT id FROM atlas_reports WHERE version_id=?', (version_id,))]
+            db.execute('DELETE FROM atlas_reports WHERE version_id=?', (version_id,))
+            db.execute('DELETE FROM atlas_version_chats WHERE id LIKE ?', (f'%|{version_id}',))
+            db.execute('DELETE FROM atlas_versions WHERE id=?', (version_id,))
+        for i in ids:
+            shutil.rmtree(report_dir(i), ignore_errors=True)
+        return {'deleted': True, 'removed_reports': len(ids)}
+
+    @router.post('/versions/preview')
+    def preview_version(body: VersionPreviewBody):
+        """What a version would flag for one athlete, before it is saved: Standard flag vs version flag per metric."""
+        with database() as db:
+            must(db, 'athletes', body.athlete_id, 'Athlete')
+            settings = _check_settings(db, body.settings)
+            rows = _version_rows(db, body.athlete_id, settings)
+        changed = [r for r in rows if r['standard']['flag'] != r['version']['flag']]
+        return {'settings': settings, 'summary': versions.summary(settings),
+                'flagged_standard': sum(r['standard']['flag'] in FLAGGED for r in rows),
+                'flagged_version': sum(r['version']['flag'] in FLAGGED for r in rows),
+                'compared': len(rows), 'changed': _round_rows(changed)}
+
+    @router.post('/versions/{version_id}/run', status_code=202)
+    def run_version(version_id: str, body: VersionRunBody):
+        """Builds this version's reports for one athlete: every Standard comparison report is run again with the
+        version's statistics (same uploads, same pipelines). Standard reports are not touched."""
+        with database() as db:
+            must(db, 'atlas_versions', version_id, 'Version')
+            must(db, 'athletes', body.athlete_id, 'Athlete')
+            todo = []
+            for r in all_reports(db, athlete_id=body.athlete_id, include_references=False):
+                if r['role'] != 'comparison' or r['pipeline_id'] in ('P02', 'P10') or r.get('source') == 'neurobuddy':
+                    continue
+                row = db.execute('SELECT r.inputs, j.params FROM atlas_reports r LEFT JOIN atlas_jobs j ON j.id=r.job_id '
+                                 'WHERE r.id=?', (r['report_id'],)).fetchone()
+                inputs = json.loads(row['inputs']) if row and row['inputs'] else {}
+                params = (json.loads(row['params']).get('params') if row and row['params'] else None) or {}
+                todo.append((r, inputs.get('test_shelf_id'), params))
+        jobs, failed = [], []
+        for r, test_id, params in todo:
+            jb = JobBody(mode='athlete', target_id=body.athlete_id, pipeline_id=r['pipeline_id'], module_id=r['module_id'],
+                         test_shelf_id=test_id, params=params, version_id=version_id)
+            try:
+                res = create_job(jb, Response())
+                jobs.append({'job_id': res['id'], 'status': res['status'], 'pipeline_id': r['pipeline_id'],
+                             'module_id': r['module_id'], 'title': r['title']})
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, str) else (exc.detail or {}).get('message', 'not eligible')
+                reasons = '' if isinstance(exc.detail, str) else '; '.join((exc.detail or {}).get('reasons') or [])
+                failed.append({'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'], 'title': r['title'],
+                               'error': f'{detail} {reasons}'.strip()})
+        return {'version_id': version_id, 'jobs': jobs, 'failed': failed}
+
+    def _rchat_id(athlete_id, version_id):
+        return f'{athlete_id}|{version_id or versions.STANDARD_ID}'
+
+    def _rchat_context(athlete_id, version_id):
+        with database() as db:
+            athlete = must(db, 'athletes', athlete_id, 'Athlete')
+            version = _version(db, version_id)
+            settings = version['settings'] if version else {}
+            rows = _round_rows(_version_rows(db, athlete_id, settings))
+            saved = [r['name'] for r in db.execute('SELECT name FROM atlas_versions ORDER BY created_at')]
+        flagged = [r for r in rows if r['version'].get('flag') in FLAGGED or r['standard'].get('flag') in FLAGGED]
+        lib = research.for_rows([{'metric_id': r['metric'].split('/', 2)[2]} for r in flagged + rows], limit=research.MAX_INTEGRATED)
+        by_pipe = {}
+        for r in rows:
+            by_pipe.setdefault(r['pipeline_id'], []).append({k: v for k, v in r.items() if k != 'pipeline_id'})
+        return {'athlete': athlete['name'],
+                'version': {'name': version['name'] if version else versions.STANDARD_NAME,
+                            'settings': settings, 'summary': versions.summary(settings)},
+                'saved_versions': [versions.STANDARD_NAME] + saved,
+                'comparisons_by_pipeline': dict(sorted(by_pipe.items())),
+                'pipelines_without_reports': [p['id'] for p in registry.PIPELINES
+                                              if p['id'] not in by_pipe and p['id'] not in ('P10',)],
+                'catalogue': versions.catalogue_for_ai(_metric_index()),
+                'research_library': lib}
+
+    def _rchat_row(db, cid):
+        row = db.execute('SELECT * FROM atlas_version_chats WHERE id=?', (cid,)).fetchone()
+        return dict(row) if row else {'id': cid, 'turns': '[]', 'status': 'idle', 'error': None, 'updated_at': None}
+
+    def _rchat_out(row):
+        return {'chat_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': reports_chat.CHAT_VERSION,
+                'categories': reports_chat.CATEGORIES,
+                'turns': [reports_chat.turn_out(t) for t in json.loads(row['turns'])]}
+
+    def _rchat_turn(cid, turns, context):
+        try:
+            ans = ai_analysis.call_anthropic_json(reports_chat.system_blocks(context),
+                                                  reports_chat.api_messages(turns), reports_chat.SCHEMA)
+            known = {m['name'] for m in context['catalogue']['metrics']} | {
+                x['metric'] for rows in context['comparisons_by_pipeline'].values() for x in rows}
+            data = reports_chat.clean(ans['data'], known)
+            warn = reports_chat.answer_warnings(data, context)
+            turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
+                              'numeric_warnings': warn}]
+            status, error = 'idle', None
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            turns, status, error = turns[:-1], 'failed', msg[:500]
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_version_chats SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
+                       (json.dumps(turns), status, error, base.now(), cid))
+
+    @router.get('/reports-chat/{athlete_id}')
+    def get_reports_chat(athlete_id: str, version_id: str | None = None):
+        with database() as db:
+            must(db, 'athletes', athlete_id, 'Athlete')
+            _version(db, version_id)
+            return _rchat_out(_rchat_row(db, _rchat_id(athlete_id, version_id)))
+
+    @router.post('/reports-chat/{athlete_id}', status_code=202)
+    def post_reports_chat(athlete_id: str, body: ChatBody, version_id: str | None = None):
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured.')
+        context = _rchat_context(athlete_id, version_id)
+        if not context['comparisons_by_pipeline']:
+            raise HTTPException(422, 'This athlete has no comparison reports yet. Run a pipeline with baselines and a test first.')
+        cid = _rchat_id(athlete_id, version_id)
+        text = (body.message or '').strip()
+        with LOCK, database() as db:
+            row = _rchat_row(db, cid)
+            if row['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering the last message.')
+            turns = json.loads(row['turns'])
+            if not turns:
+                text = reports_chat.START
+            elif not text:
+                raise HTTPException(422, 'Type a message or pick an option.')
+            turns.append({'role': 'user', 'text': text, 'at': base.now()})
+            db.execute('INSERT INTO atlas_version_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
+                       "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
+                       (cid, json.dumps(turns), 'thinking', None, base.now()))
+            row = _rchat_row(db, cid)
+        ai_workers.submit(_rchat_turn, cid, turns, context)
+        return _rchat_out(row)
+
+    @router.delete('/reports-chat/{athlete_id}')
+    def reset_reports_chat(athlete_id: str, version_id: str | None = None):
+        cid = _rchat_id(athlete_id, version_id)
+        with LOCK, database() as db:
+            if _rchat_row(db, cid)['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering. Wait for the answer, then start again.')
+            db.execute('DELETE FROM atlas_version_chats WHERE id=?', (cid,))
+        return {'deleted': True}
 
     app.include_router(router)
     return router

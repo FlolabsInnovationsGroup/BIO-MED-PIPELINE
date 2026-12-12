@@ -325,3 +325,10 @@ body.embed .main{max-width:none;padding:18px 22px}
 .em-paste{display:flex;gap:8px;align-items:flex-end}.em-paste .field{flex:1;margin:0}.em-paste textarea{min-height:44px}
 .em-row .em-addr{font-size:12px;overflow:hidden;text-overflow:ellipsis}.em-row .link-button{font-size:10px;padding:0;margin-left:4px}
 @media(max-width:600px){.em-row{grid-template-columns:auto 1fr}.em-row small{grid-column:2}}
+/* Atlas versions + statistics chatbot in the Reports tab (owner 2026-12-12 22:02Z) */
+#report-version-note{background:#1b2246;border:1px solid #6c7bd9;border-radius:10px;padding:10px 13px;margin:0 0 14px;color:#d6dcf7}
+.rc-workspace{grid-template-columns:minmax(0,1fr)}
+.rc-proposal{border:1px solid #6c7bd9;background:#1b2246;border-radius:10px;padding:10px 12px;margin-top:10px}
+.rc-proposal strong{color:#c9c5ff;font-size:13px}.rc-proposal ul{margin:6px 0;padding-left:18px}.rc-proposal li{font-size:12px}
+.rc-req{border-left:3px solid #efbd8e;padding:6px 0 6px 10px;margin-top:10px}.rc-req strong{font-size:12px;color:#efbd8e}.rc-req ul{margin:4px 0 0;padding-left:18px}
+.rc-preview .metrics-table{margin-top:6px}
