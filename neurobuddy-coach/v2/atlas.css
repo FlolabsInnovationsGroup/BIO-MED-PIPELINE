@@ -325,9 +325,19 @@ body.embed .main{max-width:none;padding:18px 22px}
 .em-paste{display:flex;gap:8px;align-items:flex-end}.em-paste .field{flex:1;margin:0}.em-paste textarea{min-height:44px}
 .em-row .em-addr{font-size:12px;overflow:hidden;text-overflow:ellipsis}.em-row .link-button{font-size:10px;padding:0;margin-left:4px}
 @media(max-width:600px){.em-row{grid-template-columns:auto 1fr}.em-row small{grid-column:2}}
-/* Atlas versions + statistics chatbot in the Reports tab (owner 2026-12-12 22:02Z) */
-#report-version-note{background:#1b2246;border:1px solid #6c7bd9;border-radius:10px;padding:10px 13px;margin:0 0 14px;color:#d6dcf7}
-.rc-workspace{grid-template-columns:minmax(0,1fr)}
+/* Statistics chatbot beside the Reports tab (owner 2026-12-12 23:07Z): the Reports tab is unchanged; the chat opens
+   from a tab on the right edge as a full-height side panel, or over the whole window. */
+.rc-tab{position:fixed;right:0;top:50%;transform:translateY(-50%) rotate(180deg);writing-mode:vertical-rl;z-index:850;background:#29284e;color:#d2cfff;border:1px solid #6c7bd9;border-right:0;border-radius:0 10px 10px 0;padding:14px 8px;font-size:12px;font-weight:720;box-shadow:0 8px 30px #0006}
+.rc-tab[aria-expanded="true"]{display:none}
+.rc-side{position:fixed;top:0;right:0;bottom:0;width:min(480px,100vw);z-index:860;padding:10px;background:#0b1020;border-left:1px solid #34405c;box-shadow:-12px 0 40px #0007}
+.rc-side.full{width:100vw;padding:14px}
+.rc-side .ai-chat{height:100%;min-height:0}
+@media (min-width:1800px){body.rc-open .main{margin-right:480px}}   /* wide screens only: elsewhere the chat lies over the page and the layout is untouched */
+.rc-bar{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.rc-field{display:grid;gap:4px;flex:1;min-width:160px;font-size:11px;color:#b8c4d9}
+.rc-field select{padding:7px;font-size:12px}
+.rc-now{font-size:11px;margin:0;color:#c8d0e6;background:#1b2246;border:1px solid #6c7bd9;border-radius:8px;padding:7px 9px}
+.rc-who{display:block;font-size:10px;color:#a9b0d6;margin-top:4px}
 .rc-proposal{border:1px solid #6c7bd9;background:#1b2246;border-radius:10px;padding:10px 12px;margin-top:10px}
 .rc-proposal strong{color:#c9c5ff;font-size:13px}.rc-proposal ul{margin:6px 0;padding-left:18px}.rc-proposal li{font-size:12px}
 .rc-req{border-left:3px solid #efbd8e;padding:6px 0 6px 10px;margin-top:10px}.rc-req strong{font-size:12px;color:#efbd8e}.rc-req ul{margin:4px 0 0;padding-left:18px}

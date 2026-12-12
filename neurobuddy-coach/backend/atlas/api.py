@@ -108,7 +108,7 @@ class JobBody(BaseModel):
 
 
 class VersionBody(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(default='', max_length=80)      # empty = "Conversation N"; each chat conversation is one version
     description: str = Field(default='', max_length=2000)
     settings: dict = Field(default_factory=dict)
 
@@ -119,7 +119,7 @@ class VersionPreviewBody(BaseModel):
 
 
 class VersionRunBody(BaseModel):
-    athlete_id: str = Field(min_length=36, max_length=36)
+    athlete_id: str | None = Field(default=None, min_length=36, max_length=36)   # None = every athlete with reports
 
 
 class AIItem(BaseModel):
@@ -1519,7 +1519,6 @@ def install(app, base):
             db.execute(f'DELETE FROM atlas_reports WHERE team_id=? OR athlete_id IN ({am})', [tid, *aids])
             db.executemany('DELETE FROM atlas_ai_chats WHERE id=?', [(i,) for i in reports])
             db.executemany('DELETE FROM atlas_ai_protocols WHERE id=?', [(i,) for i in reports])
-            db.executemany('DELETE FROM atlas_version_chats WHERE id LIKE ?', [(f'{a}|%',) for a in aids])
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am})', [tid, *aids, tid, *aids])
@@ -2384,12 +2383,18 @@ def install(app, base):
     def create_version(body: VersionBody):
         with LOCK, database() as db:
             settings = _check_settings(db, body.settings)
-            if db.execute('SELECT 1 FROM atlas_versions WHERE lower(name)=lower(?)', (body.name.strip(),)).fetchone() \
-                    or body.name.strip().lower() == versions.STANDARD_NAME.lower():
+            name = body.name.strip()
+            if not name:
+                n = db.execute('SELECT COUNT(*) FROM atlas_versions').fetchone()[0] + 1
+                while db.execute('SELECT 1 FROM atlas_versions WHERE name=?', (f'Conversation {n}',)).fetchone():
+                    n += 1
+                name = f'Conversation {n}'
+            if db.execute('SELECT 1 FROM atlas_versions WHERE lower(name)=lower(?)', (name,)).fetchone() \
+                    or name.lower() == versions.STANDARD_NAME.lower():
                 raise HTTPException(409, 'A version with this name already exists.')
             vid = str(uuid4())
             db.execute('INSERT INTO atlas_versions VALUES(?,?,?,?,?,?)',
-                       (vid, body.name.strip(), body.description.strip(), json.dumps(settings), base.now(), base.now()))
+                       (vid, name, body.description.strip(), json.dumps(settings), base.now(), base.now()))
             return _version_out(must(db, 'atlas_versions', vid, 'Version'))
 
     @router.put('/versions/{version_id}')
@@ -2397,8 +2402,9 @@ def install(app, base):
         with LOCK, database() as db:
             must(db, 'atlas_versions', version_id, 'Version')
             settings = _check_settings(db, body.settings)
+            old = must(db, 'atlas_versions', version_id, 'Version')
             db.execute('UPDATE atlas_versions SET name=?, description=?, settings=?, updated_at=? WHERE id=?',
-                       (body.name.strip(), body.description.strip(), json.dumps(settings), base.now(), version_id))
+                       (body.name.strip() or old['name'], body.description.strip(), json.dumps(settings), base.now(), version_id))
             return _version_out(must(db, 'atlas_versions', version_id, 'Version'))
 
     @router.delete('/versions/{version_id}')
@@ -2408,7 +2414,7 @@ def install(app, base):
             must(db, 'atlas_versions', version_id, 'Version')
             ids = [r['id'] for r in db.execute('SELECT id FROM atlas_reports WHERE version_id=?', (version_id,))]
             db.execute('DELETE FROM atlas_reports WHERE version_id=?', (version_id,))
-            db.execute('DELETE FROM atlas_version_chats WHERE id LIKE ?', (f'%|{version_id}',))
+            db.execute('DELETE FROM atlas_version_chats WHERE id=?', (version_id,))
             db.execute('DELETE FROM atlas_versions WHERE id=?', (version_id,))
         for i in ids:
             shutil.rmtree(report_dir(i), ignore_errors=True)
@@ -2433,7 +2439,8 @@ def install(app, base):
         version's statistics (same uploads, same pipelines). Standard reports are not touched."""
         with database() as db:
             must(db, 'atlas_versions', version_id, 'Version')
-            must(db, 'athletes', body.athlete_id, 'Athlete')
+            if body.athlete_id:
+                must(db, 'athletes', body.athlete_id, 'Athlete')
             todo = []
             for r in all_reports(db, athlete_id=body.athlete_id, include_references=False):
                 if r['role'] != 'comparison' or r['pipeline_id'] in ('P02', 'P10') or r.get('source') == 'neurobuddy':
@@ -2445,7 +2452,7 @@ def install(app, base):
                 todo.append((r, inputs.get('test_shelf_id'), params))
         jobs, failed = [], []
         for r, test_id, params in todo:
-            jb = JobBody(mode='athlete', target_id=body.athlete_id, pipeline_id=r['pipeline_id'], module_id=r['module_id'],
+            jb = JobBody(mode='athlete', target_id=r['athlete_id'], pipeline_id=r['pipeline_id'], module_id=r['module_id'],
                          test_shelf_id=test_id, params=params, version_id=version_id)
             try:
                 res = create_job(jb, Response())
@@ -2454,12 +2461,9 @@ def install(app, base):
             except HTTPException as exc:
                 detail = exc.detail if isinstance(exc.detail, str) else (exc.detail or {}).get('message', 'not eligible')
                 reasons = '' if isinstance(exc.detail, str) else '; '.join((exc.detail or {}).get('reasons') or [])
-                failed.append({'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'], 'title': r['title'],
+                failed.append({'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'], 'title': r['title'], 'athlete_id': r['athlete_id'],
                                'error': f'{detail} {reasons}'.strip()})
         return {'version_id': version_id, 'jobs': jobs, 'failed': failed}
-
-    def _rchat_id(athlete_id, version_id):
-        return f'{athlete_id}|{version_id or versions.STANDARD_ID}'
 
     def _rchat_context(athlete_id, version_id):
         with database() as db:
@@ -2510,24 +2514,25 @@ def install(app, base):
             db.execute('UPDATE atlas_version_chats SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
                        (json.dumps(turns), status, error, base.now(), cid))
 
-    @router.get('/reports-chat/{athlete_id}')
-    def get_reports_chat(athlete_id: str, version_id: str | None = None):
+    # One conversation = one version (owner 2026-12-12 23:07Z): the chat's dropdown of conversations switches the site
+    # to that version's statistics layer. The conversation reads one athlete's statistics at a time (focus athlete).
+    @router.get('/versions/{version_id}/chat')
+    def get_version_chat(version_id: str):
         with database() as db:
-            must(db, 'athletes', athlete_id, 'Athlete')
-            _version(db, version_id)
-            return _rchat_out(_rchat_row(db, _rchat_id(athlete_id, version_id)))
+            must(db, 'atlas_versions', version_id, 'Version')
+            return _rchat_out(_rchat_row(db, version_id))
 
-    @router.post('/reports-chat/{athlete_id}', status_code=202)
-    def post_reports_chat(athlete_id: str, body: ChatBody, version_id: str | None = None):
+    @router.post('/versions/{version_id}/chat', status_code=202)
+    def post_version_chat(version_id: str, body: ChatBody, athlete_id: str = Query(min_length=36, max_length=36)):
         if not ai_analysis.is_configured():
             raise HTTPException(503, 'The AI backend is not configured.')
         context = _rchat_context(athlete_id, version_id)
         if not context['comparisons_by_pipeline']:
-            raise HTTPException(422, 'This athlete has no comparison reports yet. Run a pipeline with baselines and a test first.')
-        cid = _rchat_id(athlete_id, version_id)
+            raise HTTPException(422, 'This athlete has no comparison reports yet. Pick an athlete with baselines and a test.')
         text = (body.message or '').strip()
         with LOCK, database() as db:
-            row = _rchat_row(db, cid)
+            must(db, 'atlas_versions', version_id, 'Version')
+            row = _rchat_row(db, version_id)
             if row['status'] == 'thinking':
                 raise HTTPException(409, 'Claude is still answering the last message.')
             turns = json.loads(row['turns'])
@@ -2535,22 +2540,14 @@ def install(app, base):
                 text = reports_chat.START
             elif not text:
                 raise HTTPException(422, 'Type a message or pick an option.')
-            turns.append({'role': 'user', 'text': text, 'at': base.now()})
+            turns.append({'role': 'user', 'text': text, 'at': base.now(), 'athlete_id': athlete_id,
+                          'athlete': context['athlete']})
             db.execute('INSERT INTO atlas_version_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
                        "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
-                       (cid, json.dumps(turns), 'thinking', None, base.now()))
-            row = _rchat_row(db, cid)
-        ai_workers.submit(_rchat_turn, cid, turns, context)
+                       (version_id, json.dumps(turns), 'thinking', None, base.now()))
+            row = _rchat_row(db, version_id)
+        ai_workers.submit(_rchat_turn, version_id, turns, context)
         return _rchat_out(row)
-
-    @router.delete('/reports-chat/{athlete_id}')
-    def reset_reports_chat(athlete_id: str, version_id: str | None = None):
-        cid = _rchat_id(athlete_id, version_id)
-        with LOCK, database() as db:
-            if _rchat_row(db, cid)['status'] == 'thinking':
-                raise HTTPException(409, 'Claude is still answering. Wait for the answer, then start again.')
-            db.execute('DELETE FROM atlas_version_chats WHERE id=?', (cid,))
-        return {'deleted': True}
 
     app.include_router(router)
     return router

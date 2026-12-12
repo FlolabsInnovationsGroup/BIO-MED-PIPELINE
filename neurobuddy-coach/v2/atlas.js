@@ -44,11 +44,12 @@
     for (const v of EEG_TABS) $('view-' + v).hidden = true;
     $('eeg-subnav').hidden = true;
     document.body.classList.remove('ai-full-open');   // the full-window chat lives in the AI view only
+    $('rc-tab').hidden = $('rc-side').hidden = true; document.body.classList.remove('rc-open');   // statistics chat: Reports only
   }
   function setNav(view) { document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); }
   function showEEG() {  // called by app.js navigate() after it shows its own view
     for (const v of ATLAS_VIEWS) $('view-' + v).hidden = true;
-    $('eeg-subnav').hidden = false; setNav('atlas'); document.body.classList.remove('ai-full-open');
+    $('eeg-subnav').hidden = false; setNav('atlas'); document.body.classList.remove('ai-full-open', 'rc-open'); $('rc-tab').hidden = $('rc-side').hidden = true;
     remember({pipeline: 'P02', module: 'eeg'});
   }
   // Embedded in the Input tab's check window: the pipeline page alone, filtered to the athlete being entered.
@@ -77,7 +78,7 @@
     }
     if (view === 'atlas' && !EMBED) { location.hash = '#intake'; return; }    // the Pipeline Atlas tab is merged into Input (owner 2026-12-08)
     if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
-    if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; safe(loadReports); return; }
+    if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; $('rc-tab').hidden = false; setRCOpen(st.rcOpen); safe(loadReports); return; }
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
   }
@@ -1470,8 +1471,7 @@
     }).join('') || '<div class="empty">No teams yet. Create one in any pipeline.</div>';
     fillAthletes();
     if (!st.aiStatus) st.aiStatus = await api('/v3/ai/status').catch(() => ({configured: false}));
-    if (!$('rc-workspace').hidden && st.rcKey !== $('rc-athlete').value + '|' + st.version) { st.rc = null; safe(() => loadRC(true)); }
-    setRCFull(st.rcFull);
+    if (!$('rc-side').hidden) renderRC();
     if (st.openReport && data.reports.some(r => r.report_id === st.openReport)) showReport(st.openReport);
     else if (st.openReport) { st.openReport = null; $('report-preview').innerHTML = '<div class="empty">Select a report to preview the original HTML.</div>'; }
   }
@@ -1514,50 +1514,84 @@
   });
   for (const id of ['report-filter-pipeline', 'report-filter-role', 'report-filter-history']) $(id).addEventListener('change', () => safe(loadReports));
 
-  // ------------------------------------------------------------------ Atlas versions + statistics chatbot (owner 2026-12-12 22:02Z)
-  // Same Atlas, same pipelines and data; a version only changes the statistics inside the pipelines.
+  // ------------------------------------------------------------------ statistics chatbot beside the Reports tab
+  // Owner 2026-12-12 23:07Z: the Reports tab stays exactly as it was; a chatbot on the side steers the statistics. Each
+  // conversation is one version of the Atlas: same teams, athletes and AI analysis, only the statistics layer differs.
+  // Picking a conversation in the chat's dropdown opens the same site with that version's statistics.
   st.version = (() => { try { return localStorage.getItem('atlas.version') || 'standard'; } catch (e) { return 'standard'; } })();
+  st.rcOpen = (() => { try { return localStorage.getItem('atlas.rcOpen') === '1'; } catch (e) { return false; } })();
   st.rcFull = (() => { try { return localStorage.getItem('atlas.rcFull') === '1'; } catch (e) { return false; } })();
-  const FLAGGED = ['above_personal_range', 'below_personal_range'];
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
   const vq = () => st.version && st.version !== 'standard' ? 'version_id=' + encodeURIComponent(st.version) : '';
   async function loadVersions() {
     const data = await api('/v3/versions');
     st.versions = data.versions;
-    if (!st.versions.some(v => v.id === st.version)) st.version = 'standard';
-    $('report-version').innerHTML = st.versions.map(v => `<option value="${esc(v.id)}"${v.id === st.version ? ' selected' : ''}>${esc(v.name)}</option>`).join('');
-    renderVersionNote();
+    if (!st.versions.some(v => v.id === st.version)) { st.version = 'standard'; store('atlas.version', 'standard'); }
+    $('rc-convo').innerHTML = st.versions.map(v => `<option value="${esc(v.id)}"${v.id === st.version ? ' selected' : ''}>${v.id === 'standard' ? 'Standard Atlas (no conversation)' : esc(v.name)}</option>`).join('');
+    renderVersionNow();
   }
   function currentVersion() { return (st.versions || []).find(v => v.id === st.version) || {id: 'standard', name: 'Standard Atlas', summary: []}; }
-  function renderVersionNote() {
-    const v = currentVersion(), std = v.id === 'standard', note = $('report-version-note');
-    note.hidden = std;
-    note.innerHTML = std ? '' : `<strong>Atlas version: ${esc(v.name)}.</strong> Same pipelines, teams, athletes and uploads as the Standard Atlas; only these statistics differ: ${esc(v.summary.join('; '))}.${v.description ? ' ' + esc(v.description) : ''}`;
-    $('rc-version-chip').textContent = v.name;
-    $('rc-delete-version').hidden = std;
-    $('rc-build').hidden = std || !$('rc-athlete').value;
+  function renderVersionNow() {
+    const v = currentVersion(), std = v.id === 'standard';
+    $('rc-now').innerHTML = std ? 'The site shows the <strong>Standard Atlas</strong>. Start a conversation to make your own version of the statistics.'
+      : `The site shows <strong>${esc(v.name)}</strong>: ${esc(v.summary.join('; '))}.`;
+    $('rc-tab-version').textContent = std ? '' : ' · ' + v.name;
+    $('rc-delete').hidden = std;
   }
-  $('report-version').addEventListener('change', () => safe(async () => {
-    st.version = $('report-version').value; try { localStorage.setItem('atlas.version', st.version); } catch (e) {}
-    st.openReport = null; renderVersionNote(); await loadReports(); st.rc = null; await loadRC(false);
-  }));
   function fillAthletes() {
-    const sel = $('rc-athlete'), keep = sel.value || st.last.rcAthlete || '';
+    const sel = $('rc-athlete'), open = st.reports?.reports.find(r => r.report_id === st.openReport);
+    const keep = sel.value || open?.athlete_id || st.last.rcAthlete || '';
     const teams = st.reports?.teams || [], athletes = st.reports?.athletes || [];
     sel.innerHTML = '<option value="">Choose an athlete</option>' + teams.map(t => `<optgroup label="${esc(t.name)}">${athletes.filter(a => a.team_id === t.id).map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
     if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
-    $('rc-workspace').hidden = !sel.value;
-    renderVersionNote();
   }
-  $('rc-athlete').addEventListener('change', () => safe(async () => { remember({rcAthlete: $('rc-athlete').value}); fillAthletes(); st.rc = null; await loadRC(true); }));
+  function setRCOpen(on) {
+    st.rcOpen = !!on; store('atlas.rcOpen', st.rcOpen ? '1' : '0');
+    const show = st.rcOpen && !$('view-reports').hidden;
+    $('rc-side').hidden = !show; $('rc-tab').setAttribute('aria-expanded', String(show));
+    document.body.classList.toggle('rc-open', show);
+    setRCFull(st.rcFull);
+    if (show) safe(async () => { if (!st.versions) await loadVersions(); fillAthletes(); if (!st.rc) await loadRC(true); });
+  }
+  function setRCFull(on) {
+    st.rcFull = !!on; store('atlas.rcFull', st.rcFull ? '1' : '0');
+    $('rc-side').classList.toggle('full', st.rcFull);
+    const b = $('rc-full'); b.setAttribute('aria-pressed', String(st.rcFull));
+    b.textContent = st.rcFull ? '⤡ Side panel' : '⤢ Full window';
+    const log = $('rc-log'); log.scrollTop = log.scrollHeight;
+  }
+  $('rc-tab').addEventListener('click', () => setRCOpen(!st.rcOpen));
+  $('rc-close').addEventListener('click', () => setRCOpen(false));
+  $('rc-full').addEventListener('click', () => setRCFull(!st.rcFull));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.rcFull && !$('rc-side').hidden) setRCFull(false); });
+  async function switchVersion(id) {
+    st.version = id; store('atlas.version', id); st.openReport = null; st.rc = null;
+    renderVersionNow(); $('rc-convo').value = id;
+    await loadReports(); await loadRC(true);
+  }
+  $('rc-convo').addEventListener('change', () => safe(() => switchVersion($('rc-convo').value)));
+  $('rc-athlete').addEventListener('change', () => safe(async () => { remember({rcAthlete: $('rc-athlete').value}); renderRC(); if (st.rc && !st.rc.turns.length) await loadRC(true); }));
+  async function newConversation() {
+    const v = await post('/v3/versions', {});
+    await loadVersions(); await switchVersion(v.id);
+    return v;
+  }
+  $('rc-new').addEventListener('click', () => safe(newConversation));
+  $('rc-delete').addEventListener('click', () => safe(async () => {
+    const v = currentVersion(); if (v.id === 'standard') return;
+    if (!confirm(`Delete the conversation "${v.name}"?\n\nIts version of the statistics and that version's reports go. Teams, athletes, uploads, the AI analysis and the Standard Atlas stay.`)) return;
+    await api('/v3/versions/' + encodeURIComponent(v.id), {method: 'DELETE'});
+    await loadVersions(); await switchVersion('standard');
+  }));
   async function loadRC(start) {
-    const aid = $('rc-athlete').value; if (!aid) { renderRC(); return; }
-    const key = aid + '|' + st.version; st.rcKey = key;
-    const q = vq() ? '?' + vq() : '';
-    let c = await api('/v3/reports-chat/' + aid + q);
-    if (st.rcKey !== key) return;
-    if (start && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured) {
-      try { c = await post('/v3/reports-chat/' + aid + q, {}); }
-      catch (e) { st.rc = {...c, status: 'failed', error: e.message}; renderRC(); return; }
+    const vid = st.version;
+    if (vid === 'standard') { st.rc = {turns: [], status: 'idle', categories: {}}; renderRC(); return; }
+    let c = await api('/v3/versions/' + encodeURIComponent(vid) + '/chat');
+    if (st.version !== vid) return;
+    const aid = $('rc-athlete').value;
+    if (start && aid && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured && !$('rc-side').hidden) {
+      try { c = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {}); }
+      catch (e) { c = {...c, status: 'failed', error: e.message}; }
     }
     st.rc = c; renderRC();
     clearTimeout(st.rcTimer);
@@ -1565,25 +1599,29 @@
   }
   function proposalHTML(p, i) {
     if (!p) return '';
-    const ok = !p.problems.length && Object.keys(p.settings).length;
-    return `<div class="rc-proposal" data-proposal="${i}"><strong>Proposed version: ${esc(p.name)}</strong>${p.description ? `<p>${esc(p.description)}</p>` : ''}
+    const ok = !p.problems.length;
+    return `<div class="rc-proposal"><strong>Suggested change to this version: ${esc(p.name)}</strong>${p.description ? `<p>${esc(p.description)}</p>` : ''}
       <ul>${p.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       ${p.problems.length ? `<p class="warning-text">The Atlas cannot run: ${esc(p.problems.join(' '))}</p>` : ''}
       <div class="rc-preview" id="rc-preview-${i}"></div>
       <div class="actions"><button type="button" class="secondary-button small-btn" data-rc-preview="${i}"${ok ? '' : ' disabled'}>Preview what it flags</button>
-      <button type="button" class="primary-button small-btn" data-rc-save="${i}"${ok ? '' : ' disabled'}>Save as a new version</button></div></div>`;
+      <button type="button" class="primary-button small-btn" data-rc-apply="${i}"${ok ? '' : ' disabled'}>Apply to this version</button></div></div>`;
   }
   function renderRC() {
-    const c = st.rc, log = $('rc-log'), aid = $('rc-athlete').value;
-    $('rc-workspace').hidden = !aid;
+    const c = st.rc, log = $('rc-log'), aid = $('rc-athlete').value, std = st.version === 'standard';
     const busy = !c || c.status === 'thinking';
-    $('rc-send').disabled = busy || !st.aiStatus?.configured; $('rc-reset').disabled = busy;
-    if (!aid) return;
+    $('rc-send').disabled = busy || !st.aiStatus?.configured || !aid; $('rc-new').disabled = busy;
     if (!st.aiStatus?.configured) { log.innerHTML = '<p class="helper">Configure the AI backend to use the statistics chat.</p>'; $('rc-options').innerHTML = $('rc-questions').innerHTML = ''; return; }
+    if (!aid) { log.innerHTML = '<p class="helper">Choose an athlete: Claude reads that athlete\'s statistics. The version you build applies to every athlete.</p>'; $('rc-options').innerHTML = $('rc-questions').innerHTML = ''; return; }
     if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
+    if (std && !c.turns.length) {
+      log.innerHTML = '<p class="helper">Ask a question or press "+ New conversation". Each conversation is its own version of the Atlas: the same site, teams, athletes and AI analysis, with the statistics you steer it to. Pick it again later from the dropdown to open the site in that version.</p>';
+      $('rc-options').innerHTML = '<span class="q-head">STEER THE STATISTICS</span>' + ['Which statistics would show fatigue more clearly for this athlete?', 'Which statistics would give clearer context on sleep and recovery?', 'How solid are this athlete\'s baselines, and how would you compare them differently?', 'What can the Atlas not tell me yet, and what data would it need?'].map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('');
+      $('rc-questions').innerHTML = ''; return;
+    }
     let n = 0;
     log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start the breakdown.')).map(t => {
-      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text)}</div>`;
+      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text)}${t.athlete ? `<small class="rc-who">about ${esc(t.athlete)}</small>` : ''}</div>`;
       const i = n++;
       return `<div class="ai-msg assistant">${t.reply_html}
         ${t.requirements?.length ? `<div class="rc-req"><strong>What this needs that the Atlas does not have yet</strong><ul>${t.requirements.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
@@ -1602,61 +1640,39 @@
   }
   async function sendRC(text) {
     text = (text || '').trim(); const aid = $('rc-athlete').value; if (!text || !aid) return;
-    st.rc = await post('/v3/reports-chat/' + aid + (vq() ? '?' + vq() : ''), {message: text});
+    if (st.version === 'standard') await newConversation();      // the first message starts a new conversation = version
+    const vid = st.version;
+    let c = await api('/v3/versions/' + encodeURIComponent(vid) + '/chat');
+    if (!c.turns.length) {                                        // the breakdown comes first, then the coach's question
+      await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {});
+      for (let k = 0; k < 120; k++) { await new Promise(r => setTimeout(r, 2500)); c = await api('/v3/versions/' + encodeURIComponent(vid) + '/chat'); st.rc = c; renderRC(); if (c.status !== 'thinking') break; }
+    }
+    st.rc = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {message: text});
     $('rc-input').value = ''; renderRC(); await loadRC(false);
   }
   $('rc-form').addEventListener('submit', e => { e.preventDefault(); safe(() => sendRC($('rc-input').value)); });
   $('rc-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => sendRC($('rc-input').value)); } });
   for (const id of ['rc-options', 'rc-questions']) $(id).addEventListener('click', e => { const b = e.target.closest('[data-rc-ask]'); if (b) safe(() => sendRC(b.dataset.rcAsk)); });
-  $('rc-reset').addEventListener('click', () => safe(async () => {
-    if (!confirm('Start a new conversation? This chat is cleared and the breakdown is written again.')) return;
-    await api('/v3/reports-chat/' + $('rc-athlete').value + (vq() ? '?' + vq() : ''), {method: 'DELETE'});
-    st.rc = null; renderRC(); await loadRC(true);
-  }));
   $('rc-log').addEventListener('click', e => {
-    const pv = e.target.closest('[data-rc-preview]'), sv = e.target.closest('[data-rc-save]');
+    const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]');
     if (pv) return safe(async () => {
       const p = st.rcProposals[+pv.dataset.rcPreview];
       const r = await post('/v3/versions/preview', {athlete_id: $('rc-athlete').value, settings: p.settings});
       const fmt = x => x == null ? '–' : (typeof x === 'number' ? +x.toPrecision(5) : x);
-      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Flagged metrics: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} in this version (${r.compared} comparisons).</p>`
-        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Metric</th><th>Test</th><th>Standard</th><th>This version</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc((x.standard.flag || '').replaceAll('_', ' '))}</td><td>${esc((x.version.flag || '').replaceAll('_', ' '))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No flag changes for this athlete.</p>');
+      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Flagged metrics for this athlete: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} with this change (${r.compared} comparisons).</p>`
+        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Metric</th><th>Test</th><th>Standard</th><th>With this change</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc((x.standard.flag || '').replaceAll('_', ' '))}</td><td>${esc((x.version.flag || '').replaceAll('_', ' '))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No flag changes for this athlete.</p>');
     });
-    if (sv) return safe(async () => {
-      const p = st.rcProposals[+sv.dataset.rcSave];
-      const name = prompt('Name of the new Atlas version:', p.name); if (!name) return;
-      const v = await post('/v3/versions', {name, description: p.description, settings: p.settings});
-      st.version = v.id; try { localStorage.setItem('atlas.version', v.id); } catch (e) {}
+    if (ap) return safe(async () => {
+      const p = st.rcProposals[+ap.dataset.rcApply], v = currentVersion();
+      if (v.id === 'standard') return;
+      await api('/v3/versions/' + encodeURIComponent(v.id), {method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name: p.name || v.name, description: p.description, settings: p.settings})});
+      const r = await post(`/v3/versions/${encodeURIComponent(v.id)}/run`, {});
       await loadVersions();
-      notify(`Saved "${v.name}". Building its reports for this athlete…`, 'success');
-      await buildVersion();
+      notify(`"${currentVersion().name}" now uses these statistics. ${r.jobs.length} report(s) are being rebuilt for every athlete` + (r.failed.length ? `; ${r.failed.length} could not run: ${r.failed.map(f => f.title + ' (' + f.error + ')').join('; ')}` : '.'), r.failed.length ? 'error' : 'success');
+      await loadReports();
     });
   });
-  async function buildVersion() {
-    const aid = $('rc-athlete').value; if (!aid || st.version === 'standard') return;
-    const r = await post(`/v3/versions/${encodeURIComponent(st.version)}/run`, {athlete_id: aid});
-    notify(`${r.jobs.length} report(s) are being built with "${currentVersion().name}"` + (r.failed.length ? `; ${r.failed.length} could not run: ${r.failed.map(f => f.title + ' (' + f.error + ')').join('; ')}` : '.'), r.failed.length ? 'error' : 'success');
-    st.rc = null; await loadReports(); await loadRC(false);
-  }
-  $('rc-build').addEventListener('click', () => safe(buildVersion));
-  $('rc-delete-version').addEventListener('click', () => safe(async () => {
-    const v = currentVersion(); if (v.id === 'standard') return;
-    if (!confirm(`Delete the version "${v.name}"?\n\nIts reports and chats are removed. Uploads, teams, athletes and the Standard Atlas reports stay.`)) return;
-    await api('/v3/versions/' + encodeURIComponent(v.id), {method: 'DELETE'});
-    st.version = 'standard'; try { localStorage.setItem('atlas.version', 'standard'); } catch (e) {}
-    await loadVersions(); await loadReports(); st.rc = null; await loadRC(false);
-  }));
-  function setRCFull(on) {
-    st.rcFull = !!on;
-    try { localStorage.setItem('atlas.rcFull', st.rcFull ? '1' : '0'); } catch (e) {}
-    $('rc-workspace').classList.toggle('full', st.rcFull);
-    document.body.classList.toggle('ai-full-open', st.rcFull && !$('rc-workspace').hidden && !$('view-reports').hidden);
-    const b = $('rc-full'); b.setAttribute('aria-pressed', String(st.rcFull));
-    b.textContent = st.rcFull ? '⤡ Leave full window' : '⤢ Full window';
-    const log = $('rc-log'); log.scrollTop = log.scrollHeight;
-  }
-  $('rc-full').addEventListener('click', () => { setRCFull(!st.rcFull); if (st.rcFull) $('rc-input').focus(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.rcFull) setRCFull(false); });
 
   // ------------------------------------------------------------------ AI analysis
   async function loadAI() {

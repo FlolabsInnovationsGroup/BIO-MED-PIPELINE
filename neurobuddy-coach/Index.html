@@ -109,36 +109,36 @@
 
       <section id="view-reports" class="view atlas-view" hidden>
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / REPORTS</div><h1>Reports</h1><p>Every completed HTML report, filed automatically under its team, athlete, pipeline and sub-pipeline.</p></div>
-          <div class="atlas-filters"><label class="field">Pipeline<select id="report-filter-pipeline"><option value="">All pipelines</option></select></label><label class="field">Type<select id="report-filter-role"><option value="">All</option><option value="comparison">Comparison</option><option value="descriptive">Single / descriptive</option><option value="ai">AI analysis</option></select></label><label class="field atlas-check"><input type="checkbox" id="report-filter-history"> Show earlier revisions</label><label class="field">Atlas version<select id="report-version"><option value="standard">Standard Atlas</option></select></label></div></header>
-        <p class="helper" id="report-version-note" hidden></p>
+          <div class="atlas-filters"><label class="field">Pipeline<select id="report-filter-pipeline"><option value="">All pipelines</option></select></label><label class="field">Type<select id="report-filter-role"><option value="">All</option><option value="comparison">Comparison</option><option value="descriptive">Single / descriptive</option><option value="ai">AI analysis</option></select></label><label class="field atlas-check"><input type="checkbox" id="report-filter-history"> Show earlier revisions</label></div></header>
         <div id="atlas-jobs" class="atlas-jobs" hidden></div>
         <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">REPORT DIRECTORY</div><h2>Team → Athlete → Pipeline</h2><div id="reports-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
           <section class="panel report-panel"><div id="report-preview" class="report"><div class="empty">Select a report to preview the original HTML.</div></div></section></div>
-        <section class="panel" id="rc-panel" aria-labelledby="rc-title">
-          <h2 id="rc-title">Statistics chatbot and Atlas versions</h2>
-          <p class="helper">Claude gives an honest breakdown of one athlete's pipeline statistics and graphs and what high or low values may mean, then steers you towards other statistical tests and ways to compare the baseline and testing files. Describe the recovery, fatigue, health or performance insight you want: it says whether the Atlas can give it with the data it has, and what is missing if not. When you agree on settings, save them as your own Atlas version. A version is the same Atlas (same site, pipelines, teams, athletes and uploads); only the statistics inside the pipelines change. The Atlas engine computes every number; Claude only explains and proposes.</p>
-          <div class="actions"><label class="field">Athlete<select id="rc-athlete"><option value="">Choose an athlete</option></select></label>
-            <span class="status" id="rc-version-chip">Standard Atlas</span>
-            <button type="button" class="secondary-button small-btn" id="rc-build" hidden>Build this version's reports</button>
-            <button type="button" class="danger-button small-btn" id="rc-delete-version" hidden>Delete this version</button></div>
-          <div class="ai-workspace rc-workspace" id="rc-workspace" hidden>
-            <section class="ai-chat" aria-labelledby="rc-chat-title">
-              <div class="ai-chat-head"><h3 id="rc-chat-title">Statistics chat</h3>
-                <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="rc-full" aria-pressed="false" title="Show the chat over the whole window (Esc to leave)">⤢ Full window</button>
-                <button type="button" class="secondary-button small-btn" id="rc-reset">New conversation</button></div></div>
-              <div class="ai-chat-log" id="rc-log" aria-live="polite"></div>
-              <div class="ai-chat-options" id="rc-options"></div>
-              <form class="ai-chat-form" id="rc-form">
-                <label class="sr-only" for="rc-input">Message</label>
-                <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask about the statistics, or describe the insight you want…"></textarea>
-                <button type="submit" class="primary-button" id="rc-send">Send</button>
-              </form>
-              <div class="ai-chat-questions" id="rc-questions"></div>
-              <p class="helper">One conversation per athlete and version. Proposed versions are checked against the methods the Atlas can run before you can save them.</p>
-            </section>
-          </div>
-        </section>
       </section>
+
+      <!-- Statistics chatbot beside the Reports tab (owner 2026-12-12 23:07Z). The Reports tab itself is unchanged. -->
+      <button type="button" class="rc-tab" id="rc-tab" hidden aria-expanded="false" aria-controls="rc-side">📊 Statistics chat<span id="rc-tab-version"></span></button>
+      <aside class="rc-side" id="rc-side" hidden aria-labelledby="rc-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="rc-chat-title">Statistics chat</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="rc-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="rc-close" aria-label="Close the statistics chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (Atlas version)<select id="rc-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="rc-new">+ New conversation</button>
+          </div>
+          <div class="rc-bar"><label class="rc-field">Athlete<select id="rc-athlete"><option value="">Choose an athlete</option></select></label>
+            <button type="button" class="danger-button small-btn" id="rc-delete" hidden>Delete conversation</button></div>
+          <p class="rc-now" id="rc-now"></p>
+          <div class="ai-chat-log" id="rc-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="rc-options"></div>
+          <form class="ai-chat-form" id="rc-form">
+            <label class="sr-only" for="rc-input">Message</label>
+            <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask for statistics that show fatigue, sleep, recovery…"></textarea>
+            <button type="submit" class="primary-button" id="rc-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="rc-questions"></div>
+        </section>
+      </aside>
 
       <section id="view-ai" class="view atlas-view" hidden>
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>

@@ -109,7 +109,7 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
     assert v.status_code == 201, v.text
     vid = v.json()['id']
     assert cli.post('/api/v3/versions', json={'name': 'percent rule', 'settings': {}}).status_code == 409
-    run = cli.post(f'/api/v3/versions/{vid}/run', json={'athlete_id': ath['id']}).json()
+    run = cli.post(f'/api/v3/versions/{vid}/run', json={}).json()       # every athlete with reports
     assert run['failed'] == [] and run['jobs'], run
     done = [wait(cli, f'/api/v3/jobs/{j["job_id"]}') for j in run['jobs']]
     assert all(d['status'] == 'completed' for d in done), done
@@ -140,9 +140,9 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
             'proposal': {'make': True, 'name': 'MAD', 'description': 'robust', 'settings_json': '{"all": {"spread": "mad"}}'}}}
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
     monkeypatch.setattr(ai_analysis, 'is_configured', lambda: True)
-    r = cli.post(f'/api/v3/reports-chat/{ath["id"]}', params={'version_id': vid}, json={})
+    r = cli.post(f'/api/v3/versions/{vid}/chat', params={'athlete_id': ath['id']}, json={})
     assert r.status_code == 202, r.text
-    chat = wait(cli, f'/api/v3/reports-chat/{ath["id"]}?version_id={vid}', done=('idle', 'failed'))
+    chat = wait(cli, f'/api/v3/versions/{vid}/chat', done=('idle', 'failed'))
     assert chat['status'] == 'idle', chat
     ans = chat['turns'][1]
     assert chat['turns'][0]['text'] == reports_chat.START
@@ -151,10 +151,15 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
     ctx = seen['ctx']
     assert ctx['version']['name'] == 'Percent rule' and 'P01' in ctx['comparisons_by_pipeline']
     assert any(m['name'] == 'P01/vo2max/vo2.peak_ml_kg_min' for m in ctx['catalogue']['metrics'])
-    # the Standard chat is a separate conversation
-    assert cli.get(f'/api/v3/reports-chat/{ath["id"]}').json()['turns'] == []
+    assert chat['turns'][0]['athlete'] == 'Athlete 014'
+    # a new conversation is a new version: auto-named, Standard settings, its own empty chat
+    conv = cli.post('/api/v3/versions', json={}).json()
+    assert conv['name'].startswith('Conversation ') and conv['settings'] == {}
+    assert cli.get(f'/api/v3/versions/{conv["id"]}/chat').json()['turns'] == []
+    upd = cli.put(f'/api/v3/versions/{conv["id"]}', json={'name': '', 'settings': {'all': {'window': 2}}}).json()
+    assert upd['name'] == conv['name'] and upd['settings'] == {'all': {'window': 2}}
 
     gone = cli.delete(f'/api/v3/versions/{vid}').json()
     assert gone['removed_reports'] >= 1
-    assert cli.get(f'/api/v3/reports-chat/{ath["id"]}', params={'version_id': vid}).status_code == 404
+    assert cli.get(f'/api/v3/versions/{vid}/chat').status_code == 404
     assert cli.get(f'/api/v3/reports/{std_rid}/evidence').status_code == 200
