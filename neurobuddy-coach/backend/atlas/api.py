@@ -22,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -1734,6 +1734,7 @@ def install(app, base):
             payload = evidence.ai_request(package, ai_analysis.settings()['model'])
             ai = ai_analysis.call_api(payload)
             warnings = evidence.unmatched_numbers(ai['analysis_markdown'], package)
+            cite_warnings = research.citation_warnings(ai['analysis_markdown'])   # owner 2026-12-12: checked studies only
             report_id = str(uuid4())
             html = evidence.render_ai_report(report_id, package, ai, warnings)
             folder = report_dir(report_id)
@@ -1744,6 +1745,7 @@ def install(app, base):
             (tmp / 'evidence.json').write_text(json.dumps({'schema_version': 'atlas.report-evidence/1', 'report_id': report_id,
                                                            'pipeline_id': 'P10', 'module_id': 'ai_analysis', 'role': 'ai',
                                                            'package': package, 'ai': ai, 'numeric_warnings': warnings,
+                                                           'citation_warnings': cite_warnings,
                                                            'evidence': []}, indent=1, default=str), encoding='utf-8')
             tmp.replace(folder)
             a, t = package['athlete'], package['team']
@@ -1753,10 +1755,10 @@ def install(app, base):
                 db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (key,))
                 db.execute(f'INSERT INTO atlas_reports({REPORT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            (report_id, run_id, t['id'], a['id'], 'P10', 'ai_analysis', f'AI analysis: {a["name"]}', 'ai', key,
-                            prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION, 'warnings' if warnings else 'checked',
+                            prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION, 'warnings' if warnings or cite_warnings else 'checked',
                             ai.get('model'), json.dumps({'reports': package['reports'], 'evidence_hash': package['evidence_hash']}), 'ai'))
             return {'athlete_id': a['id'], 'athlete_name': a['name'], 'status': 'completed', 'report_id': report_id,
-                    'numeric_warnings': warnings, 'model': ai.get('model')}
+                    'numeric_warnings': warnings, 'citation_warnings': cite_warnings, 'model': ai.get('model')}
         except Exception as exc:
             msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
             return {'athlete_id': package['athlete']['id'], 'athlete_name': package['athlete']['name'],

@@ -12,11 +12,11 @@ import json
 import math
 import re
 
-from . import registry, render
+from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/7'
+PROMPT_VERSION = 'atlas-ai-prompt/8'
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
@@ -63,6 +63,19 @@ Rules for every section:
   Mention them, but discuss and count them once, in their source pipeline.
 - No diagnosis, no injury-risk score, no causal claims from co-occurrence, no definitive inference of mental fatigue from EEG.
 - Do not use em dashes.
+
+Research behind the implications (owner 2026-12-12): when you explain what an abnormal value may mean, in every pipeline's
+"What it may mean" and in the integrated analysis ("Where the pipelines agree", "Where they disagree", "What it means for
+the athlete now"), back each implication with one or two relevant studies from the CHECKED research list in the package:
+each pipeline section's research (choose entries whose topics match the metric) and research_library for the integrated
+analysis. Rules:
+- Cite by writing the entry's cite_as marker exactly, for example [ref:plews2013], right after the sentence it supports.
+  The report turns it into a linked reference and lists the full reference under the section.
+- Cite ONLY keys that appear in the package. Never write author names, years, titles or journals yourself, and never cite
+  a study from memory: an unchecked citation is removed and flagged.
+- Say what the study found in a few words, based on its finding, as a group-level result ("in athletes, ... may be related
+  to ..."), never as proof about this athlete. Do not copy numbers from a finding; numbers stay those of the evidence.
+- If no listed study fits a finding, write the implication without a citation rather than force one.
 
 Each pipeline section has exactly these level-3 subheadings, in this order:
 ### What was measured
@@ -253,6 +266,9 @@ def build_athlete_package(athlete: dict, team: dict, reports: list[dict], exclud
                 sec['within_range'].append(clean)
             else:
                 sec['other'].append(clean)
+    for sec in sections.values():   # owner 2026-12-12: checked studies for what the abnormal values may mean
+        sec['research'] = research.for_rows(sec['deviations'] + sec['descriptive'] + _keep_rows(sec['within_range'], 8))
+    all_dev = [r for pid in SECTION_ORDER for r in sections[pid]['deviations']]
     package = {
         'schema_version': SCHEMA, 'prompt_version': PROMPT_VERSION, 'generated_at': now_iso(), 'scope': scope,
         'team': {'id': team['id'], 'name': team['name']}, 'athlete': {'id': athlete['id'], 'name': athlete['name']},
@@ -262,9 +278,28 @@ def build_athlete_package(athlete: dict, team: dict, reports: list[dict], exclud
         'counts': {'deviations': sum(len(s['deviations']) for s in sections.values()),
                    'within_range': sum(len(s['within_range']) for s in sections.values()),
                    'descriptive': sum(len(s['descriptive']) for s in sections.values())},
+        'research_library': research.for_rows(all_dev + [r for pid in SECTION_ORDER for r in sections[pid]['descriptive']],
+                                              research.MAX_INTEGRATED),
+        'research_note': ('Checked studies (DOIs verified against Crossref). Cite only these, with their cite_as marker. '
+                          + research.LIBRARY_VERSION),
     }
     package['evidence_hash'] = package_hash(package)
     return package
+
+
+def ensure_research(package: dict) -> dict:
+    """AI reports made before the research library (prompt 7 and older) get the same checked study lists added, so their
+    coach chat can cite studies too. The stored package is not changed."""
+    if 'research_library' in package:
+        return package
+    pkg = {**package, 'sections': [dict(s) for s in package.get('sections') or []]}
+    for sec in pkg['sections']:
+        sec['research'] = research.for_rows((sec.get('deviations') or []) + (sec.get('descriptive') or [])
+                                            + _keep_rows(sec.get('within_range') or [], 8))
+    pkg['research_library'] = research.for_rows([r for sec in pkg['sections'] for r in (sec.get('deviations') or [])]
+                                                + [r for sec in pkg['sections'] for r in (sec.get('descriptive') or [])],
+                                                research.MAX_INTEGRATED)
+    return pkg
 
 
 def package_hash(package: dict) -> str:
@@ -355,9 +390,10 @@ def strip_stats(text: str) -> str:
 
 def markdown_html(md: str) -> str:
     """Small, escaping Markdown renderer: headings, lists, tables, paragraphs, bold, italics, code. AI text only, IDs removed."""
-    md = strip_citations(md)
+    md = research.strip_free_citations(strip_citations(md))
     def inline(t):
         t = esc(t)
+        t = research.link_markers_html(t)   # [ref:key] -> readable linked reference (checked library only)
         t = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', t)
         t = re.sub(r'(?<!\*)\*(?!\*)(.+?)\*(?!\*)', r'<em>\1</em>', t)
         return re.sub(r'`(.+?)`', r'<code>\1</code>', t)
@@ -475,6 +511,7 @@ def _progression_charts(items: list[dict], limit: int = 4) -> str:
 def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str]) -> str:
     """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability."""
     a, t = package['athlete'], package['team']
+    cite_warn = research.citation_warnings(ai.get('analysis_markdown') or '')
     body = ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>',
             f'<h1>{esc(a["name"])}: AI analysis of every pipeline</h1>',
             '<p class="note">One section per pipeline: what was measured, its graphs and statistics explained, and how each '
@@ -507,7 +544,7 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         body.append('<p class="note">Reports: ' + ', '.join(f'{esc(r["title"])} (<code>{esc(r["report_id"][:13])}</code>, {esc(r["role"])})'
                                                      for r in sec['reports']) + '</p>')
         if placed and parts.get(pid):
-            body.append(f'<div class="card">{markdown_html(parts[pid])}</div>')
+            body.append(f'<div class="card">{markdown_html(parts[pid])}{research.list_html(research.used_keys(parts[pid]))}</div>')
         elif placed:
             body.append('<p class="note">The AI text has no section for this pipeline.</p>')
         prog = sec.get('progression') or []
@@ -524,7 +561,8 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
     if placed:
         comb = parts.get(COMBINED_HEADING.lower())
         body.append(f'<h2 id="integrated">{esc(COMBINED_HEADING)}</h2>')
-        body.append(markdown_html(comb) if comb else '<p class="note">The AI text has no combined section.</p>')
+        body.append((markdown_html(comb) + research.list_html(research.used_keys(comb))) if comb
+                    else '<p class="note">The AI text has no combined section.</p>')
         rest = {k: v for k, v in parts.items() if not k.startswith('P')
                 and k not in (COMBINED_HEADING.lower(), 'athlete and evidence scope', 'follow-up and traceability')}
         for k, v in rest.items():
@@ -533,7 +571,8 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
             body.append(markdown_html(pre))
     else:
         body.append('<h2>AI interpretation</h2>')
-        body.append(markdown_html(ai.get('analysis_markdown') or ''))
+        body.append(markdown_html(ai.get('analysis_markdown') or '')
+                    + research.list_html(research.used_keys(ai.get('analysis_markdown') or '')))
     body.append('<h2>Follow-up and traceability</h2>')
     if placed and parts.get('follow-up and traceability'):
         body.append(markdown_html(parts['follow-up and traceability']))
@@ -541,7 +580,13 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
                            ('Evidence package hash', package['evidence_hash']),
                            ('Input reports', ', '.join(package['reports'])),
                            ('Numbers in AI text not found in evidence', ', '.join(warnings) if warnings else 'none'),
+                           ('Research cited (checked library)', f'{len(research.used_keys(ai.get("analysis_markdown") or ""))} studies · '
+                            + research.LIBRARY_VERSION),
+                           ('Citations not in the checked library (removed)', ', '.join(cite_warn) if cite_warn else 'none'),
                            ('Truncated', 'yes' if ai.get('truncated') else 'no')]))
     if warnings:
         body.append('<p class="tag up">Check: the AI text contains numbers that do not match the evidence. Trust the tables above.</p>')
+    if cite_warn:
+        body.append('<p class="tag up">Check: the AI tried to cite studies that are not in the checked research library. '
+                    'They were removed from the text above.</p>')
     return render.page(f'{a["name"]} · AI analysis', ''.join(body))

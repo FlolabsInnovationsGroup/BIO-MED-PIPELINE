@@ -43,11 +43,12 @@
     for (const v of ATLAS_VIEWS) $('view-' + v).hidden = true;
     for (const v of EEG_TABS) $('view-' + v).hidden = true;
     $('eeg-subnav').hidden = true;
+    document.body.classList.remove('ai-full-open');   // the full-window chat lives in the AI view only
   }
   function setNav(view) { document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); }
   function showEEG() {  // called by app.js navigate() after it shows its own view
     for (const v of ATLAS_VIEWS) $('view-' + v).hidden = true;
-    $('eeg-subnav').hidden = false; setNav('atlas');
+    $('eeg-subnav').hidden = false; setNav('atlas'); document.body.classList.remove('ai-full-open');
     remember({pipeline: 'P02', module: 'eeg'});
   }
   // Embedded in the Input tab's check window: the pipeline page alone, filtered to the athlete being entered.
@@ -1531,7 +1532,7 @@
   function renderAIReports(pick) {
     const ai = (st.reports?.reports || []).filter(r => r.pipeline_id === 'P10' && !r.reference)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; $('ai-workspace').hidden = true; $('ai-protocol').hidden = true; st.chatFor = st.protocolFor = null; return; }
+    if (!ai.length) { $('ai-reports-list').innerHTML = '<p class="helper">No AI report yet. Select reports above and press Process with AI.</p>'; $('ai-workspace').hidden = true; $('ai-protocol').hidden = true; st.chatFor = st.protocolFor = null; document.body.classList.remove('ai-full-open'); return; }
     const cur = ai.find(r => r.report_id === pick) || ai.find(r => r.report_id === st.aiShown) || ai[0];
     st.aiShown = cur.report_id;
     $('ai-reports-list').innerHTML = ai.map(r => `<button type="button" class="${r.report_id === cur.report_id ? 'primary-button' : 'secondary-button'} small-btn" data-ai-show="${esc(r.report_id)}">${esc(r.title)} · ${esc(r.created_at.slice(0, 16).replace('T', ' '))}</button>`).join('')
@@ -1539,6 +1540,8 @@
       + ` <button type="button" class="danger-icon" data-ai-del="${esc(cur.report_id)}" title="Delete this AI report" aria-label="Delete this AI report">🗑</button>`;
     $('ai-workspace').hidden = false;
     setDrawer(st.aiDrawerOpen);
+    if (st.aiFull === undefined) { let f = false; try { f = localStorage.getItem('atlas.aiChatFull') === '1'; } catch (e) { /* ignore */ } st.aiFull = f; }
+    setChatFull(st.aiFull);
     if (st.chatFor !== cur.report_id) { st.chatFor = cur.report_id; st.chat = null; renderChat(); safe(() => loadChat(true)); }
     $('ai-protocol').hidden = false;
     if (st.protocolFor !== cur.report_id) { st.protocolFor = cur.report_id; st.protocol = null; renderProtocol(); safe(loadProtocol); }
@@ -1554,6 +1557,19 @@
     if (st.aiDrawerOpen && st.aiShown && frame.getAttribute('src') !== src) frame.setAttribute('src', src);
   }
   $('ai-drawer-toggle').addEventListener('click', () => setDrawer(!st.aiDrawerOpen));
+  // Owner 2026-12-12: "the chatbot should open to a full length context window". The chat is full height by default;
+  // Full window puts the chat (and the AI report, when open) over the whole screen. The choice is remembered.
+  function setChatFull(on) {
+    st.aiFull = !!on;
+    try { localStorage.setItem('atlas.aiChatFull', st.aiFull ? '1' : '0'); } catch (e) { /* private mode */ }
+    $('ai-workspace').classList.toggle('full', st.aiFull);
+    document.body.classList.toggle('ai-full-open', st.aiFull && !$('ai-workspace').hidden);
+    const b = $('ai-chat-full'); b.setAttribute('aria-pressed', String(st.aiFull));
+    b.textContent = st.aiFull ? '⤡ Leave full window' : '⤢ Full window';
+    const log = $('ai-chat-log'); log.scrollTop = log.scrollHeight;
+  }
+  $('ai-chat-full').addEventListener('click', () => { setChatFull(!st.aiFull); if (st.aiFull) $('ai-chat-input').focus(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.aiFull) setChatFull(false); });
 
   // ------------------------------------------------------------------ ideal training protocol (owner 2026-12-07 02:39Z)
   async function loadProtocol() {
@@ -1606,6 +1622,8 @@
       : `<div class="ai-msg assistant">${t.reply_html}
           ${t.pipelines.map(p => `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong><p class="abn">${esc(p.abnormal)}</p><p>${esc(p.interpretation)}</p></div>`).join('')}
           ${t.combined ? `<div class="ai-combined"><strong>What it means together</strong><p>${esc(t.combined)}</p></div>` : ''}
+          ${t.research?.length ? `<div class="ai-research"><strong>Research behind this answer</strong><ol>${t.research.map(r => `<li><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.short)}</a>: ${esc(r.title)}. <em>${esc(r.journal)}</em></li>`).join('')}</ol></div>` : ''}
+          ${t.citation_warnings?.length ? `<p class="warning-text">Removed citations that are not in the checked research library: ${esc(t.citation_warnings.join('; '))}.</p>` : ''}
           ${t.numeric_warnings?.length ? `<p class="warning-text">Numbers not found in this athlete's evidence: ${esc(t.numeric_warnings.join(', '))}. They may be dates, event names or general guidance; check them before acting.</p>` : ''}</div>`).join('')
       + (c.status === 'thinking' ? `<p class="ai-thinking">${c.turns.length <= 1 ? 'Claude is reading every pipeline and writing the briefing (about a minute)…' : 'Claude is answering…'}</p>` : '')
       + (c.status === 'failed' ? `<p class="error-text">${esc(c.error || 'The answer failed.')} Send it again.</p>` : '');
