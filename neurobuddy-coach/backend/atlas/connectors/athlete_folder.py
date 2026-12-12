@@ -39,7 +39,7 @@ PARTS: dict[str, dict] = {
     'P05/sleep_study': {'mode': 'file', 'accept': '.edf,.csv,.txt', 'what': 'Sleep lab study: signal EDF and the scored hypnogram'},
     'P05/recovery_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Recovery blood markers (PDF from the lab)'},
     'P06/checkin': {'mode': 'checkin', 'what': 'Mood, motivation and stress: a short wellness check-in you fill in on this page'},
-    'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app (foods are added with your coach)'},
+    'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app; the foods you eat go on your form'},
     'P08/conditions': {'mode': 'typed', 'what': 'Weather, heat and travel (looked up or typed by the coach)'},
     'P09/injury_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Blood markers linked to injury risk (PDF from the lab)'},
     'P09/injury_eeg': {'mode': 'file', 'accept': '.edf,.bdf,.fif', 'what': 'Resting EEG recording'},
@@ -85,7 +85,7 @@ EXPORT_SOURCES = {
     'weight': ('Apple Health', 'Garmin Connect'),
 }
 NO_FILE = {
-    'typed': 'Nothing to download: your coach types it in with you.',
+    'typed': 'Nothing to download: fill it in on your form.',
     'checkin': 'Nothing to download: fill in the check-in on this page.',
 }
 
@@ -98,7 +98,7 @@ def _platforms(key: str, mode: str, kind: str | None = None) -> list[dict]:
             continue
         seen.add(e['name'])
         if e.get('route') == 'look':
-            how = f"Open it and read {e.get('what') or 'the values'}; your coach types them in with you."
+            how = f"Open it and read {e.get('what') or 'the values'}, then type them on your form."
         else:
             how = e.get('how') or (f"Download {e['export']}." if e.get('export') else '')
             if e.get('note'):
