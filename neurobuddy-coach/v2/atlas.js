@@ -2171,7 +2171,7 @@
     return b.created.length + t.created.length;
   }
   async function importAll(aid, quiet) {
-    const name = athleteName();
+    const name = athleteName(), batch = new Date().toISOString().slice(0, 19);   // this Import = one "Coach test" folder (owner 2026-12-12)
     if (!quiet) say('coach', 'Import everything');
     const [n, plan] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/instructions`)]);
     const nb = (pid, mid) => plan.instructions?.items.find(i => i.pipeline_id === pid && i.module_id === mid)?.baselines || 3;
@@ -2195,7 +2195,7 @@
           const files = await trialFiles(aid, t);
           const ok = isFormTrial(t) ? await formEntry(aid, p, m, role, files)
             : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
-          if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role}); if (p.id === 'P02') eeg = true; }
+          if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role, batch}); if (p.id === 'P02') eeg = true; }
         } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
       }
       const kind = r?.export_kind;

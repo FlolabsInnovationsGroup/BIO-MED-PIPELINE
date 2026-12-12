@@ -136,6 +136,7 @@ class MessageBody(BaseModel):
 
 class InboxDone(BaseModel):
     role: str = Field(pattern='^(baseline|testing)$')
+    batch: str | None = Field(default=None, max_length=40)     # one coach Import = one "Coach test" folder (owner 2026-12-12)
 
 
 class UsedBody(BaseModel):
@@ -232,7 +233,7 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
         icols = {r[1] for r in db.execute('PRAGMA table_info(athlete_inbox)')}
-        for col in ('role', 'trial_id', 'trial_date'):
+        for col in ('role', 'trial_id', 'trial_date', 'import_batch'):
             if col not in icols:
                 db.execute(f'ALTER TABLE athlete_inbox ADD COLUMN {col} TEXT')
         acols = {r[1] for r in db.execute('PRAGMA table_info(connector_accounts)')}
@@ -787,6 +788,13 @@ def install(app, router, ctx):
             shutil.rmtree(inbox_dir() / x['id'], ignore_errors=True)
             db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (now, x['id']))
 
+    def import_batches(aid):
+        """The athlete's coach Imports, oldest first: Coach test 1, 2, ... (owner 2026-12-12)."""
+        with database() as db:
+            return [x[0] for x in db.execute(
+                "SELECT COALESCE(import_batch, substr(imported_at,1,16)) b, MIN(imported_at) m FROM athlete_inbox "
+                "WHERE athlete_id=? AND imported_at IS NOT NULL AND kind='file' GROUP BY b ORDER BY m", (aid,))]
+
     def drop_form(r, token, face=False):
         since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
         with database() as db:
@@ -807,7 +815,7 @@ def install(app, router, ctx):
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
-                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC')
+                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']))
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
@@ -1314,8 +1322,14 @@ def install(app, router, ctx):
             return page(drop_page.gone(), 410)
         if face_gate(request, r, token):
             return RedirectResponse(f'/drop/{token}', status_code=303)      # the face scan, then "Open my form"
-        secs, nexts = form_state(r['athlete_id'])
-        return HTMLResponse(athlete_form.page(r['athlete_name'], token, secs, nexts), headers=DROP_HEADERS)
+        aid = r['athlete_id']
+        secs, nexts = form_state(aid)
+        with database() as db:
+            rows = [dict(x) for x in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL", (aid,))]
+        trials = {}
+        for t in trials_of(rows):
+            trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
+        return HTMLResponse(athlete_form.page(r['athlete_name'], token, secs, nexts, trials, import_batches(aid)), headers=DROP_HEADERS)
 
     @app.post('/drop/{token}/form/{pipeline_id}/{module_id}', include_in_schema=False)
     async def drop_athlete_form_send(token: str, pipeline_id: str, module_id: str, request: Request):
@@ -1369,7 +1383,10 @@ def install(app, router, ctx):
             else:
                 date = athlete_form._day(form, today)
                 label = ', '.join(f.filename for f in files)
-            trial = {'id': str(uuid4()), 'role': nxt['role'], 'date': date}
+            role = str(form.get('role') or nxt['role'])          # the athlete says baseline or test (owner 2026-12-12)
+            if role not in ('baseline', 'testing'):
+                raise athlete_form.FormError('Say whether this is a baseline or a test.')
+            trial = {'id': str(uuid4()), 'role': role, 'date': date}
             if doc:
                 await run_in_threadpool(keep_file, aid, s, io.BytesIO(doc[1]), doc[0], trial)
             for f in files:
@@ -1385,7 +1402,7 @@ def install(app, router, ctx):
             db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
                        (str(uuid4()), r['token_hash'], utc().isoformat(), f'form:{key}', 1, label[:200]))
             db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
-        return out(athlete_form.saved(token, s, nxt, date, label), status_code=201, headers=DROP_HEADERS)
+        return out(athlete_form.saved(token, s, nxt, date, label, role), status_code=201, headers=DROP_HEADERS)
 
     # ------------------------------------------------------------------ direct messages coach <-> athlete
     # Owner 2026-12-09: the athlete receives the instructions on their own page, not by email. No login (owner rule):
@@ -1739,7 +1756,7 @@ def install(app, router, ctx):
 
     def inbox_out(x):
         return {k: x[k] for k in ('id', 'pipeline_id', 'module_id', 'kind', 'filename', 'size', 'sha256', 'export_id',
-                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date')}
+                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date', 'import_batch')}
 
     def trials_of(rows):
         """Files grouped into the athlete's trials (one send = one trial), oldest first, numbered per role."""
@@ -1748,7 +1765,8 @@ def install(app, router, ctx):
             t = out.setdefault(x['trial_id'] or x['id'], {'trial_id': x['trial_id'] or x['id'], 'pipeline_id': x['pipeline_id'],
                                                          'module_id': x['module_id'], 'role': x['role'], 'date': x['trial_date'],
                                                          'received_at': x['received_at'], 'files': [], 'imported_at': x['imported_at'],
-                                                         'imported_role': x['imported_role']})
+                                                         'imported_role': x['imported_role'],
+                                                         'batch': (x.get('import_batch') or (x['imported_at'] or '')[:16]) or None})
             t['files'].append(inbox_out(x))
         n = {}
         for t in out.values():
@@ -1810,8 +1828,9 @@ def install(app, router, ctx):
             if x['imported_at']:
                 return {'imported': True, 'already': True, 'imported_at': x['imported_at'], 'role': x['imported_role']}
             keep = (utc() + dt.timedelta(hours=IMPORTED_TTL_H)).isoformat()
-            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, expires_at=MIN(expires_at, ?) '
-                       'WHERE athlete_id=? AND (id=? OR trial_id=?)', (ctx.now(), body.role, keep, aid, iid, x['trial_id'] or iid))
+            now = ctx.now()
+            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, import_batch=?, expires_at=MIN(expires_at, ?) '
+                       'WHERE athlete_id=? AND (id=? OR trial_id=?)', (now, body.role, body.batch or now[:16], keep, aid, iid, x['trial_id'] or iid))
         return {'imported': True, 'already': False}
 
     def new_files(db, aid):

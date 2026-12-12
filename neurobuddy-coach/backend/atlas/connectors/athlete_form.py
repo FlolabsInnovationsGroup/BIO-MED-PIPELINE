@@ -393,23 +393,28 @@ def _field(fid, label, kind, extra, form, picks):
     return ''
 
 
-def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error='') -> str:
+def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error='', sent: str = '') -> str:
     form, picks = form or {}, picks or {}
     key = s['key']
     if s['mode'] == 'checkin':
         return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
                 f'<p class="small">{escape(s["what"])}</p><a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a></section>')
-    which = ('the test' if nxt['role'] == 'testing' else f'baseline {nxt["number"]} of {s["baselines"]}')
+    role = str(form.get('role') or nxt['role'])
+    hint = (f'Your coach asks for at least {s["baselines"]} baselines, then a test.'
+            + (f' You have sent {nxt["number"] - 1} baseline{"s" if nxt["number"] != 2 else ""} so far.' if nxt['number'] > 1 else ''))
     date = escape(str(form.get('date') or ''))
+    pick_role = ('<label>Is this a baseline or a test?<select name="role" required>'
+                 + ''.join(f'<option value="{v}"{" selected" if v == role else ""}>{t}</option>'
+                           for v, t in (('baseline', 'Baseline (my normal state)'), ('testing', 'Test'))) + '</select></label>')
     body = ''.join(_field(*x, form, picks) for x in fields(key))
     check = ('<p class="asked"><b>Check:</b> pick the right match for each food or city below, then press Send again. '
              'Nothing is saved until then.</p>') if picks else ''
     return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
-            f'<p class="small">{escape(s["what"])}. This send is <b>{escape(which)}</b>.'
+            f'<p class="small">{escape(s["what"])}. {escape(hint)}'
             + (f' {escape(s["condition"])}.' if s.get('condition') else '') + '</p>'
-            + (f'<p class="no">{escape(error)}</p>' if error else '') + check
+            + sent + (f'<p class="no">{escape(error)}</p>' if error else '') + check
             + f'<form method="post" enctype="multipart/form-data" action="/drop/{escape(token)}/form/{escape(key)}" class="aform">'
-            f'<label>Date it was done<input type="date" name="date" value="{date}" required></label>{body}'
+            f'{pick_role}<label>Date it was done<input type="date" name="date" value="{date}" required></label>{body}'
             f'<button type="submit">Send {escape(s["name"])}</button></form></section>')
 
 
@@ -419,15 +424,16 @@ margin-top:4px;padding:8px;border:1px solid #c9d1da;border-radius:8px;font:inher
 .aform button{margin-top:10px}.toc a{display:inline-block;margin:2px 6px 2px 0}"""
 
 
-def page(name: str, token: str, secs: list[dict], nexts: dict) -> str:
-    from .drop_page import _page, _first
+def page(name: str, token: str, secs: list[dict], nexts: dict, trials: dict | None = None, batches: list | None = None) -> str:
+    from .drop_page import _page, _first, folders
     first = _first(name)
     toc = ''.join(f'<a href="#f-{escape(s["key"].replace("/", "-"))}">{escape(s["pipeline_id"])} {escape(s["name"])}</a>' for s in secs)
-    body = ''.join(section_html(token, s, nexts[s['key']]) for s in secs) or '<p>Your coach has not asked for anything to fill in.</p>'
+    body = ''.join(section_html(token, s, nexts[s['key']], sent=folders((trials or {}).get(s['key'], []), batches))
+                   for s in secs) or '<p>Your coach has not asked for anything to fill in.</p>'
     return _page('My form', f"""<h1>My form</h1>
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Fill in each part your coach asked for, one at a time, whenever you
-have done it. Each Send goes straight to the right shelf of your Atlas: first your baselines, then the test. Things your apps send by
-themselves are not here.</p><p class="small toc">{toc}</p>{body}
+have done it, and say whether it is a baseline or a test. Each Send goes straight into that part's folder in your Atlas, as many
+baselines and tests as your coach asks for. Things your apps send by themselves are not here.</p><p class="small toc">{toc}</p>{body}
 <p><a href="/drop/{escape(token)}">Back to my folder</a></p>""").replace('</style>', STYLE + '</style>', 1)
 
 
@@ -437,10 +443,10 @@ def one_section(token: str, s: dict, nxt: dict, form, picks, error='') -> str:
                             f'<p><a href="/drop/{escape(token)}/form">Back to my form</a></p>').replace('</style>', STYLE + '</style>', 1)
 
 
-def saved(token: str, s: dict, nxt: dict, date: str, label: str) -> str:
+def saved(token: str, s: dict, nxt: dict, date: str, label: str, role: str = '') -> str:
     from .drop_page import _page
-    which = 'the test' if nxt['role'] == 'testing' else f'baseline {nxt["number"]} of {s["baselines"]}'
+    which = 'a test' if (role or nxt['role']) == 'testing' else 'a baseline'
     return _page('Saved', f"""<h1>Saved</h1><div class="card"><ul class="got"><li class="ok"><b>Put on {escape(s['pipeline_id'])}
 {escape(s['name'])}</b>: {escape(label)}, as {escape(which)}, dated {escape(date)}.</li></ul>
-<p class="small">Your coach will see it in your Atlas.</p>
+<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until your coach imports it.</p>
 <p><a href="/drop/{escape(token)}/form#f-{escape(s['key'].replace('/', '-'))}">Back to my form</a> · <a href="/drop/{escape(token)}">My folder</a></p></div>""")

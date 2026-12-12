@@ -315,6 +315,8 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | P08 weather looked up on Send when the athlete leaves it empty | fixture-only: lookup needs the network, falls back to asking for typed values |
 | Coach Import files form entries like typed sessions (button unchanged); plans and team plans now include typed parts | implemented/tested (browser: strength + wellness ran to reports) |
 | P09 resting EEG eyes and P05 morning position are not asked on the form (coach defaults: eyes closed, supine) | deferred |
+| Athlete picks baseline or test on every form send, as many as the coach asks (owner 2026-12-12) | implemented/tested |
+| Folders per part in the athlete's Atlas: one "Coach test N" folder per coach Import (Baselines + Tests), newer uploads in "Uploaded, not imported yet"; every test is compared with all baselines so far; 2+ tests in one Import each get their own report (owner chose 2026-12-12) | implemented/tested (browser: 2 Imports, test 2 used 3 baselines) |
 
 ## Not in this release
 

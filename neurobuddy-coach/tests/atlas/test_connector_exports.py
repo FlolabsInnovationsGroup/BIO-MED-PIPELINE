@@ -334,7 +334,7 @@ def test_athlete_trials_baseline_and_testing_with_dates(acli):
     assert send('testing', '2999-01-01', [('upload', ('x.edf', b'd'))]).status_code == 422          # no future dates
     assert send('maybe', '2026-11-22', [('upload', ('x.edf', b'd'))]).status_code == 422
     page = acli.get(path).text
-    assert 'Baseline 2</b> · 2026-11-08' in page and 'Testing 1</b> · 2026-11-22' in page and 'SYNTHETIC_b1.set, SYNTHETIC_b1.fdt' in page
+    assert 'Baseline 2 · 2026-11-08' in page and 'Test 1 · 2026-11-22' in page and 'Uploaded, not imported yet' in page and 'SYNTHETIC_b1.set, SYNTHETIC_b1.fdt' in page
     inb = acli.get(f'/api/v3/connectors/athletes/{aid}/inbox?pipeline_id=P02&module_id=eeg').json()
     tr = inb['trials']
     assert [(t['role'], t['number'], t['date'], len(t['files'])) for t in tr] == [

@@ -45,7 +45,7 @@ def test_form_shows_only_the_plan_parts(ath):
     for s in ('P01 Lactate', 'P04 Strength', 'P04 Sprint', 'P05 Wellness', 'P07', 'Fill in today'):
         assert s in html, s
     assert 'P09' not in html and 'P03' not in html and '<script' not in html
-    assert 'baseline 1 of 2' in html
+    assert 'at least 2 baselines' in html and 'name="role"' in html
     assert 'href="' + path + '/form"' in c.get(path).text          # linked from the athlete's folder
 
 
@@ -54,7 +54,7 @@ def test_typed_part_baselines_then_test_and_the_adapter_reads_it(ath, tmp_path):
     for i, kg in enumerate((100, 102.5, 107.5)):
         r = c.post(f'{path}/form/P04/strength', data={'date': day(3 - i), 'exercise': 'back_squat', 'weight': str(kg), 'reps': '3'})
         assert r.status_code == 201, r.text
-    assert 'as the test' in r.text
+    assert 'as a test' in r.text          # no role sent: the suggested one (baselines first, then the test)
     ts = trials(c, aid, 'P04/strength')
     assert [t['role'] for t in ts] == ['baseline', 'baseline', 'testing']
     e = entry_of(c, aid, ts[-1])
@@ -124,3 +124,28 @@ def test_team_plan_includes_the_typed_parts(cli):  # noqa: F811
     plan = cli.get(f'/api/v3/connectors/athletes/{aid}/instructions').json()['instructions']
     keys = {f"{i['pipeline_id']}/{i['module_id']}" for i in plan['items']}
     assert {'P04/strength', 'P05/wellness', 'P08/conditions', 'P01/lactate'} <= keys
+
+
+def test_athlete_picks_the_role_and_each_import_makes_a_coach_test_folder(ath):
+    c, aid, path = ath
+    W = {k: '4' for k in ('fatigue', 'sleep_quality', 'soreness', 'stress', 'mood')}
+    for i, role in enumerate(('baseline', 'testing', 'baseline', 'testing')):     # any order, as many as the coach asks
+        r = c.post(f'{path}/form/P05/wellness', data={'date': day(9 - i), 'role': role, **W})
+        assert r.status_code == 201 and ('a test' if role == 'testing' else 'a baseline') in r.text, r.text
+    assert [t['role'] for t in trials(c, aid, 'P05/wellness')] == ['baseline', 'testing', 'baseline', 'testing']
+    assert c.post(f'{path}/form/P05/wellness', data={'date': day(0), 'role': 'maybe', **W}).status_code == 422
+    html = c.get(path).text
+    assert 'Uploaded, not imported yet' in html and 'Coach test' not in html and html.count('>uploaded<') == 4
+    # Import 1 takes in everything so far: one folder
+    for t in trials(c, aid, 'P05/wellness'):
+        c.post(f'/api/v3/connectors/athletes/{aid}/inbox/{t["files"][0]["id"]}/imported', json={'role': t['role'], 'batch': '2026-12-12T07:00:00'})
+    c.post(f'{path}/form/P05/wellness', data={'date': day(1), 'role': 'testing', **W})     # after the import: outside the folder
+    html = c.get(path).text
+    assert 'Coach test 1 · imported 2026-12-12' in html and 'Uploaded, not imported yet' in html
+    new = [t for t in trials(c, aid, 'P05/wellness') if not t['imported_at']]
+    assert len(new) == 1
+    c.post(f'/api/v3/connectors/athletes/{aid}/inbox/{new[0]["files"][0]["id"]}/imported', json={'role': 'testing', 'batch': '2026-12-13T07:00:00'})
+    html = c.get(path).text
+    assert 'Coach test 2 · imported 2026-12-13' in html and 'Compared with the baselines here and in Coach test 1.' in html
+    assert 'Uploaded, not imported yet' not in html
+    assert 'Coach test 2' in c.get(path + '/form').text          # the form shows the same folders

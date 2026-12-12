@@ -57,6 +57,8 @@ ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
 .shelf{border:1px solid #dde3ea;border-radius:10px;margin:10px 0;background:#fafbfc}
 .shelf>summary{padding:12px;font-weight:700;cursor:pointer}.pid{display:inline-block;min-width:38px;color:#1f6feb}
 .item{border-top:1px solid #eef1f4;padding:10px 12px;background:#fff}.item-head{display:flex;justify-content:space-between;gap:8px}
+.cfolder{border:1px solid #dde3ea;border-radius:8px;margin:6px 0;padding:4px 10px;background:#fff}.cfolder>summary{font-weight:700;cursor:pointer;padding:4px 0}
+.cfolder.new{border-style:dashed}.folders .sub{margin:4px 0 4px 12px}.folders ul{margin:2px 0 6px 18px}
 .sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
 .from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
 .plats{display:block;font-size:.78rem;font-weight:400;color:#5b6577;margin:4px 0 0 0}.from-none{color:#5b6577;font-style:italic}
@@ -116,15 +118,44 @@ def _trial_form(action: str, accept: str, role: str, n: int) -> str:
             f'<button type="submit">Send {what}</button></form>')
 
 
-def _trials(action: str, accept: str, trials: list[dict]) -> str:
+def folders(trials: list[dict], batches: list | None = None) -> str:
+    """Owner 2026-12-12: what the athlete sent, in folders. Each coach Import is a "Coach test" folder with the baselines and
+    tests it took in; what came after sits outside it ("Uploaded, not imported yet") until the next Import. Every report
+    compares a test with all the baselines so far, the earlier Coach test folders included."""
+    if not trials:
+        return ''
+    num = {b: i + 1 for i, b in enumerate(batches or [])}
+
+    def lists(ts):
+        out = []
+        for role, title in (('baseline', 'Baselines'), ('testing', 'Tests')):
+            mine = [t for t in ts if t['role'] == role]
+            rows = ''.join(f'<li>{"Baseline" if role == "baseline" else "Test"} {t["number"]} · {escape(t["date"] or "no date")} · '
+                           f'{escape(", ".join(f["filename"] for f in t["files"]))} <span class="sent">uploaded</span></li>' for t in mine)
+            out.append(f'<div class="sub"><span class="ficon-s" aria-hidden="true">&#128193;</span> <b>{title}</b> '
+                       f'<span class="small">({len(mine)})</span>{f"<ul class=small>{rows}</ul>" if rows else ""}</div>')
+        return ''.join(out)
+    groups: dict = {}
+    for t in trials:
+        groups.setdefault(t.get('batch') if t.get('imported_at') else None, []).append(t)
     out = []
-    for role, title, need in (('baseline', 'Baseline trials', 'at least 2'), ('testing', 'Testing trials', '1 per round')):
+    for b in sorted((b for b in groups if b), key=lambda b: (num.get(b, 10 ** 6), b)):
+        n = num.get(b)
+        earlier = f' Compared with the baselines here and in Coach test{"s" if n > 2 else ""} 1{"-" + str(n - 1) if n > 2 else ""}.' if n and n > 1 else ''
+        out.append(f'<details class="cfolder"><summary>&#128193; Coach test {n or ""} · imported {escape(b[:10])}</summary>'
+                   f'<p class="small">Everything your coach imported in this test.{earlier}</p>{lists(groups[b])}</details>')
+    if None in groups:
+        out.append(f'<details class="cfolder new" open><summary>&#128193; Uploaded, not imported yet</summary>'
+                   f'<p class="small">Your coach adds these in the next import.</p>{lists(groups[None])}</details>')
+    return '<div class="folders">' + ''.join(out) + '</div>'
+
+
+def _trials(action: str, accept: str, trials: list[dict], batches: list | None = None) -> str:
+    out = [folders(trials, batches)]
+    for role, title, need in (('baseline', 'Add a baseline', 'at least 2'), ('testing', 'Add a test', 'as many as your coach asks')):
         mine = [t for t in trials if t['role'] == role]
-        rows = ''.join(f'<li><b>{"Baseline" if role == "baseline" else "Testing"} {t["number"]}</b> · {escape(t["date"] or "no date")} · '
-                       f'{escape(", ".join(f["filename"] for f in t["files"]))}{" · imported by your coach" if t["imported_at"] else ""}</li>'
-                       for t in mine)
-        out.append(f'<div class="trials {role}"><div class="trials-head">{title} <span class="small">({len(mine)}, {need})</span></div>'
-                   f'{f"<ul class=small>{rows}</ul>" if rows else ""}{_trial_form(action, accept, role, len(mine))}</div>')
+        out.append(f'<div class="trials {role}"><div class="trials-head">{title} <span class="small">({need})</span></div>'
+                   f'{_trial_form(action, accept, role, len(mine))}</div>')
     old = [t for t in trials if t['role'] not in ('baseline', 'testing')]
     if old:
         out.append('<ul class="small">' + ''.join(f'<li>{escape(", ".join(f["filename"] for f in t["files"]))} (no trial label)</li>' for t in old) + '</ul>')
@@ -228,7 +259,7 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False, apps: list | None = None, tz: str = 'UTC') -> str:
+         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -243,14 +274,14 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
             n_sent += got
             action = f'/drop/{token}/{x["pipeline_id"]}/{x["module_id"]}'
             if x['mode'] == 'file':
-                act = _trials(action, x['accept'], trials.get(key, []))
+                act = _trials(action, x['accept'], trials.get(key, []), batches)
             elif x['mode'] == 'mixed':
                 vid = ','.join(a for a in x['accept'].split(',') if a in VIDEO_EXT)
                 act = ('<p class="small">A watch export: the Atlas finds the sessions in it.</p>'
                        + _plus(action, ','.join(a for a in x['accept'].split(',') if a not in VIDEO_EXT), 'Add a watch export', small=True)
-                       + '<p class="small">Or a video of the event, one trial at a time:</p>' + _trials(action, vid, trials.get(key, [])))
+                       + '<p class="small">Or a video of the event, one trial at a time:</p>' + _trials(action, vid, trials.get(key, []), batches))
             elif x['mode'] == 'export':
-                act = _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
+                act = folders(trials.get(key, []), batches) + _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
             elif x['mode'] == 'checkin':
                 cs = checkin_state or {}
                 so_far = f'<p class="small">Baseline check-ins done this round: {cs.get("done", 0)} of {cs.get("need", 2)}.</p>'
@@ -261,7 +292,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                     act = so_far + (f'<p class="small">Next: {escape(nxt)}. About 8 minutes; your answers go to your coach only.</p>'
                            f'<a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a>')
             else:
-                act = f'<a class="btn checkin" href="/drop/{escape(token)}/form#f-{escape(key.replace("/", "-"))}">Fill it in on my form</a>'
+                act = folders(trials.get(key, []), batches) + f'<a class="btn checkin" href="/drop/{escape(token)}/form#f-{escape(key.replace("/", "-"))}">Fill it in on my form</a>'
             ask = asked.get(key)
             if ask:
                 mine = trials.get(key, [])

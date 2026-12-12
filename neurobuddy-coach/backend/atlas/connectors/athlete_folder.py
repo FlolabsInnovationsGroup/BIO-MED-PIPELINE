@@ -98,7 +98,7 @@ def _platforms(key: str, mode: str, kind: str | None = None) -> list[dict]:
             continue
         seen.add(e['name'])
         if e.get('route') == 'look':
-            how = f"Open it and read {e.get('what') or 'the values'}; your coach types them in with you."
+            how = f"Open it and read {e.get('what') or 'the values'}, then type them on your form."
         else:
             how = e.get('how') or (f"Download {e['export']}." if e.get('export') else '')
             if e.get('note'):
