@@ -114,7 +114,8 @@ class VersionBody(BaseModel):
 
 
 class VersionPreviewBody(BaseModel):
-    athlete_id: str = Field(min_length=36, max_length=36)
+    athlete_id: str | None = Field(default=None, min_length=36, max_length=36)
+    team_id: str | None = Field(default=None, min_length=36, max_length=36)      # whole team: every athlete in it
     settings: dict = Field(default_factory=dict)
 
 
@@ -1249,9 +1250,27 @@ def install(app, base):
         if ok:
             _set_job(job_id, status='completed', stage='completed', result=json.dumps(result),
                      error=None if len(ok) == len(children) else f'{len(children) - len(ok)} athlete(s) failed.')
+            if not spec.get('version') and job['mode'] != 'single':   # after 'completed': a running job holds its shelves
+                _sync_versions(job, spec, ok)
         else:
             _set_job(job_id, status='failed', stage='failed', result=json.dumps(result),
                      error='; '.join(c.get('error', '') for c in children)[:2000] or 'No input processed.')
+
+    def _sync_versions(job, spec, ok):
+        """A new Standard comparison is rebuilt in every saved version, so each conversation's Atlas keeps every team
+        and athlete up to date without the coach pressing Apply again (owner 2026-12-12 23:20Z)."""
+        with database() as db:
+            vids = [r['id'] for r in db.execute("SELECT id FROM atlas_versions WHERE settings NOT IN ('{}', '')")]
+        for vid in vids:
+            for plan in spec['plans']:
+                if not any(c['athlete_id'] == plan['athlete_id'] for c in ok) or not plan.get('test_shelf_id'):
+                    continue
+                try:
+                    create_job(JobBody(mode='athlete', target_id=plan['athlete_id'], pipeline_id=job['pipeline_id'],
+                                       module_id=job['module_id'], test_shelf_id=plan['test_shelf_id'],
+                                       params=spec['params'], version_id=vid), Response())
+                except Exception:   # never let a version break the Standard job; the coach can press Apply again
+                    pass
 
     def job_out(row, full=False):
         out = {k: row[k] for k in ('id', 'mode', 'target_id', 'pipeline_id', 'module_id', 'test_shelf_id', 'status',
@@ -1388,22 +1407,35 @@ def install(app, base):
                     include_children=False, version_id=None):
         """Report index. Per-file reports (children of a longitudinal report) are only listed for the report
         folders; AI evidence and reference views use the main reports so nothing is counted twice."""
-        q, args = 'SELECT * FROM atlas_reports WHERE 1=1', []
+        def rows(version_clause, vargs, children=include_children, history=include_history):
+            q, args = 'SELECT * FROM atlas_reports WHERE ' + version_clause, list(vargs)
+            if not children:
+                q += ' AND parent_id IS NULL'
+            for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
+                if val:
+                    q += f' AND {col}=?'
+                    args.append(val)
+            if not history:
+                q += ' AND active=1'
+            return [dict(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
+        std = rows('version_id IS NULL', [])      # Standard Atlas: the AI analysis reads only these
         if version_id and version_id != versions.STANDARD_ID:
-            q += ' AND version_id=?'
-            args.append(version_id)
-        else:
-            q += ' AND version_id IS NULL'          # Standard Atlas: the AI analysis and the folders read only these
-        if not include_children:
-            q += ' AND parent_id IS NULL'
-        for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
-            if val:
-                q += f' AND {col}=?'
-                args.append(val)
-        if not include_history:
-            q += ' AND active=1'
-        items = [_report_out(r) for r in db.execute(q + ' ORDER BY created_at DESC', args)]
-        if pipeline_id in (None, 'P02') and not (version_id and version_id != versions.STANDARD_ID):
+            # A version is the same Atlas with another statistics layer (owner 2026-12-12 23:20Z: every team and athlete
+            # carries over): every Standard report is listed, and where the version has rebuilt a comparison its own
+            # report takes that place; the baseline/testing file reports stay filed under it.
+            mine = {r['subject_key']: r for r in rows('version_id=?', [version_id], children=False, history=False)}
+            swap = {}
+            out = []
+            for r in std:
+                v = mine.get(f'{r["subject_key"]}|v={version_id}') if not r.get('parent_id') else None
+                if v:
+                    swap[r['id']] = v['id']
+                    out.append(v)
+                elif not (r.get('parent_id') is None and r['active'] == 0 and f'{r["subject_key"]}|v={version_id}' in mine):
+                    out.append(r)
+            std = [{**r, 'parent_id': swap.get(r.get('parent_id'), r.get('parent_id'))} for r in out]
+        items = [_report_out(r) for r in std]
+        if pipeline_id in (None, 'P02'):
             items += _eeg_reports(db, athlete_id, team_id, include_children)
         if include_references:
             refs = []
@@ -2319,6 +2351,18 @@ def install(app, base):
             raise HTTPException(422, {'message': 'The Atlas cannot run some of these settings.', 'problems': problems})
         return clean
 
+    def _subject(db, athlete_id=None, team_id=None):
+        """The stats chat reads one athlete or a whole team (owner 2026-12-12 23:20Z: every team with all its athletes
+        carries over into every conversation). -> (label, [athlete rows])."""
+        if team_id:
+            team = must(db, 'teams', team_id, 'Team')
+            aths = [dict(r) for r in db.execute('SELECT * FROM athletes WHERE team_id=? ORDER BY name COLLATE NOCASE', (team_id,))]
+            return f'team {team["name"]} ({len(aths)} athletes)', aths
+        if not athlete_id:
+            raise HTTPException(422, 'Choose an athlete or a team.')
+        a = must(db, 'athletes', athlete_id, 'Athlete')
+        return a['name'], [dict(a)]
+
     def _version_rows(db, athlete_id, settings):
         """Every comparison of the athlete's Standard reports, recomputed with a version's settings from the stored
         baseline snapshots (the engine itself, no AI). Standard settings ({}) give back the stored numbers."""
@@ -2424,9 +2468,11 @@ def install(app, base):
     def preview_version(body: VersionPreviewBody):
         """What a version would flag for one athlete, before it is saved: Standard flag vs version flag per metric."""
         with database() as db:
-            must(db, 'athletes', body.athlete_id, 'Athlete')
+            _, aths = _subject(db, body.athlete_id, body.team_id)
             settings = _check_settings(db, body.settings)
-            rows = _version_rows(db, body.athlete_id, settings)
+            rows = []
+            for a in aths:
+                rows += [{**r, 'athlete': a['name']} for r in _version_rows(db, a['id'], settings)]
         changed = [r for r in rows if r['standard']['flag'] != r['version']['flag']]
         return {'settings': settings, 'summary': versions.summary(settings),
                 'flagged_standard': sum(r['standard']['flag'] in FLAGGED for r in rows),
@@ -2465,27 +2511,35 @@ def install(app, base):
                                'error': f'{detail} {reasons}'.strip()})
         return {'version_id': version_id, 'jobs': jobs, 'failed': failed}
 
-    def _rchat_context(athlete_id, version_id):
+    def _rchat_context(athlete_id, version_id, team_id=None):
         with database() as db:
-            athlete = must(db, 'athletes', athlete_id, 'Athlete')
+            label, aths = _subject(db, athlete_id, team_id)
             version = _version(db, version_id)
             settings = version['settings'] if version else {}
-            rows = _round_rows(_version_rows(db, athlete_id, settings))
+            per = [(a, _round_rows(_version_rows(db, a['id'], settings))) for a in aths]
             saved = [r['name'] for r in db.execute('SELECT name FROM atlas_versions ORDER BY created_at')]
+        rows = [r for _, rs in per for r in rs]
         flagged = [r for r in rows if r['version'].get('flag') in FLAGGED or r['standard'].get('flag') in FLAGGED]
         lib = research.for_rows([{'metric_id': r['metric'].split('/', 2)[2]} for r in flagged + rows], limit=research.MAX_INTEGRATED)
-        by_pipe = {}
-        for r in rows:
-            by_pipe.setdefault(r['pipeline_id'], []).append({k: v for k, v in r.items() if k != 'pipeline_id'})
-        return {'athlete': athlete['name'],
-                'version': {'name': version['name'] if version else versions.STANDARD_NAME,
-                            'settings': settings, 'summary': versions.summary(settings)},
-                'saved_versions': [versions.STANDARD_NAME] + saved,
-                'comparisons_by_pipeline': dict(sorted(by_pipe.items())),
-                'pipelines_without_reports': [p['id'] for p in registry.PIPELINES
-                                              if p['id'] not in by_pipe and p['id'] not in ('P10',)],
-                'catalogue': versions.catalogue_for_ai(_metric_index()),
-                'research_library': lib}
+        def by_pipe(rs):
+            out = {}
+            for r in rs:
+                out.setdefault(r['pipeline_id'], []).append({k: v for k, v in r.items() if k != 'pipeline_id'})
+            return dict(sorted(out.items()))
+        seen = {p for _, rs in per for p in (r['pipeline_id'] for r in rs)}
+        ctx = {'athlete': label,
+               'version': {'name': version['name'] if version else versions.STANDARD_NAME,
+                           'settings': settings, 'summary': versions.summary(settings)},
+               'saved_versions': [versions.STANDARD_NAME] + saved,
+               'comparisons_by_pipeline': by_pipe(rows) if not team_id else {},
+               'pipelines_without_reports': [p['id'] for p in registry.PIPELINES if p['id'] not in seen and p['id'] != 'P10'],
+               'catalogue': versions.catalogue_for_ai(_metric_index()),
+               'research_library': lib}
+        if team_id:   # one block per athlete, never pooled: each is compared with their own baselines
+            ctx['team_athletes'] = [{'athlete': a['name'], 'comparisons_by_pipeline': by_pipe(rs),
+                                     'has_reports': bool(rs)} for a, rs in per]
+            ctx['comparisons_by_pipeline'] = {p: [] for p in sorted(seen)}   # pipelines present (rows are per athlete)
+        return ctx
 
     def _rchat_row(db, cid):
         row = db.execute('SELECT * FROM atlas_version_chats WHERE id=?', (cid,)).fetchone()
@@ -2501,7 +2555,8 @@ def install(app, base):
             ans = ai_analysis.call_anthropic_json(reports_chat.system_blocks(context),
                                                   reports_chat.api_messages(turns), reports_chat.SCHEMA)
             known = {m['name'] for m in context['catalogue']['metrics']} | {
-                x['metric'] for rows in context['comparisons_by_pipeline'].values() for x in rows}
+                x['metric'] for rows in context['comparisons_by_pipeline'].values() for x in rows} | {
+                x['metric'] for a in context.get('team_athletes') or [] for rows in a['comparisons_by_pipeline'].values() for x in rows}
             data = reports_chat.clean(ans['data'], known)
             warn = reports_chat.answer_warnings(data, context)
             turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
@@ -2523,12 +2578,14 @@ def install(app, base):
             return _rchat_out(_rchat_row(db, version_id))
 
     @router.post('/versions/{version_id}/chat', status_code=202)
-    def post_version_chat(version_id: str, body: ChatBody, athlete_id: str = Query(min_length=36, max_length=36)):
+    def post_version_chat(version_id: str, body: ChatBody, athlete_id: str | None = Query(default=None, min_length=36, max_length=36),
+                          team_id: str | None = Query(default=None, min_length=36, max_length=36)):
         if not ai_analysis.is_configured():
             raise HTTPException(503, 'The AI backend is not configured.')
-        context = _rchat_context(athlete_id, version_id)
+        context = _rchat_context(athlete_id, version_id, team_id)
         if not context['comparisons_by_pipeline']:
-            raise HTTPException(422, 'This athlete has no comparison reports yet. Pick an athlete with baselines and a test.')
+            raise HTTPException(422, ('No athlete in this team' if team_id else 'This athlete') + ' has comparison reports yet. '
+                                'Run a pipeline with baselines and a test first.')
         text = (body.message or '').strip()
         with LOCK, database() as db:
             must(db, 'atlas_versions', version_id, 'Version')
@@ -2540,7 +2597,7 @@ def install(app, base):
                 text = reports_chat.START
             elif not text:
                 raise HTTPException(422, 'Type a message or pick an option.')
-            turns.append({'role': 'user', 'text': text, 'at': base.now(), 'athlete_id': athlete_id,
+            turns.append({'role': 'user', 'text': text, 'at': base.now(), 'athlete_id': athlete_id, 'team_id': team_id,
                           'athlete': context['athlete']})
             db.execute('INSERT INTO atlas_version_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
                        "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",

@@ -163,3 +163,70 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
     assert gone['removed_reports'] >= 1
     assert cli.get(f'/api/v3/versions/{vid}/chat').status_code == 404
     assert cli.get(f'/api/v3/reports/{std_rid}/evidence').status_code == 200
+
+
+def test_every_team_and_athlete_carries_over_into_every_version(cli, monkeypatch):
+    """Owner 2026-12-12 23:20Z: on the stats chat, every team with all its athletes carries over into each version."""
+    t1, a1, _ = _setup(cli)                         # team 1: athlete with SYNTHETIC CPET reports
+    t2, a2, _ = _setup(cli)                         # team 2: another athlete with reports
+    a3 = cli.post('/api/v3/athletes', json={'team_id': t2['id'], 'name': 'New athlete, no reports'}).json()
+    t3 = cli.post('/api/v3/teams', json={'name': 'Empty team'}).json()
+    for a in (a1, a2):
+        job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': a['id'], 'pipeline_id': 'P01',
+                                             'module_id': 'vo2max', 'params': {'averaging_s': '30'}}).json()
+        assert wait(cli, f'/api/v3/jobs/{job["id"]}')['status'] == 'completed'
+    std = cli.get('/api/v3/reports', params={'include_files': True}).json()
+    conv = cli.post('/api/v3/versions', json={'settings': {'pipelines': {'P01': {'change_rule': 'pct', 'pct_threshold': 15}}}}).json()
+    vid = conv['id']
+    run = cli.post(f'/api/v3/versions/{vid}/run', json={}).json()
+    assert run['failed'] == [] and {j['title'] for j in run['jobs']} and len(run['jobs']) == 2
+    for j in run['jobs']:
+        assert wait(cli, f'/api/v3/jobs/{j["job_id"]}')['status'] == 'completed'
+
+    ver = cli.get('/api/v3/reports', params={'include_files': True, 'version_id': vid}).json()
+    assert {t['id'] for t in ver['teams']} == {t1['id'], t2['id'], t3['id']}
+    assert {a['id'] for a in ver['athletes']} == {a1['id'], a2['id'], a3['id']}
+    top = [r for r in ver['reports'] if not r.get('parent_id') and not r.get('reference')]
+    assert {r['athlete_id'] for r in top} == {a1['id'], a2['id']} and all(r['version_id'] == vid for r in top)
+    kids = [r for r in ver['reports'] if r.get('parent_id') and not r.get('reference')]
+    assert len(kids) == len([r for r in std['reports'] if r.get('parent_id') and not r.get('reference')]) == 8
+    assert {k['parent_id'] for k in kids} == {r['report_id'] for r in top}     # file reports filed under the version's report
+    assert len(ver['reports']) == len(std['reports'])
+
+    # whole-team preview and chat: every athlete of the team, side by side
+    prev = cli.post('/api/v3/versions/preview', json={'team_id': t2['id'], 'settings': {'all': {'threshold_sd': 4}}}).json()
+    assert prev['compared'] > 0 and all(r['athlete'] == 'Athlete 014' for r in prev['changed'])
+    from backend import ai_analysis
+    seen = {}
+
+    def fake(system, messages, schema, max_tokens=16000):
+        seen['ctx'] = json.loads(system[1]['text'].split('\n', 1)[1])
+        return {'model': 'fake', 'data': {'reply': 'Team view.', 'requirements': [], 'coach_questions': [], 'options': [],
+                                          'proposal': {'make': False, 'name': '', 'description': '', 'settings_json': ''}}}
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
+    monkeypatch.setattr(ai_analysis, 'is_configured', lambda: True)
+    assert cli.post(f'/api/v3/versions/{vid}/chat', params={'team_id': t2['id']}, json={}).status_code == 202
+    assert wait(cli, f'/api/v3/versions/{vid}/chat', done=('idle', 'failed'))['status'] == 'idle'
+    team_block = {x['athlete']: x for x in seen['ctx']['team_athletes']}
+    assert set(team_block) == {'Athlete 014', 'New athlete, no reports'}
+    assert team_block['Athlete 014']['has_reports'] and not team_block['New athlete, no reports']['has_reports']
+    assert cli.post(f'/api/v3/versions/{vid}/chat', params={'team_id': t3['id']}, json={'message': 'x'}).status_code == 422
+
+    # a new Standard comparison is rebuilt in the saved version without pressing Apply again
+    before = {r['report_id'] for r in cli.get('/api/v3/reports', params={'version_id': vid}).json()['reports']}
+    job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': a1['id'], 'pipeline_id': 'P01',
+                                         'module_id': 'vo2max', 'params': {'averaging_s': '15'}}).json()
+    assert wait(cli, f'/api/v3/jobs/{job["id"]}')['status'] == 'completed'
+    for _ in range(200):
+        jobs = cli.get('/api/v3/jobs').json()
+        jobs = jobs['jobs'] if isinstance(jobs, dict) else jobs
+        if not any(j['status'] in ('queued', 'running', 'generating_report') for j in jobs):
+            break
+        import time
+        time.sleep(0.05)
+    after = [r for r in cli.get('/api/v3/reports', params={'version_id': vid}).json()['reports']
+             if r['athlete_id'] == a1['id'] and not r.get('reference') and not r.get('parent_id')]
+    assert after and all(r['version_id'] == vid for r in after)
+    # same inputs give the same version report (deduplicated), so check that a version job really ran
+    synced = [cli.get(f'/api/v3/jobs/{j["id"]}').json() for j in jobs if j['created_at'] >= cli.get(f'/api/v3/jobs/{job["id"]}').json()['created_at'] and j['id'] != job['id']]
+    assert any((j.get('plan') or {}).get('version', {}).get('id') == vid and j['status'] == 'completed' for j in synced), synced

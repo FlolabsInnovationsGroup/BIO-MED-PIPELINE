@@ -1523,6 +1523,8 @@
   st.rcFull = (() => { try { return localStorage.getItem('atlas.rcFull') === '1'; } catch (e) { return false; } })();
   const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
   const vq = () => st.version && st.version !== 'standard' ? 'version_id=' + encodeURIComponent(st.version) : '';
+  const subj = () => { const v = $('rc-athlete').value; return v.startsWith('team:') ? {team_id: v.slice(5)} : v ? {athlete_id: v} : {}; };
+  const subjQ = () => Object.entries(subj()).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   async function loadVersions() {
     const data = await api('/v3/versions');
     st.versions = data.versions;
@@ -1542,7 +1544,9 @@
     const sel = $('rc-athlete'), open = st.reports?.reports.find(r => r.report_id === st.openReport);
     const keep = sel.value || open?.athlete_id || st.last.rcAthlete || '';
     const teams = st.reports?.teams || [], athletes = st.reports?.athletes || [];
-    sel.innerHTML = '<option value="">Choose an athlete</option>' + teams.map(t => `<optgroup label="${esc(t.name)}">${athletes.filter(a => a.team_id === t.id).map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
+    // every team with all its athletes, in every conversation (owner 2026-12-12 23:20Z); a whole team can be read at once
+    sel.innerHTML = '<option value="">Choose a team or an athlete</option>' + teams.map(t => { const mine = athletes.filter(a => a.team_id === t.id);
+      return `<optgroup label="${esc(t.name)}"><option value="team:${esc(t.id)}"${mine.length ? '' : ' disabled'}>All ${mine.length} athlete(s) in ${esc(t.name)}</option>${mine.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</optgroup>`; }).join('');
     if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
   }
   function setRCOpen(on) {
@@ -1590,7 +1594,7 @@
     if (st.version !== vid) return;
     const aid = $('rc-athlete').value;
     if (start && aid && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured && !$('rc-side').hidden) {
-      try { c = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {}); }
+      try { c = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?${subjQ()}`, {}); }
       catch (e) { c = {...c, status: 'failed', error: e.message}; }
     }
     st.rc = c; renderRC();
@@ -1612,11 +1616,11 @@
     const busy = !c || c.status === 'thinking';
     $('rc-send').disabled = busy || !st.aiStatus?.configured || !aid; $('rc-new').disabled = busy;
     if (!st.aiStatus?.configured) { log.innerHTML = '<p class="helper">Configure the AI backend to use the statistics chat.</p>'; $('rc-options').innerHTML = $('rc-questions').innerHTML = ''; return; }
-    if (!aid) { log.innerHTML = '<p class="helper">Choose an athlete: Claude reads that athlete\'s statistics. The version you build applies to every athlete.</p>'; $('rc-options').innerHTML = $('rc-questions').innerHTML = ''; return; }
+    if (!aid) { log.innerHTML = '<p class="helper">Choose a team or an athlete: Claude reads their statistics (a team athlete by athlete, never pooled). The version you build applies to every team and athlete.</p>'; $('rc-options').innerHTML = $('rc-questions').innerHTML = ''; return; }
     if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
     if (std && !c.turns.length) {
       log.innerHTML = '<p class="helper">Ask a question or press "+ New conversation". Each conversation is its own version of the Atlas: the same site, teams, athletes and AI analysis, with the statistics you steer it to. Pick it again later from the dropdown to open the site in that version.</p>';
-      $('rc-options').innerHTML = '<span class="q-head">STEER THE STATISTICS</span>' + ['Which statistics would show fatigue more clearly for this athlete?', 'Which statistics would give clearer context on sleep and recovery?', 'How solid are this athlete\'s baselines, and how would you compare them differently?', 'What can the Atlas not tell me yet, and what data would it need?'].map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('');
+      $('rc-options').innerHTML = '<span class="q-head">STEER THE STATISTICS</span>' + ['Which statistics would show fatigue more clearly here?', 'Which statistics would give clearer context on sleep and recovery?', 'How solid are the baselines, and how would you compare them differently?', 'What can the Atlas not tell me yet, and what data would it need?'].map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('');
       $('rc-questions').innerHTML = ''; return;
     }
     let n = 0;
@@ -1644,10 +1648,10 @@
     const vid = st.version;
     let c = await api('/v3/versions/' + encodeURIComponent(vid) + '/chat');
     if (!c.turns.length) {                                        // the breakdown comes first, then the coach's question
-      await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {});
+      await post(`/v3/versions/${encodeURIComponent(vid)}/chat?${subjQ()}`, {});
       for (let k = 0; k < 120; k++) { await new Promise(r => setTimeout(r, 2500)); c = await api('/v3/versions/' + encodeURIComponent(vid) + '/chat'); st.rc = c; renderRC(); if (c.status !== 'thinking') break; }
     }
-    st.rc = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?athlete_id=${aid}`, {message: text});
+    st.rc = await post(`/v3/versions/${encodeURIComponent(vid)}/chat?${subjQ()}`, {message: text});
     $('rc-input').value = ''; renderRC(); await loadRC(false);
   }
   $('rc-form').addEventListener('submit', e => { e.preventDefault(); safe(() => sendRC($('rc-input').value)); });
@@ -1657,10 +1661,10 @@
     const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]');
     if (pv) return safe(async () => {
       const p = st.rcProposals[+pv.dataset.rcPreview];
-      const r = await post('/v3/versions/preview', {athlete_id: $('rc-athlete').value, settings: p.settings});
+      const r = await post('/v3/versions/preview', {...subj(), settings: p.settings});
       const fmt = x => x == null ? '–' : (typeof x === 'number' ? +x.toPrecision(5) : x);
-      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Flagged metrics for this athlete: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} with this change (${r.compared} comparisons).</p>`
-        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Metric</th><th>Test</th><th>Standard</th><th>With this change</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc((x.standard.flag || '').replaceAll('_', ' '))}</td><td>${esc((x.version.flag || '').replaceAll('_', ' '))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No flag changes for this athlete.</p>');
+      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Flagged metrics${subj().team_id ? ' across the team' : ' for this athlete'}: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} with this change (${r.compared} comparisons).</p>`
+        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Metric</th><th>Test</th><th>Standard</th><th>With this change</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${x.athlete && subj().team_id ? esc(x.athlete) + ' · ' : ''}${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc((x.standard.flag || '').replaceAll('_', ' '))}</td><td>${esc((x.version.flag || '').replaceAll('_', ' '))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No flag changes for this athlete.</p>');
     });
     if (ap) return safe(async () => {
       const p = st.rcProposals[+ap.dataset.rcApply], v = currentVersion();
