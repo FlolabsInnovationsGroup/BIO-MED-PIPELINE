@@ -26,6 +26,7 @@ CSS = """
 body{font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0b1020;color:#e6e9f2}
 main{max-width:1040px;margin:0 auto;padding:28px}
 a{color:#8fb4ff}a:visited{color:#b39dff}
+.research-cite{text-decoration:none;white-space:nowrap}.research-cite:hover{text-decoration:underline}.research-list{margin-top:10px;border-top:1px solid #2a3350;padding-top:8px}.research-list h4{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#a7b0cf}.research-list ol{margin:0;padding-left:20px}.research-list li{font-size:12px;color:#c8cfe6;margin:3px 0}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 10px;border-bottom:1px solid #2a3350;padding-bottom:6px}
 .eyebrow{font-size:11px;letter-spacing:.12em;color:#8b95b5;text-transform:uppercase}
 table{border-collapse:collapse;width:100%;margin:6px 0}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #222a44;vertical-align:top}

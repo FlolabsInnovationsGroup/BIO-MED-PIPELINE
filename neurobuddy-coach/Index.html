@@ -130,7 +130,7 @@
           </section></div>
         <section class="panel" id="ai-reports-panel" aria-labelledby="ai-reports-title">
           <h2 id="ai-reports-title">AI analysis reports and coach chat</h2>
-          <p class="helper">Newest AI report first. The report opens on the left; the coach chat beside it reads the same evidence.</p>
+          <p class="helper">Newest AI report first. The coach chat opens at full height and reads the same evidence; "Open AI report" shows the report beside it and "Full window" gives both the whole screen. Where the AI explains what an abnormal value may mean, it cites checked research studies with links.</p>
           <div id="ai-reports-list" class="actions"></div>
           <div class="ai-workspace" id="ai-workspace" hidden>
             <aside class="ai-report-drawer" id="ai-report-drawer" aria-label="AI report">
@@ -139,7 +139,8 @@
             </aside>
             <section class="ai-chat" aria-labelledby="ai-chat-title">
               <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
-                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div>
+                <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ai-chat-full" aria-pressed="false" title="Show the chat and the AI report over the whole window (Esc to leave)">⤢ Full window</button>
+                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div></div>
               <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>
               <div class="ai-chat-options" id="ai-chat-options"></div>
               <form class="ai-chat-form" id="ai-chat-form">

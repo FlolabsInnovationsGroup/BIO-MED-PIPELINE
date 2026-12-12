@@ -123,12 +123,12 @@
 /* AI report drawer (left, opens on request) + coach chat (owner 2026-12-06 22:14Z) */
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .ai-workspace{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;margin-top:14px;align-items:stretch}
-.ai-workspace.drawer-open{grid-template-columns:minmax(0,1.15fr) minmax(360px,1fr)}
+.ai-workspace.drawer-open{grid-template-columns:minmax(0,1fr) minmax(420px,1fr)}
 .ai-report-drawer{display:flex;flex-direction:column;gap:8px;min-width:0}
 .ai-drawer-toggle{writing-mode:vertical-rl;transform:rotate(180deg);background:#272f49;color:#e1e7f7;border:1px solid #4b5472;border-radius:10px;padding:14px 8px;font-size:12px;font-weight:720}
 .drawer-open .ai-drawer-toggle{writing-mode:horizontal-tb;transform:none;align-self:flex-start}
-#ai-report-frame{width:100%;height:78vh;border:1px solid #334;border-radius:8px;background:#0b1020}
-.ai-chat{display:flex;flex-direction:column;gap:10px;min-width:0;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;max-height:84vh}
+#ai-report-frame{width:100%;height:calc(100vh - 96px);min-height:520px;border:1px solid #334;border-radius:8px;background:#0b1020}
+.ai-chat{display:flex;flex-direction:column;gap:10px;min-width:0;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;height:calc(100vh - 40px);min-height:560px}
 .ai-chat-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .ai-chat-log{flex:1;overflow-y:auto;display:grid;gap:10px;align-content:start;min-height:200px;padding-right:4px}
 .ai-msg{border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
@@ -146,7 +146,19 @@
 .ai-chat-form{display:flex;gap:8px;align-items:flex-end}
 .ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
 .ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
-@media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}}
+/* Owner 2026-12-12: the coach chat opens as a full-length window; the AI report stays one click away beside it. */
+.ai-chat-head .ai-chat-tools{display:flex;gap:6px}
+.ai-workspace.full{position:fixed;inset:0;z-index:900;margin:0;padding:14px;background:#0b1020;overflow:hidden}
+.ai-workspace.full .ai-chat{height:calc(100vh - 28px);min-height:0}
+.ai-workspace.full #ai-report-frame{height:calc(100vh - 80px)}
+body.ai-full-open{overflow:hidden}
+.ai-research{border-left:3px solid #7f8cff;padding:6px 0 6px 10px;margin-top:10px}
+.ai-research strong{font-size:12px;color:#c9c5ff}
+.ai-research ol{margin:4px 0 0;padding-left:18px}
+.ai-research li{font-size:12px;color:#c8d0e6;margin:2px 0}
+.ai-msg a,.ai-research a{color:#9db7ff}.ai-msg a:visited,.ai-research a:visited{color:#c3b1ff}
+.research-cite{text-decoration:none;white-space:nowrap}.research-cite:hover{text-decoration:underline}
+@media (max-width:1100px){.ai-workspace.drawer-open{grid-template-columns:1fr}.ai-workspace.full.drawer-open{overflow-y:auto}}
 /* Ideal training protocol (owner 2026-12-07 02:39Z) */
 .ai-protocol{margin-top:14px;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:14px;display:grid;gap:8px}
 .ai-protocol-doc{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
