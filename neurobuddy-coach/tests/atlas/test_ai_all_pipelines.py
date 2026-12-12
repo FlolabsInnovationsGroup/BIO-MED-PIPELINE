@@ -56,7 +56,7 @@ def test_prompt_asks_each_pipeline_to_explain_graphs_statistics_and_progression(
     assert p.index('### What it may mean') < p.index('### Timeline') < p.index('### What to check or re-test next')
     for area in ('Injury resistance', 'Recovery', 'Progression', 'Strength', 'Endurance', 'Health', 'Well-being', 'Optimisation'):
         assert area in p
-    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/7'
+    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/8'
 
 
 def test_graphs_are_read_from_the_report_html():
@@ -134,7 +134,7 @@ def test_coach_chat_is_plain_english_and_drops_statistics_leftovers():
     """Owner 2026-12-09 05:26Z: the AI report stays as it is; the AI's interpretation in the coach chat is plain English."""
     from backend.atlas import coach_chat
     assert 'no statistics jargon' in coach_chat.PROMPT and 'z where given' not in coach_chat.PROMPT
-    assert coach_chat.CHAT_VERSION == 'atlas-coach-chat/5'
+    assert coach_chat.CHAT_VERSION == 'atlas-coach-chat/6'
     t = coach_chat.turn_out({'role': 'assistant', 'data': {
         'pipelines': [{'pipeline_id': 'P01', 'name': 'P', 'abnormal': 'RMSSD fell to 41.5 ms (z = -3.4), lower than usual.',
                        'interpretation': 'HRV dropped, z -2.1, on 2026-11-20.'}],

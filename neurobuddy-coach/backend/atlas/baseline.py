@@ -20,6 +20,24 @@ METHOD_VERSION = 'atlas-baseline/2'
 # With n = 2 the sample SD has 1 degree of freedom: it is imprecise and often SMALLER than the true day-to-day spread,
 # so the range can be narrow. Reports say so; each added baseline makes it more reliable.
 MIN_BASELINE_SESSIONS = 2
+MAD_MIN_SESSIONS = 5
+
+
+def is_standard(cfg) -> bool:
+    return cfg.spread == 'sd' and cfg.window is None and cfg.change_rule == 'z'
+
+
+def method_label(cfg) -> str:
+    """Plain words for the comparison method, shown in reports and given to the Reports chatbot."""
+    if cfg.change_rule == 'pct':
+        rule = f'flag when the change is at least {cfg.pct_threshold:g}% of the baseline'
+    elif cfg.change_rule == 'abs':
+        rule = f'flag when the change is at least {cfg.abs_threshold:g} {cfg.unit}'.rstrip()
+    else:
+        rule = f'flag at {cfg.threshold_sd:g} x the baseline spread'
+    spread = 'median and MAD' if cfg.spread == 'mad' else 'mean and SD'
+    window = f'last {cfg.window} baselines' if cfg.window else 'all baselines'
+    return f'{spread} of {window}{" (log scale)" if cfg.transform == "log" else ""}; {rule}'
 
 
 @dataclass(frozen=True)
@@ -35,6 +53,13 @@ class MetricConfig:
     descriptive: bool = False             # shown with its change but never flagged (for example pace = 1 / speed,
                                           # so one change would otherwise raise two flags; review 2026-12-11)
     min_change: float | None = None       # single rating items: a flag also needs at least this many points of change
+    # Coach-made Atlas versions (owner 2026-12-12): how the baselines are summarised and what counts as a change.
+    # The defaults are the Standard Atlas and give exactly the numbers the Atlas gave before versions existed.
+    spread: str = 'sd'                    # 'sd' sample SD | 'mad' 1.4826 x median absolute deviation (needs 5+ baselines)
+    window: int | None = None             # use only the last N baselines (None = all)
+    change_rule: str = 'z'                # 'z' (|z| >= threshold_sd) | 'pct' (|% change| >= pct_threshold) | 'abs'
+    pct_threshold: float | None = None
+    abs_threshold: float | None = None
 
 
 @dataclass
@@ -54,6 +79,7 @@ class Snapshot:
     input_ids: list[str]
     excluded: list[dict] = field(default_factory=list)
     state: str = 'established'            # or 'building'
+    method_note: str | None = None        # set when a version's method could not be used and the Standard one was
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -82,19 +108,39 @@ def fit(cfg: MetricConfig, history: list[tuple[str, float | None, str]], *, excl
         else:
             used.append(float(value))
             ids.append(input_id)
-    digest = hashlib.sha256(json.dumps([cfg.metric_id, METHOD_VERSION, ids, used]).encode()).hexdigest()[:12]
+    if cfg.window and len(used) > cfg.window:
+        for input_id in ids[:-cfg.window]:
+            excluded.append({'input_id': input_id, 'reason': f'version uses only the last {cfg.window} baselines'})
+        used, ids = used[-cfg.window:], ids[-cfg.window:]
+    key = [cfg.metric_id, METHOD_VERSION, ids, used]
+    if not is_standard(cfg):
+        key.append([cfg.spread, cfg.window])
+    digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:12]
     version = f'b-{digest}'
     if len(used) < cfg.min_sessions:
         return Snapshot(cfg.metric_id, version, METHOD_VERSION, len(used), None, None, 1, cfg.transform,
                         None, None, None, used, ids, excluded, state='building')
     xs = [_forward(v, cfg.transform) for v in used]
-    mean = statistics.fmean(xs)
-    sd = statistics.stdev(xs) if len(xs) >= 2 else 0.0
-    k = cfg.threshold_sd
-    low = _inverse(mean - k * sd, cfg.transform) if sd > 0 else None
-    high = _inverse(mean + k * sd, cfg.transform) if sd > 0 else None
+    note = None
+    if cfg.spread == 'mad' and len(xs) >= MAD_MIN_SESSIONS:
+        mean = statistics.median(xs)
+        sd = 1.4826 * statistics.median(abs(x - mean) for x in xs)
+    else:
+        if cfg.spread == 'mad':
+            note = f'median and MAD need {MAD_MIN_SESSIONS} or more baselines (has {len(xs)}); mean and SD used instead'
+        mean = statistics.fmean(xs)
+        sd = statistics.stdev(xs) if len(xs) >= 2 else 0.0
+    ref = _inverse(mean, cfg.transform)
+    if cfg.change_rule == 'pct' and cfg.pct_threshold is not None and cfg.pct_meaningful and ref:
+        low, high = ref - abs(ref) * cfg.pct_threshold / 100.0, ref + abs(ref) * cfg.pct_threshold / 100.0
+    elif cfg.change_rule == 'abs' and cfg.abs_threshold is not None:
+        low, high = ref - cfg.abs_threshold, ref + cfg.abs_threshold
+    else:
+        k = cfg.threshold_sd
+        low = _inverse(mean - k * sd, cfg.transform) if sd > 0 else None
+        high = _inverse(mean + k * sd, cfg.transform) if sd > 0 else None
     return Snapshot(cfg.metric_id, version, METHOD_VERSION, len(used), mean, sd, 1, cfg.transform,
-                    _inverse(mean, cfg.transform), low, high, used, ids, excluded)
+                    ref, low, high, used, ids, excluded, method_note=note)
 
 
 def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot) -> dict:
@@ -104,6 +150,10 @@ def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot
            'baseline': snap.reference_value, 'baseline_low': snap.reference_low, 'baseline_high': snap.reference_high,
            'delta': None, 'delta_pct': None, 'z': None, 'flag': 'not_established',
            'threshold_sd': cfg.threshold_sd, 'transform': cfg.transform}
+    if not is_standard(cfg):
+        row['method'] = method_label(cfg)
+        if snap.method_note:
+            row['method_note'] = snap.method_note
     if snap.state != 'established':
         return row
     if value is None or not math.isfinite(value):
@@ -116,21 +166,33 @@ def compare(cfg: MetricConfig, value: float | None, quality: str, snap: Snapshot
     row['delta'] = value - ref
     if cfg.pct_meaningful and ref not in (None, 0) and abs(ref) > 1e-12:
         row['delta_pct'] = 100.0 * (value - ref) / ref
+    rule_only = cfg.change_rule in ('pct', 'abs') and (cfg.pct_threshold if cfg.change_rule == 'pct' else cfg.abs_threshold) is not None
     if not snap.sd or snap.sd <= 0 or (cfg.transform == 'log' and value <= 0):
-        row['flag'] = 'no_variance'
-        return row
-    z = (_forward(value, cfg.transform) - snap.mean) / snap.sd
-    row['z'] = z
+        if not rule_only:
+            row['flag'] = 'no_variance'
+            return row
+        z = 0.0                                # no spread: the version's % or fixed-amount rule still applies
+    else:
+        z = (_forward(value, cfg.transform) - snap.mean) / snap.sd
+        row['z'] = z
     small = cfg.min_change is not None and abs(value - ref) < cfg.min_change
+    up, down = z >= cfg.threshold_sd, z <= -cfg.threshold_sd
+    if cfg.change_rule == 'pct' and cfg.pct_threshold is not None:
+        if row['delta_pct'] is None:
+            row['method_note'] = '% change is not meaningful for this metric; the spread rule was used'
+        else:
+            up, down = row['delta_pct'] >= cfg.pct_threshold, row['delta_pct'] <= -cfg.pct_threshold
+    elif cfg.change_rule == 'abs' and cfg.abs_threshold is not None:
+        up, down = row['delta'] >= cfg.abs_threshold, row['delta'] <= -cfg.abs_threshold
     if cfg.descriptive:
         row['flag'] = 'descriptive'
-    elif z >= cfg.threshold_sd and not small:
+    elif up and not small:
         row['flag'] = 'above_personal_range'
-    elif z <= -cfg.threshold_sd and not small:
+    elif down and not small:
         row['flag'] = 'below_personal_range'
-    elif z > 0:
+    elif (z or row['delta']) > 0:
         row['flag'] = 'within_range_higher'
-    elif z < 0:
+    elif (z or row['delta']) < 0:
         row['flag'] = 'within_range_lower'
     else:
         row['flag'] = 'within_range'

@@ -115,6 +115,31 @@
           <section class="panel report-panel"><div id="report-preview" class="report"><div class="empty">Select a report to preview the original HTML.</div></div></section></div>
       </section>
 
+      <!-- Statistics chatbot beside the Reports tab (owner 2026-12-12 23:07Z). The Reports tab itself is unchanged. -->
+      <button type="button" class="rc-tab" id="rc-tab" hidden aria-expanded="false" aria-controls="rc-side">📊 Statistics chat<span id="rc-tab-version"></span></button>
+      <aside class="rc-side" id="rc-side" hidden aria-labelledby="rc-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="rc-chat-title">Statistics chat</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="rc-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="rc-close" aria-label="Close the statistics chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (Atlas version)<select id="rc-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="rc-new">+ New conversation</button>
+          </div>
+          <div class="rc-bar"><label class="rc-field">Team or athlete<select id="rc-athlete"><option value="">Choose an athlete</option></select></label>
+            <button type="button" class="danger-button small-btn" id="rc-delete" hidden>Delete conversation</button></div>
+          <p class="rc-now" id="rc-now"></p>
+          <div class="ai-chat-log" id="rc-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="rc-options"></div>
+          <form class="ai-chat-form" id="rc-form">
+            <label class="sr-only" for="rc-input">Message</label>
+            <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask for statistics that show fatigue, sleep, recovery…"></textarea>
+            <button type="submit" class="primary-button" id="rc-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="rc-questions"></div>
+        </section>
+      </aside>
+
       <section id="view-ai" class="view atlas-view" hidden>
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
         <div class="workspace-grid"><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
@@ -130,7 +155,7 @@
           </section></div>
         <section class="panel" id="ai-reports-panel" aria-labelledby="ai-reports-title">
           <h2 id="ai-reports-title">AI analysis reports and coach chat</h2>
-          <p class="helper">Newest AI report first. The report opens on the left; the coach chat beside it reads the same evidence.</p>
+          <p class="helper">Newest AI report first. The coach chat opens at full height and reads the same evidence; "Open AI report" shows the report beside it and "Full window" gives both the whole screen. Where the AI explains what an abnormal value may mean, it cites checked research studies with links.</p>
           <div id="ai-reports-list" class="actions"></div>
           <div class="ai-workspace" id="ai-workspace" hidden>
             <aside class="ai-report-drawer" id="ai-report-drawer" aria-label="AI report">
@@ -139,7 +164,8 @@
             </aside>
             <section class="ai-chat" aria-labelledby="ai-chat-title">
               <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
-                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div>
+                <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ai-chat-full" aria-pressed="false" title="Show the chat and the AI report over the whole window (Esc to leave)">⤢ Full window</button>
+                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div></div>
               <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>
               <div class="ai-chat-options" id="ai-chat-options"></div>
               <form class="ai-chat-form" id="ai-chat-form">

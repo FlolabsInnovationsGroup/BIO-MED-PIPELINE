@@ -1885,12 +1885,19 @@ def install(app, router, ctx):
                               'AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
             with_exports = [x['athlete_id'] for x in db.execute(
                 "SELECT DISTINCT athlete_id FROM connector_exports WHERE via='athlete' AND expires_at>=?", (now,))]
+            per_pipe = db.execute('SELECT athlete_id, pipeline_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox '
+                                  "WHERE kind='file' AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? "
+                                  'GROUP BY athlete_id, pipeline_id', (now,)).fetchall()
         out = {x['athlete_id']: x['n'] for x in rows}
+        pipes = {}   # per athlete and pipeline, so the Input conversation list can show where the new files go
+        for x in per_pipe:
+            if x['pipeline_id']:
+                pipes.setdefault(x['athlete_id'], {})[x['pipeline_id']] = x['n']
         for aid in with_exports:      # app exports and connected accounts with sessions not filed yet (same count as /new)
             n = sum(1 for e in incoming(aid)['incoming'] if any(v for k, v in e['unfiled'].items() if k in ('sleep', 'activity', 'weight')))
             if n:
                 out[aid] = out.get(aid, 0) + n
-        return {'athletes': out}
+        return {'athletes': out, 'pipelines': pipes}
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}')
     def inbox_delete(aid: str, iid: str):

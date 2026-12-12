@@ -184,6 +184,8 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert len(prog['baseline_files']) == 4 and all(f[0] != 'Baseline file (deleted)' for f in prog['baseline_files'])
     assert abs(prog['test']['value'] - rmssd['value']) < 1e-3 * abs(rmssd['value'])
     assert p01['graphs'] and all(g['title'] for g in p01['graphs'])
+    # owner 2026-12-12: checked studies for what the abnormal values may mean, per pipeline and for the integrated analysis
+    assert 'plews2013' in [e['key'] for e in p01['research']] and pkg['research_library'][0]['url'].startswith('https://doi.org/')
     assert cli.post('/api/v3/ai/jobs', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).status_code == 503
 
     from backend import ai_analysis
@@ -191,7 +193,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
 
     def fake_call(payload):
         seen['payload'] = payload
-        return {'analysis_markdown': f'## P01 Physiological\n- RMSSD is {rmssd["value"]:.1f} ms [{rmssd["evidence_id"]}]; also 999.9 ms.',
+        return {'analysis_markdown': f'## P01 Physiological\n- RMSSD is {rmssd["value"]:.1f} ms [{rmssd["evidence_id"]}]; also 999.9 ms.\n- Lower HRV may go with fatigue [ref:plews2013] [ref:bogus1].',
                 'model': 'test-model', 'truncated': False}
     monkeypatch.setattr(ai_analysis, 'is_configured', lambda: True)
     monkeypatch.setattr(ai_analysis, 'call_api', fake_call)
@@ -200,11 +202,13 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     done = wait(cli, f'/api/v3/ai/jobs/{run.json()["id"]}')
     child = done['result']['children'][0]
     assert done['status'] == 'completed' and child['numeric_warnings'] == ['999.9']
+    assert child['citation_warnings'] == ['unknown reference "bogus1"']
     assert 'evidence_package' in seen['payload'] and 'html' not in str(seen['payload'].keys())
     ai_report = cli.get(f'/api/v3/reports/{child["report_id"]}').json()
     assert ai_report['pipeline_id'] == 'P10'
     ai_html = cli.get(f'/api/v3/reports/{child["report_id"]}/html').text
     assert 'P03 Biomechanical' in ai_html and 'No reports in scope.' in ai_html and '999.9' in ai_html
+    assert 'href="https://doi.org/10.1007/s40279-013-0071-8"' in ai_html and 'Research cited' in ai_html and '[ref:' not in ai_html
     # the AI report is not fed back into AI input by default
     prev2 = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert any(e['report_id'] == child['report_id'] for e in prev2['excluded'])

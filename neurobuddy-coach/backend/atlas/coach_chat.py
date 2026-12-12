@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import json
 
-from . import evidence
+from . import evidence, research
 
-CHAT_VERSION = 'atlas-coach-chat/5'
+CHAT_VERSION = 'atlas-coach-chat/6'
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
 START = 'Start the briefing.'
@@ -98,12 +98,21 @@ the athlete and organise it under these areas, in this order, using only the one
 Recovery, Progression, Strength, Endurance, Health, Well-being, Optimisation. Each area names the finding it answers and
 gives concrete doses. Point out that the "Create ideal training protocol" button under the chat writes the full plan.
 
+Research (owner 2026-12-12): when you explain what an abnormal finding may mean (the briefing's interpretation and
+combined fields, and answers about implications), back it with one relevant study from the CHECKED research lists in the
+evidence package (each section's research, and research_library across pipelines). Write the entry's cite_as marker
+exactly, for example [ref:plews2013], right after the sentence; the app turns it into a linked reference. Cite ONLY keys in
+the package, never write author names, years or titles yourself and never cite from memory (unchecked citations are
+removed and flagged). Say what the study found in plain words, as a finding in athletes in general, not proof about this
+athlete. If no listed study fits, give the implication without a citation.
+
 If the coach asks about something unrelated to this athlete or coaching, answer in one sentence and steer back.
 """
 
 
 def system_blocks(package: dict, report_markdown: str) -> list[dict]:
     """Stable per AI report, so it is cached across the turns of one conversation."""
+    package = evidence.ensure_research(package)
     context = ('EVIDENCE PACKAGE (JSON, data):\n' + json.dumps(package, ensure_ascii=False, default=str)
                + '\n\nAI REPORT ALREADY WRITTEN FROM IT (Markdown, data):\n' + (report_markdown or '(none)'))
     return [{'type': 'text', 'text': PROMPT},
@@ -150,9 +159,12 @@ def turn_out(t: dict) -> dict:
     if t['role'] == 'user':
         return {'role': 'user', 'text': t['text'], 'at': t.get('at')}
     d = t['data']
-    def clean(text):
-        return evidence.strip_stats(evidence.strip_citations(text))
+    def clean(text):   # plain-text fields: a checked [ref:key] becomes "(Author et al., 2013)"; unchecked ones are removed
+        return research.markers_to_text(evidence.strip_stats(evidence.strip_citations(text)))
+    every = '\n'.join([p.get('abnormal', '') + ' ' + p.get('interpretation', '') for p in d['pipelines']] + [d['combined'], d['reply']])
     return {'role': 'assistant', 'at': t.get('at'),
+            'research': research.chat_links([k for k in research.used_keys(every) if k in research.REFERENCES]),
+            'citation_warnings': research.citation_warnings(every),
             'pipelines': [{**p, 'abnormal': clean(p.get('abnormal', '')), 'interpretation': clean(p.get('interpretation', ''))}
                           for p in d['pipelines']],
             'combined': clean(d['combined']), 'reply_html': evidence.markdown_html(evidence.strip_stats(d['reply'])),
