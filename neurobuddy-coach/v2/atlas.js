@@ -3411,6 +3411,7 @@ Thanks,
   // loaded at a time, in a single frame that fills the window, so long reports scroll at full speed.
   const RW = {list: [], i: 0, names: {}, more: {}};
   const ROLE_NAME = {comparison: 'Comparison with baselines', descriptive: 'Single file', single: 'Single file'};
+  const TEST_NAME = {sleep: 'Sleep', oddball: 'Oddball', motor: 'Motor imagery', unspecified: 'Unspecified'};   // EEG Test Type
   const dateOf = r => (r.measurement_date || r.created_at || '').slice(0, 10);
   function runOf(root, all) {      // the run's own report first, then baselines (oldest first), then the testing file
     const kids = all.map((r, k) => [r, k]).filter(([r]) => r.parent_id === root.report_id && !r.reference);
@@ -3441,7 +3442,8 @@ Thanks,
       ${tops.length ? `<p class="helper">Open reports shows the longitudinal report with every baseline and testing file report of that run in one window.</p>
       <div class="rw-rows">${shown.map(r => {
         const n = 1 + (kids[r.report_id] || 0), nb = data.reports.filter(c => c.parent_id === r.report_id && c.group_role === 'baseline').length;
-        const what = r.group_role === 'longitudinal' ? `testing vs ${nb} baseline${nb === 1 ? '' : 's'}` : (ROLE_NAME[r.role] || r.role);
+        const what = (r.submodule ? `${TEST_NAME[r.submodule] || r.submodule} · ` : '')
+          + (r.group_role === 'longitudinal' ? `testing vs ${nb} baseline${nb === 1 ? '' : 's'}` : (ROLE_NAME[r.role] || r.role));
         return `<div class="rw-row${(Date.parse(r.created_at) || 0) > fresh ? ' rw-new' : ''}"><div class="rw-row-text"><strong>${esc(RW.names[r.athlete_id] || r.athlete_name || 'Athlete')}</strong>
           <small>${onlyModule ? '' : esc(moduleName(r.pipeline_id, r.module_id)) + ' · '}${esc(what)} · ${esc(dateOf(r))}${r.source === 'synthetic_fixture' || /SYNTHETIC/.test(r.title || '') ? ' · SYNTHETIC' : ''}${r.reference ? ' · shown from ' + esc(r.reference_of?.pipeline_id || 'another pipeline') : ''}</small></div>
           ${(Date.parse(r.created_at) || 0) > fresh ? '<span class="status ready">New</span>' : ''}
