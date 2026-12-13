@@ -3438,7 +3438,8 @@ Thanks,
     host.hidden = false;
     host.innerHTML = `<div class="rw-panel-head"><div><div class="eyebrow">HTML REPORTS · ${esc(pid)} ${esc(pipelineName(pid).toUpperCase())}${onlyModule ? ' · ' + esc(moduleName(pid, onlyModule).toUpperCase()) : ''}</div>
         <h2>${tops.length ? `${tops.length} report run${tops.length === 1 ? '' : 's'} ready to open` : 'No reports yet'}</h2></div>
-        <button type="button" class="secondary-button small-btn" data-rw-refresh>Refresh</button></div>
+        <div class="actions">${pid === 'P02' && onlyModule === 'eeg' ? '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' : ''}<button type="button" class="secondary-button small-btn" data-rw-refresh>Refresh</button></div></div>
+      ${pid === 'P02' && onlyModule === 'eeg' ? '<p class="rw-brain-note">3D brain overview: one rotatable brain per EEG test (sleep, oddball, motor imagery, unspecified), lit from these comparisons. Use "3D brain" on a run, or the 3D Brain tab above.</p>' : ''}
       ${tops.length ? `<p class="helper">Open reports shows the longitudinal report with every baseline and testing file report of that run in one window.</p>
       <div class="rw-rows">${shown.map(r => {
         const n = 1 + (kids[r.report_id] || 0), nb = data.reports.filter(c => c.parent_id === r.report_id && c.group_role === 'baseline').length;
@@ -3447,6 +3448,7 @@ Thanks,
         return `<div class="rw-row${(Date.parse(r.created_at) || 0) > fresh ? ' rw-new' : ''}"><div class="rw-row-text"><strong>${esc(RW.names[r.athlete_id] || r.athlete_name || 'Athlete')}</strong>
           <small>${onlyModule ? '' : esc(moduleName(r.pipeline_id, r.module_id)) + ' · '}${esc(what)} · ${esc(dateOf(r))}${r.source === 'synthetic_fixture' || /SYNTHETIC/.test(r.title || '') ? ' · SYNTHETIC' : ''}${r.reference ? ' · shown from ' + esc(r.reference_of?.pipeline_id || 'another pipeline') : ''}</small></div>
           ${(Date.parse(r.created_at) || 0) > fresh ? '<span class="status ready">New</span>' : ''}
+          ${r.pipeline_id === 'P02' && r.module_id === 'eeg' && r.role === 'comparison' ? `<button type="button" class="secondary-button small-btn" data-rw-brain="${esc(r.athlete_id)}">3D brain</button>` : ''}
           <button type="button" class="primary-button small-btn" data-rw-open="${esc(r.report_id)}">Open reports (${n})</button></div>`; }).join('')}</div>
       ${tops.length > LIMIT ? `<button type="button" class="link-button" data-rw-more="${esc(host.id)}">${open ? 'Show fewer' : `Show all ${tops.length}`}</button>` : ''}`
       : `<p class="helper">Run this pipeline below: each run's longitudinal report, with its baseline and testing reports, opens from here.</p>`}`;
@@ -3459,6 +3461,8 @@ Thanks,
   }
   document.addEventListener('click', e => {
     const o = e.target.closest('.rw-panel [data-rw-open]'); if (o) { safe(() => openReportWindow(o.dataset.rwOpen)); return; }
+    const br = e.target.closest('.rw-panel [data-rw-brain]');     // this athlete's brains (brain3d.js reads the same key)
+    if (br) { try { localStorage.setItem('atlas.brain3d', JSON.stringify({athlete: br.dataset.rwBrain})); } catch {} location.hash = '#brain'; return; }
     const m = e.target.closest('.rw-panel [data-rw-more]');
     const f = e.target.closest('.rw-panel [data-rw-refresh]');
     if (!(m || f)) return;

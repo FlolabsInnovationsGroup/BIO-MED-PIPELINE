@@ -136,5 +136,7 @@ def test_every_pipeline_opens_its_reports_in_one_window():
     # Reading order: the run's report, baselines, then testing; one frame whose source changes, unloaded on close.
     assert "(a.group_role === 'testing') - (b.group_role === 'testing')" in script
     assert "$('rw-frame').src = r.html_url;" in script and "$('rw-frame').src = 'about:blank';" in script
+    # The EEG panel leads to the 3D brain (owner could not find the tab): a button in the panel and on each comparison.
+    assert '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' in script and "data-rw-brain=" in script
     # The 3D brains stop drawing while off screen.
     assert "if (!this.onScreen) return;" in source("v2/anatomy3d.js")

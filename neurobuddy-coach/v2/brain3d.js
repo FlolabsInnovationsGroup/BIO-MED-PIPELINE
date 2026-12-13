@@ -37,7 +37,7 @@
       return;
     }
     $('img-empty').hidden = true;
-    const want = athleteId || st.athlete || recall().athlete;
+    const want = athleteId || recall().athlete || st.athlete;   // recall: also set by "3D brain" on an EEG run
     const team = teams.find(t => t.athletes.some(a => a.id === want)) || teams[0];
     $('img-team').innerHTML = teams.map(t => `<option value="${esc(t.id)}" ${t.id === team.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
     fillAthletes(team, want);
