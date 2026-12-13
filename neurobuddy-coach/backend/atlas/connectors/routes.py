@@ -2657,7 +2657,7 @@ def install(app, router, ctx):
         if s is None:
             return page(pages.result(False, p.name, 'Choose your health system from the list.', back), 400)
         try:
-            conf = p.discover(s['iss'])
+            conf = p.discover(s['iss'], s['vendor'])
         except ConnectorError as exc:
             return page(pages.result(False, p.name, str(exc), back), 502)
         with LOCK, database() as db:

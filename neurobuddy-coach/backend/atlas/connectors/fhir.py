@@ -171,10 +171,13 @@ class SmartFhir(Provider):
         return d
 
     # ---- discovery
-    def discover(self, iss: str) -> dict:
-        """The server's SMART configuration (authorize + token endpoints)."""
+    def discover(self, iss: str, vendor: str = '') -> dict:
+        """The server's SMART configuration (authorize + token endpoints). Epic: send Epic-Client-ID, because a health
+        system can give a client its own endpoints (fhir.epic.com OAuth 2.0 guide, "Additional Header Requirements")."""
+        cid = self.client(vendor)['id'] if vendor.startswith('epic') else ''
+        extra = {'Epic-Client-ID': cid} if cid else {}
         with self.http() as c:
-            r = c.get(iss.rstrip('/') + '/.well-known/smart-configuration', headers={'Accept': 'application/json'})
+            r = c.get(iss.rstrip('/') + '/.well-known/smart-configuration', headers={'Accept': 'application/json', **extra})
             if r.status_code == 200:
                 try:
                     d = r.json()
@@ -182,7 +185,7 @@ class SmartFhir(Provider):
                     d = {}
                 if d.get('authorization_endpoint') and d.get('token_endpoint'):
                     return d
-            r = c.get(iss.rstrip('/') + '/metadata', headers={'Accept': 'application/fhir+json'})
+            r = c.get(iss.rstrip('/') + '/metadata', headers={'Accept': 'application/fhir+json', **extra})
         if r.status_code != 200:
             raise ConnectorError('The health system did not answer. Try again later.')
         try:          # FHIR CapabilityStatement, oauth-uris extension (older servers)
