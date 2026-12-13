@@ -299,3 +299,16 @@ def test_side_panel_steering_adds_graphs_and_numbers_to_the_version_reports(cli)
     # switching one off keeps the rest
     out = cli.post(f'/api/v3/versions/{v["id"]}/steer', json={'steers': [S('graph_trend', remove=True)]}).json()
     assert 'graph_trend' not in out['settings']['addons'] and out['settings']['focus'] == ['endurance']
+
+
+def test_new_set_of_options_lists_everything_already_shown():
+    """Owner 2026-12-13 05:37Z: a coach who does not like the options asks for a new set that repeats none of them."""
+    shown = {'reply': 'r', 'requirements': [], 'coach_questions': ['Is sleep falling?'],
+             'options': [{'category': 'story', 'label': 'Better story of sleep', 'prompt': 'p'}],
+             'proposal': {'name': 'n', 'description': '', 'steers': [{'id': 'graph_trend'}], 'settings': {}, 'problems': [], 'summary': []}}
+    turns = [{'role': 'user', 'text': reports_chat.START}, {'role': 'assistant', 'data': shown},
+             {'role': 'user', 'text': reports_chat.NEW_SET}]
+    msg = reports_chat.api_messages(turns)[-1]['content']
+    assert msg.startswith(reports_chat.NEW_SET) and 'story: Better story of sleep' in msg
+    assert 'Is sleep falling?' in msg and 'graph_trend' in msg and 'Do not repeat' in msg
+    assert reports_chat.turn_out(turns[-1])['text'] == reports_chat.NEW_SET

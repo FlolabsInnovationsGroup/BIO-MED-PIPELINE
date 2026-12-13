@@ -18,6 +18,8 @@ from . import evidence, research, steering, versions
 CHAT_VERSION = 'atlas-reports-chat/3'
 MAX_TURNS = 40
 START = 'Start the breakdown.'
+# Owner 2026-12-13 05:37Z: when the coach does not like the options, they ask for a new set that does not repeat them.
+NEW_SET = 'Show me a new set of options.'
 
 # Steering questions (owner 2026-12-13 05:15Z): a set of graphs and numbers that tells a better story of one area, and a
 # different way to compare the earlier sessions with the test; plus a focus and what the Atlas cannot show yet.
@@ -126,9 +128,29 @@ def system_blocks(context: dict) -> list[dict]:
              'cache_control': {'type': 'ephemeral'}}]
 
 
+def _new_set_text(earlier: list[dict]) -> str:
+    """The coach pressed "new set": Claude gets every option, question and suggested choice it has shown so far."""
+    labels, questions, steers = [], [], []
+    for t in earlier:
+        if t['role'] != 'assistant':
+            continue
+        d = t['data']
+        labels += [f'{o["category"]}: {o["label"]}' for o in d.get('options') or []]
+        questions += d.get('coach_questions') or []
+        steers += [s['id'] for s in ((d.get('proposal') or {}).get('steers') or [])]
+    return (NEW_SET + ' I am not satisfied with the ones you gave. Give a fresh set: five new options (same five '
+            'categories, but different angles, aspects and wording), new coach questions, and in the reply a short list of '
+            'different graphs, numbers or ways to compare from the catalogue that you have not suggested yet, each with one '
+            'plain line on what it would show. Do not repeat any of these.\nOptions already shown: '
+            + json.dumps(sorted(set(labels)), ensure_ascii=False) + '\nQuestions already shown: '
+            + json.dumps(sorted(set(questions)), ensure_ascii=False) + '\nChoices already suggested: '
+            + json.dumps(sorted(set(steers))) + '\nOnly fill proposal (make true) if I then ask to add something.')
+
+
 def api_messages(turns: list[dict]) -> list[dict]:
-    msgs = [{'role': t['role'], 'content': t['text'] if t['role'] == 'user' else json.dumps(t['data'], ensure_ascii=False)}
-            for t in turns]
+    msgs = [{'role': t['role'], 'content': (_new_set_text(turns[:i]) if t['text'] == NEW_SET else t['text'])
+             if t['role'] == 'user' else json.dumps(t['data'], ensure_ascii=False)}
+            for i, t in enumerate(turns)]
     if len(msgs) > 2 + MAX_TURNS:
         msgs = msgs[:2] + msgs[-MAX_TURNS:]
         if msgs[2]['role'] != 'user':

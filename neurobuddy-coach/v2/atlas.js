@@ -1669,7 +1669,8 @@
       ${p.problems.length ? `<p class="warning-text">The Atlas cannot run: ${esc(p.problems.join(' '))}</p>` : ''}
       <div class="rc-preview" id="rc-preview-${i}"></div>
       <div class="actions"><button type="button" class="secondary-button small-btn" data-rc-preview="${i}"${ok ? '' : ' disabled'}>Preview what changes</button>
-      <button type="button" class="primary-button small-btn" data-rc-apply="${i}"${ok ? '' : ' disabled'}>Apply to this version</button></div></div>`;
+      <button type="button" class="primary-button small-btn" data-rc-apply="${i}"${ok ? '' : ' disabled'}>Apply to this version</button>
+      <button type="button" class="secondary-button small-btn" data-rc-ask="${esc(RC_NEW_SET)}">↻ Suggest a different set</button></div></div>`;
   }
   function renderRC() {
     const c = st.rc, log = $('rc-log'), aid = $('rc-athlete').value, std = st.version === 'standard';
@@ -1685,7 +1686,7 @@
     }
     let n = 0;
     log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start the breakdown.')).map(t => {
-      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text)}${t.athlete ? `<small class="rc-who">about ${esc(t.athlete)}</small>` : ''}</div>`;
+      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text === RC_NEW_SET ? '↻ Show me a new set of options' : t.text)}${t.athlete ? `<small class="rc-who">about ${esc(t.athlete)}</small>` : ''}</div>`;
       const i = n++;
       return `<div class="ai-msg assistant">${t.reply_html}
         ${t.requirements?.length ? `<div class="rc-req"><strong>What this needs that the Atlas does not have yet</strong><ul>${t.requirements.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
@@ -1699,9 +1700,11 @@
     log.scrollTop = log.scrollHeight;
     st.rcProposals = c.turns.filter(t => t.role === 'assistant').map(t => t.proposal);
     const last = [...c.turns].reverse().find(t => t.role === 'assistant');
-    $('rc-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE STATISTICS</span>' + last.options.map(o => `<button type="button" data-rc-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('') : '';
+    $('rc-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE STATISTICS</span>' + last.options.map(o => `<button type="button" data-rc-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('')
+      + `<button type="button" class="rc-new-set" data-rc-ask="${esc(RC_NEW_SET)}" title="Not what you want? Claude suggests a fresh set that does not repeat these">↻ Show me a new set of options</button>` : '';
     $('rc-questions').innerHTML = last && !busy && last.coach_questions.length ? '<span class="q-head">QUESTIONS A COACH COULD ASK</span>' + last.coach_questions.map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('') : '';
   }
+  const RC_NEW_SET = 'Show me a new set of options.';   // the server expands it with everything already shown
   async function sendRC(text) {
     text = (text || '').trim(); const aid = $('rc-athlete').value; if (!text || !aid) return;
     if (st.version === 'standard') await newConversation();      // the first message starts a new conversation = version
@@ -1718,7 +1721,8 @@
   $('rc-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => sendRC($('rc-input').value)); } });
   for (const id of ['rc-options', 'rc-questions']) $(id).addEventListener('click', e => { const b = e.target.closest('[data-rc-ask]'); if (b) safe(() => sendRC(b.dataset.rcAsk)); });
   $('rc-log').addEventListener('click', e => {
-    const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]');
+    const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]'), nq = e.target.closest('[data-rc-ask]');
+    if (nq) return safe(() => sendRC(nq.dataset.rcAsk));
     if (pv) return safe(async () => {
       const p = st.rcProposals[+pv.dataset.rcPreview];
       const r = await post('/v3/versions/preview', {...subj(), settings: p.settings});

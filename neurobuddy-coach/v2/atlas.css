@@ -399,3 +399,4 @@ body.rw-open{overflow:hidden}
 .rc-aspect-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 8px;padding:8px;border-radius:10px;background:#1a2440}
 .rc-aspect-actions button{border:1px solid #3a4670;background:#22305a;color:var(--text);border-radius:8px;padding:5px 9px;font-size:12px;cursor:pointer}
 .rc-aspect-actions button.on{background:#2f6f5f}
+.ai-chat-options .rc-new-set{border-style:dashed;font-weight:700}
