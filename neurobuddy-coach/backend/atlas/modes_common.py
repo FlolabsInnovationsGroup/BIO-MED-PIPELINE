@@ -25,10 +25,11 @@ class ModeError(ValueError):
 
 class ModeKind:
     def __init__(self, *, catalogue: dict, defaults: dict, categories: dict, prompt: str, cannot: list[str],
-                 original_summary: str, max_wish: int = 300, data_label: str = 'MODE DATA'):
+                 original_summary: str, max_wish: int = 300, data_label: str = 'MODE DATA', extras: dict | None = None):
         self.catalogue, self.defaults, self.categories = catalogue, defaults, categories
         self.prompt, self.cannot, self.original_summary = prompt, cannot, original_summary
         self.max_wish, self.data_label = max_wish, data_label
+        self.extras = extras or {}      # key -> function(value) -> (clean value or None, problems): free-form parts a kind allows
         self.steers = {f'{g}:{v}': {'group': g, 'value': v, 'label': lab, 'group_label': spec[0]}
                        for g, spec in catalogue.items() for v, (lab, _) in spec[2].items()}
         self.schema = {
@@ -69,6 +70,12 @@ class ModeKind:
                     problems.append('wish must be text.')
                 elif val.strip():
                     out['wish'] = val.strip()[:self.max_wish]
+                continue
+            if key in self.extras:
+                val, more = self.extras[key](val)
+                problems += more
+                if val:
+                    out[key] = val
                 continue
             spec = self.catalogue.get(key)
             if spec is None:

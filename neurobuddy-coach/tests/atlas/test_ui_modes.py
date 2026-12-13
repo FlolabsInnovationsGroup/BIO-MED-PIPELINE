@@ -82,3 +82,48 @@ def test_guide_and_layout_modes_end_to_end(cli, monkeypatch):
     assert c['turns'][-1]['proposal']['settings'] == {'menu': 'narrow', 'text': 'large', 'accent': 'amber'}
     assert 'LAYOUT DATA' in seen[-1][0][1]['text']
     assert cli.delete(f'/api/v3/ui-modes/{m["id"]}').json() == {'deleted': True}
+
+
+def test_free_form_styles_and_page_changes_are_sanitised():
+    ok, p = ui_modes.sanitize_css('#view-reports .analysis-grid{grid-template-columns:1fr}\n.panel{border-radius:0;'
+                                  'background:#fff}@media (max-width:900px){.nav{gap:2px}}')
+    assert ok and p == []
+    for bad in ['@import "x.css";', '.a{background:url(https://evil/x)}', '.a{background:URL( "x" )}',
+                '@font-face{font-family:x}', '.a{width:expression(alert(1))}', '.a{}</style><script>',
+                'body{display:none}', 'html, .x{opacity:0}', '*{visibility:hidden}', '.a{color:red', 'x' * 20001]:
+        clean, problems = ui_modes.sanitize_css(bad)
+        assert clean is None and problems, bad
+    assert ui_modes.sanitize_css('.panel{display:none}')[0]          # hiding one part is fine; the page check guards the menu
+
+    ops, p = ui_modes.validate_ops([
+        {'op': 'move', 'target': 'report_preview', 'where': 'before', 'ref': 'reports_tree'},
+        {'op': 'text', 'target': 'nav_reports', 'text': 'Results'},
+        {'op': 'hide', 'target': 'intake_intro'},
+        {'op': 'hide', 'target': 'nav_ai'},                                                    # never: menu tab
+        {'op': 'move', 'target': 'report_preview', 'where': 'after', 'ref': 'ai_tree'},         # other page
+        {'op': 'text', 'target': 'intake_chat', 'text': 'x'},                                  # not a label
+        {'op': 'text', 'target': 'nav_input', 'text': '<img onerror=alert(1)>'},
+        {'op': 'script', 'target': 'nav', 'text': 'alert(1)'}])
+    assert [o['op'] for o in ops] == ['move', 'text', 'hide'] and len(p) == 5
+    s, problems = ui_modes.validate({'text': 'large', 'css': '.panel{border-radius:0}', 'ops': ops})
+    assert problems == [] and s['css'] and len(s['ops']) == 3
+    assert ui_modes.summary(s)[-2:] == ['Own styles: 23 characters', 'Page changes: 3 (moved, hidden or renamed parts)']
+    assert ui_modes.validate({'css': 'body{display:none}'})[1]
+
+
+def test_free_form_proposal_keeps_earlier_changes_unless_replaced():
+    cur = {'css': '.panel{border-radius:0}', 'ops': [{'op': 'hide', 'target': 'intake_intro'}]}
+    out = ui_modes.clean({'reply': 'A light theme.', 'options': [], 'coach_questions': [], 'proposal': {
+        'make': True, 'name': 'Light', 'description': 'd', 'wish': 'ignored', 'steers': [{'id': 'width:wide', 'remove': False}],
+        'change_css': True, 'css': ':root{--bg:#f7f8fb;--text:#111}', 'change_ops': False, 'ops': []}}, cur)
+    p = out['proposal']
+    assert p['settings'] == {'width': 'wide', 'css': ':root{--bg:#f7f8fb;--text:#111}', 'ops': cur['ops']}
+    assert p['css_changed'] and not p['ops_changed'] and p['problems'] == [] and p['wish'] == ''
+    bad = ui_modes.clean({'reply': '', 'options': [], 'coach_questions': [], 'proposal': {
+        'make': True, 'name': 'X', 'description': '', 'wish': '', 'steers': [], 'change_css': True,
+        'css': '.a{background:url(http://x)}', 'change_ops': True,
+        'ops': [{'op': 'move', 'target': 'report_preview', 'where': 'before', 'ref': 'reports_tree', 'text': ''}]}}, {})
+    assert bad['proposal']['problems'] and bad['proposal']['ops'] == [
+        'Move the report preview panel before the report directory panel']
+    for k, (sel, page, what, words) in ui_modes.REGIONS.items():
+        assert page in ('all', 'intake', 'reports', 'ai', 'pipeline') and what

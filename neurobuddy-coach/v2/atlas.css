@@ -444,3 +444,4 @@ body.rw-open{overflow:hidden}
 [data-ui-hide~="pipeline_sources"] #pipeline-sources{display:none}
 [data-ui-hide~="eeg_advanced"] [data-tab="advanced"]{display:none}
 @media (min-width:1800px){[data-ui-chat-side="left"] body.rc-open .main{margin-right:auto;margin-left:480px}}
+[data-ui-hidden]{display:none!important}

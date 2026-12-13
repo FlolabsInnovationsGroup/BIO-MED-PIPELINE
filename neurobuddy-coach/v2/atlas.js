@@ -23,7 +23,10 @@
   async function api(path, options = {}) {
     let res;
     try { res = await fetch('/api' + path, {cache: 'no-store', ...options}); }
-    catch (e) { throw new Error('Cannot reach the local server. ' + e.message); }
+    catch (e) {
+      if (st.unloading) return new Promise(() => {});   // the page is reloading (for example for a layout): not a server error
+      throw new Error('Cannot reach the local server. ' + e.message);
+    }
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const d = body?.detail;
@@ -1760,10 +1763,10 @@
     const path = id => cfg.path + (id ? '/' + encodeURIComponent(id) : '');
     const current = () => (S.modes || []).find(m => m.id === S.mode) || {id: 'original', name: 'Original', summary: [], on: [], settings: {}, css: {}};
     async function load() {
-      const d = await api(path()); S.modes = d.modes; S.cat = d.catalogue;
+      const d = await api(path()); S.modes = d.modes; S.cat = d.catalogue; cfg.onCatalogue?.(d.catalogue);
       if (!S.modes.some(m => m.id === S.mode)) { S.mode = 'original'; store(cfg.storeKey, 'original'); }
       $p('convo').innerHTML = S.modes.map(m => `<option value="${esc(m.id)}"${m.id === S.mode ? ' selected' : ''}>${m.id === 'original' ? esc(cfg.originalLabel) : esc(m.name)}</option>`).join('');
-      renderNow(); cfg.onChange?.(current());
+      renderNow(); if (!cfg.keepPreview?.()) cfg.onChange?.(current());
     }
     function renderNow() {
       const m = current(), orig = m.id === 'original';
@@ -1782,7 +1785,7 @@
     async function steer(body) {
       if (S.mode === 'original') await create();
       await post(path(S.mode) + '/steer', body);
-      await load(); notify(`"${current().name}" updated. ${cfg.applied}`, 'success');
+      cfg.onApply?.(); await load(); notify(`"${current().name}" updated. ${cfg.applied}`, 'success');
     }
     async function loadChat(start) {
       const mid = S.mode;
@@ -1811,9 +1814,9 @@
         if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text === MODE_NEW_SET ? '↻ Show me a new set of options' : t.text)}</div>`;
         const i = n++, pr = t.proposal;
         return `<div class="ai-msg assistant">${t.reply_html}${pr ? `<div class="rc-proposal"><strong>Suggested change to this ${esc(cfg.noun)}: ${esc(pr.name)}</strong>${pr.description ? `<p>${esc(pr.description)}</p>` : ''}
-          <ul>${pr.steers.map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${esc(x.label)}</li>`).join('')}${pr.wish ? `<li>In your words: "${esc(pr.wish)}"</li>` : ''}</ul>
+          <ul>${pr.steers.map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${esc(x.label)}</li>`).join('')}${pr.wish ? `<li>In your words: "${esc(pr.wish)}"</li>` : ''}${pr.css_changed ? `<li>✎ New look: its own styles (${(pr.settings.css || '').length} characters)</li>` : ''}${(pr.ops || []).map(o => `<li>↹ ${esc(o)}</li>`).join('')}</ul>
           ${pr.problems.length ? `<p class="warning-text">A ${esc(cfg.noun)} cannot: ${esc(pr.problems.join(' '))}</p>` : ''}
-          <div class="actions"><button type="button" class="primary-button small-btn" data-apply="${i}"${pr.problems.length ? ' disabled' : ''}>Apply to this ${esc(cfg.noun)}</button>
+          <div class="actions">${cfg.preview ? `<button type="button" class="secondary-button small-btn" data-preview="${i}"${pr.problems.length ? ' disabled' : ''}>👁 Preview</button>` : ''}<button type="button" class="primary-button small-btn" data-apply="${i}"${pr.problems.length ? ' disabled' : ''}>Apply to this ${esc(cfg.noun)}</button>
           <button type="button" class="secondary-button small-btn" data-ask="${esc(MODE_NEW_SET)}">↻ Suggest a different set</button></div></div>` : ''}</div>`;
       }).join('') + (c.status === 'thinking' ? '<p class="ai-thinking">Claude is answering…</p>' : '') + (c.status === 'failed' ? `<p class="error-text">${esc(c.error || 'The answer failed.')} Send it again.</p>` : '');
       requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
@@ -1845,16 +1848,18 @@
     $p('form').addEventListener('submit', e => { e.preventDefault(); safe(() => send($p('input').value)); });
     $p('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => send($p('input').value)); } });
     for (const id of ['options', 'questions', 'log']) $p(id).addEventListener('click', e => {
-      const q = e.target.closest('[data-ask]'), ap = e.target.closest('[data-apply]');
+      const q = e.target.closest('[data-ask]'), ap = e.target.closest('[data-apply]'), pv = e.target.closest('[data-preview]');
       if (q) return safe(() => send(q.dataset.ask));
+      if (pv) return cfg.preview(S.proposals[+pv.dataset.preview]);
       if (ap) return safe(async () => {
         const pr = S.proposals[+ap.dataset.apply], m = current(); if (m.id === 'original') return;
+        cfg.onApply?.();
         await api(path(m.id), {method: 'PUT', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({name: pr.name || m.name, description: pr.description, settings: pr.settings})});
         await load(); notify(`"${current().name}" saved. ${cfg.applied}`, 'success');
       });
     });
-    return {S, current, load, loadChat, render};
+    return {S, current, load, loadChat, render, choose};
   }
 
   // AI modes on AI Analysis: the coach chat sends the chosen mode with every message.
@@ -1882,30 +1887,110 @@
   $('am-full').addEventListener('click', () => { st.amFull = !st.amFull; $('am-side').classList.toggle('full', st.amFull); $('am-full').textContent = st.amFull ? '⤡ Side panel' : '⤢ Full window'; });
 
   // Layout modes (Guide > Modes on the Input tab): the chosen layout applies to the whole site, in this browser.
-  function applyLayout(m) {
+  // A layout may carry its own stylesheet (settings.css, sanitised on the server: no url(), @import, script or "<") and
+  // page changes on named parts only (settings.ops: move / hide / show / rename a label). No script is ever taken from
+  // the chat. After applying, the menu and the Guide must still be usable, or the site goes back to Original by itself.
+  // Alt+Shift+O, or ?original=1 in the address, always opens the Original site.
+  if (new URLSearchParams(location.search).get('original') === '1') { store('atlas.uiMode', 'original'); store('atlas.uiLayout', 'null'); }
+  st.uiRegions = (() => { try { return JSON.parse(localStorage.getItem('atlas.uiRegions') || '{}'); } catch (e) { return {}; } })();
+  addEventListener('beforeunload', () => { st.unloading = true; });
+  function applyOps(ops) {
+    for (const o of ops || []) {
+      const el = document.querySelector(st.uiRegions[o.target] || '#none'); if (!el) continue;
+      if (o.op === 'hide') el.setAttribute('data-ui-hidden', '');
+      else if (o.op === 'show') el.removeAttribute('data-ui-hidden');
+      else if (o.op === 'text') {
+        const tn = [...el.childNodes].reverse().find(n => n.nodeType === 3 && n.textContent.trim());
+        if (tn) { if (!tn.uiOrig) tn.uiOrig = tn.textContent; tn.textContent = ' ' + o.text; } else el.textContent = o.text;
+      } else if (o.op === 'move') {
+        const ref = document.querySelector(st.uiRegions[o.ref] || '#none'); if (!ref || el.contains(ref)) continue;
+        ({before: () => ref.before(el), after: () => ref.after(el), start: () => ref.prepend(el), end: () => ref.append(el)})[o.where]();
+      }
+    }
+  }
+  function applyLayout(m, opts = {}) {
     const root = document.documentElement, s = m?.settings || {};
+    if (st.uiOpsOn && !opts.first && JSON.stringify(s.ops || []) !== JSON.stringify(st.uiOpsOn)) {   // page changes are undone by a fresh page
+      const keep = JSON.stringify({id: m?.id || 'original', name: m?.name, settings: s, css: m?.css || {}});
+      if (opts.preview) { try { sessionStorage.setItem('atlas.uiPreview', keep); } catch (e) {} } else store('atlas.uiLayout', keep);
+      location.reload(); return;
+    }
     for (const a of [...root.attributes]) if (a.name.startsWith('data-ui-')) root.removeAttribute(a.name);
-    for (const [k, v] of Object.entries(s)) root.setAttribute('data-ui-' + k.replace(/_/g, '-'), Array.isArray(v) ? v.join(' ') : v);
+    for (const [k, v] of Object.entries(s)) if (k !== 'css' && k !== 'ops') root.setAttribute('data-ui-' + k.replace(/_/g, '-'), Array.isArray(v) ? v.join(' ') : v);
     const css = m?.css || {};
     root.style.setProperty('--ui-zoom', css.zoom || 1);
     if (css.accent) { root.style.setProperty('--accent', css.accent); root.style.setProperty('--accent-hover', css.accent); }
     else { root.style.removeProperty('--accent'); root.style.removeProperty('--accent-hover'); }
+    let tag = document.getElementById('ui-mode-css');
+    if (!tag) { tag = document.createElement('style'); tag.id = 'ui-mode-css'; document.head.append(tag); }
+    tag.textContent = s.css || '';
+    if (s.ops?.length) { applyOps(s.ops); st.uiOpsOn = s.ops; } else st.uiOpsOn = null;
     st.uiStart = css.start || null;
-    $('ug-tab-mode').textContent = m && m.id !== 'original' ? ' · ' + m.name : '';
-    store('atlas.uiLayout', JSON.stringify({id: m?.id || 'original', name: m?.name, settings: s, css}));
+    $('ug-tab-mode').textContent = m && m.id !== 'original' ? ' · ' + (opts.preview ? 'preview of ' : '') + m.name : '';
+    if (!opts.preview) store('atlas.uiLayout', JSON.stringify({id: m?.id || 'original', name: m?.name, settings: s, css}));
+    if (m && m.id !== 'original') setTimeout(() => checkLayout(m, opts), 400);
   }
-  try { applyLayout(JSON.parse(localStorage.getItem('atlas.uiLayout') || 'null')); } catch (e) {}   // before the first paint of the views
+  function usable(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect(); if (r.width < 8 || r.height < 8) return false;
+    const x = Math.min(Math.max(r.left + r.width / 2, 0), innerWidth - 1), y = Math.min(Math.max(r.top + r.height / 2, 0), innerHeight - 1);
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && (el.contains(hit) || hit.contains(el)) && getComputedStyle(el).visibility !== 'hidden' && +getComputedStyle(el).opacity > 0.2;
+  }
+  function checkLayout(m, opts) {
+    if (!$('entry').hidden) return;
+    const bad = [...document.querySelectorAll('.nav [data-view]')].filter(b => !usable(b)).map(b => b.textContent.trim());
+    if (!$('view-intake').hidden && $('ug-side').hidden && !usable($('ug-tab'))) bad.push('the Guide tab');
+    if (!bad.length) return contrastCheck(m);
+    notify(`"${m.name}" hid or covered ${bad.join(', ')}, so the site went back to ${opts.preview ? 'the layout before the preview' : 'Original'}.`, 'error');
+    if (opts.preview) { st.uiPreview = null; applyLayout(UM.current()); } else safe(() => UM.choose('original'));
+  }
+  // Readability: text that is too faint against what is behind it (contrast below 3:1) is named, so the coach can ask
+  // the chat to fix it or go back to Original. Nothing is changed automatically.
+  function lum(c) {
+    const m = (c || '').match(/[\d.]+/g); if (!m) return null;
+    const [r, g, b] = m.slice(0, 3).map(v => { v = +v / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return {l: 0.2126 * r + 0.7152 * g + 0.0722 * b, a: m[3] === undefined ? 1 : +m[3]};
+  }
+  function bgOf(el) {
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) { const c = lum(getComputedStyle(e).backgroundColor); if (c && c.a > 0.5) return c.l; }
+    return lum(getComputedStyle(document.body).backgroundColor)?.l ?? 0;
+  }
+  function contrastCheck(m) {
+    const probes = {'page titles': '.view:not([hidden]) h1', 'menu tabs': '.nav-button', 'panel text': '.view:not([hidden]) .panel h2',
+      'folders': '.view:not([hidden]) .folder > summary', 'chat messages': '.ai-msg', 'Guide panel': '#ug-side h3', 'buttons': '.view:not([hidden]) .primary-button'};
+    const faint = [];
+    for (const [name, sel] of Object.entries(probes)) {
+      const el = [...document.querySelectorAll(sel)].find(e => e.getClientRects().length); if (!el) continue;
+      const fg = lum(getComputedStyle(el).color)?.l, bg = bgOf(el); if (fg == null) continue;
+      const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+      if (ratio < 3) faint.push(name);
+    }
+    if (faint.length) notify(`"${m.name}": some text is hard to read (${faint.join(', ')}). Ask the chat to fix the contrast, or pick Original.`, 'error');
+  }
+  document.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && (e.key === 'O' || e.key === 'o')) { store('atlas.uiMode', 'original'); store('atlas.uiLayout', 'null'); location.reload(); } });
+  try {   // before the first paint of the views; a preview that needed a fresh page is shown once, the chosen layout stays chosen
+    const pv = sessionStorage.getItem('atlas.uiPreview'); sessionStorage.removeItem('atlas.uiPreview');
+    if (pv) { st.uiPreview = JSON.parse(pv); applyLayout(st.uiPreview, {first: true, preview: true}); }
+    else applyLayout(JSON.parse(localStorage.getItem('atlas.uiLayout') || 'null'), {first: true});
+  } catch (e) {}
   const UM = modeChat({p: 'um', path: '/v3/ui-modes', storeKey: 'atlas.uiMode', noun: 'layout', originalLabel: 'Original (the site as built)',
-    originalText: 'The site looks as built (<strong>Original</strong>). Start a conversation to make a layout: text size, spacing, panels, colour, where it opens.',
+    originalText: 'The site looks as built (<strong>Original</strong>). Start a conversation and describe the site you want: a new theme, a different arrangement, bigger or calmer, renamed tabs. Original is always one click away (or Alt+Shift+O).',
     follows: 'The site uses', applied: 'The site uses it now, in this browser.', steerHead: 'SHAPE THE LAYOUT',
     originalHelp: 'Say how the site should look, or press "+ New conversation". Each conversation is one layout; pick it again later from the dropdown. Original is always there.',
-    starters: ['Make the text bigger and give everything more room.', 'Put the panels one above the other, I use a small screen.', 'Open the site on Reports and put Reports first in the menu.', 'Use high contrast and a teal accent.'],
-    visible: () => !$('ug-side').hidden && !$('ug-pane-modes').hidden, onChange: applyLayout});
+    starters: ['Give the whole site a clean light theme with square cards.', 'On Reports, put the report preview above the directory and make it full width.', 'Make it feel like a calm dashboard: fewer borders, more space, softer colours.', 'Rename the tabs to Data, Results and AI coach, and open the site on Results.'],
+    visible: () => !$('ug-side').hidden && !$('ug-pane-modes').hidden,
+    onChange: m => { st.uiPreview = null; applyLayout(m); },
+    keepPreview: () => !!st.uiPreview, onApply: () => { st.uiPreview = null; },
+    onCatalogue: c => { st.uiRegions = c.regions || {}; store('atlas.uiRegions', JSON.stringify(st.uiRegions)); },
+    preview: pr => { st.uiPreview = {id: 'preview', name: pr.name, settings: pr.settings, css: pr.css_values || {}};
+      applyLayout(st.uiPreview, {preview: true}); notify(`Previewing "${pr.name}". Apply keeps it; choosing a conversation in the dropdown, or Alt+Shift+O, ends the preview.`, 'success'); }});
   safe(UM.load);
 
   // Guide (Input tab): UI = questions answered from the site map, with each place's screenshot and "Show me".
   st.ugOpen = (() => { try { return localStorage.getItem('atlas.ugOpen') === '1'; } catch (e) { return false; } })();
   st.ugPane = 'ui'; st.ugFull = false;
+  try { if (sessionStorage.getItem('atlas.ugPane') === 'modes') setTimeout(() => setUGPane('modes', true), 0); } catch (e) {}   // after a fresh page for a layout's page changes
   function setUGOpen(on) {
     st.ugOpen = !!on; store('atlas.ugOpen', st.ugOpen ? '1' : '0');
     const show = st.ugOpen && !$('view-intake').hidden;
@@ -1917,11 +2002,11 @@
       if (st.ugPane === 'ui') await loadGuide(); else { if (!UM.S.modes) await UM.load(); await UM.loadChat(true); }
     });
   }
-  function setUGPane(pane) {
-    st.ugPane = pane;
+  function setUGPane(pane, quiet) {
+    st.ugPane = pane; try { sessionStorage.setItem('atlas.ugPane', pane); } catch (e) {}
     $('ug-btn-ui').setAttribute('aria-selected', String(pane === 'ui')); $('ug-btn-modes').setAttribute('aria-selected', String(pane === 'modes'));
     $('ug-pane-ui').hidden = pane !== 'ui'; $('ug-pane-modes').hidden = pane !== 'modes';
-    setUGOpen(true);
+    if (!quiet) setUGOpen(true); else if (!$('ug-side').hidden) setUGOpen(true);
   }
   $('ug-tab').addEventListener('click', () => setUGOpen(!st.ugOpen));
   $('ug-close').addEventListener('click', () => setUGOpen(false));
