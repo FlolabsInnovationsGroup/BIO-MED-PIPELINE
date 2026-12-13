@@ -1779,9 +1779,10 @@
         + g.choices.map(c => `<button type="button" class="rc-chip${on.has(c.id) ? ' on' : ''}" data-steer="${esc(c.id)}">${on.has(c.id) ? '✓ ' : ''}${esc(c.label)}</button>`).join('') + '</div>').join('')
         + `<p class="helper">A ${esc(cfg.noun)} cannot: ${esc(S.cat.cannot_do.join(' '))}</p>`;
       if ($p('wish')) $p('wish').value = m.settings?.wish || '';
+      cfg.renderExtra?.(m);
     }
     async function choose(id) { S.mode = id; store(cfg.storeKey, id); S.chat = null; renderNow(); $p('convo').value = id; cfg.onChange?.(current()); await loadChat(true); }
-    async function create() { const m = await post(path(), {}); await load(); await choose(m.id); return m; }
+    async function create(settings) { const m = await post(path(), settings ? {settings} : {}); await load(); await choose(m.id); return m; }
     async function steer(body) {
       if (S.mode === 'original') await create();
       await post(path(S.mode) + '/steer', body);
@@ -1805,7 +1806,7 @@
       if (!st.aiStatus?.configured) { log.innerHTML = `<p class="helper">Configure the AI backend to use this chat. The toggles above still work.</p>`; $p('options').innerHTML = $p('questions').innerHTML = ''; return; }
       if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
       if (S.mode === 'original' && !c.turns.length) {
-        log.innerHTML = `<p class="helper">${esc(cfg.originalHelp)}</p>`;
+        log.innerHTML = `<p class="helper">${esc(cfg.originalHelp)}</p>` + (cfg.onNew ? '<p><button type="button" class="primary-button" data-pick>⬚ Select an area of the Atlas</button></p>' : '');
         $p('options').innerHTML = `<span class="q-head">${esc(cfg.steerHead)}</span>` + cfg.starters.map(q => `<button type="button" data-ask="${esc(q)}">${esc(q)}</button>`).join('');
         $p('questions').innerHTML = ''; return;
       }
@@ -1814,7 +1815,7 @@
         if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text === MODE_NEW_SET ? '↻ Show me a new set of options' : t.text)}</div>`;
         const i = n++, pr = t.proposal;
         return `<div class="ai-msg assistant">${t.reply_html}${pr ? `<div class="rc-proposal"><strong>Suggested change to this ${esc(cfg.noun)}: ${esc(pr.name)}</strong>${pr.description ? `<p>${esc(pr.description)}</p>` : ''}
-          <ul>${pr.steers.map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${esc(x.label)}</li>`).join('')}${pr.wish ? `<li>In your words: "${esc(pr.wish)}"</li>` : ''}${pr.css_changed ? `<li>✎ New look: its own styles (${(pr.settings.css || '').length} characters)</li>` : ''}${(pr.ops || []).map(o => `<li>↹ ${esc(o)}</li>`).join('')}</ul>
+          <ul>${pr.steers.map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${esc(x.label)}</li>`).join('')}${pr.wish ? `<li>In your words: "${esc(pr.wish)}"</li>` : ''}${pr.area_changed ? `<li>✎ New look for the area "${esc(pr.area_changed)}"</li>` : ''}${pr.css_changed ? `<li>✎ New look for the whole site: its own styles (${(pr.settings.css || '').length} characters)</li>` : ''}${(pr.ops || []).map(o => `<li>↹ ${esc(o)}</li>`).join('')}</ul>
           ${pr.problems.length ? `<p class="warning-text">A ${esc(cfg.noun)} cannot: ${esc(pr.problems.join(' '))}</p>` : ''}
           <div class="actions">${cfg.preview ? `<button type="button" class="secondary-button small-btn" data-preview="${i}"${pr.problems.length ? ' disabled' : ''}>👁 Preview</button>` : ''}<button type="button" class="primary-button small-btn" data-apply="${i}"${pr.problems.length ? ' disabled' : ''}>Apply to this ${esc(cfg.noun)}</button>
           <button type="button" class="secondary-button small-btn" data-ask="${esc(MODE_NEW_SET)}">↻ Suggest a different set</button></div></div>` : ''}</div>`;
@@ -1833,7 +1834,7 @@
       $p('input').value = ''; render(); await loadChat(false);
     }
     $p('convo').addEventListener('change', () => safe(() => choose($p('convo').value)));
-    $p('new').addEventListener('click', () => safe(create));
+    $p('new').addEventListener('click', () => safe(() => cfg.onNew ? cfg.onNew() : create()));
     $p('delete').addEventListener('click', () => safe(async () => {
       const m = current(); if (m.id === 'original') return;
       if (!confirm(`Delete "${m.name}"? Its conversation goes, and this goes back to Original.`)) return;
@@ -1849,6 +1850,7 @@
     $p('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => send($p('input').value)); } });
     for (const id of ['options', 'questions', 'log']) $p(id).addEventListener('click', e => {
       const q = e.target.closest('[data-ask]'), ap = e.target.closest('[data-apply]'), pv = e.target.closest('[data-preview]');
+      if (e.target.closest('[data-pick]')) return cfg.onNew?.();
       if (q) return safe(() => send(q.dataset.ask));
       if (pv) return cfg.preview(S.proposals[+pv.dataset.preview]);
       if (ap) return safe(async () => {
@@ -1859,7 +1861,7 @@
         await load(); notify(`"${current().name}" saved. ${cfg.applied}`, 'success');
       });
     });
-    return {S, current, load, loadChat, render, choose};
+    return {S, current, load, loadChat, render, choose, create, send};
   }
 
   // AI modes on AI Analysis: the coach chat sends the chosen mode with every message.
@@ -1894,6 +1896,8 @@
   if (new URLSearchParams(location.search).get('original') === '1') { store('atlas.uiMode', 'original'); store('atlas.uiLayout', 'null'); }
   st.uiRegions = (() => { try { return JSON.parse(localStorage.getItem('atlas.uiRegions') || '{}'); } catch (e) { return {}; } })();
   addEventListener('beforeunload', () => { st.unloading = true; });
+  const PICK = new URLSearchParams(location.search).get('pick') === '1' && window.parent !== window;   // the Atlas inside the area picker
+  if (PICK) document.documentElement.classList.add('picking');
   function applyOps(ops) {
     for (const o of ops || []) {
       const el = document.querySelector(st.uiRegions[o.target] || '#none'); if (!el) continue;
@@ -1923,7 +1927,7 @@
     else { root.style.removeProperty('--accent'); root.style.removeProperty('--accent-hover'); }
     let tag = document.getElementById('ui-mode-css');
     if (!tag) { tag = document.createElement('style'); tag.id = 'ui-mode-css'; document.head.append(tag); }
-    tag.textContent = s.css || '';
+    tag.textContent = [s.css || '', ...(s.areas || []).map(a => a.css || '')].join('\n');
     if (s.ops?.length) { applyOps(s.ops); st.uiOpsOn = s.ops; } else st.uiOpsOn = null;
     st.uiStart = css.start || null;
     $('ug-tab-mode').textContent = m && m.id !== 'original' ? ' · ' + (opts.preview ? 'preview of ' : '') + m.name : '';
@@ -1937,11 +1941,12 @@
     const hit = document.elementFromPoint(x, y);
     return !!hit && (el.contains(hit) || hit.contains(el)) && getComputedStyle(el).visibility !== 'hidden' && +getComputedStyle(el).opacity > 0.2;
   }
-  function checkLayout(m, opts) {
-    if (!$('entry').hidden) return;
+  function checkLayout(m, opts, tries = 0) {
+    if (!$('entry').hidden || PICK) return;
     const bad = [...document.querySelectorAll('.nav [data-view]')].filter(b => !usable(b)).map(b => b.textContent.trim());
     if (!$('view-intake').hidden && $('ug-side').hidden && !usable($('ug-tab'))) bad.push('the Guide tab');
     if (!bad.length) return contrastCheck(m);
+    if (tries < 4) return setTimeout(() => checkLayout(m, opts, tries + 1), 500);   // a moving (revolving, sliding) tab gets a few looks
     notify(`"${m.name}" hid or covered ${bad.join(', ')}, so the site went back to ${opts.preview ? 'the layout before the preview' : 'Original'}.`, 'error');
     if (opts.preview) { st.uiPreview = null; applyLayout(UM.current()); } else safe(() => UM.choose('original'));
   }
@@ -1977,15 +1982,136 @@
   const UM = modeChat({p: 'um', path: '/v3/ui-modes', storeKey: 'atlas.uiMode', noun: 'layout', originalLabel: 'Original (the site as built)',
     originalText: 'The site looks as built (<strong>Original</strong>). Start a conversation and describe the site you want: a new theme, a different arrangement, bigger or calmer, renamed tabs. Original is always one click away (or Alt+Shift+O).',
     follows: 'The site uses', applied: 'The site uses it now, in this browser.', steerHead: 'SHAPE THE LAYOUT',
-    originalHelp: 'Say how the site should look, or press "+ New conversation". Each conversation is one layout; pick it again later from the dropdown. Original is always there.',
+    originalHelp: 'Press "Select an area", drag a box over any part of the Atlas, then describe how it should change. Each conversation is one version of the site; select more areas in the same conversation. Original is always there.',
     starters: ['Give the whole site a clean light theme with square cards.', 'On Reports, put the report preview above the directory and make it full width.', 'Make it feel like a calm dashboard: fewer borders, more space, softer colours.', 'Rename the tabs to Data, Results and AI coach, and open the site on Results.'],
     visible: () => !$('ug-side').hidden && !$('ug-pane-modes').hidden,
     onChange: m => { st.uiPreview = null; applyLayout(m); },
-    keepPreview: () => !!st.uiPreview, onApply: () => { st.uiPreview = null; },
+    keepPreview: () => !!st.uiPreview, onApply: () => { st.uiPreview = null; }, onNew: () => openPicker(),
+    renderExtra: m => renderAreas(m),
     onCatalogue: c => { st.uiRegions = c.regions || {}; store('atlas.uiRegions', JSON.stringify(st.uiRegions)); },
     preview: pr => { st.uiPreview = {id: 'preview', name: pr.name, settings: pr.settings, css: pr.css_values || {}};
       applyLayout(st.uiPreview, {preview: true}); notify(`Previewing "${pr.name}". Apply keeps it; choosing a conversation in the dropdown, or Alt+Shift+O, ends the preview.`, 'success'); }});
   safe(UM.load);
+
+  // ---- area picker (owner 2026-12-13 07:02Z): the Atlas opens in a window; the coach drags a box over any area (like the
+  // Mac screenshot tool), the page finds the element that best matches the box, and the layout chat changes that area.
+  function renderAreas(m) {
+    const areas = m?.settings?.areas || [], act = m?.settings?.active_area;
+    $('um-areas').innerHTML = m && m.id !== 'original' ? `<div class="rc-chips">${areas.map((a, i) => `<span class="rc-chip${i === act ? ' sel' : ''}"><button type="button" class="link-button" data-area-sel="${i}" title="Talk about this area">${i + 1}. ${esc(a.label)}${a.css ? ' ✎' : ''}</button> <button type="button" class="link-button" data-area-show="${i}" title="Show it on the site">👁</button> <button type="button" class="link-button" data-area-del="${i}" title="Remove this area and its changes">✕</button></span>`).join('')}
+      <button type="button" class="secondary-button small-btn" data-pick>⬚ Select ${areas.length ? 'another' : 'an'} area</button></div>` : '';
+  }
+  $('um-areas').addEventListener('click', e => {
+    const m = UM.current(), path = '/v3/ui-modes/' + encodeURIComponent(m.id) + '/areas/';
+    const sel = e.target.closest('[data-area-sel]'), show = e.target.closest('[data-area-show]'), del = e.target.closest('[data-area-del]');
+    if (e.target.closest('[data-pick]')) return openPicker();
+    if (sel) return safe(async () => { await post(path + sel.dataset.areaSel + '/select', {}); await UM.load(); notify(`The chat now talks about "${UM.current().settings.areas[+sel.dataset.areaSel].label}".`, 'success'); });
+    if (del) return safe(async () => {
+      if (!confirm('Remove this area and the changes made to it?')) return;
+      await api(path + del.dataset.areaDel, {method: 'DELETE'}); await UM.load();
+    });
+    if (show) {
+      const a = m.settings.areas[+show.dataset.areaShow], h = {intake: 'intake', reports: 'reports', ai: 'ai', eeg: 'library'}[a.page];
+      if (st.ugFull) $('ug-full').click();
+      if (h && location.hash.slice(1) !== h) location.hash = '#' + h;
+      setTimeout(() => { const el = document.querySelector(a.selector); if (!el) return notify('That area is not on this page right now.', 'error');
+        el.scrollIntoView({behavior: 'smooth', block: 'center'}); el.classList.remove('ug-spot'); void el.offsetWidth; el.classList.add('ug-spot'); setTimeout(() => el.classList.remove('ug-spot'), 4200); }, 600);
+    }
+  });
+  const PK = {mode: 'select', box: null, el: null};
+  function openPicker() {
+    const h = location.hash && !['#intake'].includes(location.hash) ? location.hash : '#reports';
+    $('pick-frame').src = '/?pick=1' + h;
+    $('pick-overlay').hidden = false; document.body.classList.add('pick-open');
+    pickMode('select'); pickReset();
+  }
+  function closePicker() { $('pick-overlay').hidden = true; document.body.classList.remove('pick-open'); $('pick-frame').src = 'about:blank'; }
+  function pickMode(mode) {
+    PK.mode = mode; $('pick-capture').hidden = mode !== 'select';
+    $('pick-select').setAttribute('aria-pressed', String(mode === 'select')); $('pick-browse').setAttribute('aria-pressed', String(mode === 'browse'));
+    $('pick-hint').textContent = mode === 'select' ? 'Drag a box over the area you want to change.' : 'Click around the Atlas to reach the page you want, then press Select area.';
+  }
+  function pickReset() { PK.el = null; $('pick-box').hidden = true; $('pick-confirm').hidden = true; frameDoc()?.querySelectorAll('.pick-mark').forEach(e => e.classList.remove('pick-mark')); }
+  const frameDoc = () => { try { return $('pick-frame').contentDocument; } catch (e) { return null; } };
+  function iou(r, b) {
+    const x = Math.max(0, Math.min(r.right, b.x + b.w) - Math.max(r.left, b.x)), y = Math.max(0, Math.min(r.bottom, b.y + b.h) - Math.max(r.top, b.y));
+    const i = x * y; return i / (r.width * r.height + b.w * b.h - i || 1);
+  }
+  function bestElement(doc, b) {
+    let el = doc.elementFromPoint(b.x + b.w / 2, b.y + b.h / 2), best = null, score = 0;
+    const skip = new Set([doc.documentElement, doc.body, doc.querySelector('.app'), doc.querySelector('.main')]);
+    for (; el && el.nodeType === 1; el = el.parentElement) {
+      if (skip.has(el) || el.classList.contains('view')) continue;
+      const sc = iou(el.getBoundingClientRect(), b); if (sc > score) { score = sc; best = el; }
+    }
+    return best;
+  }
+  function cssPath(el, doc) {
+    const esc_ = v => (window.CSS && CSS.escape) ? CSS.escape(v) : v.replace(/[^\w-]/g, '\\$&');
+    if (el.id) return '#' + esc_(el.id);
+    const parts = [];
+    for (let e = el; e && e.nodeType === 1 && e !== doc.body; e = e.parentElement) {
+      if (e.id) { parts.unshift('#' + esc_(e.id)); break; }
+      let p = e.tagName.toLowerCase();
+      const cls = [...e.classList].filter(c => /^[a-z][\w-]*$/i.test(c) && !/^(active|current|open|on|sel|pick-mark|ug-spot)$/.test(c)).slice(0, 2);
+      if (cls.length) p += '.' + cls.join('.');
+      const sib = e.parentElement ? [...e.parentElement.children].filter(x => x.tagName === e.tagName) : [];
+      if (sib.length > 1) p += `:nth-of-type(${sib.indexOf(e) + 1})`;
+      parts.unshift(p);
+      if (parts.length >= 6) break;
+    }
+    const sel = parts.join(' > ');
+    try { return doc.querySelector(sel) === el ? sel : null; } catch (e) { return null; }
+  }
+  function areaLabel(el) {
+    const h = el.matches('h1,h2,h3,button,label') ? el : el.querySelector('h1,h2,h3,.eyebrow,legend,summary');
+    const t = (el.getAttribute('aria-label') || h?.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
+    return (t.slice(0, 50) || el.tagName.toLowerCase()) + (t.length > 50 ? '…' : '');
+  }
+  function outline(el) {
+    const lines = []; let n = 0;
+    (function walk(e, d) {
+      if (n++ > 80 || d > 4) return;
+      const t = e.matches('h1,h2,h3,h4,button,label,summary,.eyebrow,th,legend') ? ' "' + e.textContent.replace(/\s+/g, ' ').trim().slice(0, 40) + '"' : '';
+      lines.push('  '.repeat(d) + e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].filter(c => c !== 'pick-mark').map(c => '.' + c).join('') + t);
+      for (const c of e.children) if (!['SCRIPT', 'STYLE', 'SVG', 'svg', 'IFRAME'].includes(c.tagName)) walk(c, d + 1);
+    })(el, 0);
+    return lines.join('\n').slice(0, 4000);
+  }
+  const pageOf = doc => { const h = (doc.defaultView.location.hash.slice(1) || 'intake').split('/')[0];
+    return {intake: 'intake', reports: 'reports', ai: 'ai', pipeline: 'pipeline', library: 'eeg', analysis: 'eeg', advanced: 'eeg', brain: 'eeg'}[h] || 'all'; };
+  $('pick-capture').addEventListener('pointerdown', e => {
+    pickReset(); const r = $('pick-capture').getBoundingClientRect();
+    PK.start = {x: e.clientX - r.left, y: e.clientY - r.top}; $('pick-capture').setPointerCapture(e.pointerId);
+  });
+  $('pick-capture').addEventListener('pointermove', e => {
+    if (!PK.start) return; const r = $('pick-capture').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    PK.box = {x: Math.min(x, PK.start.x), y: Math.min(y, PK.start.y), w: Math.abs(x - PK.start.x), h: Math.abs(y - PK.start.y)};
+    Object.assign($('pick-box').style, {left: PK.box.x + 'px', top: PK.box.y + 'px', width: PK.box.w + 'px', height: PK.box.h + 'px'}); $('pick-box').hidden = false;
+  });
+  $('pick-capture').addEventListener('pointerup', () => {
+    PK.start = null; const doc = frameDoc(); if (!doc || !PK.box || PK.box.w < 12 || PK.box.h < 12) return pickReset();
+    const el = bestElement(doc, PK.box), sel = el && cssPath(el, doc);
+    if (!el || !sel) { notify('Nothing to select there. Drag over a panel, a title or a list.', 'error'); return pickReset(); }
+    PK.el = el; PK.area = {selector: sel, label: areaLabel(el), page: pageOf(doc), outline: outline(el)};
+    el.classList.add('pick-mark');
+    const r = el.getBoundingClientRect();
+    Object.assign($('pick-box').style, {left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px'});
+    $('pick-label').textContent = PK.area.label; $('pick-confirm').hidden = false;
+  });
+  $('pick-select').addEventListener('click', () => pickMode('select'));
+  $('pick-browse').addEventListener('click', () => { pickReset(); pickMode('browse'); });
+  $('pick-cancel').addEventListener('click', closePicker);
+  $('pick-again').addEventListener('click', pickReset);
+  $('pick-use').addEventListener('click', () => safe(async () => {
+    const a = PK.area; if (!a) return;
+    closePicker();
+    if (st.ugPane !== 'modes') setUGPane('modes');
+    const m = UM.current();
+    if (m.id === 'original') { await UM.create({areas: [a], active_area: 0}); return; }      // the chat opens on this area
+    await post('/v3/ui-modes/' + encodeURIComponent(m.id) + '/areas', a); await UM.load();
+    await UM.send(`I selected the area "${a.label}". What could it look like?`);
+  }));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('pick-overlay').hidden) closePicker(); });
 
   // Guide (Input tab): UI = questions answered from the site map, with each place's screenshot and "Show me".
   st.ugOpen = (() => { try { return localStorage.getItem('atlas.ugOpen') === '1'; } catch (e) { return false; } })();

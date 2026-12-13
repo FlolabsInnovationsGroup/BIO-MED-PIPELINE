@@ -126,4 +126,44 @@ def test_free_form_proposal_keeps_earlier_changes_unless_replaced():
     assert bad['proposal']['problems'] and bad['proposal']['ops'] == [
         'Move the report preview panel before the report directory panel']
     for k, (sel, page, what, words) in ui_modes.REGIONS.items():
-        assert page in ('all', 'intake', 'reports', 'ai', 'pipeline') and what
+        assert page in ('all', 'side', 'intake', 'reports', 'ai', 'pipeline') and what
+
+
+def test_a_selected_area_gets_its_own_styles_only():
+    root = '#view-reports .analysis-grid > section:first-child'
+    css = ('& { display:grid } :root{--panel:#fff} h2{font-size:28px} @media (max-width:900px){.folder, &:hover{gap:2px}}'
+           '@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}')
+    assert ui_modes.scope_css(css, root) == (
+        f'{root}{{ display:grid }} {root}{{--panel:#fff}} {root} h2{{font-size:28px}} @media (max-width:900px)'
+        f'{{{root} .folder, {root}:hover{{gap:2px}}}}@keyframes spin{{from{{transform:rotate(0)}}to{{transform:rotate(360deg)}}}}')
+    assert ui_modes.scope_css(ui_modes.scope_css(css, root), root) == ui_modes.scope_css(css, root)   # idempotent
+    s, problems = ui_modes.validate({'areas': [
+        {'selector': root, 'label': 'Report directory', 'page': 'reports', 'outline': 'section.panel > h2 "Team"', 'css': '&{gap:4px}'},
+        {'selector': 'body', 'label': 'x'}, {'selector': '#a, #b'}, {'selector': '#x{}'},
+        {'selector': '#reports-tree', 'css': '.a{background:url(http://x)}'}], 'active_area': 0})
+    assert s['areas'][0] == {'selector': root, 'label': 'Report directory', 'page': 'reports',
+                             'outline': 'section.panel > h2 "Team"', 'css': f'{root}{{gap:4px}}'}
+    assert 'css' not in s['areas'][1] and s['active_area'] == 0 and len(problems) == 4   # bad styles never kept
+    s['areas'] = s['areas'][:1]
+    assert ui_modes.summary(s) == ['Area "Report directory": changed']
+    ctx = ui_modes.context({'name': 'R', 'settings': s})
+    assert ctx['mode']['selected_area']['selector'] == root and ctx['mode']['selected_area']['number'] == 1
+    out = ui_modes.clean({'reply': '', 'options': [], 'coach_questions': [], 'proposal': {
+        'make': True, 'name': 'Calm directory', 'description': '', 'wish': '', 'steers': [], 'change_css': False, 'css': '',
+        'change_area_css': True, 'area_css': '& { border-radius:20px } .folder{background:#223}', 'change_ops': False, 'ops': []}}, s)
+    p = out['proposal']
+    assert p['problems'] == [] and p['area_changed'] == 'Report directory'
+    assert p['settings']['areas'][0]['css'] == f'{root}{{ border-radius:20px }} {root} .folder{{background:#223}}'
+
+
+def test_areas_end_to_end(cli):
+    m = cli.post('/api/v3/ui-modes', json={}).json()
+    r = cli.post(f'/api/v3/ui-modes/{m["id"]}/areas', json={'selector': '#reports-tree', 'label': 'Report tree', 'page': 'reports'})
+    assert r.status_code == 201 and r.json()['settings']['active_area'] == 0
+    assert cli.post(f'/api/v3/ui-modes/{m["id"]}/areas', json={'selector': 'html'}).status_code == 422
+    r = cli.post(f'/api/v3/ui-modes/{m["id"]}/areas', json={'selector': '#ai-tree', 'label': 'AI tree', 'page': 'ai'}).json()
+    assert r['settings']['active_area'] == 1
+    assert cli.post(f'/api/v3/ui-modes/{m["id"]}/areas/0/select').json()['settings']['active_area'] == 0
+    r = cli.delete(f'/api/v3/ui-modes/{m["id"]}/areas/0').json()
+    assert [a['label'] for a in r['settings']['areas']] == ['AI tree'] and 'active_area' not in r['settings']
+    assert cli.delete(f'/api/v3/ui-modes/{m["id"]}/areas/5').status_code == 404

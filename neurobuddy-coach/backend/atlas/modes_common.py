@@ -74,7 +74,7 @@ class ModeKind:
             if key in self.extras:
                 val, more = self.extras[key](val)
                 problems += more
-                if val:
+                if val is not None:
                     out[key] = val
                 continue
             spec = self.catalogue.get(key)

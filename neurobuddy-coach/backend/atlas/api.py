@@ -159,6 +159,13 @@ class ModeBody(BaseModel):
     settings: dict = Field(default_factory=dict)
 
 
+class AreaBody(BaseModel):
+    selector: str = Field(max_length=300)
+    label: str = Field(default='', max_length=80)
+    page: str = Field(default='all', max_length=20)
+    outline: str = Field(default='', max_length=4000)
+
+
 class ModeSteerBody(BaseModel):
     steers: list[dict] = Field(default_factory=list, max_length=40)
     wish: str | None = Field(default=None, max_length=300)
@@ -2843,6 +2850,51 @@ def install(app, base):
                 db.execute(f'DELETE FROM {chats} WHERE id=?', (mode_id,))
                 db.execute(f'DELETE FROM {table} WHERE id=?', (mode_id,))
             return {'deleted': True}
+
+        if key == 'ui':
+            # Areas (owner 2026-12-13 07:02Z): the coach drags a box over part of the Atlas; the page sends that
+            # element's selector, label, page and outline; the chat then changes that area only.
+            def save_areas(mode_id, change):
+                with LOCK, database() as db:
+                    row = must(db, table, mode_id, 'Mode')
+                    settings = json.loads(row['settings'])
+                    change(settings)
+                    clean, problems = kind.validate(settings)
+                    if problems:
+                        raise HTTPException(422, {'message': 'This area cannot be used.', 'problems': problems})
+                    db.execute(f'UPDATE {table} SET settings=?, updated_at=? WHERE id=?', (json.dumps(clean), base.now(), mode_id))
+                    return out(must(db, table, mode_id, 'Mode'))
+
+            @router.post(path + '/{mode_id}/areas', status_code=201)
+            def add_area(mode_id: str, body: AreaBody):
+                def change(st):
+                    areas = st.get('areas') or []
+                    if len(areas) >= ui_modes.MAX_AREAS:
+                        raise HTTPException(422, f'At most {ui_modes.MAX_AREAS} areas in one layout.')
+                    st['areas'] = areas + [{'selector': body.selector, 'label': body.label, 'page': body.page,
+                                            'outline': body.outline}]
+                    st['active_area'] = len(st['areas']) - 1
+                return save_areas(mode_id, change)
+
+            @router.post(path + '/{mode_id}/areas/{n}/select')
+            def select_area(mode_id: str, n: int):
+                def change(st):
+                    if not 0 <= n < len(st.get('areas') or []):
+                        raise HTTPException(404, 'No such area.')
+                    st['active_area'] = n
+                return save_areas(mode_id, change)
+
+            @router.delete(path + '/{mode_id}/areas/{n}')
+            def delete_area(mode_id: str, n: int):
+                def change(st):
+                    areas = st.get('areas') or []
+                    if not 0 <= n < len(areas):
+                        raise HTTPException(404, 'No such area.')
+                    st['areas'] = areas[:n] + areas[n + 1:]
+                    st.pop('active_area', None)
+                    if not st['areas']:
+                        st.pop('areas')
+                return save_areas(mode_id, change)
 
         def chat_row(db, mid):
             row = db.execute(f'SELECT * FROM {chats} WHERE id=?', (mid,)).fetchone()

@@ -181,6 +181,22 @@
       <!-- Guide chat on the Input tab (owner 2026-12-13 05:54Z): UI = navigation guide with screenshots; Modes = layout
            modes (each conversation one validated layout; Original is the site as built). -->
       <button type="button" class="rc-tab" id="ug-tab" hidden aria-expanded="false" aria-controls="ug-side">🗺 Guide<span id="ug-tab-mode"></span></button>
+      <div class="pick-overlay" id="pick-overlay" hidden role="dialog" aria-modal="true" aria-label="Select an area of the Atlas">
+        <div class="pick-bar">
+          <strong>Select an area</strong>
+          <button type="button" class="secondary-button small-btn" id="pick-select" aria-pressed="true">⬚ Select area</button>
+          <button type="button" class="secondary-button small-btn" id="pick-browse" aria-pressed="false">↖ Browse the site</button>
+          <span class="helper" id="pick-hint"></span>
+          <button type="button" class="secondary-button small-btn" id="pick-cancel">Cancel (Esc)</button>
+        </div>
+        <div class="pick-stage">
+          <iframe id="pick-frame" title="The Atlas, for selecting an area" src="about:blank"></iframe>
+          <div class="pick-capture" id="pick-capture"><div class="pick-box" id="pick-box" hidden></div></div>
+          <div class="pick-confirm" id="pick-confirm" hidden><span>Selected: <strong id="pick-label"></strong></span>
+            <button type="button" class="primary-button small-btn" id="pick-use">Change this area</button>
+            <button type="button" class="secondary-button small-btn" id="pick-again">Select again</button></div>
+        </div>
+      </div>
       <aside class="rc-side" id="ug-side" hidden aria-labelledby="ug-chat-title">
         <section class="ai-chat">
           <div class="ai-chat-head"><h3 id="ug-chat-title">Guide</h3>
@@ -208,6 +224,7 @@
               <button type="button" class="danger-button small-btn" id="um-delete" hidden>Delete</button>
             </div>
             <p class="rc-now" id="um-now"></p>
+            <div class="um-areas" id="um-areas"></div>
             <details class="rc-build" id="um-build"><summary>Build your layout <small id="um-build-count"></small></summary><div id="um-toggles"></div></details>
             <div class="ai-chat-log" id="um-log" aria-live="polite"></div>
             <div class="ai-chat-options" id="um-options"></div>
