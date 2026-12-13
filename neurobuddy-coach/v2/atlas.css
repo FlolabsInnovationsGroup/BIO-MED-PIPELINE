@@ -400,3 +400,60 @@ body.rw-open{overflow:hidden}
 .rc-aspect-actions button{border:1px solid #3a4670;background:#22305a;color:var(--text);border-radius:8px;padding:5px 9px;font-size:12px;cursor:pointer}
 .rc-aspect-actions button.on{background:#2f6f5f}
 .ai-chat-options .rc-new-set{border-style:dashed;font-weight:700}
+
+/* AI modes (owner 2026-12-13): the mode name beside the coach chat and on each answer */
+.am-chip{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#2c2a56;color:#c9c6ff;font-size:11px;font-weight:600}
+.am-chip:empty{display:none}
+#am-build textarea{width:100%}
+/* Guide chat on the Input tab (owner 2026-12-13 05:54Z): UI | Modes switch, guide steps with screenshots, "Show me" */
+.ug-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#141b31;border:1px solid #34405c;border-radius:10px;padding:4px;margin:2px 0 8px}
+.ug-switch button{border:0;border-radius:7px;padding:8px;background:transparent;color:#b2bdd4;font-weight:720;font-size:13px}
+.ug-switch button[aria-selected="true"]{background:var(--accent);color:#0b1025}
+.ug-pane{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1}
+#ug-side .ai-chat{display:flex;flex-direction:column}
+.ug-pane .ai-chat-log{flex:1;min-height:120px}
+.ug-steps{margin:10px 0 0;padding-left:20px;display:grid;gap:12px}
+.ug-steps li{display:grid;gap:5px;font-size:12px}.ug-steps li span{color:#c8d0e6}
+.ug-steps img{width:100%;border-radius:8px;border:1px solid #34405c;background:#0b1020}
+.ug-steps button{justify-self:start}
+.ug-spot{outline:3px solid #f2b35b!important;outline-offset:4px;border-radius:10px;animation:ug-pulse 1.2s ease-in-out 3}
+@keyframes ug-pulse{50%{outline-color:#f2b35b55}}
+
+/* Layout modes: each catalogue choice of backend/atlas/ui_modes.LAYOUT; Original sets none of these attributes */
+[data-ui-text] .app{zoom:var(--ui-zoom,1)}
+[data-ui-menu-first="reports"] .nav [data-view="reports"],[data-ui-menu-first="ai"] .nav [data-view="ai"]{order:-1}
+.nav{display:grid}
+[data-ui-menu="narrow"] .sidebar{width:78px;flex-basis:78px;padding:20px 8px}
+[data-ui-menu="narrow"] .brand>div:last-child,[data-ui-menu="narrow"] .nav-label,[data-ui-menu="narrow"] .sidebar-bottom div:last-child,[data-ui-menu="narrow"] .entry-switch{display:none}
+[data-ui-menu="narrow"] .nav-button{font-size:0;justify-content:center;padding:12px 6px}[data-ui-menu="narrow"] .nav-button>span:first-child{font-size:20px}
+[data-ui-density="compact"] .panel{padding:14px;border-radius:12px}[data-ui-density="compact"] .workspace-grid{gap:12px}[data-ui-density="compact"] .main{padding-top:22px}[data-ui-density="compact"] .page-header{margin-bottom:14px}
+[data-ui-density="roomy"] .panel{padding:32px}[data-ui-density="roomy"] .workspace-grid{gap:32px}[data-ui-density="roomy"] .page-header{margin-bottom:40px}
+[data-ui-width="wide"] .main{max-width:2200px}
+[data-ui-width="full"] .main{max-width:none}
+[data-ui-panels="stacked"] .workspace-grid,[data-ui-panels="stacked"] .analysis-grid,[data-ui-panels="stacked"] #view-reports .analysis-grid,[data-ui-panels="stacked"] .intake-layout{grid-template-columns:minmax(0,1fr)!important}
+[data-ui-intros="hide"] .page-header p,[data-ui-intros="hide"] .panel-intro{display:none}
+[data-ui-contrast="high"]{--muted:#d4dbea;--outline:#6a7aa0;--text:#fff}
+[data-ui-contrast="high"] .panel,[data-ui-contrast="high"] .folder{border-color:#7d8db5}
+[data-ui-contrast="high"] p,[data-ui-contrast="high"] .helper{color:#d4dbea}
+[data-ui-chat-side="left"] .rc-side{right:auto;left:0;border-left:0;border-right:1px solid #34405c}
+[data-ui-chat-side="left"] .rc-tab{right:auto;left:0;transform:translateY(-50%);border-radius:0 10px 10px 0;border-left:0;border-right:1px solid #6c7bd9}
+[data-ui-chat-width="wide"] .rc-side:not(.full){width:min(720px,100vw)}
+[data-ui-motion="reduced"] *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+[data-ui-hide~="report_filters"] #view-reports .atlas-filters{display:none}
+[data-ui-hide~="ai_dates"] #ai-range{display:none}[data-ui-hide~="ai_dates"] label:has(>#ai-range){display:none}
+[data-ui-hide~="pipeline_sources"] #pipeline-sources{display:none}
+[data-ui-hide~="eeg_advanced"] [data-tab="advanced"]{display:none}
+@media (min-width:1800px){[data-ui-chat-side="left"] body.rc-open .main{margin-right:auto;margin-left:480px}}
+[data-ui-hidden]{display:none!important}
+/* Area picker (owner 2026-12-13 07:02Z): the Atlas in a window with a drag-to-select box, like the Mac screenshot tool */
+.pick-overlay{position:fixed;inset:0;z-index:950;background:#05081099;display:flex;flex-direction:column;padding:16px;gap:10px}
+.pick-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#121a2e;border:1px solid #34405c;border-radius:12px;padding:10px 14px}
+.pick-bar .helper{margin:0;flex:1}.pick-bar [aria-pressed="true"]{background:var(--accent);color:#0b1025}
+.pick-stage{position:relative;flex:1;border:2px solid #6c7bd9;border-radius:12px;overflow:hidden;background:#0b1020}
+.pick-stage iframe{width:100%;height:100%;border:0;display:block}
+.pick-capture{position:absolute;inset:0;cursor:crosshair}.pick-capture[hidden]{display:none}
+.pick-box{position:absolute;border:2px dashed #f2b35b;background:#f2b35b22;border-radius:6px;pointer-events:none}
+.pick-confirm{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:#121a2e;border:1px solid #f2b35b;border-radius:12px;padding:10px 14px;box-shadow:0 10px 40px #0009;font-size:13px}
+.pick-mark{outline:3px solid #f2b35b!important;outline-offset:2px}
+html.picking .rc-tab,html.picking .rc-side,html.picking .pick-overlay{display:none!important}
+.um-areas .rc-chip{display:inline-flex;gap:4px;align-items:center}.um-areas .link-button{padding:0;font-size:12px}

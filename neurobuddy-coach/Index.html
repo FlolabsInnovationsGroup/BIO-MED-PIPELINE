@@ -151,6 +151,93 @@
         </section>
       </aside>
 
+      <!-- AI modes beside the AI Analysis tab (owner 2026-12-13 05:54Z): same look and logic as the statistics chat.
+           Each conversation is one mode of the coach chat; Original is the chat as built. -->
+      <button type="button" class="rc-tab" id="am-tab" hidden aria-expanded="false" aria-controls="am-side">🧭 AI modes<span id="am-tab-mode"></span></button>
+      <aside class="rc-side" id="am-side" hidden aria-labelledby="am-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="am-chat-title">AI modes</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="am-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="am-close" aria-label="Close the AI modes chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (mode of the coach chat)<select id="am-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="am-new">+ New conversation</button>
+            <button type="button" class="danger-button small-btn" id="am-delete" hidden>Delete</button>
+          </div>
+          <p class="rc-now" id="am-now"></p>
+          <details class="rc-build" id="am-build"><summary>Build your mode <small id="am-build-count"></small></summary><div id="am-toggles"></div>
+            <label class="rc-field">In your own words (style and emphasis, up to 300 characters)<textarea id="am-wish" rows="2" maxlength="300"></textarea></label>
+            <button type="button" class="secondary-button small-btn" id="am-wish-save">Save these words</button></details>
+          <div class="ai-chat-log" id="am-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="am-options"></div>
+          <form class="ai-chat-form" id="am-form">
+            <label class="sr-only" for="am-input">Message</label>
+            <textarea id="am-input" rows="2" maxlength="2000" placeholder="Say how the AI should explain, for example: the chemistry in depth, focus on causes"></textarea>
+            <button type="submit" class="primary-button" id="am-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="am-questions"></div>
+        </section>
+      </aside>
+      <!-- Guide chat on the Input tab (owner 2026-12-13 05:54Z): UI = navigation guide with screenshots; Modes = layout
+           modes (each conversation one validated layout; Original is the site as built). -->
+      <button type="button" class="rc-tab" id="ug-tab" hidden aria-expanded="false" aria-controls="ug-side">🗺 Guide<span id="ug-tab-mode"></span></button>
+      <div class="pick-overlay" id="pick-overlay" hidden role="dialog" aria-modal="true" aria-label="Select an area of the Atlas">
+        <div class="pick-bar">
+          <strong>Select an area</strong>
+          <button type="button" class="secondary-button small-btn" id="pick-select" aria-pressed="true">⬚ Select area</button>
+          <button type="button" class="secondary-button small-btn" id="pick-browse" aria-pressed="false">↖ Browse the site</button>
+          <span class="helper" id="pick-hint"></span>
+          <button type="button" class="secondary-button small-btn" id="pick-cancel">Cancel (Esc)</button>
+        </div>
+        <div class="pick-stage">
+          <iframe id="pick-frame" title="The Atlas, for selecting an area" src="about:blank"></iframe>
+          <div class="pick-capture" id="pick-capture"><div class="pick-box" id="pick-box" hidden></div></div>
+          <div class="pick-confirm" id="pick-confirm" hidden><span>Selected: <strong id="pick-label"></strong></span>
+            <button type="button" class="primary-button small-btn" id="pick-use">Change this area</button>
+            <button type="button" class="secondary-button small-btn" id="pick-again">Select again</button></div>
+        </div>
+      </div>
+      <aside class="rc-side" id="ug-side" hidden aria-labelledby="ug-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="ug-chat-title">Guide</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ug-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="ug-close" aria-label="Close the Guide chat">✕</button></div></div>
+          <div class="ug-switch" role="tablist" aria-label="Guide or layout modes">
+            <button type="button" role="tab" id="ug-btn-ui" aria-selected="true" aria-controls="ug-pane-ui">UI</button>
+            <button type="button" role="tab" id="ug-btn-modes" aria-selected="false" aria-controls="ug-pane-modes">Modes</button>
+          </div>
+          <div class="ug-pane" id="ug-pane-ui" role="tabpanel" aria-labelledby="ug-btn-ui">
+            <p class="rc-now">Ask how to find or do anything on the site. Each answer shows the places with a screenshot and a "Show me" button. <button type="button" class="link-button" id="ug-clear">Clear the conversation</button></p>
+            <div class="ai-chat-log" id="ug-log" aria-live="polite"></div>
+            <div class="ai-chat-options" id="ug-options"></div>
+            <form class="ai-chat-form" id="ug-form">
+              <label class="sr-only" for="ug-input">Question</label>
+              <textarea id="ug-input" rows="2" maxlength="2000" placeholder="Ask, for example: where do I see an athlete's reports?"></textarea>
+              <button type="submit" class="primary-button" id="ug-send">Send</button>
+            </form>
+            <div class="ai-chat-questions" id="ug-questions"></div>
+          </div>
+          <div class="ug-pane" id="ug-pane-modes" role="tabpanel" aria-labelledby="ug-btn-modes" hidden>
+            <div class="rc-bar">
+              <label class="rc-field">Conversation (layout of the site)<select id="um-convo"></select></label>
+              <button type="button" class="primary-button small-btn" id="um-new">+ New conversation</button>
+              <button type="button" class="danger-button small-btn" id="um-delete" hidden>Delete</button>
+            </div>
+            <p class="rc-now" id="um-now"></p>
+            <div class="um-areas" id="um-areas"></div>
+            <details class="rc-build" id="um-build"><summary>Build your layout <small id="um-build-count"></small></summary><div id="um-toggles"></div></details>
+            <div class="ai-chat-log" id="um-log" aria-live="polite"></div>
+            <div class="ai-chat-options" id="um-options"></div>
+            <form class="ai-chat-form" id="um-form">
+              <label class="sr-only" for="um-input">Message</label>
+              <textarea id="um-input" rows="2" maxlength="2000" placeholder="Describe the site you want, for example: a light theme, the report preview on top, bigger cards"></textarea>
+              <button type="submit" class="primary-button" id="um-send">Send</button>
+            </form>
+            <div class="ai-chat-questions" id="um-questions"></div>
+          </div>
+        </section>
+      </aside>
+
       <section id="view-ai" class="view atlas-view" hidden>
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
         <div class="workspace-grid"><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
@@ -174,7 +261,7 @@
               <iframe id="ai-report-frame" title="AI analysis report" sandbox="allow-scripts allow-popups" hidden></iframe>
             </aside>
             <section class="ai-chat" aria-labelledby="ai-chat-title">
-              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
+              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat <small class="am-chip" id="ai-chat-mode"></small></h3>
                 <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ai-chat-full" aria-pressed="false" title="Show the chat and the AI report over the whole window (Esc to leave)">⤢ Full window</button>
                 <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div></div>
               <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>

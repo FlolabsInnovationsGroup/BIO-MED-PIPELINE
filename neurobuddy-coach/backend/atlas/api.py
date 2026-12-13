@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 
 from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
+from . import ai_modes, modes_common, ui_modes
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -149,6 +150,25 @@ class AIBody(BaseModel):
 
 class ChatBody(BaseModel):
     message: str | None = Field(default=None, max_length=2000)   # coach_chat.MAX_MESSAGE_CHARS
+    mode_id: str | None = Field(default=None, max_length=36)     # AI Analysis mode for this answer (None/'original' = Original)
+
+
+class ModeBody(BaseModel):
+    name: str = Field(default='', max_length=80)
+    description: str = Field(default='', max_length=400)
+    settings: dict = Field(default_factory=dict)
+
+
+class AreaBody(BaseModel):
+    selector: str = Field(max_length=300)
+    label: str = Field(default='', max_length=80)
+    page: str = Field(default='all', max_length=20)
+    outline: str = Field(default='', max_length=4000)
+
+
+class ModeSteerBody(BaseModel):
+    steers: list[dict] = Field(default_factory=list, max_length=40)
+    wish: str | None = Field(default=None, max_length=300)
 
 
 def install(app, base):
@@ -237,6 +257,22 @@ def install(app, base):
                    'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
         db.execute("UPDATE atlas_version_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
                    "WHERE status='thinking'")
+        # AI Analysis modes (owner 2026-12-13 05:54Z): each mode conversation is one mode of the coach chat
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_ai_modes (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, '
+                   'settings TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_ai_mode_chats (id TEXT PRIMARY KEY, turns TEXT NOT NULL, '
+                   'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
+        db.execute("UPDATE atlas_ai_mode_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
+                   "WHERE status='thinking'")
+        # Input-tab Guide chat: layout modes (same shape as AI modes) and the UI guide conversation
+        for t in ('atlas_ui_modes',):
+            db.execute(f'CREATE TABLE IF NOT EXISTS {t} (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, '
+                       'settings TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)')
+        for t in ('atlas_ui_mode_chats', 'atlas_ui_guide_chats'):
+            db.execute(f'CREATE TABLE IF NOT EXISTS {t} (id TEXT PRIMARY KEY, turns TEXT NOT NULL, '
+                       'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
+            db.execute(f"UPDATE {t} SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
+                       "WHERE status='thinking'")
         if 'job_id' not in {r['name'] for r in db.execute('PRAGMA table_info(atlas_checkin_requests)')}:
             db.execute('ALTER TABLE atlas_checkin_requests ADD COLUMN job_id TEXT')   # the auto-run of an answered testing check-in
 
@@ -1981,15 +2017,18 @@ def install(app, base):
         return {'report_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': coach_chat.CHAT_VERSION,
                 'categories': coach_chat.CATEGORIES, 'turns': [coach_chat.turn_out(t) for t in turns]}
 
-    def _chat_turn(report_id, turns, package, report_md):
+    def _chat_turn(report_id, turns, package, report_md, mode=None):
         briefing = len(turns) == 1
         try:
-            ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md),
-                                                  coach_chat.api_messages(turns), coach_chat.SCHEMA)
+            blocks = coach_chat.system_blocks(package, report_md)
+            extra = ai_modes.instructions(mode)
+            if extra:      # after the cached evidence, so switching modes keeps the cache
+                blocks = blocks + [{'type': 'text', 'text': extra}]
+            ans = ai_analysis.call_anthropic_json(blocks, coach_chat.api_messages(turns), coach_chat.SCHEMA)
             data = coach_chat.clean(ans['data'], briefing)
             warn = coach_chat.answer_warnings(data, package)
             turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
-                              'numeric_warnings': warn}]
+                              'numeric_warnings': warn, 'mode': mode['name'] if mode and mode.get('settings') else None}]
             status, error = 'idle', None
         except Exception as exc:
             msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
@@ -2010,6 +2049,8 @@ def install(app, base):
             raise HTTPException(503, 'The AI backend is not configured.')
         package, report_md = _chat_context(report_id)
         text = (body.message or '').strip()
+        with database() as db:
+            mode = _mode(db, body.mode_id)
         with LOCK, database() as db:
             row = _chat_row(db, report_id)
             if row['status'] == 'thinking':
@@ -2024,7 +2065,7 @@ def install(app, base):
                        "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
                        (report_id, json.dumps(turns), 'thinking', None, base.now()))
             row = _chat_row(db, report_id)
-        ai_workers.submit(_chat_turn, report_id, turns, package, report_md)
+        ai_workers.submit(_chat_turn, report_id, turns, package, report_md, mode)
         return _chat_out(row)
 
     @router.delete('/ai/chat/{report_id}')
@@ -2712,6 +2753,275 @@ def install(app, base):
             row = _rchat_row(db, version_id)
         ai_workers.submit(_rchat_turn, version_id, turns, context)
         return _rchat_out(row)
+
+    # ------------------------------------------------------------------ side-chat modes (owner 2026-12-13 05:54Z)
+    # AI Analysis modes (/ai-modes) and Input-tab layout modes (/ui-modes) share one pattern: each conversation is one
+    # mode, Original (no settings) is always listed, settings are validated against the kind's catalogue, the chat
+    # (Claude) only proposes catalogue ids and the coach presses Apply.
+    MODE_KINDS = {
+        'ai': {'path': '/ai-modes', 'table': 'atlas_ai_modes', 'chats': 'atlas_ai_mode_chats', 'kind': ai_modes.KIND,
+               'version': ai_modes.CHAT_VERSION, 'prefix': 'AI mode', 'original': 'The AI Analysis chat as built.'},
+        'ui': {'path': '/ui-modes', 'table': 'atlas_ui_modes', 'chats': 'atlas_ui_mode_chats', 'kind': ui_modes.KIND,
+               'version': ui_modes.LAYOUT_CHAT_VERSION, 'prefix': 'Layout', 'original': 'The site as built.'},
+    }
+
+    def _mode(db, mode_id, kind='ai'):
+        if not mode_id or mode_id == ai_modes.ORIGINAL_ID:
+            return None
+        row = must(db, MODE_KINDS[kind]['table'], mode_id, 'Mode')
+        return {'id': row['id'], 'name': row['name'], 'settings': json.loads(row['settings'])}
+
+    def _mode_routes(key):
+        K = MODE_KINDS[key]
+        kind, table, chats, path = K['kind'], K['table'], K['chats'], K['path']
+
+        def out(row):
+            settings = json.loads(row['settings'])
+            o = {'id': row['id'], 'name': row['name'], 'description': row['description'] or '', 'settings': settings,
+                 'summary': kind.summary(settings), 'on': kind.active(settings),
+                 'created_at': row['created_at'], 'updated_at': row['updated_at']}
+            if key == 'ui':
+                o['css'] = ui_modes.css_values(settings)
+            return o
+
+        def check(settings):
+            try:
+                clean, problems = kind.validate(settings)
+            except modes_common.ModeError as exc:
+                raise HTTPException(422, {'message': str(exc), 'problems': [str(exc)]})
+            if problems:
+                raise HTTPException(422, {'message': 'A mode cannot do some of these.', 'problems': problems})
+            return clean
+
+        @router.get(path)
+        def list_modes():
+            with database() as db:
+                rows = [out(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY created_at')]
+            orig = {'id': modes_common.ORIGINAL_ID, 'name': modes_common.ORIGINAL_NAME, 'description': K['original'],
+                    'settings': {}, 'summary': kind.summary({}), 'on': kind.active({}), 'created_at': None, 'updated_at': None}
+            if key == 'ui':
+                orig['css'] = {}
+            return {'modes': [orig] + rows, 'catalogue': kind.catalogue_out()}
+
+        @router.post(path, status_code=201)
+        def create_mode(body: ModeBody):
+            with LOCK, database() as db:
+                settings = check(body.settings)
+                name = body.name.strip()
+                if not name:
+                    n = db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] + 1
+                    while db.execute(f'SELECT 1 FROM {table} WHERE name=?', (f'{K["prefix"]} {n}',)).fetchone():
+                        n += 1
+                    name = f'{K["prefix"]} {n}'
+                if db.execute(f'SELECT 1 FROM {table} WHERE lower(name)=lower(?)', (name,)).fetchone() \
+                        or name.lower() == modes_common.ORIGINAL_NAME.lower():
+                    raise HTTPException(409, 'A mode with this name already exists.')
+                mid = str(uuid4())
+                db.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?,?)',
+                           (mid, name, body.description.strip(), json.dumps(settings), base.now(), base.now()))
+                return out(must(db, table, mid, 'Mode'))
+
+        @router.put(path + '/{mode_id}')
+        def update_mode(mode_id: str, body: ModeBody):
+            with LOCK, database() as db:
+                old = must(db, table, mode_id, 'Mode')
+                settings = check(body.settings)
+                name = body.name.strip() or old['name']
+                if db.execute(f'SELECT 1 FROM {table} WHERE lower(name)=lower(?) AND id<>?', (name, mode_id)).fetchone():
+                    name = old['name']
+                db.execute(f'UPDATE {table} SET name=?, description=?, settings=?, updated_at=? WHERE id=?',
+                           (name, body.description.strip(), json.dumps(settings), base.now(), mode_id))
+                return out(must(db, table, mode_id, 'Mode'))
+
+        @router.post(path + '/{mode_id}/steer')
+        def steer_mode(mode_id: str, body: ModeSteerBody):
+            with LOCK, database() as db:
+                row = must(db, table, mode_id, 'Mode')
+                settings, problems = kind.apply_steers(json.loads(row['settings']), body.steers, body.wish)
+                if problems:
+                    raise HTTPException(422, {'message': 'A mode cannot do some of these.', 'problems': problems})
+                db.execute(f'UPDATE {table} SET settings=?, updated_at=? WHERE id=?', (json.dumps(settings), base.now(), mode_id))
+                return out(must(db, table, mode_id, 'Mode'))
+
+        @router.delete(path + '/{mode_id}')
+        def delete_mode(mode_id: str):
+            with LOCK, database() as db:
+                must(db, table, mode_id, 'Mode')
+                db.execute(f'DELETE FROM {chats} WHERE id=?', (mode_id,))
+                db.execute(f'DELETE FROM {table} WHERE id=?', (mode_id,))
+            return {'deleted': True}
+
+        if key == 'ui':
+            # Areas (owner 2026-12-13 07:02Z): the coach drags a box over part of the Atlas; the page sends that
+            # element's selector, label, page and outline; the chat then changes that area only.
+            def save_areas(mode_id, change):
+                with LOCK, database() as db:
+                    row = must(db, table, mode_id, 'Mode')
+                    settings = json.loads(row['settings'])
+                    change(settings)
+                    clean, problems = kind.validate(settings)
+                    if problems:
+                        raise HTTPException(422, {'message': 'This area cannot be used.', 'problems': problems})
+                    db.execute(f'UPDATE {table} SET settings=?, updated_at=? WHERE id=?', (json.dumps(clean), base.now(), mode_id))
+                    return out(must(db, table, mode_id, 'Mode'))
+
+            @router.post(path + '/{mode_id}/areas', status_code=201)
+            def add_area(mode_id: str, body: AreaBody):
+                def change(st):
+                    areas = st.get('areas') or []
+                    if len(areas) >= ui_modes.MAX_AREAS:
+                        raise HTTPException(422, f'At most {ui_modes.MAX_AREAS} areas in one layout.')
+                    st['areas'] = areas + [{'selector': body.selector, 'label': body.label, 'page': body.page,
+                                            'outline': body.outline}]
+                    st['active_area'] = len(st['areas']) - 1
+                return save_areas(mode_id, change)
+
+            @router.post(path + '/{mode_id}/areas/{n}/select')
+            def select_area(mode_id: str, n: int):
+                def change(st):
+                    if not 0 <= n < len(st.get('areas') or []):
+                        raise HTTPException(404, 'No such area.')
+                    st['active_area'] = n
+                return save_areas(mode_id, change)
+
+            @router.delete(path + '/{mode_id}/areas/{n}')
+            def delete_area(mode_id: str, n: int):
+                def change(st):
+                    areas = st.get('areas') or []
+                    if not 0 <= n < len(areas):
+                        raise HTTPException(404, 'No such area.')
+                    st['areas'] = areas[:n] + areas[n + 1:]
+                    st.pop('active_area', None)
+                    if not st['areas']:
+                        st.pop('areas')
+                return save_areas(mode_id, change)
+
+        def chat_row(db, mid):
+            row = db.execute(f'SELECT * FROM {chats} WHERE id=?', (mid,)).fetchone()
+            return dict(row) if row else {'id': mid, 'turns': '[]', 'status': 'idle', 'error': None, 'updated_at': None}
+
+        def chat_out(row):
+            turns = []
+            for t in json.loads(row['turns']):
+                if t['role'] == 'user':
+                    turns.append({'role': 'user', 'text': t['text'], 'at': t.get('at')})
+                else:
+                    d = t['data']
+                    turns.append({'role': 'assistant', 'at': t.get('at'), 'reply_html': evidence.markdown_html(d['reply']),
+                                  'proposal': d.get('proposal'), 'options': d['options'], 'coach_questions': d['coach_questions']})
+            return {'chat_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': K['version'],
+                    'categories': kind.categories, 'turns': turns}
+
+        def chat_turn(mid, turns, mode):
+            try:
+                ans = ai_analysis.call_anthropic_json(kind.system_blocks(kind.context(mode)),
+                                                      modes_common.api_messages(turns), kind.schema)
+                data = kind.clean(ans['data'], mode['settings'])
+                turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model']}]
+                status, error = 'idle', None
+            except Exception as exc:
+                msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+                turns, status, error = turns[:-1], 'failed', msg[:500]
+            with LOCK, database() as db:
+                db.execute(f'UPDATE {chats} SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
+                           (json.dumps(turns), status, error, base.now(), mid))
+
+        @router.get(path + '/{mode_id}/chat')
+        def get_mode_chat(mode_id: str):
+            with database() as db:
+                must(db, table, mode_id, 'Mode')
+                return chat_out(chat_row(db, mode_id))
+
+        @router.post(path + '/{mode_id}/chat', status_code=202)
+        def post_mode_chat(mode_id: str, body: ChatBody):
+            if not ai_analysis.is_configured():
+                raise HTTPException(503, 'The AI backend is not configured.')
+            text = (body.message or '').strip()
+            with LOCK, database() as db:
+                mode = _mode(db, mode_id, key)
+                if mode is None:
+                    raise HTTPException(422, 'Original cannot be changed: start a new conversation.')
+                row = chat_row(db, mode_id)
+                if row['status'] == 'thinking':
+                    raise HTTPException(409, 'Claude is still answering the last message.')
+                turns = json.loads(row['turns'])
+                if not text and turns:
+                    raise HTTPException(422, 'Type a message or pick an option.')
+                turns.append({'role': 'user', 'text': text or modes_common.START, 'at': base.now()})
+                db.execute(f'INSERT INTO {chats}(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
+                           "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
+                           (mode_id, json.dumps(turns), 'thinking', None, base.now()))
+                row = chat_row(db, mode_id)
+            ai_workers.submit(chat_turn, mode_id, turns, mode)
+            return chat_out(row)
+
+    _mode_routes('ai')
+    _mode_routes('ui')
+
+    # ------------------------------------------------------------------ Input-tab UI guide (owner 2026-12-13 05:54Z)
+    GUIDE_ID = 'guide'
+
+    def _guide_row(db):
+        row = db.execute('SELECT * FROM atlas_ui_guide_chats WHERE id=?', (GUIDE_ID,)).fetchone()
+        return dict(row) if row else {'id': GUIDE_ID, 'turns': '[]', 'status': 'idle', 'error': None, 'updated_at': None}
+
+    def _guide_out(row):
+        turns = []
+        for t in json.loads(row['turns']):
+            if t['role'] == 'user':
+                turns.append({'role': 'user', 'text': t['text'], 'at': t.get('at')})
+            else:
+                d = t['data']
+                turns.append({'role': 'assistant', 'at': t.get('at'), 'reply_html': evidence.markdown_html(d['reply']),
+                              'steps': [{**s, 'label': ui_modes.PLACES[s['place']]['label']} for s in d['steps']],
+                              'options': d['options'], 'coach_questions': d['coach_questions']})
+        return {'status': row['status'], 'error': row['error'], 'version': ui_modes.GUIDE_VERSION,
+                'categories': ui_modes.GUIDE_CATEGORIES, 'places': ui_modes.places_out(), 'turns': turns}
+
+    def _guide_turn(turns):
+        try:
+            ans = ai_analysis.call_anthropic_json(ui_modes.guide_system_blocks(), modes_common.api_messages(turns),
+                                                  ui_modes.GUIDE_SCHEMA)
+            turns = turns + [{'role': 'assistant', 'data': ui_modes.guide_clean(ans['data']), 'at': base.now(), 'model': ans['model']}]
+            status, error = 'idle', None
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            turns, status, error = turns[:-1], 'failed', msg[:500]
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_ui_guide_chats SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
+                       (json.dumps(turns), status, error, base.now(), GUIDE_ID))
+
+    @router.get('/ui-guide/chat')
+    def get_guide_chat():
+        with database() as db:
+            return _guide_out(_guide_row(db))
+
+    @router.post('/ui-guide/chat', status_code=202)
+    def post_guide_chat(body: ChatBody):
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured.')
+        text = (body.message or '').strip()
+        if not text:
+            raise HTTPException(422, 'Type a question or pick an option.')
+        with LOCK, database() as db:
+            row = _guide_row(db)
+            if row['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering the last message.')
+            turns = json.loads(row['turns']) + [{'role': 'user', 'text': text, 'at': base.now()}]
+            db.execute('INSERT INTO atlas_ui_guide_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
+                       "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
+                       (GUIDE_ID, json.dumps(turns), 'thinking', None, base.now()))
+            row = _guide_row(db)
+        ai_workers.submit(_guide_turn, turns)
+        return _guide_out(row)
+
+    @router.delete('/ui-guide/chat')
+    def clear_guide_chat():
+        with LOCK, database() as db:
+            if _guide_row(db)['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering the last message.')
+            db.execute('DELETE FROM atlas_ui_guide_chats WHERE id=?', (GUIDE_ID,))
+        return {'cleared': True}
 
     app.include_router(router)
     return router
