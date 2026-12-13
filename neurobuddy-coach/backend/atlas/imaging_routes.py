@@ -11,7 +11,7 @@ from fastapi import File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import baseline, imaging, registry, segmenters
+from . import anatomy, baseline, imaging, registry, segmenters
 
 UUID = re.compile(r'^[0-9a-fA-F-]{36}$')
 MAX_SCAN_BYTES = 512 * 1024 * 1024
@@ -163,7 +163,7 @@ def install(router, ctx):
                 'tools': tools, 'not_diagnostic': imaging.NOT_DIAGNOSTIC, 'research_only': segmenters.RESEARCH_ONLY}
 
     @router.get('/imaging/athletes/{athlete_id}/map')
-    def imaging_map(athlete_id: str):
+    def imaging_map(athlete_id: str, eeg_metric: str = Query(default='', max_length=200)):
         with database() as db:
             a = must(db, 'athletes', athlete_id, 'Athlete')
             t = must(db, 'teams', a['team_id'], 'Team')
@@ -184,7 +184,33 @@ def install(router, ctx):
             reg['scans'] = [s['id'] for s in scans if imaging.SCAN_TO_MAP.get(s['region']) == reg['id']]
         m['scans'] = scans
         m['imaging_measures'] = comps
+        m['anatomy'] = anatomy.lighting(m, comps, eeg_metric if eeg_metric in m['brain']['metrics'] else '')
         return m
+
+    # ------------------------------------------------------------------ 3D anatomy (BodyParts3D, CC BY 4.0)
+
+    @router.get('/imaging/anatomy')
+    def anatomy_status(start: bool = True):
+        return anatomy.ensure_started() if start else anatomy.status()
+
+    @router.get('/imaging/anatomy/{scene}')
+    def anatomy_scene(scene: str):
+        if scene not in anatomy.SCENES:
+            raise HTTPException(404, 'Unknown scene.')
+        jp, _ = anatomy.scene_paths(scene)
+        if not jp.is_file():
+            raise HTTPException(409, anatomy.ensure_started().get('error') or 'The 3D anatomy is still being prepared.')
+        return json.loads(jp.read_text(encoding='utf-8'))
+
+    @router.get('/imaging/anatomy/{scene}/mesh')
+    def anatomy_mesh(scene: str):
+        if scene not in anatomy.SCENES:
+            raise HTTPException(404, 'Unknown scene.')
+        _, bp = anatomy.scene_paths(scene)
+        if not bp.is_file():
+            raise HTTPException(409, 'The 3D anatomy is still being prepared.')
+        return Response(bp.read_bytes(), media_type='application/octet-stream',
+                        headers={'Content-Encoding': 'gzip', 'Cache-Control': 'public, max-age=86400'})
 
     @router.get('/imaging/scans')
     def list_scans(athlete_id: str = Query(min_length=36, max_length=36)):
