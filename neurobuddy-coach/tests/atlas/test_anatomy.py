@@ -97,6 +97,10 @@ def test_one_brain_per_eeg_test_under_sleep_or_wakefulness():
     assert sleep[0]['lit'] == ['frontal_l', 'frontal_r']                      # Fpz sits over both frontal lobes
     odd = wake[0]
     assert set(odd['lit']) == {'precentral_l', 'postcentral_l', 'occipital_r'} and odd['stats'] == ['alpha_rel']
+    assert odd['default_stat'] == ''                                    # its usual band (alpha_relative) is not there
+    rel = anatomy.brains([_eeg('motor', [_ch('C3', 'beta_relative', -4.0, 'below_personal_range'),
+                                          _ch('O1', 'kurtosis', 5.0, 'above_personal_range')])], [])['states']['wake']['brains'][0]
+    assert rel['default_stat'] == 'beta_relative' and rel['lit'] == ['postcentral_l', 'precentral_l']   # opens on beta
     lit = anatomy.light_electrodes(odd['electrodes'])
     assert lit['precentral_l']['status'] == 'outside' and lit['precentral_l']['z'] == 3.4
     assert lit['occipital_r']['status'] == 'within' and 'frontal_l' not in lit   # nothing measured there: nothing lit

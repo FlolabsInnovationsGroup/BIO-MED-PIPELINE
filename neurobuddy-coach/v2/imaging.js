@@ -360,6 +360,7 @@
     }
     return out;
   }
+  const statOf = b => T.stat[b.report_id] ?? b.default_stat ?? '';
   function brainsFor(state) {
     const a = st.map.anatomy;
     return state === 'structure' ? (a.structure ? [a.structure] : []) : a.states[state].brains;
@@ -391,7 +392,7 @@
     if (!list.length) { host.innerHTML = `<p class="helper" id="img-3d-msg">${esc(T.state === 'structure' ? 'No MRI volumes yet.' : a.states[T.state].empty)}</p>${extra}`; return; }
     host.innerHTML = list.map((b, i) => `<article class="img-3d-card" data-i="${i}">
         <header><h3>${esc(b.label)}</h3><span class="helper">${esc([b.date, b.title].filter(Boolean).join(' · '))}</span>
-          ${b.stats?.length ? `<label class="img-3d-stat">EEG statistic <select data-stat="${i}"><option value="">Largest change of any statistic</option>${b.stats.map(s => `<option value="${esc(s)}" ${T.stat[b.report_id] === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>` : ''}</header>
+          ${b.stats?.length ? `<label class="img-3d-stat">EEG statistic <select data-stat="${i}"><option value="" ${statOf(b) === '' ? 'selected' : ''}>Largest change of any statistic</option>${b.stats.map(s => `<option value="${esc(s)}" ${statOf(b) === s ? 'selected' : ''}>${esc(s)}${s === b.default_stat ? ' (usual for this test)' : ''}</option>`).join('')}</select></label>` : ''}</header>
         <div class="img-3d-grid"><div class="img-3d-stage" data-stage="${i}"></div><aside class="img-3d-info" data-info="${i}" aria-live="polite"></aside></div></article>`).join('') + extra;
     await waitFor3d();
     for (const [i, b] of list.entries()) {
@@ -399,7 +400,7 @@
       try { view = new window.AtlasAnatomy3D.AnatomyView(host.querySelector(`[data-stage="${i}"]`), (scene, key) => { T.picked[b.report_id || 'mri'] = key; paintCard(i, b); }); }
       catch (e) { msg3d('This browser cannot show 3D (WebGL is off). The flat maps below show the same results.'); return; }
       T.views.push(view);
-      await view.show('brain', lightFor(b, T.stat[b.report_id] || ''));
+      await view.show('brain', lightFor(b, statOf(b)));
       view.setSeeThrough($('img-3d-see').checked);
       paintCard(i, b);
     }
@@ -408,11 +409,13 @@
   }
   function paintCard(i, b) {
     const view = T.views[i]; if (!view) return;
-    const lit = lightFor(b, T.stat[b.report_id] || '');
+    const lit = lightFor(b, statOf(b));
     view.paint(lit);
     const key = T.picked[b.report_id || 'mri'];
     const litKeys = Object.keys(lit).filter(k => lit[k].status !== 'none');
     let body = b.message ? `<p class="helper">${esc(b.message)}</p>` : '';
+    const stat = statOf(b);
+    if (b.kind === 'eeg' && !b.message) body += `<p class="helper">Showing ${stat ? `<strong>${esc(stat)}</strong>` : '<strong>the largest change of any statistic</strong>'}${stat && stat === b.default_stat && b.default_why ? `. ${esc(b.default_why)}` : ''}</p>`;
     if (key) body += `<h4>${esc(view.partLabel(key))}</h4>${lightRows(lit[key]?.rows)}`;
     else if (litKeys.length) body += `<p class="helper">Lit up: ${litKeys.map(k => esc(view.partLabel(k))).join(', ')}. Click a part for the values behind it.</p>`;
     else if (!b.message) body += '<p class="helper">Nothing lights up for this statistic.</p>';

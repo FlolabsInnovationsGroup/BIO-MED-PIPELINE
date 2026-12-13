@@ -268,6 +268,14 @@ TESTS = {
     'unspecified': ('wake', 'Unspecified (resting or other awake recording)'),
 }
 STATES = {'sleep': 'Sleep', 'wake': 'Wakefulness'}
+# The statistic a brain opens on (the coach can pick any other, or the largest change of any statistic). Lighting a lobe
+# when ANY of ~37 per-channel statistics is out of range lights nearly everything, so each test opens on its usual band.
+DEFAULT_STAT = {
+    'sleep': ('delta_relative', 'Slow (delta) waves are the main EEG sign of deep sleep.'),
+    'oddball': ('alpha_relative', 'Alpha drops over areas that are busy, so it shows where attention changed activity.'),
+    'motor': ('beta_relative', 'Imagining a movement lowers beta over the movement areas (C3, Cz, C4).'),
+    'unspecified': ('alpha_relative', 'Alpha is the main rhythm of the awake, resting brain.'),
+}
 EMPTY = {
     'sleep': 'No sleep EEG for this athlete yet. Add a P02 EEG recording with Test Type "Sleep" (baselines and a testing night) and this brain lights up.',
     'wake': 'No awake EEG for this athlete yet. Add P02 EEG recordings with Test Type Oddball, Motor imagery or Unspecified (baselines and a testing file).',
@@ -314,7 +322,11 @@ def _eeg_brain(rep: dict) -> dict:
                    'metrics': {k: {'value': v.get('value'), 'z': v.get('z'), 'status': v.get('status')}
                                for k, v in e['metrics'].items()}} for e in one]
     placed = [e for e in electrodes if e['parts']]
-    lit = light_electrodes(placed)
+    stats = sorted({k for e in placed for k in e['metrics']})
+    stat, why = DEFAULT_STAT[task]
+    if stat not in stats:
+        stat, why = '', ''
+    lit = light_electrodes(placed, stat)
     message = ''
     if rep.get('role') != 'comparison':
         message = SINGLE
@@ -323,7 +335,7 @@ def _eeg_brain(rep: dict) -> dict:
     return {'kind': 'eeg', 'test': task, 'state': state, 'label': label, 'report_id': rep.get('report_id'),
             'title': rep.get('title'), 'date': str(rep.get('created_at') or '')[:10], 'role': rep.get('role'),
             'electrodes': placed, 'unplaced': sorted(e['name'] for e in electrodes if not e['parts']),
-            'stats': sorted({k for e in placed for k in e['metrics']}),
+            'stats': stats, 'default_stat': stat, 'default_why': why,
             'lit': sorted(k for k, v in lit.items() if v['status'] != 'none'), 'message': message}
 
 
