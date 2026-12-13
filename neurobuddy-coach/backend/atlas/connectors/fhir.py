@@ -74,7 +74,7 @@ UNIT = {'ng/ml': 'ng/mL', 'ug/l': 'ug/L', 'g/dl': 'g/dL', 'g/l': 'g/L', 'mmol/l'
 
 SANDBOXES = {
     'smart-sandbox': {'name': 'SMART Health IT sandbox (test patients only)', 'vendor': 'smart',
-                      'iss': 'https://launch.smarthealthit.org/v/r4/fhir'},
+                      'iss': 'https://launch.smarthealthit.org/v/r4/sim/WzMsIiIsIiIsIkFVVE8iLDAsMCwwLCIiLCIiLCIiLCIiLCIiLCIiLCIiLDAsMSwiIl0/fhir'},   # launcher's patient standalone URL (patient picker),
     'epic-sandbox': {'name': 'Epic sandbox (test patients only)', 'vendor': 'epic-sandbox',
                      'iss': 'https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4'},
 }
