@@ -2465,7 +2465,7 @@ def install(app, router, ctx):
         background(after_connected, acc_id, pid, base_url(request), name='atlas-connector-first-check')
         back = drop_back(row['invite_token'])
         if back:      # connected from the athlete's own Atlas: back there (a page of this site, so the face-scan cookie goes along)
-            return page(pages.back_to_atlas(p.name, back))
+            return page(pages.back_to_atlas(p.name, back, 'lab results' if pid == 'fhir' else 'sessions'))
         return page(pages.result(True, p.name, f'{p.name} is connected. New sessions now come into the Atlas by themselves.'))
 
     @router.get('/connectors/{pid}/callback', include_in_schema=False)

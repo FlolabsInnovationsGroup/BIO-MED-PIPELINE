@@ -86,12 +86,12 @@ def athlete_connect(provider, athlete_first: str, go_url: str, back_url: str, ba
 <p><a href="{escape(back_url)}">Not now, back to my Atlas</a></p></div>""")
 
 
-def back_to_atlas(provider_name: str, back: str) -> str:
+def back_to_atlas(provider_name: str, back: str, noun: str = 'sessions') -> str:
     """After the sign-in: a page of this site that sends the athlete back to their Atlas (a redirect straight from the
     provider would not carry the face-scan cookie, which only goes with same-site navigation)."""
     html = _shell(f'{provider_name} connected', f"""
 <h1>{escape(provider_name)} is connected</h1>
-<div class="card"><p>New sessions now come into your Atlas by themselves. The Atlas is checking your last sessions now.</p>
+<div class="card"><p>New {noun} now come into your Atlas by themselves. The Atlas is checking your last {noun} now.</p>
 <p><a href="{escape(back)}" style="display:inline-block;font-weight:600;background:#1f6feb;color:#fff;border-radius:10px;padding:12px 22px;text-decoration:none">Back to my Atlas</a></p></div>""")
     return html.replace('</head>', f'<meta http-equiv="refresh" content="2;url={escape(back)}"></head>', 1)
 
