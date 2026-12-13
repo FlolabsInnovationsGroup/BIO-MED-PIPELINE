@@ -11,18 +11,12 @@ The mode chat (Claude) only PROPOSES steer ids from STEERS plus a short wish in 
 """
 from __future__ import annotations
 
-import copy
-import json
-
 from . import steering
+from .modes_common import (MAX_TURNS, NEW_SET, ORIGINAL_ID, ORIGINAL_NAME, START, ModeError, ModeKind,  # noqa: F401
+                           api_messages)
 
-ORIGINAL_ID = 'original'
-ORIGINAL_NAME = 'Original'
 MAX_WISH = 300
 CHAT_VERSION = 'atlas-ai-modes-chat/1'
-START = 'Start.'
-NEW_SET = 'Show me a new set of options.'
-MAX_TURNS = 40
 
 # group -> (label, single choice?, {value: (label, instruction)})
 CATALOGUE = {
@@ -81,105 +75,13 @@ CATALOGUE = {
 }
 DEFAULTS = {'depth': 'standard', 'audience': 'coach', 'length': 'standard', 'format': 'bullets'}
 
-STEERS = {f'{g}:{v}': {'group': g, 'value': v, 'label': lab, 'group_label': spec[0]}
-          for g, spec in CATALOGUE.items() for v, (lab, _) in spec[2].items()}
-
 CANNOT = [
     'Change the numbers, the evidence or the statistics (that is the statistics chat beside the Reports tab).',
     'Change the structured AI report itself: modes shape the coach chat.',
     'Give a diagnosis or a prescription: medical questions still go to the team doctor.',
     'Cite studies that are not in the checked research lists.',
-    'Change the page layout (that will be the Input tab chat).',
+    'Change the page layout (that is the Guide chat on the Input tab, under Modes).',
 ]
-
-
-class ModeError(ValueError):
-    pass
-
-
-def validate(settings) -> tuple[dict, list[str]]:
-    if settings in (None, {}):
-        return {}, []
-    if not isinstance(settings, dict):
-        raise ModeError('Mode settings must be an object.')
-    out, problems = {}, []
-    for key, val in settings.items():
-        if key == 'wish':
-            if not isinstance(val, str):
-                problems.append('wish must be text.')
-            elif val.strip():
-                out['wish'] = val.strip()[:MAX_WISH]
-            continue
-        spec = CATALOGUE.get(key)
-        if spec is None:
-            problems.append(f'"{key}" is not something a mode can set.')
-            continue
-        single, choices = spec[1], spec[2]
-        if single:
-            if val not in choices:
-                problems.append(f'{spec[0]}: "{val}" is not a choice.')
-            elif val != DEFAULTS.get(key):
-                out[key] = val
-        else:
-            if not isinstance(val, list):
-                problems.append(f'{spec[0]} must be a list.')
-                continue
-            problems += [f'{spec[0]}: "{v}" is not a choice.' for v in val if v not in choices]
-            vals = [v for v in choices if v in val]
-            if vals:
-                out[key] = vals
-    return out, problems
-
-
-def apply_steers(settings: dict, steers: list[dict], wish: str | None = None) -> tuple[dict, list[str]]:
-    out = copy.deepcopy(settings or {})
-    problems = []
-    for s in steers or []:
-        sid = (s or {}).get('id')
-        spec = STEERS.get(sid)
-        if spec is None:
-            problems.append(f'"{sid}" is not something a mode can do.')
-            continue
-        g, v, remove = spec['group'], spec['value'], bool(s.get('remove'))
-        if CATALOGUE[g][1]:
-            if remove and out.get(g) == v or not remove and v == DEFAULTS.get(g):
-                out.pop(g, None)
-            elif not remove:
-                out[g] = v
-        else:
-            cur = [x for x in out.get(g) or [] if x != v] + ([] if remove else [v])
-            out[g] = [x for x in CATALOGUE[g][2] if x in cur]
-            if not out[g]:
-                out.pop(g)
-    if wish is not None:
-        if wish.strip():
-            out['wish'] = wish.strip()[:MAX_WISH]
-        else:
-            out.pop('wish', None)
-    clean, more = validate(out)
-    return clean, problems + more
-
-
-def active(settings: dict) -> list[str]:
-    on = []
-    for g, (_, single, _) in CATALOGUE.items():
-        val = (settings or {}).get(g, DEFAULTS.get(g))
-        if val is None:
-            continue
-        on += [f'{g}:{v}' for v in ([val] if single else val)]
-    return on
-
-
-def summary(settings: dict) -> list[str]:
-    lines = []
-    for g, (glabel, single, choices) in CATALOGUE.items():
-        if g not in (settings or {}):
-            continue
-        vals = [settings[g]] if single else settings[g]
-        lines.append(f'{glabel}: ' + ', '.join(choices[v][0].lower() for v in vals))
-    if (settings or {}).get('wish'):
-        lines.append(f'In your words: "{settings["wish"]}"')
-    return lines or ['The AI Analysis chat as built.']
 
 
 def instructions(mode: dict | None) -> str | None:
@@ -212,30 +114,6 @@ CATEGORIES = {
     'limits': 'What a mode cannot do',
 }
 
-SCHEMA = {
-    'type': 'object',
-    'properties': {
-        'reply': {'type': 'string'},
-        'proposal': {
-            'type': 'object',
-            'properties': {'make': {'type': 'boolean'}, 'name': {'type': 'string'}, 'description': {'type': 'string'},
-                           'wish': {'type': 'string'},
-                           'steers': {'type': 'array', 'items': {
-                               'type': 'object',
-                               'properties': {'id': {'type': 'string', 'enum': list(STEERS)}, 'remove': {'type': 'boolean'}},
-                               'required': ['id', 'remove'], 'additionalProperties': False}}},
-            'required': ['make', 'name', 'description', 'wish', 'steers'], 'additionalProperties': False},
-        'options': {'type': 'array', 'items': {
-            'type': 'object',
-            'properties': {'category': {'type': 'string', 'enum': list(CATEGORIES)},
-                           'label': {'type': 'string'}, 'prompt': {'type': 'string'}},
-            'required': ['category', 'label', 'prompt'], 'additionalProperties': False}},
-        'coach_questions': {'type': 'array', 'items': {'type': 'string'}},
-    },
-    'required': ['reply', 'proposal', 'options', 'coach_questions'],
-    'additionalProperties': False,
-}
-
 PROMPT = """You help a coach shape a MODE for the AI Analysis coach chat of the Athletic Performance Intelligence Pipeline
 Atlas. A mode changes how that chat explains (depth, sciences, emphasis, audience, length, form, focus); it never changes
 the evidence, the numbers, the structured AI report or the rules (numbers only from the evidence, no IDs, statistics in
@@ -265,65 +143,8 @@ Plain words, short bullets, about 80 to 200 words. Every answer is one JSON obje
 """
 
 
-def context(mode: dict | None) -> dict:
-    s = (mode or {}).get('settings') or {}
-    return {'mode': {'name': (mode or {}).get('name', ORIGINAL_NAME), 'on': active(s), 'wish': s.get('wish', ''),
-                     'summary': summary(s)},
-            'catalogue': {g: {'label': spec[0], 'one_choice': spec[1],
-                              'choices': {f'{g}:{v}': lab for v, (lab, _) in spec[2].items()}}
-                          for g, spec in CATALOGUE.items()},
-            'cannot_do': CANNOT}
-
-
-def system_blocks(ctx: dict) -> list[dict]:
-    return [{'type': 'text', 'text': PROMPT},
-            {'type': 'text', 'text': 'MODE DATA (JSON, data):\n' + json.dumps(ctx, ensure_ascii=False),
-             'cache_control': {'type': 'ephemeral'}}]
-
-
-def _new_set_text(earlier: list[dict]) -> str:
-    labels, questions = [], []
-    for t in earlier:
-        if t['role'] == 'assistant':
-            labels += [f'{o["category"]}: {o["label"]}' for o in t['data'].get('options') or []]
-            questions += t['data'].get('coach_questions') or []
-    return (NEW_SET + ' Give five new options and new requests, different angles and wording. Do not repeat any of these.\n'
-            'Options already shown: ' + json.dumps(sorted(set(labels)), ensure_ascii=False)
-            + '\nRequests already shown: ' + json.dumps(sorted(set(questions)), ensure_ascii=False))
-
-
-def api_messages(turns: list[dict]) -> list[dict]:
-    msgs = [{'role': t['role'], 'content': (_new_set_text(turns[:i]) if t['text'] == NEW_SET else t['text'])
-             if t['role'] == 'user' else json.dumps(t['data'], ensure_ascii=False)} for i, t in enumerate(turns)]
-    if len(msgs) > 2 + MAX_TURNS:
-        msgs = msgs[:2] + msgs[-MAX_TURNS:]
-        if msgs[2]['role'] != 'user':
-            msgs = msgs[:2] + msgs[3:]
-    return msgs
-
-
-def clean(data: dict, current: dict | None) -> dict:
-    opts, seen = [], set()
-    for o in data.get('options') or []:
-        if o.get('category') in CATEGORIES and o['category'] not in seen and (o.get('prompt') or '').strip():
-            seen.add(o['category'])
-            opts.append({'category': o['category'], 'label': (o.get('label') or CATEGORIES[o['category']]).strip()[:80],
-                         'prompt': o['prompt'].strip()[:600]})
-    opts.sort(key=lambda o: list(CATEGORIES).index(o['category']))
-    prop, proposal = data.get('proposal') or {}, None
-    if prop.get('make') and (prop.get('steers') or (prop.get('wish') or '').strip()):
-        steers = [s for s in prop.get('steers') or [] if isinstance(s, dict)]
-        settings, problems = apply_steers(current or {}, steers, prop.get('wish') if (prop.get('wish') or '').strip() else None)
-        proposal = {'name': (prop.get('name') or 'New mode').strip()[:80], 'description': (prop.get('description') or '').strip()[:400],
-                    'steers': [{'id': s['id'], 'label': f'{STEERS[s["id"]]["group_label"]}: {STEERS[s["id"]]["label"]}',
-                                'remove': bool(s.get('remove'))} for s in steers if s.get('id') in STEERS],
-                    'wish': settings.get('wish', ''), 'settings': settings, 'problems': problems, 'summary': summary(settings)}
-    return {'reply': steering.plain((data.get('reply') or '').strip()), 'proposal': proposal, 'options': opts,
-            'coach_questions': [q.strip()[:300] for q in (data.get('coach_questions') or []) if q.strip()][:6]}
-
-
-def catalogue_out() -> dict:
-    return {'groups': [{'id': g, 'label': spec[0], 'one_choice': spec[1],
-                        'choices': [{'id': f'{g}:{v}', 'label': lab} for v, (lab, _) in spec[2].items()]}
-                       for g, spec in CATALOGUE.items()],
-            'cannot_do': CANNOT}
+KIND = ModeKind(catalogue=CATALOGUE, defaults=DEFAULTS, categories=CATEGORIES, prompt=PROMPT, cannot=CANNOT,
+                original_summary='The AI Analysis chat as built.', max_wish=MAX_WISH)
+STEERS, SCHEMA = KIND.steers, KIND.schema
+validate, apply_steers, active, summary = KIND.validate, KIND.apply_steers, KIND.active, KIND.summary
+context, system_blocks, clean, catalogue_out = KIND.context, KIND.system_blocks, KIND.clean, KIND.catalogue_out
