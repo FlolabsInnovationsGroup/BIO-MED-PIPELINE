@@ -75,15 +75,51 @@ def test_validation_rejects_what_the_engine_cannot_run():
 
 
 def test_chat_proposal_is_validated_before_it_reaches_the_coach():
-    data = {'reply': 'x', 'requirements': [], 'coach_questions': [], 'options': [
+    """The chat proposes plain steering choices only; the server turns them into settings the engine runs."""
+    S = lambda i, **k: {'id': i, 'value': k.get('value', 0), 'pipeline': k.get('pipeline', ''), 'remove': k.get('remove', False)}
+    data = {'reply': 'The z-score is 2 SD below.', 'requirements': [], 'coach_questions': [], 'options': [
         {'category': c, 'label': c, 'prompt': c} for c in reversed(list(reports_chat.CATEGORIES))],
-        'proposal': {'make': True, 'name': 'Sensitive HRV', 'description': 'd',
-                     'settings_json': json.dumps({'modules': {'P01/hrv': {'change_rule': 'swc'}}, 'all': {'p_value': 0.05}})}}
-    out = reports_chat.clean(data)
+        'proposal': {'make': True, 'name': 'Sleep story', 'description': 'd',
+                     'steers': [S('compare_recent', value=5, pipeline='P05'), S('graph_trend'), S('stat_direction'),
+                                S('focus_sleep'), S('anova_test'), S('flags_percent', value=500)]}}
+    out = reports_chat.clean(data, {'all': {'threshold_sd': 2.0}, 'addons': ['graph_change_bars']})
     assert [o['category'] for o in out['options']] == list(reports_chat.CATEGORIES)
-    assert out['proposal']['settings'] == {'modules': {'P01/hrv': {'change_rule': 'swc'}}}
-    assert any('p_value' in p for p in out['proposal']['problems'])
-    assert reports_chat.clean({**data, 'proposal': {'make': False, 'name': '', 'description': '', 'settings_json': ''}})['proposal'] is None
+    assert out['proposal']['settings'] == {'all': {'threshold_sd': 2.0}, 'pipelines': {'P05': {'window': 5}},
+                                           'addons': ['graph_trend', 'graph_change_bars', 'stat_direction'], 'focus': ['sleep']}
+    assert any('anova_test' in p for p in out['proposal']['problems']) and any('100' in p for p in out['proposal']['problems'])
+    # no statistics jargon reaches the coach
+    assert 'z-score' not in out['reply'] and 'SD' not in out['reply'] and out['jargon_replaced']
+    # switching off and replacing within one slot
+    off = reports_chat.clean({**data, 'proposal': {'make': True, 'name': 'n', 'description': '', 'steers': [
+        S('graph_change_bars', remove=True), S('flags_big_only')]}}, out['proposal']['settings'])
+    assert off['proposal']['settings']['all'] == {'threshold_sd': 4.0} and 'graph_change_bars' not in off['proposal']['settings']['addons']
+    assert reports_chat.clean({**data, 'proposal': {'make': False, 'name': '', 'description': '', 'steers': []}})['proposal'] is None
+
+
+def test_aspects_cover_every_measure_and_the_engine_draws_the_added_graphs():
+    from backend.atlas import steering
+    assert steering.theme_of('P05', 'sleep', 'sleep.total_sleep_h') == 'sleep'
+    assert steering.theme_of('P06', 'checkin', 'brums.depression') == 'mental_health'
+    assert steering.theme_of('P06', 'checkin', 'dass.stress_raw') == 'stress'
+    assert steering.theme_of('P05', 'wellness', 'wellness.fatigue') == 'fatigue'
+    assert steering.theme_of('P01', 'hrv', 'hrv.rmssd_ms') == 'recovery'
+    assert steering.theme_of('P09', 'injury_screen', 'scr.hop_lsi_pct') == 'injury'
+    assert steering.theme_of('P04', 'strength', 'strength.e1rm_epley_kg') == 'strength_power'
+    assert len(steering.THEMES) >= 12 and all(f'focus_{t}' in steering.STEERS for t in steering.THEMES)
+    # known answers: direction and steadiness
+    assert steering.direction([10, 10.5, 11, 11.5]) == 'rising' and steering.direction([10, 10.1, 9.95]) == 'steady'
+    assert steering.direction([10, 9]) is None
+    lab, pct = steering.steadiness([59, 60, 61])
+    assert lab == 'very steady' and abs(pct - 1.6667) < 1e-3          # SD 1 / mean 60
+    assert steering.best([59, 60, 61], 'better') == 61 and steering.best([59, 60, 61], None) is None
+    rows = [{'metric_id': 'vo2.peak_ml_kg_min', 'label': 'VO2 peak', 'unit': 'ml/kg/min', 'value': 53.0, 'baseline': 60.0,
+             'baseline_low': 57.0, 'baseline_high': 63.0, 'delta_pct': -11.666, 'flag': 'below_personal_range'}]
+    series = {'vo2.peak_ml_kg_min': [('d1', 59.0), ('d2', 60.0), ('d3', 61.0)]}
+    html = steering.render({'addons': ['graph_trend', 'graph_change_bars', 'stat_percent', 'stat_direction', 'stat_best_gap'],
+                            'focus': ['endurance']}, 'P01', 'vo2max', rows, series, {'vo2.peak_ml_kg_min': 'better'})
+    assert '<svg' in html and '-11.7%' in html and 'falling' in html and '-13.1% vs best 61' in html
+    assert 'Endurance and fitness' in html and 'red' in html
+    assert steering.render({}, 'P01', 'vo2max', rows, series) == ''
 
 
 def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
@@ -137,7 +173,8 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
             'reply': 'VO2 peak 53 vs 60 is within 15 % under this version [ref:bassett2000].',
             'requirements': ['A lactate test file to judge threshold changes.'], 'coach_questions': ['q'],
             'options': [{'category': c, 'label': c, 'prompt': c} for c in reports_chat.CATEGORIES],
-            'proposal': {'make': True, 'name': 'MAD', 'description': 'robust', 'settings_json': '{"all": {"spread": "mad"}}'}}}
+            'proposal': {'make': True, 'name': 'MAD', 'description': 'robust',
+                         'steers': [{'id': 'compare_ignore_odd', 'value': 0, 'pipeline': '', 'remove': False}]}}}
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
     monkeypatch.setattr(ai_analysis, 'is_configured', lambda: True)
     r = cli.post(f'/api/v3/versions/{vid}/chat', params={'athlete_id': ath['id']}, json={})
@@ -146,7 +183,7 @@ def test_versions_end_to_end_same_data_different_statistics(cli, monkeypatch):
     assert chat['status'] == 'idle', chat
     ans = chat['turns'][1]
     assert chat['turns'][0]['text'] == reports_chat.START
-    assert ans['proposal']['settings'] == {'all': {'spread': 'mad'}} and ans['proposal']['problems'] == []
+    assert ans['proposal']['settings'] == {**settings, 'all': {'spread': 'mad'}} and ans['proposal']['problems'] == []   # added to this version's choices
     assert ans['numeric_warnings'] == [] and ans['research'] and 'doi.org' in ans['reply_html']
     ctx = seen['ctx']
     assert ctx['version']['name'] == 'Percent rule' and 'P01' in ctx['comparisons_by_pipeline']
@@ -202,7 +239,7 @@ def test_every_team_and_athlete_carries_over_into_every_version(cli, monkeypatch
     def fake(system, messages, schema, max_tokens=16000):
         seen['ctx'] = json.loads(system[1]['text'].split('\n', 1)[1])
         return {'model': 'fake', 'data': {'reply': 'Team view.', 'requirements': [], 'coach_questions': [], 'options': [],
-                                          'proposal': {'make': False, 'name': '', 'description': '', 'settings_json': ''}}}
+                                          'proposal': {'make': False, 'name': '', 'description': '', 'steers': []}}}
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
     monkeypatch.setattr(ai_analysis, 'is_configured', lambda: True)
     assert cli.post(f'/api/v3/versions/{vid}/chat', params={'team_id': t2['id']}, json={}).status_code == 202
@@ -230,3 +267,48 @@ def test_every_team_and_athlete_carries_over_into_every_version(cli, monkeypatch
     # same inputs give the same version report (deduplicated), so check that a version job really ran
     synced = [cli.get(f'/api/v3/jobs/{j["id"]}').json() for j in jobs if j['created_at'] >= cli.get(f'/api/v3/jobs/{job["id"]}').json()['created_at'] and j['id'] != job['id']]
     assert any((j.get('plan') or {}).get('version', {}).get('id') == vid and j['status'] == 'completed' for j in synced), synced
+
+
+def test_side_panel_steering_adds_graphs_and_numbers_to_the_version_reports(cli):
+    team, ath, shelves = _setup(cli)       # SYNTHETIC CPET: baselines 59, 60, 61 ml/kg/min, test 53
+    job = cli.post('/api/v3/jobs', json={'mode': 'athlete', 'target_id': ath['id'], 'pipeline_id': 'P01',
+                                         'module_id': 'vo2max', 'params': {'averaging_s': '30'}}).json()
+    wait(cli, f'/api/v3/jobs/{job["id"]}')
+    cat = cli.get('/api/v3/versions').json()['steering']
+    assert {a['id'] for a in cat['aspects']} >= {'fatigue', 'sleep', 'recovery', 'mental_health', 'stress', 'injury', 'nutrition'}
+    assert 'P01' in next(a for a in cat['aspects'] if a['id'] == 'endurance')['pipelines']
+    v = cli.post('/api/v3/versions', json={'name': 'Endurance story', 'settings': {}}).json()
+    S = lambda i, **k: {'id': i, **k}
+    bad = cli.post(f'/api/v3/versions/{v["id"]}/steer', json={'steers': [S('p_value_test')]})
+    assert bad.status_code == 422
+    out = cli.post(f'/api/v3/versions/{v["id"]}/steer', json={'steers': [
+        S('graph_trend'), S('graph_change_bars'), S('stat_percent'), S('stat_direction'), S('focus_endurance'),
+        S('compare_recent', value=2, pipeline='P01')]}).json()
+    assert out['settings'] == {'pipelines': {'P01': {'window': 2}}, 'focus': ['endurance'],
+                               'addons': ['graph_trend', 'graph_change_bars', 'stat_percent', 'stat_direction']}
+    assert {o['id'] for o in out['on']} == {'graph_trend', 'graph_change_bars', 'stat_percent', 'stat_direction',
+                                            'focus_endurance', 'compare_recent'}
+    assert all('SD' not in line and 'z' not in line.split() for line in out['summary'])
+    run = cli.post(f'/api/v3/versions/{v["id"]}/run', json={}).json()
+    for j in run['jobs']:
+        assert wait(cli, f'/api/v3/jobs/{j["job_id"]}')['status'] == 'completed'
+    reps = [r for r in cli.get('/api/v3/reports', params={'version_id': v['id']}).json()['reports']
+            if r.get('version_id') == v['id'] and r['pipeline_id'] == 'P01']
+    page = cli.get(f'/api/v3/reports/{reps[0]["report_id"]}/html').text
+    assert 'Added by the coach in this version' in page and '<svg' in page and 'Endurance and fitness' in page
+    # switching one off keeps the rest
+    out = cli.post(f'/api/v3/versions/{v["id"]}/steer', json={'steers': [S('graph_trend', remove=True)]}).json()
+    assert 'graph_trend' not in out['settings']['addons'] and out['settings']['focus'] == ['endurance']
+
+
+def test_new_set_of_options_lists_everything_already_shown():
+    """Owner 2026-12-13 05:37Z: a coach who does not like the options asks for a new set that repeats none of them."""
+    shown = {'reply': 'r', 'requirements': [], 'coach_questions': ['Is sleep falling?'],
+             'options': [{'category': 'story', 'label': 'Better story of sleep', 'prompt': 'p'}],
+             'proposal': {'name': 'n', 'description': '', 'steers': [{'id': 'graph_trend'}], 'settings': {}, 'problems': [], 'summary': []}}
+    turns = [{'role': 'user', 'text': reports_chat.START}, {'role': 'assistant', 'data': shown},
+             {'role': 'user', 'text': reports_chat.NEW_SET}]
+    msg = reports_chat.api_messages(turns)[-1]['content']
+    assert msg.startswith(reports_chat.NEW_SET) and 'story: Better story of sleep' in msg
+    assert 'Is sleep falling?' in msg and 'graph_trend' in msg and 'Do not repeat' in msg
+    assert reports_chat.turn_out(turns[-1])['text'] == reports_chat.NEW_SET

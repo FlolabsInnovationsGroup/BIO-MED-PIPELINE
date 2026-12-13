@@ -134,11 +134,17 @@
           <div class="rc-bar"><label class="rc-field">Team or athlete<select id="rc-athlete"><option value="">Choose an athlete</option></select></label>
             <button type="button" class="danger-button small-btn" id="rc-delete" hidden>Delete conversation</button></div>
           <p class="rc-now" id="rc-now"></p>
+          <!-- Plain steering (owner 2026-12-13): the coach builds their own statistics engine, aspect by aspect -->
+          <details class="rc-build" id="rc-build"><summary>Build your statistics <small id="rc-build-count"></small></summary>
+            <div class="rc-aspects"><span class="q-head">STEER BY ASPECT OF PERFORMANCE</span><div id="rc-aspects" class="rc-chips"></div>
+              <div id="rc-aspect-actions" class="rc-aspect-actions" hidden></div></div>
+            <div id="rc-toggles"></div>
+          </details>
           <div class="ai-chat-log" id="rc-log" aria-live="polite"></div>
           <div class="ai-chat-options" id="rc-options"></div>
           <form class="ai-chat-form" id="rc-form">
             <label class="sr-only" for="rc-input">Message</label>
-            <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask for statistics that show fatigue, sleep, recovery…"></textarea>
+            <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask in your own words, for example: show me fatigue more clearly"></textarea>
             <button type="submit" class="primary-button" id="rc-send">Send</button>
           </form>
           <div class="ai-chat-questions" id="rc-questions"></div>

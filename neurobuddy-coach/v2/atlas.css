@@ -142,7 +142,7 @@
 .ai-chat-options,.ai-chat-questions{display:flex;flex-wrap:wrap;gap:6px}
 .ai-chat-options button{background:#1d3340;border:1px solid #3b7381;color:#bfeee5;border-radius:16px;padding:6px 11px;font-size:11px;font-weight:680}
 .ai-chat-questions button{background:transparent;border:1px dashed #4b5472;color:#c8d0e6;border-radius:8px;padding:6px 9px;font-size:11px;text-align:left}
-.ai-chat-questions .q-head,.ai-chat-options .q-head{width:100%;font-size:10px;letter-spacing:1.2px;color:#8f9bbb;font-weight:800}
+.ai-chat-questions .q-head,.ai-chat-options .q-head,.rc-build .q-head{display:block;width:100%;font-size:10px;letter-spacing:1.2px;color:#8f9bbb;font-weight:800}
 .ai-chat-form{display:flex;gap:8px;align-items:flex-end}
 .ai-chat-form textarea{flex:1;background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:9px;font:inherit;font-size:13px;resize:vertical}
 .ai-thinking{font-size:12px;color:var(--muted);font-style:italic}
@@ -387,3 +387,16 @@ body.rw-open{overflow:hidden}
 .rw-brain{position:absolute;inset:0;overflow:auto;padding:16px 20px;background:#121a2e;overscroll-behavior:contain}
 .rw-brain .img-3d-stage{height:min(60vh,560px)}
 .rw-brain .img-3d-info{max-height:min(60vh,560px)}
+
+/* Statistics chat: "Build your statistics" (owner 2026-12-13): plain choices per aspect of performance */
+.rc-build{border:1px solid var(--outline);border-radius:12px;padding:6px 10px;margin:4px 0 8px;background:#161f35}
+.rc-build>summary{cursor:pointer;font-weight:700;font-size:13px}.rc-build>summary small{font-weight:500;color:var(--muted)}
+.rc-build[open]{max-height:46vh;overflow:auto}
+.rc-chips{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 8px}
+.rc-chip{border:1px solid #3a4670;background:#1a2440;color:var(--text);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}
+.rc-chip:hover{border-color:var(--accent)}.rc-chip.on{background:#2f6f5f;border-color:#4fd1c5}.rc-chip.sel{outline:2px solid var(--accent)}
+.rc-chip-wrap{display:inline-flex;align-items:center;gap:3px}.rc-val{width:54px;padding:2px 4px;font-size:12px}
+.rc-aspect-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 8px;padding:8px;border-radius:10px;background:#1a2440}
+.rc-aspect-actions button{border:1px solid #3a4670;background:#22305a;color:var(--text);border-radius:8px;padding:5px 9px;font-size:12px;cursor:pointer}
+.rc-aspect-actions button.on{background:#2f6f5f}
+.ai-chat-options .rc-new-set{border-style:dashed;font-weight:700}

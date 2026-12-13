@@ -1534,7 +1534,7 @@
   const subjQ = () => Object.entries(subj()).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   async function loadVersions() {
     const data = await api('/v3/versions');
-    st.versions = data.versions;
+    st.versions = data.versions; st.steering = data.steering;
     if (!st.versions.some(v => v.id === st.version)) { st.version = 'standard'; store('atlas.version', 'standard'); }
     $('rc-convo').innerHTML = st.versions.map(v => `<option value="${esc(v.id)}"${v.id === st.version ? ' selected' : ''}>${v.id === 'standard' ? 'Standard Atlas (no conversation)' : esc(v.name)}</option>`).join('');
     renderVersionNow();
@@ -1546,7 +1546,59 @@
       : `The site shows <strong>${esc(v.name)}</strong>: ${esc(v.summary.join('; '))}.`;
     $('rc-tab-version').textContent = std ? '' : ' · ' + v.name;
     $('rc-delete').hidden = std;
+    renderBuild();
   }
+  // "Build your statistics" (owner 2026-12-13 05:13Z / 05:18Z): plain choices, a family per aspect of performance.
+  // Every choice is one the engine runs (the server checks it); toggling it saves this version and rebuilds its reports.
+  const FLAG_WORDS = {above_personal_range: 'well above usual', below_personal_range: 'well below usual', within_range_higher: 'a little above usual',
+    within_range_lower: 'a little below usual', within_range: 'at usual', hidden: 'hidden', descriptive: 'shown only',
+    not_established: 'not enough sessions yet', no_variance: 'no change in earlier sessions', not_available: 'no value'};
+  const flagWords = f => FLAG_WORDS[f] || (f || '').replaceAll('_', ' ');
+  function renderBuild() {
+    const cat = st.steering; if (!cat) return;
+    const v = currentVersion(), on = v.on || [], all = v.settings?.all || {};
+    // the two Standard choices show as on while nothing else fills their slot for every pipeline
+    const isOn = id => on.find(o => o.id === id) || (id === 'compare_usual' && !all.window && {id})
+      || (id === 'flags_balanced' && !('threshold_sd' in all) && !all.change_rule && {id});
+    const aspect = st.rcAspect;
+    $('rc-build-count').textContent = on.length ? `· ${on.length} choice(s) added` : '· nothing added yet';
+    $('rc-aspects').innerHTML = cat.aspects.map(a => `<button type="button" class="rc-chip${aspect === a.id ? ' sel' : ''}${isOn('focus_' + a.id) ? ' on' : ''}" data-rc-aspect="${esc(a.id)}" title="${a.pipelines.length ? 'From ' + esc(a.pipelines.join(', ')) : 'No pipeline measures this yet'}">${esc(a.label)}</button>`).join('');
+    const A = cat.aspects.find(a => a.id === aspect);
+    $('rc-aspect-actions').hidden = !A;
+    if (A) {
+      const who = () => $('rc-athlete').selectedOptions[0]?.textContent || 'this athlete';
+      $('rc-aspect-actions').innerHTML = `<strong>${esc(A.label)}</strong>${A.pipelines.length ? ` <small>(from ${esc(A.pipelines.join(', '))})</small>` : ' <small>(no pipeline measures this yet)</small>'}
+        <button type="button" data-rc-ask="${esc(`Suggest a set of graphs and numbers that tell a better story of ${A.label.toLowerCase()} for ${who()}.`)}">📈 Graphs and numbers that tell its story</button>
+        <button type="button" data-rc-ask="${esc(`Suggest a different way to compare ${who()}'s earlier sessions with the test for ${A.label.toLowerCase()}.`)}">⚖ A different way to compare it</button>
+        <button type="button" data-rc-steer="focus_${esc(A.id)}"${isOn('focus_' + A.id) ? ' class="on"' : ''}>★ ${isOn('focus_' + A.id) ? 'Shown first (press to undo)' : 'Show it first'}</button>`;
+    }
+    const groups = ['compare', 'graph', 'stat'];
+    $('rc-toggles').innerHTML = groups.map(g => `<span class="q-head">${esc(cat.groups[g].toUpperCase())}</span><div class="rc-chips">` + cat.steers.filter(x => x.group === g).map(x => {
+      const o = isOn(x.id);
+      const val = x.value ? ` <input type="number" class="rc-val" data-rc-val="${esc(x.id)}" min="${x.value.min}" max="${x.value.max}" step="${x.value.integer ? 1 : 0.5}" value="${o?.value ?? x.value.default}" aria-label="${esc(x.value.label)}">` : '';
+      return `<span class="rc-chip-wrap"><button type="button" class="rc-chip${o ? ' on' : ''}" data-rc-steer="${esc(x.id)}" title="${esc(x.explain)}">${o ? '✓ ' : ''}${esc(x.label)}${o?.pipeline ? ' (' + esc(o.pipeline) + ')' : ''}</button>${val}</span>`;
+    }).join('') + '</div>').join('') + '<p class="helper">Hover a choice to see what it does. Choices apply to every team and athlete in this conversation; the Standard Atlas never changes.</p>';
+  }
+  async function steer(id) {
+    const spec = st.steering.steers.find(x => x.id === id); if (!spec) return;
+    if (st.version === 'standard') await newConversation();      // a choice starts a conversation = its own version
+    const v = currentVersion(), was = (v.on || []).find(o => o.id === id);
+    const input = document.querySelector(`[data-rc-val="${CSS.escape(id)}"]`);
+    const value = input ? +input.value : null;
+    // a "compare" choice that is on with another number is updated, not switched off
+    const remove = !!was && !(spec.value && value != null && value !== was.value);
+    await post(`/v3/versions/${encodeURIComponent(v.id)}/steer`, {steers: [{id, value, remove}]});
+    const r = await post(`/v3/versions/${encodeURIComponent(v.id)}/run`, {});
+    await loadVersions();
+    notify(`${remove ? 'Removed' : 'Added'}: ${spec.label}. ${r.jobs.length} report(s) of "${currentVersion().name}" are being rebuilt.`, 'success');
+    await loadReports();
+  }
+  $('rc-build').addEventListener('click', e => {
+    const a = e.target.closest('[data-rc-aspect]'), s2 = e.target.closest('[data-rc-steer]'), q = e.target.closest('[data-rc-ask]');
+    if (a) { st.rcAspect = st.rcAspect === a.dataset.rcAspect ? null : a.dataset.rcAspect; return renderBuild(); }
+    if (s2) return safe(() => steer(s2.dataset.rcSteer));
+    if (q) { if (!$('rc-athlete').value) return notify('Choose a team or an athlete first.', 'error'); return safe(() => sendRC(q.dataset.rcAsk)); }
+  });
   function fillAthletes() {
     const sel = $('rc-athlete'), open = st.reports?.reports.find(r => r.report_id === st.openReport);
     const keep = sel.value || open?.athlete_id || st.last.rcAthlete || '';
@@ -1581,7 +1633,7 @@
     await loadReports(); await loadRC(true);
   }
   $('rc-convo').addEventListener('change', () => safe(() => switchVersion($('rc-convo').value)));
-  $('rc-athlete').addEventListener('change', () => safe(async () => { remember({rcAthlete: $('rc-athlete').value}); renderRC(); if (st.rc && !st.rc.turns.length) await loadRC(true); }));
+  $('rc-athlete').addEventListener('change', () => safe(async () => { remember({rcAthlete: $('rc-athlete').value}); renderRC(); renderBuild(); if (st.rc && !st.rc.turns.length) await loadRC(true); }));
   async function newConversation() {
     const v = await post('/v3/versions', {});
     await loadVersions(); await switchVersion(v.id);
@@ -1611,12 +1663,14 @@
   function proposalHTML(p, i) {
     if (!p) return '';
     const ok = !p.problems.length;
+    const label = x => esc(x.label) + (x.value ? ` (${esc(x.value)})` : '') + (x.pipeline ? ` for ${esc(x.pipeline)}` : '');
     return `<div class="rc-proposal"><strong>Suggested change to this version: ${esc(p.name)}</strong>${p.description ? `<p>${esc(p.description)}</p>` : ''}
-      <ul>${p.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <ul>${(p.steers || []).map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${label(x)}</li>`).join('') || p.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       ${p.problems.length ? `<p class="warning-text">The Atlas cannot run: ${esc(p.problems.join(' '))}</p>` : ''}
       <div class="rc-preview" id="rc-preview-${i}"></div>
-      <div class="actions"><button type="button" class="secondary-button small-btn" data-rc-preview="${i}"${ok ? '' : ' disabled'}>Preview what it flags</button>
-      <button type="button" class="primary-button small-btn" data-rc-apply="${i}"${ok ? '' : ' disabled'}>Apply to this version</button></div></div>`;
+      <div class="actions"><button type="button" class="secondary-button small-btn" data-rc-preview="${i}"${ok ? '' : ' disabled'}>Preview what changes</button>
+      <button type="button" class="primary-button small-btn" data-rc-apply="${i}"${ok ? '' : ' disabled'}>Apply to this version</button>
+      <button type="button" class="secondary-button small-btn" data-rc-ask="${esc(RC_NEW_SET)}">↻ Suggest a different set</button></div></div>`;
   }
   function renderRC() {
     const c = st.rc, log = $('rc-log'), aid = $('rc-athlete').value, std = st.version === 'standard';
@@ -1627,12 +1681,12 @@
     if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
     if (std && !c.turns.length) {
       log.innerHTML = '<p class="helper">Ask a question or press "+ New conversation". Each conversation is its own version of the Atlas: the same site, teams, athletes and AI analysis, with the statistics you steer it to. Pick it again later from the dropdown to open the site in that version.</p>';
-      $('rc-options').innerHTML = '<span class="q-head">STEER THE STATISTICS</span>' + ['Which statistics would show fatigue more clearly here?', 'Which statistics would give clearer context on sleep and recovery?', 'How solid are the baselines, and how would you compare them differently?', 'What can the Atlas not tell me yet, and what data would it need?'].map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('');
+      $('rc-options').innerHTML = '<span class="q-head">STEER THE STATISTICS</span>' + ['Which graphs and numbers would tell a better story of fatigue here?', 'Which graphs and numbers would tell a better story of sleep and recovery?', 'Show me a different way to compare the earlier sessions with the test.', 'What can the Atlas not show me yet, and what would it need?'].map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('');
       $('rc-questions').innerHTML = ''; return;
     }
     let n = 0;
     log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start the breakdown.')).map(t => {
-      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text)}${t.athlete ? `<small class="rc-who">about ${esc(t.athlete)}</small>` : ''}</div>`;
+      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text === RC_NEW_SET ? '↻ Show me a new set of options' : t.text)}${t.athlete ? `<small class="rc-who">about ${esc(t.athlete)}</small>` : ''}</div>`;
       const i = n++;
       return `<div class="ai-msg assistant">${t.reply_html}
         ${t.requirements?.length ? `<div class="rc-req"><strong>What this needs that the Atlas does not have yet</strong><ul>${t.requirements.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
@@ -1646,9 +1700,11 @@
     log.scrollTop = log.scrollHeight;
     st.rcProposals = c.turns.filter(t => t.role === 'assistant').map(t => t.proposal);
     const last = [...c.turns].reverse().find(t => t.role === 'assistant');
-    $('rc-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE STATISTICS</span>' + last.options.map(o => `<button type="button" data-rc-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('') : '';
+    $('rc-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE STATISTICS</span>' + last.options.map(o => `<button type="button" data-rc-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('')
+      + `<button type="button" class="rc-new-set" data-rc-ask="${esc(RC_NEW_SET)}" title="Not what you want? Claude suggests a fresh set that does not repeat these">↻ Show me a new set of options</button>` : '';
     $('rc-questions').innerHTML = last && !busy && last.coach_questions.length ? '<span class="q-head">QUESTIONS A COACH COULD ASK</span>' + last.coach_questions.map(q => `<button type="button" data-rc-ask="${esc(q)}">${esc(q)}</button>`).join('') : '';
   }
+  const RC_NEW_SET = 'Show me a new set of options.';   // the server expands it with everything already shown
   async function sendRC(text) {
     text = (text || '').trim(); const aid = $('rc-athlete').value; if (!text || !aid) return;
     if (st.version === 'standard') await newConversation();      // the first message starts a new conversation = version
@@ -1665,13 +1721,16 @@
   $('rc-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => sendRC($('rc-input').value)); } });
   for (const id of ['rc-options', 'rc-questions']) $(id).addEventListener('click', e => { const b = e.target.closest('[data-rc-ask]'); if (b) safe(() => sendRC(b.dataset.rcAsk)); });
   $('rc-log').addEventListener('click', e => {
-    const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]');
+    const pv = e.target.closest('[data-rc-preview]'), ap = e.target.closest('[data-rc-apply]'), nq = e.target.closest('[data-rc-ask]');
+    if (nq) return safe(() => sendRC(nq.dataset.rcAsk));
     if (pv) return safe(async () => {
       const p = st.rcProposals[+pv.dataset.rcPreview];
       const r = await post('/v3/versions/preview', {...subj(), settings: p.settings});
       const fmt = x => x == null ? '–' : (typeof x === 'number' ? +x.toPrecision(5) : x);
-      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Flagged metrics${subj().team_id ? ' across the team' : ' for this athlete'}: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} with this change (${r.compared} comparisons).</p>`
-        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Metric</th><th>Test</th><th>Standard</th><th>With this change</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${x.athlete && subj().team_id ? esc(x.athlete) + ' · ' : ''}${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc((x.standard.flag || '').replaceAll('_', ' '))}</td><td>${esc((x.version.flag || '').replaceAll('_', ' '))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No flag changes for this athlete.</p>');
+      const adds = (p.steers || []).filter(x => !x.remove && !x.id.startsWith('compare_') && !x.id.startsWith('flags_'));
+      $('rc-preview-' + pv.dataset.rcPreview).innerHTML = `<p>Measures marked well above or below usual${subj().team_id ? ' across the team' : ' for this athlete'}: ${r.flagged_standard} in the Standard Atlas, ${r.flagged_version} with this change (${r.compared} measures).</p>`
+        + (adds.length ? `<p>After Apply, every report of this version also shows: ${adds.map(x => esc(x.label.toLowerCase())).join(', ')}.</p>` : '')
+        + (r.changed.length ? `<div class="table-scroll"><table class="metrics-table"><thead><tr><th>Measure</th><th>Test</th><th>Standard</th><th>With this change</th></tr></thead><tbody>${r.changed.map(x => `<tr><td>${x.athlete && subj().team_id ? esc(x.athlete) + ' · ' : ''}${esc(x.pipeline_id)} ${esc(x.label)}</td><td>${fmt(x.value)} ${esc(x.unit || '')}</td><td>${esc(flagWords(x.standard.flag))}</td><td>${esc(flagWords(x.version.flag))}${x.version.note ? ' · ' + esc(x.version.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p>No measure changes its reading.</p>');
     });
     if (ap) return safe(async () => {
       const p = st.rcProposals[+ap.dataset.rcApply], v = currentVersion();
