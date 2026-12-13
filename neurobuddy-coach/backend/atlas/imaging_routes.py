@@ -11,7 +11,7 @@ from fastapi import File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import anatomy, baseline, imaging, registry, segmenters
+from . import anatomy, brain_timeline, baseline, imaging, registry, segmenters
 
 UUID = re.compile(r'^[0-9a-fA-F-]{36}$')
 MAX_SCAN_BYTES = 512 * 1024 * 1024
@@ -204,6 +204,15 @@ def install(router, ctx):
         if not jp.is_file():
             raise HTTPException(409, anatomy.status().get('error') or 'The 3D anatomy is still being prepared.')
         return json.loads(jp.read_text(encoding='utf-8'))
+
+    @router.get('/imaging/brain-timeline/{report_id}')
+    def brain_timeline_route(report_id: str, start: bool = True):
+        """Brain activity over the course of one EEG test's testing recording (window by window vs the baselines)."""
+        if len(report_id) > 120:
+            raise HTTPException(404, 'EEG comparison not found.')
+        src = ctx.eeg_source(report_id)
+        return brain_timeline.get(report_id, src['job_dir'], src['task'], src['test_report'], src['base_reports'],
+                                  src['candidates'], start=start)
 
     @router.get('/imaging/anatomy/{scene}/mesh')
     def anatomy_mesh(scene: str):

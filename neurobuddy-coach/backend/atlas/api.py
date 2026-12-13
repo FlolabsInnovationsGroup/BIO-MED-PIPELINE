@@ -2325,8 +2325,39 @@ def install(app, base):
             out.append({**r, 'evidence': rows})
         return out
 
+    def _eeg_source(report_id):
+        """For the 3D brain timeline: one P02 comparison's folder, test, its reports and the athlete's stored files."""
+        with database() as db:
+            r = next((x for x in _eeg_reports(db) if x['report_id'] == report_id and x['role'] == 'comparison'), None)
+            if r is None:
+                raise HTTPException(404, 'EEG comparison not found.')
+            row = db.execute('SELECT result FROM jobs WHERE id=?', (r['job_id'],)).fetchone()
+            recs = [dict(x) for x in db.execute('SELECT * FROM recordings WHERE athlete_id=?', (r['athlete_id'],))]
+        result = json.loads(row['result']) if row and row['result'] else {}
+        if result.get('mode') == 'team':
+            result = next((m.get('result') or {} for m in result.get('members') or [] if m.get('athlete_id') == r['athlete_id']), {})
+        items = result.get('individual') or []
+        tests = [i['result'] for i in items if i.get('classification') == 'testing' and isinstance(i.get('result'), dict)]
+        bases = [i['result'] for i in items if i.get('classification') == 'baseline' and isinstance(i.get('result'), dict)]
+        if not tests:
+            raise HTTPException(409, 'This comparison has no testing recording report.')
+        job_dir = (base.REPORTS / r['job_id'] / (r.get('_folder') or '')).resolve()
+        if not job_dir.is_relative_to(base.REPORTS.resolve()):
+            raise HTTPException(400, 'Unsafe report folder.')
+        files = []
+        for rec in recs:
+            try:
+                folder = base.recording_path(rec)
+            except ValueError:
+                continue
+            if rec.get('source_name'):
+                files.append(folder / rec['source_name'])
+        return {'job_dir': job_dir, 'task': (r.get('submodule') or 'unspecified').lower(), 'test_report': tests[-1],
+                'base_reports': bases, 'candidates': files}
+
     _purge_imaging = imaging_routes.install(router, SimpleNamespace(
-        database=database, LOCK=LOCK, must=must, now=base.now, root=ROOT, latest_reports=_latest_reports))
+        database=database, LOCK=LOCK, must=must, now=base.now, root=ROOT, latest_reports=_latest_reports,
+        eeg_source=_eeg_source))
 
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.

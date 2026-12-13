@@ -60,7 +60,7 @@
   $('img-athlete').addEventListener('change', () => safe(() => openAthlete($('img-athlete').value)));
 
   async function openAthlete(id) {
-    if (st.athlete !== id) { st.scan = null; st.sel = {kind: 'region', id: 'brain'}; T.picked = {}; T.stat = {}; }
+    if (st.athlete !== id) { st.scan = null; st.sel = {kind: 'region', id: 'brain'}; T.picked = {}; T.stat = {}; T.mode = {}; T.tl = {}; T.frame = {}; T.band = {}; T.stage = {}; }
     st.athlete = id; remember();
     st.map = await api(`/v3/imaging/athletes/${id}/map`);
     $('img-body').hidden = false;
@@ -335,12 +335,18 @@
   // ------------------------------------------------------------------ 3D brain (reference model), one per EEG test
   // Owner 2026-12-13: Sleep and Wakefulness settings; one brain per test the athlete has (sleep; oddball, motor
   // imagery, unspecified), each labelled with its test. Colours are the pipelines' own flags (anatomy.py).
-  const T = {views: [], state: 'sleep', picked: {}, stat: {}, poll: null, auto: true};
+  const T = {views: [], state: 'sleep', picked: {}, stat: {}, poll: null, auto: true,
+             mode: {}, tl: {}, frame: {}, band: {}, stage: {}, timer: {}, tpoll: {}};
+  const USUAL_BAND = {sleep: 'delta', motor: 'beta', oddball: 'alpha', unspecified: 'alpha'};
   const RANK = {outside: 3, within: 2, descriptive: 1, none: 0};
   function waitFor3d() {
     return window.AtlasAnatomy3D ? Promise.resolve() : new Promise(res => window.addEventListener('atlas-anatomy3d-ready', res, {once: true}));
   }
-  function clear3d() { T.views.forEach(v => { try { v.dispose(); } catch (e) { /* already gone */ } }); T.views = []; }
+  function clear3d() {
+    Object.values(T.timer).forEach(clearInterval); T.timer = {};
+    Object.values(T.tpoll).forEach(clearTimeout); T.tpoll = {};
+    T.views.forEach(v => { try { v.dispose(); } catch (e) { /* already gone */ } }); T.views = [];
+  }
   function msg3d(text) { clear3d(); $('img-3d-brains').innerHTML = `<p class="helper" id="img-3d-msg">${esc(text)}</p>`; }
   function lightFor(brain, stat) {          // the worst flag per part, for one statistic or all ('' = largest change)
     if (brain.kind === 'structure') return brain.parts;
@@ -361,6 +367,77 @@
     return out;
   }
   const statOf = b => T.stat[b.report_id] ?? b.default_stat ?? '';
+  const modeOf = b => T.mode[b.report_id] || 'whole';
+  const clock = s => `${Math.floor(s / 3600) ? Math.floor(s / 3600) + ':' : ''}${String(Math.floor(s / 60) % 60).padStart(Math.floor(s / 3600) ? 2 : 1, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  function framesOf(b) {                   // the windows shown: all, or one sleep stage
+    const tl = T.tl[b.report_id]; if (!tl) return [];
+    const st = T.stage[b.report_id] || '';
+    return tl.starts.map((_, k) => k).filter(k => !st || tl.stages?.[k] === st);
+  }
+  function lightTime(b) {                  // one window: each electrode's z against the baselines, worst per part
+    const tl = T.tl[b.report_id], band = T.band[b.report_id], k = T.frame[b.report_id] ?? 0, out = {};
+    if (!tl) return out;
+    tl.channels.forEach((c, j) => {
+      const z = tl.z[band][k]?.[j];
+      if (z === null || z === undefined) return;
+      const row = {label: `${c.name}: ${band} (relative power, %)`, metric_id: band, value: tl.value[band][k][j], z,
+                   status: Math.abs(z) >= tl.z_outside ? 'outside' : 'within', why: `Electrode ${c.name}, ${clock(tl.starts[k])} to ${clock(tl.starts[k] + tl.window_s)}.`};
+      for (const p of c.parts) {
+        const s = out[p] ||= {status: 'none', z: null, rows: []};
+        s.rows.push(row);
+        if (RANK[row.status] > RANK[s.status] || (RANK[row.status] === RANK[s.status] && Math.abs(z) > Math.abs(s.z || 0))) { s.status = row.status; s.z = z; }
+      }
+    });
+    return out;
+  }
+  async function loadTimeline(i, b) {
+    const ctl = document.querySelector(`[data-tctl="${i}"]`); if (!ctl) return;
+    clearTimeout(T.tpoll[b.report_id]);
+    if (!T.tl[b.report_id]) {
+      const r = await api(`/v3/imaging/brain-timeline/${encodeURIComponent(b.report_id)}`);
+      if (r.status === 'unavailable') { ctl.innerHTML = `<span class="helper">${esc(r.reason)}</span>`; return; }
+      if (r.status !== 'ready') {
+        ctl.innerHTML = `<span class="helper">Working out activity window by window from the original files${b.test === 'sleep' ? ' (a full night takes a minute or two)' : ''}…</span>`;
+        T.tpoll[b.report_id] = setTimeout(() => safe(() => loadTimeline(i, b)), 4000); return;
+      }
+      T.tl[b.report_id] = r;
+      T.band[b.report_id] ||= r.bands.includes(USUAL_BAND[b.test]) ? USUAL_BAND[b.test] : r.bands[0];
+      T.frame[b.report_id] = 0;
+    }
+    const tl = T.tl[b.report_id];
+    const stages = tl.stages ? [...new Set(tl.stages.filter(Boolean))] : [];
+    const order = ['W', 'N1', 'N2', 'N3', 'REM'], NAME = {W: 'Awake', N1: 'N1 (light)', N2: 'N2', N3: 'N3 (deep)', REM: 'REM'};
+    ctl.innerHTML = `<label>Band <select data-tband="${i}">${tl.bands.map(x => `<option value="${x}" ${x === T.band[b.report_id] ? 'selected' : ''}>${x}${x === USUAL_BAND[b.test] ? ' (usual for this test)' : ''}</option>`).join('')}</select></label>
+      ${stages.length ? `<label>Sleep stage <select data-tstage="${i}"><option value="">Whole night</option>${order.filter(x => stages.includes(x)).map(x => `<option value="${x}" ${T.stage[b.report_id] === x ? 'selected' : ''}>${NAME[x]}</option>`).join('')}</select></label>` : ''}
+      <button type="button" class="secondary-button small-btn" data-tplay="${i}">${T.timer[b.report_id] ? 'Pause' : 'Play'}</button>
+      <input type="range" min="0" value="0" data-tslider="${i}" aria-label="Time in the recording"><span class="helper" data-tlabel="${i}"></span>`;
+    syncSlider(i, b);
+  }
+  function syncSlider(i, b) {
+    const fr = framesOf(b), tl = T.tl[b.report_id], sl = document.querySelector(`[data-tslider="${i}"]`); if (!sl || !tl) return;
+    if (!fr.includes(T.frame[b.report_id])) T.frame[b.report_id] = fr[0] ?? 0;
+    sl.max = Math.max(0, fr.length - 1); sl.value = Math.max(0, fr.indexOf(T.frame[b.report_id]));
+    const k = T.frame[b.report_id];
+    document.querySelector(`[data-tlabel="${i}"]`).textContent = fr.length
+      ? `${clock(tl.starts[k])} to ${clock(tl.starts[k] + tl.window_s)} of ${clock(tl.duration_s)}${tl.stages?.[k] ? ` · ${tl.stages[k]}` : ''} · step ${fr.indexOf(k) + 1} of ${fr.length}`
+      : 'No windows of this stage.';
+    paintCard(i, b);
+  }
+  function togglePlay(i, b) {
+    const id = b.report_id;
+    if (T.timer[id]) { clearInterval(T.timer[id]); delete T.timer[id]; }
+    else {
+      const fr = framesOf(b); if (!fr.length) return;
+      const step = Math.max(1, Math.ceil(fr.length / 150));          // a whole file plays in about a minute
+      T.timer[id] = setInterval(() => {
+        const f = framesOf(b), pos = f.indexOf(T.frame[id]);
+        if (pos + step >= f.length) { clearInterval(T.timer[id]); delete T.timer[id]; T.frame[id] = f[f.length - 1]; syncSlider(i, b);
+          const btn = document.querySelector(`[data-tplay="${i}"]`); if (btn) btn.textContent = 'Play'; return; }
+        T.frame[id] = f[pos + step]; syncSlider(i, b);
+      }, 400);
+    }
+    const btn = document.querySelector(`[data-tplay="${i}"]`); if (btn) btn.textContent = T.timer[id] ? 'Pause' : 'Play';
+  }
   function brainsFor(state) {
     const a = st.map.anatomy;
     return state === 'structure' ? (a.structure ? [a.structure] : []) : a.states[state].brains;
@@ -393,6 +470,7 @@
     host.innerHTML = list.map((b, i) => `<article class="img-3d-card" data-i="${i}">
         <header><h3>${esc(b.label)}</h3><span class="helper">${esc([b.date, b.title].filter(Boolean).join(' · '))}</span>
           ${b.stats?.length ? `<label class="img-3d-stat">EEG statistic <select data-stat="${i}"><option value="" ${statOf(b) === '' ? 'selected' : ''}>Largest change of any statistic</option>${b.stats.map(s => `<option value="${esc(s)}" ${statOf(b) === s ? 'selected' : ''}>${esc(s)}${s === b.default_stat ? ' (usual for this test)' : ''}</option>`).join('')}</select></label>` : ''}</header>
+        ${b.kind === 'eeg' && !b.message ? `<div class="img-3d-time" data-time="${i}"><div class="img-3d-modes" role="tablist"><button type="button" class="secondary-button small-btn ${modeOf(b) === 'whole' ? 'active' : ''}" data-tmode="whole" data-i="${i}">Whole recording</button><button type="button" class="secondary-button small-btn ${modeOf(b) === 'time' ? 'active' : ''}" data-tmode="time" data-i="${i}">Over time</button></div><div class="img-3d-tctl" data-tctl="${i}"></div></div>` : ''}
         <div class="img-3d-grid"><div class="img-3d-stage" data-stage="${i}"></div><aside class="img-3d-info" data-info="${i}" aria-live="polite"></aside></div></article>`).join('') + extra;
     await waitFor3d();
     for (const [i, b] of list.entries()) {
@@ -403,22 +481,27 @@
       await view.show('brain', lightFor(b, statOf(b)));
       view.setSeeThrough($('img-3d-see').checked);
       paintCard(i, b);
+      if (b.kind === 'eeg' && modeOf(b) === 'time') safe(() => loadTimeline(i, b));
     }
     const attrib = T.views[0]?.data?.meta?.attribution;
     $('img-3d-attrib').textContent = `Opens seen from above like a scalp map: front at the top, the athlete's left on the left. Drag to rotate, scroll to zoom, click a part to see what lit it up. ${attrib || ''}`;
   }
   function paintCard(i, b) {
     const view = T.views[i]; if (!view) return;
-    const lit = lightFor(b, statOf(b));
+    const timeMode = b.kind === 'eeg' && modeOf(b) === 'time' && T.tl[b.report_id];
+    const lit = timeMode ? lightTime(b) : lightFor(b, statOf(b));
     view.paint(lit);
     const key = T.picked[b.report_id || 'mri'];
     const litKeys = Object.keys(lit).filter(k => lit[k].status !== 'none');
     let body = b.message ? `<p class="helper">${esc(b.message)}</p>` : '';
     const stat = statOf(b);
-    if (b.kind === 'eeg' && !b.message) body += `<p class="helper">Showing ${stat ? `<strong>${esc(stat)}</strong>` : '<strong>the largest change of any statistic</strong>'}${stat && stat === b.default_stat && b.default_why ? `. ${esc(b.default_why)}` : ''}</p>`;
+    if (timeMode) {
+      const tl = T.tl[b.report_id], k = T.frame[b.report_id];
+      body += `<p class="helper">Showing <strong>${esc(T.band[b.report_id])}</strong> from ${clock(tl.starts[k])} to ${clock(tl.starts[k] + tl.window_s)}${tl.stages?.[k] ? ` (${esc(tl.stages[k])})` : ''}, compared with ${tl.baseline_recordings} baseline recordings${tl.stages ? ' (same sleep stage)' : ''}. Red or blue: |z| of ${tl.z_outside} or more.</p><p class="img-3d-note">${esc(tl.note)}</p>`;
+    } else if (b.kind === 'eeg' && !b.message) body += `<p class="helper">Showing ${stat ? `<strong>${esc(stat)}</strong>` : '<strong>the largest change of any statistic</strong>'}${stat && stat === b.default_stat && b.default_why ? `. ${esc(b.default_why)}` : ''}</p>`;
     if (key) body += `<h4>${esc(view.partLabel(key))}</h4>${lightRows(lit[key]?.rows)}`;
     else if (litKeys.length) body += `<p class="helper">Lit up: ${litKeys.map(k => esc(view.partLabel(k))).join(', ')}. Click a part for the values behind it.</p>`;
-    else if (!b.message) body += '<p class="helper">Nothing lights up for this statistic.</p>';
+    else if (!b.message) body += `<p class="helper">${timeMode ? 'Nothing measured in this window.' : 'Nothing lights up for this statistic.'}</p>`;
     if (b.unplaced?.length) body += `<p class="helper">Not on a standard 10-20 position, so not drawn: ${esc(b.unplaced.join(', '))}.</p>`;
     document.querySelector(`[data-info="${i}"]`).innerHTML = body;
   }
@@ -433,7 +516,28 @@
     const b = e.target.closest('[data-3d]'); if (!b) return;
     T.state = b.dataset['3d']; T.auto = false; safe(render3d);
   });
+  document.addEventListener('click', e => {
+    const m = e.target.closest?.('[data-tmode]'), p = e.target.closest?.('[data-tplay]');
+    if (!(m || p) || !st.map) return;
+    const i = Number((m || p).dataset.i ?? p.dataset.tplay), b = brainsFor(T.state)[i]; if (!b) return;
+    if (p) { togglePlay(i, b); return; }
+    T.mode[b.report_id] = m.dataset.tmode;
+    document.querySelectorAll(`[data-tmode][data-i="${i}"]`).forEach(x => x.classList.toggle('active', x === m));
+    if (m.dataset.tmode === 'time') safe(() => loadTimeline(i, b));
+    else { clearInterval(T.timer[b.report_id]); delete T.timer[b.report_id]; document.querySelector(`[data-tctl="${i}"]`).innerHTML = ''; paintCard(i, b); }
+  });
+  document.addEventListener('input', e => {
+    const sl = e.target.closest?.('[data-tslider]'); if (!sl || !st.map) return;
+    const i = Number(sl.dataset.tslider), b = brainsFor(T.state)[i];
+    T.frame[b.report_id] = framesOf(b)[Number(sl.value)] ?? 0; syncSlider(i, b);
+  });
   document.addEventListener('change', e => {
+    const bd = e.target.closest?.('[data-tband]'), sg = e.target.closest?.('[data-tstage]');
+    if ((bd || sg) && st.map) {
+      const i = Number((bd || sg).dataset.tband ?? sg.dataset.tstage), b = brainsFor(T.state)[i];
+      if (bd) T.band[b.report_id] = bd.value; else T.stage[b.report_id] = sg.value;
+      syncSlider(i, b); return;
+    }
     const sel = e.target.closest?.('[data-stat]'); if (!sel || !st.map) return;
     const i = Number(sel.dataset.stat), b = brainsFor(T.state)[i];
     T.stat[b.report_id] = sel.value; paintCard(i, b);
