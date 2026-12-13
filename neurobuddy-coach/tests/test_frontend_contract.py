@@ -110,3 +110,8 @@ def test_imaging_tab_elements_exist():
     assert 'data-view="imaging"' in page and 'id="view-imaging"' in page and 'src="v2/imaging.js"' in page
     for el in set(re.findall(r"\$\('(img-[a-z-]+)'\)", script)):
         assert f'id="{el}"' in page or f'id="{el}"' in script or f"'img-o-' + k" in script, el
+    # 3D anatomy (BodyParts3D CC BY 4.0, three.js MIT): module script, vendored renderer and its licence
+    three = source("v2/anatomy3d.js")
+    assert 'type="module" src="v2/anatomy3d.js"' in page and "./vendor/three-atlas.min.js" in three
+    assert (ROOT / "v2" / "vendor" / "three-atlas.min.js").is_file() and (ROOT / "v2" / "vendor" / "three-LICENSE.txt").is_file()
+    assert all(f'data-3d="{s}"' in page for s in ("brain", "heart", "body"))

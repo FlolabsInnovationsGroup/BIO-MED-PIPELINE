@@ -13,6 +13,7 @@
   <script defer src="v2/app.js"></script>
   <script defer src="v2/atlas.js"></script>
   <script defer src="v2/imaging.js"></script>
+  <script type="module" src="v2/anatomy3d.js"></script>
 </head>
 <body>
   <!-- Entry (owner 2026-12-09): coach dashboard or athlete Atlas. No login (owner decision): a choice, not an account. -->
@@ -255,6 +256,13 @@
         <p class="img-notice" id="img-notice"></p>
         <div id="img-empty" class="panel" hidden></div>
         <div id="img-body" hidden>
+          <section class="panel img-3d-panel" aria-labelledby="img-3d-title"><div class="eyebrow">3D ANATOMY · REFERENCE MODEL · RESEARCH USE ONLY</div>
+            <div class="img-3d-head"><h2 id="img-3d-title">Brain, heart and body in 3D</h2>
+              <div class="img-3d-tabs" role="tablist"><button type="button" class="secondary-button small-btn active" data-3d="brain" role="tab">Brain</button><button type="button" class="secondary-button small-btn" data-3d="heart" role="tab">Heart</button><button type="button" class="secondary-button small-btn" data-3d="body" role="tab">Body</button></div>
+              <label class="img-3d-see"><input type="checkbox" id="img-3d-see"> See through the cortex</label></div>
+            <div class="img-3d-grid"><div class="img-3d-stage" id="img-3d-stage"><p class="helper" id="img-3d-msg">Loading the 3D anatomy…</p></div>
+              <aside class="img-3d-info" id="img-3d-info" aria-live="polite"></aside></div>
+            <p class="helper" id="img-3d-attrib">Drag to rotate, scroll to zoom, click a part to see what lit it up.</p></section>
           <div class="img-maps">
             <section class="panel img-map-panel" aria-labelledby="img-brain-title"><div class="eyebrow">BRAIN AND MIND</div><h2 id="img-brain-title">Brain</h2>
               <label class="field atlas-inline-field">EEG statistic<select id="img-eeg-metric"></select></label>

@@ -199,7 +199,7 @@ def install(router, ctx):
             raise HTTPException(404, 'Unknown scene.')
         jp, _ = anatomy.scene_paths(scene)
         if not jp.is_file():
-            raise HTTPException(409, anatomy.ensure_started().get('error') or 'The 3D anatomy is still being prepared.')
+            raise HTTPException(409, anatomy.status().get('error') or 'The 3D anatomy is still being prepared.')
         return json.loads(jp.read_text(encoding='utf-8'))
 
     @router.get('/imaging/anatomy/{scene}/mesh')

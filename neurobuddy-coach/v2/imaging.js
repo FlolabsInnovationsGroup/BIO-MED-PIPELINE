@@ -60,11 +60,11 @@
   $('img-athlete').addEventListener('change', () => safe(() => openAthlete($('img-athlete').value)));
 
   async function openAthlete(id) {
-    if (st.athlete !== id) { st.scan = null; st.sel = {kind: 'region', id: 'brain'}; }
+    if (st.athlete !== id) { st.scan = null; st.sel = {kind: 'region', id: 'brain'}; T.part = null; }
     st.athlete = id; remember();
-    st.map = await api(`/v3/imaging/athletes/${id}/map`);
+    st.map = await api(`/v3/imaging/athletes/${id}/map?eeg_metric=${encodeURIComponent(st.metric || '')}`);
     $('img-body').hidden = false;
-    renderMaps(); renderDetail(); renderMeasures(); renderScanList();
+    renderMaps(); renderDetail(); renderMeasures(); renderScanList(); safe(render3d);
     if (st.scan && st.map.scans.some(s => s.id === st.scan.id)) await openScan(st.scan.id, true);
     else $('img-viewer').innerHTML = '<div class="empty">Choose a scan to view it.</div>';
   }
@@ -140,7 +140,11 @@
     const t = e.target.closest?.('#view-imaging [data-el], #view-imaging g[data-region], #view-imaging circle[data-region]'); if (!t) return;
     e.preventDefault(); t.dataset.el ? select('el', t.dataset.el) : select('region', t.dataset.region);
   });
-  $('img-eeg-metric').addEventListener('change', () => { st.metric = $('img-eeg-metric').value; renderMaps(); });
+  $('img-eeg-metric').addEventListener('change', () => safe(async () => {
+    st.metric = $('img-eeg-metric').value; renderMaps();
+    st.map = await api(`/v3/imaging/athletes/${st.athlete}/map?eeg_metric=${encodeURIComponent(st.metric || '')}`);
+    renderMaps(); renderDetail(); await render3d();
+  }));
 
   function rowsTable(rows) {
     if (!rows.length) return '<p class="helper">Nothing from the pipelines here yet.</p>';
@@ -331,6 +335,70 @@
       } else { st.scan = s; renderViewer(); }
     }), 3000);
   }
+
+  // ------------------------------------------------------------------ 3D anatomy (reference model, lit from the pipelines)
+  const T = {view: null, scene: 'brain', part: null, poll: null};
+  const SCENE_NAME = {brain: 'Brain', heart: 'Heart', body: 'Body'};
+  function waitFor3d() {
+    return window.AtlasAnatomy3D ? Promise.resolve() : new Promise(res => window.addEventListener('atlas-anatomy3d-ready', res, {once: true}));
+  }
+  function msg3d(text) { $('img-3d-stage').querySelector('canvas')?.remove(); T.view = null; $('img-3d-stage').innerHTML = `<p class="helper" id="img-3d-msg">${esc(text)}</p>`; }
+  async function render3d() {
+    if (!st.map) return;
+    clearTimeout(T.poll);
+    const state = await api('/v3/imaging/anatomy');
+    $('img-3d-see').closest('label').hidden = T.scene !== 'brain';
+    document.querySelectorAll('[data-3d]').forEach(b => b.classList.toggle('active', b.dataset['3d'] === T.scene));
+    if (!state.ready) {
+      msg3d(state.error || `Preparing the 3D anatomy on the server: a one-time ${state.download_mb} MB download of BodyParts3D. This takes a minute or two.`);
+      if (!state.error) T.poll = setTimeout(() => safe(render3d), 5000);
+      renderInfo3d(); return;
+    }
+    await waitFor3d();
+    if (!T.view) {
+      try {
+        $('img-3d-stage').innerHTML = '';
+        T.view = new window.AtlasAnatomy3D.AnatomyView($('img-3d-stage'), (scene, key) => { T.part = key; renderInfo3d(); });
+      } catch (e) { msg3d('This browser cannot show 3D (WebGL is off). The flat maps below show the same results.'); return; }
+    }
+    await T.view.show(T.scene, st.map.anatomy[T.scene]);
+    T.view.setSeeThrough($('img-3d-see').checked);
+    renderInfo3d();
+  }
+  function lightRows(rows) {
+    if (!rows?.length) return '<p class="helper">Nothing from the pipelines lights this part.</p>';
+    return `<table class="img-table"><thead><tr><th>Measure</th><th>Value</th><th>z</th><th>Status</th></tr></thead><tbody>${rows.slice(0, 40).map(r => `<tr class="img-row-${esc(r.status)}">
+      <td>${esc(r.label || r.metric_id)}<small>${esc(r.why || '')}</small></td><td>${num(r.value)} ${esc(r.unit || '')}</td><td>${num(r.z)}</td><td>${esc(STATUS_NAME[r.status] || r.status)}</td></tr>`).join('')}</tbody></table>
+      ${rows.length > 40 ? `<p class="helper">${rows.length - 40} more not shown.</p>` : ''}`;
+  }
+  function renderInfo3d() {
+    const a = st.map?.anatomy; if (!a) return;
+    const lit = a[T.scene] || {};
+    const label = k => T.scene === 'body' ? (st.map.regions.find(r => r.id === k)?.name || k) : (T.view?.partLabel(k) || k);
+    const litKeys = Object.keys(lit).filter(k => lit[k].status !== 'none');
+    const legend = '<span><i style="background:#ff4a3b"></i>Outside personal range, above</span><span><i style="background:#2140f0"></i>Outside personal range, below</span>' +
+      '<span><i style="background:#2f8f80"></i>Within personal range</span><span><i style="background:#d2a24c"></i>No baseline yet</span><span><i style="background:#c9a9a4"></i>No data (anatomy colour)</span>';
+    let part = '';
+    if (T.part) {
+      const l = lit[T.part];
+      part = `<h3>${esc(label(T.part))}</h3>` + (T.scene === 'body'
+        ? `<p class="helper">${esc(STATUS_NAME[l?.status || 'none'])} · ${l?.count || 0} result(s) here. The flat body map below lists them.</p>`
+        : lightRows(l?.rows));
+    } else {
+      part = `<p class="helper">${litKeys.length ? `Lit up: ${litKeys.map(k => esc(label(k))).join(', ')}. Click a part for the values behind it.` : 'Nothing lit up yet for this athlete. Parts light up when the pipelines have results for them.'}</p>`;
+    }
+    const extra = T.scene === 'brain' && a.not_on_brain?.length
+      ? `<details><summary>${a.not_on_brain.length} brain and mind result(s) with no place on the brain</summary><p class="helper">Questionnaires, sleep and whole-head EEG values don't belong to one area, so they are not drawn. They stay in the flat Brain panel below.</p></details>` : '';
+    const metric = T.scene === 'brain' && st.map.brain.metrics.length ? `<p class="helper">EEG statistic: ${esc(st.metric || 'largest change of any statistic')} (change it in the Brain panel below).</p>` : '';
+    $('img-3d-info').innerHTML = `<div class="img-legend">${legend}</div><p class="img-3d-note">${esc(a.notes[T.scene])}</p>${metric}${part}${extra}`;
+    const attrib = T.view?.data?.meta?.attribution;
+    $('img-3d-attrib').textContent = `Drag to rotate, scroll to zoom, click a part to see what lit it up. ${attrib || ''}`;
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-3d]'); if (!b) return;
+    T.scene = b.dataset['3d']; T.part = null; safe(render3d);
+  });
+  $('img-3d-see').addEventListener('change', () => T.view?.setSeeThrough($('img-3d-see').checked));
 
   window.AtlasImaging = {load: id => load(id)};
   if (location.hash.startsWith('#imaging')) safe(() => load(location.hash.split('/')[1]));

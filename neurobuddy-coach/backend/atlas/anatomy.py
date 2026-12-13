@@ -64,7 +64,7 @@ HEART = [
     ('left_atrium', 'Left atrium', ['left atrium']),
     ('right_ventricle', 'Right ventricle', ['right ventricle']),
     ('left_ventricle', 'Left ventricle (pumps blood to the body)', ['left ventricle']),
-    ('aorta', 'Aorta', ['aorta']),
+    ('aorta', 'Aorta (first part)', ['ascending aorta', 'arch of aorta']),
     ('pulmonary_trunk', 'Pulmonary trunk', ['pulmonary trunk']),
     ('heart_other', 'Rest of the heart (valves, vessels on the heart)', ['heart']),
     ('lung_right', 'Right lung', ['right lung']),
