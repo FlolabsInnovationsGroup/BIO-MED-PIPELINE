@@ -60,6 +60,7 @@ ul.got{padding-left:18px}.ok{color:#136c2e}.no{color:#8a1c12}
 .cfolder{border:1px solid #dde3ea;border-radius:8px;margin:6px 0;padding:4px 10px;background:#fff}.cfolder>summary{font-weight:700;cursor:pointer;padding:4px 0}
 .cfolder.new{border-style:dashed}.folders .sub{margin:4px 0 4px 12px}.folders ul{margin:2px 0 6px 18px}
 .sent{font-size:.78rem;font-weight:600;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}
+.viaapp{font-size:.78rem;font-weight:600;color:#1f4f8a;background:#e7effa;border-radius:999px;padding:1px 8px}
 .from summary{font-size:.85rem;color:#1f6feb;cursor:pointer}.from ul{margin:6px 0}
 .plats{display:block;font-size:.78rem;font-weight:400;color:#5b6577;margin:4px 0 0 0}.from-none{color:#5b6577;font-style:italic}
 .anyfile{background:#eef4ff;border:2px dashed #7aa2f7;border-radius:14px;padding:14px 16px;margin:18px 0 8px}.anyfile h2{margin:0 0 6px;font-size:1.1rem}
@@ -99,8 +100,8 @@ def _first(name):
     return (name or '').split()[0] if (name or '').strip() else ''
 
 
-def _plus(action: str, accept: str, label: str, small=False) -> str:
-    return (f'<form class="send{" small" if small else ""}" method="post" enctype="multipart/form-data" action="{escape(action)}">'
+def _plus(action: str, accept: str, label: str, small=False, extra: str = '') -> str:
+    return (f'<form class="send{" small" if small else ""}" method="post" enctype="multipart/form-data" action="{escape(action)}">{extra}'
             f'<label class="plus"><b aria-hidden="true">+</b><span class="pick">{escape(label)}</span>'
             f'<span class="chosen">File chosen. Now tap Send.</span>'
             f'<input type="file" name="upload" multiple required accept="{escape(accept)}" aria-label="{escape(label)}"></label>'
@@ -131,7 +132,8 @@ def folders(trials: list[dict], batches: list | None = None) -> str:
         for role, title in (('baseline', 'Baselines'), ('testing', 'Tests')):
             mine = [t for t in ts if t['role'] == role]
             rows = ''.join(f'<li>{"Baseline" if role == "baseline" else "Test"} {t["number"]} · {escape(t["date"] or "no date")} · '
-                           f'{escape(", ".join(f["filename"] for f in t["files"]))} <span class="sent">uploaded</span></li>' for t in mine)
+                           f'{escape(", ".join(f["filename"] for f in t["files"]))} <span class="sent">uploaded</span>'
+                           + (f' <span class="viaapp">from {escape(t["source"])}</span>' if t.get('source') else '') + '</li>' for t in mine)
             out.append(f'<div class="sub"><span class="ficon-s" aria-hidden="true">&#128193;</span> <b>{title}</b> '
                        f'<span class="small">({len(mine)})</span>{f"<ul class=small>{rows}</ul>" if rows else ""}</div>')
         return ''.join(out)
@@ -339,7 +341,7 @@ has it can send files to your coach (they cannot see your data).</li></ul></sect
                  manifest=f'/drop/{token}/manifest.webmanifest')
 
 
-def received(token: str, results: list[dict]) -> str:
+def received(token: str, results: list[dict], back: str = '') -> str:
     rows = []
     for r in results:
         if r.get('ok') and r.get('sorted'):
@@ -366,7 +368,7 @@ def received(token: str, results: list[dict]) -> str:
 <h1>{title}</h1>
 <div class="card{'' if any_ok else ' err'}"><ul class="got">{''.join(rows)}</ul>
 <p class="small">{'Your coach will see it in the Atlas.' if any_ok else 'Nothing was sent to your coach.'}</p>
-<p><a href="/drop/{escape(token)}">Back to my folder</a></p></div>""")
+<p>{f'<a href="/drop/{escape(token)}/form">Back to my form</a> · ' if back == 'form' else ''}<a href="/drop/{escape(token)}">Back to my folder</a></p></div>""")
 
 
 def gone() -> str:

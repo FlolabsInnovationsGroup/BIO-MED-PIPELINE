@@ -239,7 +239,7 @@ def install(app, router, ctx):
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
         icols = {r[1] for r in db.execute('PRAGMA table_info(athlete_inbox)')}
-        for col in ('role', 'trial_id', 'trial_date', 'import_batch'):
+        for col in ('role', 'trial_id', 'trial_date', 'import_batch', 'source'):
             if col not in icols:
                 db.execute(f'ALTER TABLE athlete_inbox ADD COLUMN {col} TEXT')
         acols = {r[1] for r in db.execute('PRAGMA table_info(connector_accounts)')}
@@ -999,7 +999,7 @@ def install(app, router, ctx):
         return JSONResponse(drop_page.manifest(token, r['athlete_name']), media_type='application/manifest+json',
                             headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
 
-    def keep_file(aid, part, stream, name, trial=None):
+    def keep_file(aid, part, stream, name, trial=None, source=None):
         """A file the part's own reader checks at import (video, lab PDF, EEG, RR export): kept as sent until imported (up to a year)."""
         iid = str(uuid4())
         folder = inbox_dir() / iid
@@ -1023,10 +1023,10 @@ def install(app, router, ctx):
         with LOCK, database() as db:
             trial = trial or {}
             db.execute('INSERT INTO athlete_inbox(id, athlete_id, pipeline_id, module_id, kind, filename, stored_name, size, '
-                       'sha256, export_id, received_at, expires_at, role, trial_id, trial_date) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)',
+                       'sha256, export_id, received_at, expires_at, role, trial_id, trial_date, source) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?)',
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
                         now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
-                        trial.get('role'), trial.get('id') or iid, trial.get('date')))
+                        trial.get('role'), trial.get('id') or iid, trial.get('date'), source))
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}, 'iid': iid}
 
     # ---- the box for any file (owner 2026-12-10): sorter.py says what it is; it goes on the right shelf by itself
@@ -1047,7 +1047,7 @@ def install(app, router, ctx):
         x = athlete_folder.part(*key.split('/'))
         return x if x and x['mode'] in ('file', 'mixed') and name.lower().endswith(tuple(x['accept'].split(','))) else None
 
-    def auto_file(r, f, name):
+    def auto_file(r, f, name, source=None):       # source: the app that sent it (Dropbox), None when the athlete did
         fh = f.file
         head = fh.read(65536)
         fh.seek(0, 2)
@@ -1092,14 +1092,16 @@ def install(app, router, ctx):
         role = sorter.role_for(key, asked, counts)
         date = c['date'] or dt.date.today().isoformat()
         part = fits(key, name)
-        res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date})
+        if mm and source:
+            source = f'{source} (Muse)'
+        res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date}, source)
         also = []
         for k in (parts if mm else []):          # a Muse recording goes on EVERY pipeline it fits (owner 2026-12-11)
             if k == key:
                 continue
             fh.seek(0)
             x = fits(k, name)
-            keep_file(aid, x, fh, name, {'id': str(uuid4()), 'role': sorter.role_for(k, asked, counts), 'date': date})
+            keep_file(aid, x, fh, name, {'id': str(uuid4()), 'role': sorter.role_for(k, asked, counts), 'date': date}, source)
             also.append(f"{x['pipeline_id']} {x['name']}")
         if mm:
             c['what'] = f"a Muse EEG recording, read as {mm['label']}. " + ' '.join(mm['why'])
@@ -1195,7 +1197,8 @@ def install(app, router, ctx):
         finally:
             await form.close()
         code = 201 if any(x.get('ok') for x in results) else 422
-        return HTMLResponse(drop_page.received(token, results), status_code=code, headers=PAGE_HEADERS)
+        back = 'form' if str(form.get('back') or '') == 'form' else ''
+        return HTMLResponse(drop_page.received(token, results, back), status_code=code, headers=PAGE_HEADERS)
 
     @app.post('/drop/{token}/auto', include_in_schema=False)
     async def drop_receive_auto(token: str, request: Request):
@@ -1323,12 +1326,42 @@ def install(app, router, ctx):
     def form_state(aid):
         with database() as db:
             plan = latest_plan(db, aid)
-        sleep_app = any(a['status'] == 'connected' and 'sleep' in a['kinds'] for a in apps_state(aid))
-        secs = athlete_form.sections(plan, sleep_app)
+        secs = athlete_form.sections(plan)
         counts, asked = shelf_counts(aid)
         nexts = {s['key']: {'role': sorter.role_for(s['key'], {s['key']: {'baselines': s['baselines']}}, counts),
                             'number': counts.get(s['key'], {}).get('baseline', 0) + 1} for s in secs}
+        fed = app_fed(aid)
+        for s in secs:
+            s['fed'] = fed.get(s['key'], [])
         return secs, nexts
+
+    def app_fed(aid):
+        """Owner 2026-12-13: what the athlete's connected apps already sent, per part, for the marker on the form:
+        [{'name', 'n', 'unit', 'newest'}]. Sessions (nights, weigh-ins, workouts) by kind; files (Dropbox, Muse through
+        Dropbox, Health record lab results) by the part they were filed on."""
+        out = {}
+        with database() as db:
+            rows = db.execute("SELECT account_id, kind, COUNT(*) n, MAX(item_date) newest FROM connector_synced WHERE account_id LIKE ? "
+                              "AND kind IN ('sleep','weight','activity') GROUP BY account_id, kind", (f'{aid}:%',)).fetchall()
+            files = db.execute("SELECT pipeline_id, module_id, source, COUNT(DISTINCT COALESCE(trial_id, id)) n, MAX(trial_date) newest "
+                               "FROM athlete_inbox WHERE athlete_id=? AND source IS NOT NULL AND deleted_at IS NULL "
+                               "GROUP BY pipeline_id, module_id, source", (aid,)).fetchall()
+        unit = {'sleep': ('night', 'nights'), 'weight': ('weigh-in', 'weigh-ins'), 'activity': ('session', 'sessions')}
+        for r in rows:
+            pid = r['account_id'].split(':', 1)[1]
+            try:
+                name = provider(pid).name
+            except HTTPException:
+                name = pid
+            for sh in athlete_folder.shelves():
+                for x in sh['parts']:
+                    if x.get('kind') == r['kind']:
+                        out.setdefault(f"{x['pipeline_id']}/{x['module_id']}", []).append(
+                            {'name': name, 'n': r['n'], 'unit': unit[r['kind']][r['n'] != 1], 'newest': r['newest']})
+        for r in files:
+            out.setdefault(f"{r['pipeline_id']}/{r['module_id']}", []).append(
+                {'name': r['source'], 'n': r['n'], 'unit': 'file' if r['n'] == 1 else 'files', 'newest': r['newest']})
+        return out
 
     @app.get('/drop/{token}/form', include_in_schema=False)
     def drop_athlete_form(token: str, request: Request):
@@ -1771,7 +1804,7 @@ def install(app, router, ctx):
 
     def inbox_out(x):
         return {k: x[k] for k in ('id', 'pipeline_id', 'module_id', 'kind', 'filename', 'size', 'sha256', 'export_id',
-                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date', 'import_batch')}
+                                  'received_at', 'expires_at', 'imported_at', 'imported_role', 'role', 'trial_id', 'trial_date', 'import_batch', 'source')}
 
     def trials_of(rows):
         """Files grouped into the athlete's trials (one send = one trial), oldest first, numbered per role."""
@@ -1780,7 +1813,7 @@ def install(app, router, ctx):
             t = out.setdefault(x['trial_id'] or x['id'], {'trial_id': x['trial_id'] or x['id'], 'pipeline_id': x['pipeline_id'],
                                                          'module_id': x['module_id'], 'role': x['role'], 'date': x['trial_date'],
                                                          'received_at': x['received_at'], 'files': [], 'imported_at': x['imported_at'],
-                                                         'imported_role': x['imported_role'],
+                                                         'imported_role': x['imported_role'], 'source': x.get('source'),
                                                          'batch': (x.get('import_batch') or (x['imported_at'] or '')[:16]) or None})
             t['files'].append(inbox_out(x))
         n = {}
@@ -2090,7 +2123,7 @@ def install(app, router, ctx):
                 with tempfile.TemporaryFile() as fh:
                     p.download(t, str(f.get('id')), fh)
                     fh.seek(0)
-                    res = auto_file(dict(link), _Upload(fh), name)
+                    res = auto_file(dict(link), _Upload(fh), name, p.name)
             except (ConnectorError, HTTPException) as exc:
                 res = {'error': str(getattr(exc, 'detail', exc))}
             if res.get('ok'):
@@ -2177,7 +2210,7 @@ def install(app, router, ctx):
                 if role is None:   # oldest first are baselines; the newest is the test once enough baselines are on file
                     role = 'testing' if k == n_new - 1 and have + k >= need else 'baseline'
                     k += 1
-                res = keep_file(aid, part, io.BytesIO(doc[1]), doc[0], {'id': str(uuid4()), 'role': role, 'date': date})
+                res = keep_file(aid, part, io.BytesIO(doc[1]), doc[0], {'id': str(uuid4()), 'role': role, 'date': date}, p.name)
                 sent += 1
                 with LOCK, database() as db:
                     db.execute('INSERT OR REPLACE INTO fhir_sent VALUES(?,?,?,?,?,?)', (key, shelf, date, dg, res.get('iid'), now.isoformat()))
