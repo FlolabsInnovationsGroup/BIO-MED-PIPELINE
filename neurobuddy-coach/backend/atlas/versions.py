@@ -13,7 +13,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from . import baseline
+from . import baseline, steering
 
 STANDARD_ID = 'standard'
 STANDARD_NAME = 'Standard Atlas'
@@ -73,6 +73,7 @@ CANNOT = [
 ]
 
 LEVELS = ('all', 'pipelines', 'modules', 'metrics')
+EXTRAS = ('addons', 'focus')   # graphs, extra numbers and focus of the plain steering (steering.py)
 _PID = re.compile(r'^P\d{2}$')
 _MOD = re.compile(r'^P\d{2}/[a-z0-9_]+$')
 _MET = re.compile(r'^P\d{2}/[a-z0-9_]+/[A-Za-z0-9_.\-]+$')
@@ -131,8 +132,11 @@ def validate(settings, known_metrics: set[str] | None = None) -> tuple[dict, lis
         raise VersionError('Settings must be an object.')
     clean, problems = {}, []
     for level in settings:
-        if level not in LEVELS:
+        if level not in LEVELS and level not in EXTRAS:
             problems.append(f'"{level}" is not a level; use all, pipelines, modules or metrics.')
+    extras, p = steering.check_extras(settings)
+    clean.update(extras)
+    problems += p
     if 'all' in settings:
         clean['all'], p = _check_settings('all', settings['all'])
         problems += p
@@ -202,33 +206,30 @@ def apply_all(metrics, settings, pipeline_id, module_id):
 
 
 def summary(settings: dict) -> list[str]:
-    """Plain lines for the version banner and the dropdown."""
+    """Plain lines (no statistics jargon, owner 2026-12-13) for the version banner, the dropdown and the chat."""
     lines = []
     def words(s):
         parts = []
         rule = s.get('change_rule')
-        if rule == 'pct':
-            parts.append(f'flag at a {s.get("pct_threshold", 0):g}% change from the baseline')
-        elif rule == 'abs':
-            parts.append(f'flag at a change of {s.get("abs_threshold", 0):g} (metric unit)')
-        elif rule == 'swc':
-            parts.append('flag at the smallest worthwhile change (0.5 x spread)')
-        elif rule == 'mdc95':
-            parts.append('flag at the minimal detectable change (2.77 x spread)')
-        elif rule == 'z':
-            parts.append('spread rule')
-        if 'threshold_sd' in s and rule not in PRESETS:
-            parts.append(f'flag threshold {s["threshold_sd"]:g} x spread')
-        if s.get('spread') == 'mad':
-            parts.append('median and MAD baseline')
-        elif s.get('spread') == 'sd':
-            parts.append('mean and SD baseline')
         if s.get('window'):
-            parts.append(f'last {s["window"]} baselines only')
+            parts.append(f'compared with the last {s["window"]} sessions')
+        if s.get('spread') == 'mad':
+            parts.append('one-off odd sessions ignored')
+        if rule == 'pct':
+            parts.append(f'warns at a {s.get("pct_threshold", 0):g}% change from usual')
+        elif rule == 'abs':
+            parts.append(f'warns at a change of {s.get("abs_threshold", 0):g} (in the measure\'s unit)')
+        elif rule == 'swc':
+            parts.append('warns at the smallest change that matters')
+        elif rule == 'mdc95':
+            parts.append('warns only at changes bigger than day-to-day noise')
+        if 'threshold_sd' in s and rule not in PRESETS and rule not in ('pct', 'abs'):
+            t = s['threshold_sd']
+            parts.append('only big changes marked' if t > 3 else 'smaller changes marked too' if t < 3 else 'balanced warnings')
         if s.get('transform'):
-            parts.append('log scale' if s['transform'] == 'log' else 'raw scale')
+            parts.append('adjusted scale' if s['transform'] == 'log' else 'raw values')
         if 'min_sessions' in s:
-            parts.append(f'at least {s["min_sessions"]} baselines')
+            parts.append(f'needs at least {s["min_sessions"]} earlier sessions')
         if s.get('hidden'):
             parts.append('hidden')
         return ', '.join(parts) or 'no change'
@@ -237,6 +238,7 @@ def summary(settings: dict) -> list[str]:
     for level in ('pipelines', 'modules', 'metrics'):
         for name, s in (settings.get(level) or {}).items():
             lines.append(f'{name}: ' + words(s))
+    lines += steering.summary(settings)
     return lines or ['Same statistics as the Standard Atlas.']
 
 

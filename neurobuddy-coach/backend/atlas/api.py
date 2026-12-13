@@ -22,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, versions
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -111,6 +111,17 @@ class VersionBody(BaseModel):
     name: str = Field(default='', max_length=80)      # empty = "Conversation N"; each chat conversation is one version
     description: str = Field(default='', max_length=2000)
     settings: dict = Field(default_factory=dict)
+
+
+class SteerItem(BaseModel):
+    id: str = Field(max_length=60)
+    value: float | None = None
+    pipeline: str = Field(default='', max_length=3)
+    remove: bool = False
+
+
+class SteerBody(BaseModel):
+    steers: list[SteerItem] = Field(default_factory=list, max_length=40)
 
 
 class VersionPreviewBody(BaseModel):
@@ -980,7 +991,8 @@ def install(app, base):
                'excluded': plan.get('excluded') or [],
                'baseline_histories': {m.metric_id: [(s.get('measurement_date') or s['label'], r['features']['values'].get(m.metric_id))
                                                     for s, r in history] for m in hrv_metrics}}
-        html = _version_banner(hrv_report.render_report(ctx), version)
+        html = _version_banner(hrv_report.render_report(ctx), version, 'P01', 'hrv', comparisons, ctx['baseline_histories'],
+                               {m.metric_id: m.higher_is for m in hrv_metrics})
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': 'P01',
                         'module_id': 'hrv', 'role': 'descriptive' if mode == 'single' else 'comparison',
                         'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': hrv.ENGINE_VERSION,
@@ -1165,7 +1177,11 @@ def install(app, base):
         if getattr(ad, 'cross_reference', False):
             with database() as db:
                 ctx['cross_refs'] = _p01_cross(db, athlete['id'])
-        html = _version_banner(ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx), version)
+        html = _version_banner(ad.render(ctx) if hasattr(ad, 'render') else adapter_base.render_generic(ad, ctx), version,
+                               ad.pipeline_id, ad.module_id, comparisons,
+                               {m.metric_id: [(sess.get('date') or s['label'], sess['values'].get(m.metric_id)) for s, sess in hist_sessions]
+                                for m in metrics} if mode == 'comparison' else {},
+                               {m.metric_id: m.higher_is for m in metrics})
         evidence_doc = {'schema_version': 'atlas.report-evidence/1', 'report_id': report_id, 'pipeline_id': ad.pipeline_id,
                         'module_id': ad.module_id, 'role': 'descriptive' if mode == 'single' else 'comparison',
                         'athlete_id': athlete['id'], 'team_id': team['id'], 'engine_version': ad.engine_version,
@@ -2382,15 +2398,20 @@ def install(app, base):
     def _version_out(row):
         settings = json.loads(row['settings'])
         return {'id': row['id'], 'name': row['name'], 'description': row['description'] or '', 'settings': settings,
-                'summary': versions.summary(settings), 'created_at': row['created_at'], 'updated_at': row['updated_at']}
+                'summary': versions.summary(settings), 'on': steering.active(settings),
+                'created_at': row['created_at'], 'updated_at': row['updated_at']}
 
-    def _version_banner(html, version):
+    def _version_banner(html, version, pipeline_id=None, module_id=None, rows=(), series=None, higher=None):
         if not version:
             return html
         lines = ''.join(f'<li>{_esc(x)}</li>' for x in versions.summary(version['settings']))
         banner = (f'<div class="card" style="border-color:#6c7bd9"><strong>Atlas version: {_esc(version["name"])}.</strong> '
                   'Same pipelines and data as the Standard Atlas; only these statistics differ:'
                   f'<ul>{lines}</ul></div>')
+        # the coach's added graphs and numbers (plain steering, owner 2026-12-13), computed by the engine from this
+        # report's own rows and sessions
+        banner += steering.render(version['settings'], pipeline_id or '', module_id or '', [dict(r) for r in rows],
+                                  series or {}, higher)
         i = html.find('<h1')
         return html[:i] + banner + html[i:] if i >= 0 else banner + html
 
@@ -2486,11 +2507,11 @@ def install(app, base):
     def list_versions():
         with database() as db:
             rows = [_version_out(r) for r in db.execute('SELECT * FROM atlas_versions ORDER BY created_at')]
-        std = {'id': versions.STANDARD_ID, 'name': versions.STANDARD_NAME, 'description': 'The Atlas as built: flag at 3 x the '
-               'baseline SD, mean and SD of all baselines, at least 2 baselines.', 'settings': {},
-               'summary': versions.summary({}), 'created_at': None, 'updated_at': None}
+        std = {'id': versions.STANDARD_ID, 'name': versions.STANDARD_NAME, 'description': 'The Atlas as built: each test '
+               "compared with the athlete's usual level from all earlier sessions (at least 2), balanced warnings.", 'settings': {},
+               'summary': versions.summary({}), 'on': [], 'created_at': None, 'updated_at': None}
         return {'versions': [std] + rows, 'catalogue': versions.CATALOGUE, 'presets': versions.PRESETS,
-                'cannot_do': versions.CANNOT}
+                'cannot_do': versions.CANNOT, 'steering': steering.catalogue(_metric_index())}
 
     @router.post('/versions', status_code=201)
     def create_version(body: VersionBody):
@@ -2548,6 +2569,19 @@ def install(app, base):
                 'flagged_version': sum(r['version']['flag'] in FLAGGED for r in rows),
                 'compared': len(rows), 'changed': _round_rows(changed)}
 
+    @router.post('/versions/{version_id}/steer')
+    def steer_version(version_id: str, body: SteerBody):
+        """Switches plain steering choices on or off for this version (the side panel's toggles). The version's reports
+        are rebuilt by /run afterwards, as with Apply."""
+        with LOCK, database() as db:
+            row = must(db, 'atlas_versions', version_id, 'Version')
+            raw, problems = steering.apply_steers(json.loads(row['settings']), [s.model_dump() for s in body.steers])
+            if problems:
+                raise HTTPException(422, {'message': 'The Atlas cannot do some of these.', 'problems': problems})
+            settings = _check_settings(db, raw)
+            db.execute('UPDATE atlas_versions SET settings=?, updated_at=? WHERE id=?', (json.dumps(settings), base.now(), version_id))
+            return _version_out(must(db, 'atlas_versions', version_id, 'Version'))
+
     @router.post('/versions/{version_id}/run', status_code=202)
     def run_version(version_id: str, body: VersionRunBody):
         """Builds this version's reports for one athlete: every Standard comparison report is run again with the
@@ -2593,7 +2627,9 @@ def install(app, base):
         def by_pipe(rs):
             out = {}
             for r in rs:
-                out.setdefault(r['pipeline_id'], []).append({k: v for k, v in r.items() if k != 'pipeline_id'})
+                pid, mid, met = r['metric'].split('/', 2)
+                out.setdefault(r['pipeline_id'], []).append({**{k: v for k, v in r.items() if k != 'pipeline_id'},
+                                                             'aspect': steering.theme_of(pid, mid, met)})
             return dict(sorted(out.items()))
         seen = {p for _, rs in per for p in (r['pipeline_id'] for r in rs)}
         ctx = {'athlete': label,
@@ -2602,8 +2638,10 @@ def install(app, base):
                'saved_versions': [versions.STANDARD_NAME] + saved,
                'comparisons_by_pipeline': by_pipe(rows) if not team_id else {},
                'pipelines_without_reports': [p['id'] for p in registry.PIPELINES if p['id'] not in seen and p['id'] != 'P10'],
-               'catalogue': versions.catalogue_for_ai(_metric_index()),
+               'catalogue': {'cannot_do': versions.CANNOT, 'metrics': _metric_index()},
+               'steering': {**steering.catalogue(_metric_index()), 'available': steering.available(rows)},
                'research_library': lib}
+        ctx['version']['on'] = [{**o, 'label': steering.STEERS[o['id']]['label']} for o in steering.active(settings)]
         if team_id:   # one block per athlete, never pooled: each is compared with their own baselines
             ctx['team_athletes'] = [{'athlete': a['name'], 'comparisons_by_pipeline': by_pipe(rs),
                                      'has_reports': bool(rs)} for a, rs in per]
@@ -2626,7 +2664,7 @@ def install(app, base):
             known = {m['name'] for m in context['catalogue']['metrics']} | {
                 x['metric'] for rows in context['comparisons_by_pipeline'].values() for x in rows} | {
                 x['metric'] for a in context.get('team_athletes') or [] for rows in a['comparisons_by_pipeline'].values() for x in rows}
-            data = reports_chat.clean(ans['data'], known)
+            data = reports_chat.clean(ans['data'], context['version']['settings'], known)
             warn = reports_chat.answer_warnings(data, context)
             turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
                               'numeric_warnings': warn}]
