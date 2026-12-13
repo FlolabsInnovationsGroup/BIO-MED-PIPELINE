@@ -164,21 +164,96 @@ def _synthseg_model():
     return _MODELS['synthseg']
 
 
+SYNTHSEG_PATCH = int(os.environ.get('ATLAS_SYNTHSEG_PATCH', '128'))   # voxels per side, multiple of 16
+
+
+def _blend_weights(p: int) -> np.ndarray:
+    """Gaussian patch weights (sigma = p/8, as nnU-Net) so patch edges count less."""
+    g = np.exp(-0.5 * ((np.arange(p) - (p - 1) / 2) / (p / 8)) ** 2)
+    w = g[:, None, None] * g[None, :, None] * g[None, None, :]
+    return (w / w.max()).astype(np.float32) + 1e-3
+
+
+def synthseg_predict(model, t1: np.ndarray, affine: np.ndarray, *, patch: int | None = None, return_prob: bool = False):
+    """Memory-lean version of DIPY SynthSeg.predict (dipy 1.12, BSD-3).
+
+    DIPY runs the U-Net on the whole 192^3 grid at once with autograd on. On CPU that
+    passed 8 GB, the size of the Atlas server. Here the network runs on overlapping
+    patches (Gaussian-blended), without autograd, and the post-processing works one
+    channel at a time. Every other step is DIPY's: same resampling, normalisation,
+    left/right flip averaging, smoothing (sigma 0.5), island removal per topology
+    class and label table. Returns (labels in the input grid, label names) or, with
+    return_prob, the (192, 192, 192, 33) probabilities like DIPY's return_prob.
+    """
+    import torch
+    from scipy.ndimage import gaussian_filter
+    from dipy.nn.utils import normalize, recover_img, transform_img
+    from dipy.segment.utils import remove_holes_and_islands
+
+    p = patch or SYNTHSEG_PATCH
+    n = 192
+    img, params = transform_img(np.asarray(t1, dtype=np.float32), np.asarray(affine), target_voxsize=(1.0, 1.0, 1.0),
+                                final_size=(n, n, n), order=3)
+    lo, hi = np.percentile(img, (0.5, 99.5))
+    img = normalize(img, min_v=lo, max_v=hi, new_min=0, new_max=1).astype(np.float32)
+    starts = sorted(set(list(range(0, n - p + 1, p // 2)) + [n - p]))
+    w = _blend_weights(p)
+    wsum = np.zeros((n, n, n), np.float32)
+    for a in starts:
+        for b in starts:
+            for c in starts:
+                wsum[a:a + p, b:b + p, c:c + p] += w
+    pred = np.zeros((33, n, n, n), np.float32)
+    flip = np.asarray(model.flip_indices)
+    net = model.model
+    net.eval()
+    with torch.inference_mode():
+        for flipped in (False, True):
+            src = np.ascontiguousarray(img[::-1]) if flipped else img
+            for a in starts:
+                for b in starts:
+                    for c in starts:
+                        x = torch.from_numpy(np.ascontiguousarray(src[a:a + p, b:b + p, c:c + p]))[None, None]
+                        out = net(x)[0].numpy() * w
+                        if flipped:      # back to the original side, left/right labels swapped as DIPY does
+                            pred[:, n - a - p:n - a, b:b + p, c:c + p] += out[flip][:, ::-1]
+                        else:
+                            pred[:, a:a + p, b:b + p, c:c + p] += out
+                        del out, x
+    for ch in range(33):
+        pred[ch] /= 2 * wsum
+        pred[ch] = gaussian_filter(pred[ch], 0.5)
+    del wsum
+    mask = remove_holes_and_islands(pred[1:].sum(axis=0) > 0.25, remove_holes=False).astype(bool)
+    pred[1:] *= mask[None]
+    topo = np.asarray(model.topological_classes)
+    for cls in np.unique(topo)[1:]:
+        idx = np.where(topo == cls)[0]
+        keep = np.zeros((n, n, n), bool)
+        for i in idx:
+            keep |= pred[i] > 0.25
+        keep = remove_holes_and_islands(keep, remove_holes=False).astype(bool)
+        for i in idx:
+            pred[i] *= keep
+    if return_prob:
+        with np.errstate(invalid='ignore', divide='ignore'):
+            pred /= pred.sum(axis=0)[None]
+        return np.moveaxis(pred, 0, -1)
+    lab = np.asarray(model.labels_segmentation)[pred.argmax(axis=0)].astype(np.int32)
+    del pred
+    lab = recover_img(lab, params, order=0)
+    return np.round(lab).astype(np.int32), model.label_dict
+
+
 def run_synthseg(vol: np.ndarray, meta: dict, model=None) -> dict:
     """vol: (z, y, x) in RAS+ (canonical NIfTI), spacing_mm (z, y, x)."""
     model = model or _synthseg_model()
     sz, sy, sx = meta['spacing_mm']
     t1 = np.transpose(np.asarray(vol, dtype=np.float32), (2, 1, 0))       # back to (x, y, z)
     affine = np.diag([sx, sy, sz, 1.0])
-    # DIPY's predict() runs the network without no_grad, so autograd keeps every
-    # activation of the 192^3 U-Net and a run went past the 8 GB server. Inference only.
-    try:
-        import torch
-        guard = torch.inference_mode()
-    except ImportError:          # tests with a fake model
-        import contextlib
-        guard = contextlib.nullcontext()
-    with guard:
+    if hasattr(model, 'model') and hasattr(model, 'flip_indices'):          # the real DIPY model
+        labels, names = synthseg_predict(model, t1, affine)
+    else:                                                                    # test doubles
         labels, names, _mask = model.predict(t1, affine)
     labels = np.transpose(np.asarray(labels), (2, 1, 0)).astype(np.uint8)  # (z, y, x)
     return synthseg_measures(labels, meta['spacing_mm'], names)
