@@ -11,7 +11,8 @@ from . import anatomy, brain_timeline
 
 
 def install(router, ctx):
-    """ctx: database, must, root, latest_reports(db, athlete_id) -> [report with 'evidence'], eeg_source(report_id)."""
+    """ctx: database, must, root, latest_reports(db, athlete_id) -> [report with 'evidence'], eeg_source(report_id),
+    report(report_id) -> one report with 'evidence'."""
     database, must = ctx.database, ctx.must
     anatomy.MODEL_DIR = (ctx.root / 'models').resolve()     # same folder as before: a cached brain scene is reused
 
@@ -25,6 +26,16 @@ def install(router, ctx):
                 'anatomy': anatomy.brains(reports),
                 'not_diagnostic': ('Research and coaching use only. Scalp EEG on a reference brain model: not the '
                                    "athlete's own anatomy and not a diagnosis.")}
+
+    @router.get('/brain3d/reports/{report_id}')
+    def brain3d_report(report_id: str):
+        """The brain of one P02 EEG report, for the report window (owner: the 3D brain belongs in the Neuro-Buddy report)."""
+        if len(report_id) > 120:
+            raise HTTPException(404, 'Report not found.')
+        r = ctx.report(report_id)
+        if (r.get('pipeline_id'), r.get('module_id')) != ('P02', 'eeg'):
+            raise HTTPException(422, 'The 3D brain is drawn from P02 EEG reports only.')
+        return {**anatomy.eeg_brain(r), 'note': anatomy.BRAIN_NOTE}
 
     @router.get('/brain3d/anatomy')
     def anatomy_status(start: bool = True):

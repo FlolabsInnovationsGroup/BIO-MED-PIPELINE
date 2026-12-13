@@ -384,3 +384,6 @@ body.rw-open{overflow:hidden}
 .rw-loading{position:absolute;top:12px;left:16px;z-index:1;margin:0;background:#121a2ee6;color:#dfe6fb;padding:6px 10px;border-radius:8px;font-size:12px}
 @media(max-width:760px){.rw-body{flex-direction:column}.rw-nav{flex:0 0 auto;max-height:120px;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid #303d5d}.rw-sec{width:100%}.rw-item{width:auto}.rw-row{flex-wrap:wrap}}
 .rw-brain-note{margin:8px 0 0;padding:8px 12px;border-left:3px solid var(--accent);background:#1b2140;border-radius:6px;font-size:12px;color:#cfd6f3}
+.rw-brain{position:absolute;inset:0;overflow:auto;padding:16px 20px;background:#121a2e;overscroll-behavior:contain}
+.rw-brain .img-3d-stage{height:min(60vh,560px)}
+.rw-brain .img-3d-info{max-height:min(60vh,560px)}

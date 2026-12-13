@@ -63,17 +63,23 @@
   // ------------------------------------------------------------------ 3D brain (reference model), one per EEG test
   // Owner 2026-12-13: Sleep and Wakefulness settings; one brain per test the athlete has (sleep; oddball, motor
   // imagery, unspecified), each labelled with its test. Colours are the EEG reports' own flags (anatomy.py).
-  const T = {views: [], state: 'sleep', picked: {}, stat: {}, poll: null, auto: true,
+  const T = {views: {}, state: 'sleep', picked: {}, stat: {}, poll: null, auto: true,
              mode: {}, tl: {}, frame: {}, band: {}, stage: {}, timer: {}, tpoll: {}};
   const USUAL_BAND = {sleep: 'delta', motor: 'beta', oddball: 'alpha', unspecified: 'alpha'};
   const RANK = {outside: 3, within: 2, descriptive: 1, none: 0};
   function waitFor3d() {
     return window.AtlasAnatomy3D ? Promise.resolve() : new Promise(res => window.addEventListener('atlas-anatomy3d-ready', res, {once: true}));
   }
-  function clear3d() {
-    Object.values(T.timer).forEach(clearInterval); T.timer = {};
-    Object.values(T.tpoll).forEach(clearTimeout); T.tpoll = {};
-    T.views.forEach(v => { try { v.dispose(); } catch (e) { /* already gone */ } }); T.views = [];
+  // Cards: the 3D Brain tab uses numbers 0..n-1; the report window uses WIN. CARDS maps a card number to its brain.
+  const WIN = 900, CARDS = {};
+  function clear3d(win = false) {
+    for (const k of Object.keys(T.views)) {
+      if ((Number(k) >= WIN) !== win) continue;
+      const b = CARDS[k];
+      if (b) { clearInterval(T.timer[b.report_id]); delete T.timer[b.report_id]; clearTimeout(T.tpoll[b.report_id]); delete T.tpoll[b.report_id]; }
+      try { T.views[k].dispose(); } catch (e) { /* already gone */ }
+      delete T.views[k]; delete CARDS[k];
+    }
   }
   function msg3d(text) { clear3d(); $('img-3d-brains').innerHTML = `<p class="helper" id="img-3d-msg">${esc(text)}</p>`; }
   function lightFor(brain, stat) {          // the worst flag per part, for one statistic or all ('' = largest change)
@@ -166,6 +172,25 @@
     const btn = document.querySelector(`[data-tplay="${i}"]`); if (btn) btn.textContent = T.timer[id] ? 'Pause' : 'Play';
   }
   const brainsFor = state => st.map.anatomy.states[state].brains;
+  function cardHtml(b, i) {
+    return `<article class="img-3d-card" data-i="${i}">
+        <header><h3>${esc(b.label)}</h3><span class="helper">${esc([b.date, b.title].filter(Boolean).join(' · '))}</span>
+          ${b.stats?.length ? `<label class="img-3d-stat">EEG statistic <select data-stat="${i}"><option value="" ${statOf(b) === '' ? 'selected' : ''}>Largest change of any statistic</option>${b.stats.map(s => `<option value="${esc(s)}" ${statOf(b) === s ? 'selected' : ''}>${esc(s)}${s === b.default_stat ? ' (usual for this test)' : ''}</option>`).join('')}</select></label>` : ''}</header>
+        ${b.kind === 'eeg' && !b.message ? `<div class="img-3d-time" data-time="${i}"><div class="img-3d-modes" role="tablist"><button type="button" class="secondary-button small-btn ${modeOf(b) === 'whole' ? 'active' : ''}" data-tmode="whole" data-i="${i}">Whole recording</button><button type="button" class="secondary-button small-btn ${modeOf(b) === 'time' ? 'active' : ''}" data-tmode="time" data-i="${i}">Over time</button></div><div class="img-3d-tctl" data-tctl="${i}"></div></div>` : ''}
+        <div class="img-3d-grid"><div class="img-3d-stage" data-stage="${i}"></div><aside class="img-3d-info" data-info="${i}" aria-live="polite"></aside></div></article>`;
+  }
+  async function mountCard(host, i, b, seeThrough) {      // false: this browser has no WebGL
+    CARDS[i] = b;
+    let view;
+    try { view = new window.AtlasAnatomy3D.AnatomyView(host.querySelector(`[data-stage="${i}"]`), (scene, key) => { T.picked[b.report_id] = key; paintCard(i, b); }); }
+    catch (e) { return false; }
+    T.views[i] = view;
+    await view.show('brain', lightFor(b, statOf(b)));
+    view.setSeeThrough(seeThrough);
+    paintCard(i, b);
+    if (b.kind === 'eeg' && modeOf(b) === 'time') safe(() => loadTimeline(i, b));
+    return true;
+  }
   async function render3d() {
     if (!st.map) return;
     clearTimeout(T.poll);
@@ -188,21 +213,10 @@
     const host = $('img-3d-brains');
     const extra = T.state === 'sleep' ? a.states.sleep.extra.map(x => `<details class="img-3d-extra"><summary>${esc(x.title)}: ${x.rows.length} whole-night EEG value(s)</summary><p class="helper">${esc(x.note)}</p>${lightRows(x.rows)}</details>`).join('') : '';
     if (!list.length) { host.innerHTML = `<p class="helper" id="img-3d-msg">${esc(a.states[T.state].empty)}</p>${extra}`; return; }
-    host.innerHTML = list.map((b, i) => `<article class="img-3d-card" data-i="${i}">
-        <header><h3>${esc(b.label)}</h3><span class="helper">${esc([b.date, b.title].filter(Boolean).join(' · '))}</span>
-          ${b.stats?.length ? `<label class="img-3d-stat">EEG statistic <select data-stat="${i}"><option value="" ${statOf(b) === '' ? 'selected' : ''}>Largest change of any statistic</option>${b.stats.map(s => `<option value="${esc(s)}" ${statOf(b) === s ? 'selected' : ''}>${esc(s)}${s === b.default_stat ? ' (usual for this test)' : ''}</option>`).join('')}</select></label>` : ''}</header>
-        ${b.kind === 'eeg' && !b.message ? `<div class="img-3d-time" data-time="${i}"><div class="img-3d-modes" role="tablist"><button type="button" class="secondary-button small-btn ${modeOf(b) === 'whole' ? 'active' : ''}" data-tmode="whole" data-i="${i}">Whole recording</button><button type="button" class="secondary-button small-btn ${modeOf(b) === 'time' ? 'active' : ''}" data-tmode="time" data-i="${i}">Over time</button></div><div class="img-3d-tctl" data-tctl="${i}"></div></div>` : ''}
-        <div class="img-3d-grid"><div class="img-3d-stage" data-stage="${i}"></div><aside class="img-3d-info" data-info="${i}" aria-live="polite"></aside></div></article>`).join('') + extra;
+    host.innerHTML = list.map((b, i) => cardHtml(b, i)).join('') + extra;
     await waitFor3d();
     for (const [i, b] of list.entries()) {
-      let view;
-      try { view = new window.AtlasAnatomy3D.AnatomyView(host.querySelector(`[data-stage="${i}"]`), (scene, key) => { T.picked[b.report_id] = key; paintCard(i, b); }); }
-      catch (e) { msg3d('This browser cannot show 3D (WebGL is off). The EEG reports show the same results by channel.'); return; }
-      T.views.push(view);
-      await view.show('brain', lightFor(b, statOf(b)));
-      view.setSeeThrough($('img-3d-see').checked);
-      paintCard(i, b);
-      if (b.kind === 'eeg' && modeOf(b) === 'time') safe(() => loadTimeline(i, b));
+      if (!await mountCard(host, i, b, $('img-3d-see').checked)) { msg3d('This browser cannot show 3D (WebGL is off). The EEG reports show the same results by channel.'); return; }
     }
     const attrib = T.views[0]?.data?.meta?.attribution;
     $('img-3d-attrib').textContent = `Opens seen from above like a scalp map: front at the top, the athlete's left on the left. Drag to rotate, scroll to zoom, click a part to see what lit it up. ${attrib || ''}`;
@@ -239,8 +253,8 @@
   });
   document.addEventListener('click', e => {
     const m = e.target.closest?.('[data-tmode]'), p = e.target.closest?.('[data-tplay]');
-    if (!(m || p) || !st.map) return;
-    const i = Number((m || p).dataset.i ?? p.dataset.tplay), b = brainsFor(T.state)[i]; if (!b) return;
+    if (!(m || p)) return;
+    const i = Number((m || p).dataset.i ?? p.dataset.tplay), b = CARDS[i]; if (!b) return;
     if (p) { togglePlay(i, b); return; }
     T.mode[b.report_id] = m.dataset.tmode;
     document.querySelectorAll(`[data-tmode][data-i="${i}"]`).forEach(x => x.classList.toggle('active', x === m));
@@ -248,22 +262,52 @@
     else { clearInterval(T.timer[b.report_id]); delete T.timer[b.report_id]; document.querySelector(`[data-tctl="${i}"]`).innerHTML = ''; paintCard(i, b); }
   });
   document.addEventListener('input', e => {
-    const sl = e.target.closest?.('[data-tslider]'); if (!sl || !st.map) return;
-    const i = Number(sl.dataset.tslider), b = brainsFor(T.state)[i];
+    const sl = e.target.closest?.('[data-tslider]'); if (!sl || !CARDS[sl.dataset.tslider]) return;
+    const i = Number(sl.dataset.tslider), b = CARDS[i];
     T.frame[b.report_id] = framesOf(b)[Number(sl.value)] ?? 0; syncSlider(i, b);
   });
   document.addEventListener('change', e => {
     const bd = e.target.closest?.('[data-tband]'), sg = e.target.closest?.('[data-tstage]');
-    if ((bd || sg) && st.map) {
-      const i = Number((bd || sg).dataset.tband ?? sg.dataset.tstage), b = brainsFor(T.state)[i];
+    if (bd || sg) {
+      const i = Number((bd || sg).dataset.tband ?? sg.dataset.tstage), b = CARDS[i];
       if (bd) T.band[b.report_id] = bd.value; else T.stage[b.report_id] = sg.value;
       syncSlider(i, b); return;
     }
-    const sel = e.target.closest?.('[data-stat]'); if (!sel || !st.map) return;
-    const i = Number(sel.dataset.stat), b = brainsFor(T.state)[i];
+    const sel = e.target.closest?.('[data-stat]'); if (!sel || !CARDS[sel.dataset.stat]) return;
+    const i = Number(sel.dataset.stat), b = CARDS[i];
     T.stat[b.report_id] = sel.value; paintCard(i, b);
   });
-  $('img-3d-see').addEventListener('change', () => T.views.forEach(v => v.setSeeThrough($('img-3d-see').checked)));
+  $('img-3d-see').addEventListener('change', () => Object.entries(T.views).forEach(([k, v]) => { if (Number(k) < WIN) v.setSeeThrough($('img-3d-see').checked); }));
 
-  window.AtlasBrain3D = {load: id => load(id)};
+  // ------------------------------------------------------------------ one EEG run's brain inside the report window
+  // Owner 2026-12-13: "the 3D brain should be in the neurobuddy report". The report window (atlas.js) asks for the
+  // brain of one P02 EEG comparison; it is drawn here with the same card as the 3D Brain tab.
+  let winToken = 0;                      // a newer open (or Next / close) cancels an older one still loading
+  async function renderReport(host, reportId) {
+    clear3d(true); const mine = ++winToken, gone = () => mine !== winToken;
+    host.innerHTML = '<p class="helper">Loading the 3D brain…</p>';
+    const [b, state] = await Promise.all([api(`/v3/brain3d/reports/${encodeURIComponent(reportId)}`), api('/v3/brain3d/anatomy')]);
+    if (gone()) return;
+    if (!state.ready) {
+      host.innerHTML = `<p class="helper">${esc(state.error || `Preparing the 3D brain on the server (one-time ${state.download_mb} MB download). Try again in a minute or two.`)}</p>`;
+      return;
+    }
+    host.innerHTML = `<div class="eyebrow">3D BRAIN · ${esc(b.state === 'sleep' ? 'SLEEP' : 'WAKEFULNESS')} · REFERENCE MODEL · RESEARCH USE ONLY</div>
+      <div class="img-legend"><span><i style="background:#ff4a3b"></i>Outside personal range, above</span><span><i style="background:#2140f0"></i>Outside personal range, below</span><span><i style="background:#2f8f80"></i>Within personal range</span><span><i style="background:#d2a24c"></i>No baseline yet</span><span><i style="background:#c9a9a4"></i>No data (anatomy colour)</span></div>
+      <p class="img-3d-note">${esc(b.note || '')}</p>${cardHtml(b, WIN)}
+      <p class="helper" data-win-attrib>Opens seen from above like a scalp map: front at the top, the athlete's left on the left. Drag to rotate, scroll to zoom, click a part to see what lit it up.</p>`;
+    await waitFor3d();
+    if (gone()) return;
+    let ok;
+    try { ok = await mountCard(host, WIN, b, false); } catch (e) { if (gone()) return; throw e; }   // closed mid-load
+    if (gone()) { clear3d(true); return; }
+    if (!ok) {
+      host.querySelector(`[data-i="${WIN}"] .img-3d-grid`).innerHTML = '<p class="helper">This browser cannot show 3D (WebGL is off). The EEG report shows the same results by channel.</p>';
+      return;
+    }
+    const attrib = T.views[WIN]?.data?.meta?.attribution;
+    if (attrib) host.querySelector('[data-win-attrib]').textContent += ' ' + attrib;
+  }
+
+  window.AtlasBrain3D = {load: id => load(id), renderReport, closeReport: () => { winToken++; clear3d(true); }};
 })();

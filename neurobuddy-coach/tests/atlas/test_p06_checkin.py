@@ -182,3 +182,14 @@ def test_synthetic_entries_are_deterministic_and_labelled():
     a, b = synthetic_p06.entry('PS03', 2), synthetic_p06.entry('PS03', 2)
     assert a == b and a['synthetic'] is True and 'SYNTHETIC' not in json.dumps(a['answers'])
     checkin.clean_answers(a['answers'], a['open'])
+
+
+def test_report_window_brain_is_for_eeg_reports_only(cli):
+    """Owner 2026-12-13: the 3D brain sits inside the Neuro-Buddy (P02 EEG) report window. Other pipelines' reports
+    have no brain: the route refuses them, and unknown or overlong ids are 404."""
+    _series(cli, 'PS02')
+    rid = next(r['report_id'] for r in cli.get('/api/v3/reports?pipeline_id=P06').json()['reports'])
+    res = cli.get(f'/api/v3/brain3d/reports/{rid}')
+    assert res.status_code == 422 and 'P02 EEG' in res.json()['detail']
+    assert cli.get('/api/v3/brain3d/reports/rep-unknown').status_code == 404
+    assert cli.get('/api/v3/brain3d/reports/' + 'x' * 121).status_code == 404

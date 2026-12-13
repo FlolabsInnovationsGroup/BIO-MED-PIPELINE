@@ -2354,8 +2354,19 @@ def install(app, base):
         return {'job_dir': job_dir, 'task': (r.get('submodule') or 'unspecified').lower(), 'test_report': tests[-1],
                 'base_reports': bases, 'candidates': files}
 
+    def _report_with_rows(report_id):
+        """For the 3D brain inside the report window: one report (any revision or run) with its evidence rows."""
+        with database() as db:
+            r = _find_report(db, report_id)
+            try:
+                rows = report_evidence_rows(db, r)
+            except (OSError, ValueError, HTTPException):
+                rows = []
+        return {**r, 'evidence': rows}
+
     brain3d_routes.install(router, SimpleNamespace(
-        database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source))
+        database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,
+        report=_report_with_rows))
 
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.

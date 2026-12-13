@@ -294,7 +294,7 @@ def light_electrodes(electrodes: list[dict], stat: str = '') -> dict:
     return out
 
 
-def _eeg_brain(rep: dict) -> dict:
+def eeg_brain(rep: dict) -> dict:
     task = str(rep.get('submodule') or 'unspecified').lower()
     task = task if task in TESTS else 'unspecified'
     state, label = TESTS[task]
@@ -329,7 +329,7 @@ def brains(reports: list[dict]) -> dict:
     eeg = [r for r in reports if r.get('pipeline_id') == 'P02' and r.get('module_id') == 'eeg']
     for rep in sorted(eeg, key=lambda r: order.index(str(r.get('submodule') or 'unspecified').lower())
                       if str(r.get('submodule') or 'unspecified').lower() in order else len(order)):
-        b = _eeg_brain(rep)
+        b = eeg_brain(rep)
         out['states'][b['state']]['brains'].append(b)
     for rep in reports:                       # P05 sleep study: whole-night EEG on one channel, listed only
         if rep.get('pipeline_id') == 'P05' and rep.get('module_id') == 'sleep_study':

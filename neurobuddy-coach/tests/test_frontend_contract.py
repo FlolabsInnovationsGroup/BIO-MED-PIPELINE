@@ -138,5 +138,11 @@ def test_every_pipeline_opens_its_reports_in_one_window():
     assert "$('rw-frame').src = r.html_url;" in script and "$('rw-frame').src = 'about:blank';" in script
     # The EEG panel leads to the 3D brain (owner could not find the tab): a button in the panel and on each comparison.
     assert '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' in script and "data-rw-brain=" in script
+    # Owner 2026-12-13 "the 3D brain should be in the neurobuddy report": an EEG comparison's window opens on its brain.
+    assert 'id="rw-brain"' in page and "window.AtlasBrain3D.renderReport($('rw-brain'), r.report_id)" in script
+    assert "{brain: true, report_id: root.report_id" in script and "showRW(brain && hit === root ? 0" in script
+    b3 = source("v2/brain3d.js")
+    assert "api(`/v3/brain3d/reports/${encodeURIComponent(reportId)}`)" in b3 and "if (gone()) return;" in b3
+    assert "window.AtlasBrain3D?.closeReport()" in script      # Next / close stop the brain's drawing
     # The 3D brains stop drawing while off screen.
     assert "if (!this.onScreen) return;" in source("v2/anatomy3d.js")

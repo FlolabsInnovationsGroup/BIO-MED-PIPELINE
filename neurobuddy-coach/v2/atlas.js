@@ -3419,6 +3419,7 @@ Thanks,
     return [root, ...kids.map(([r]) => r)];
   }
   function rwLabel(r, list) {
+    if (r.brain) return '3D brain';
     if (!r.parent_id) return r.group_role === 'longitudinal' ? 'Longitudinal report' : 'Report';
     if (r.group_role === 'baseline') return `Baseline ${list.filter(x => x.group_role === 'baseline').indexOf(r) + 1}`;
     return r.group_role === 'testing' ? 'Testing' : 'File report';
@@ -3439,7 +3440,7 @@ Thanks,
     host.innerHTML = `<div class="rw-panel-head"><div><div class="eyebrow">HTML REPORTS · ${esc(pid)} ${esc(pipelineName(pid).toUpperCase())}${onlyModule ? ' · ' + esc(moduleName(pid, onlyModule).toUpperCase()) : ''}</div>
         <h2>${tops.length ? `${tops.length} report run${tops.length === 1 ? '' : 's'} ready to open` : 'No reports yet'}</h2></div>
         <div class="actions">${pid === 'P02' && onlyModule === 'eeg' ? '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' : ''}<button type="button" class="secondary-button small-btn" data-rw-refresh>Refresh</button></div></div>
-      ${pid === 'P02' && onlyModule === 'eeg' ? '<p class="rw-brain-note">3D brain overview: one rotatable brain per EEG test (sleep, oddball, motor imagery, unspecified), lit from these comparisons. Use "3D brain" on a run, or the 3D Brain tab above.</p>' : ''}
+      ${pid === 'P02' && onlyModule === 'eeg' ? '<p class="rw-brain-note">3D brain overview: Open reports on a comparison opens that run\'s own rotatable 3D brain first, then its reports. The 3D Brain tab shows one brain per EEG test side by side.</p>' : ''}
       ${tops.length ? `<p class="helper">Open reports shows the longitudinal report with every baseline and testing file report of that run in one window.</p>
       <div class="rw-rows">${shown.map(r => {
         const n = 1 + (kids[r.report_id] || 0), nb = data.reports.filter(c => c.parent_id === r.report_id && c.group_role === 'baseline').length;
@@ -3477,25 +3478,36 @@ Thanks,
     const hit = all.find(r => r.report_id === id); if (!hit) throw new Error('Report not found.');
     const root = (hit.parent_id && all.find(r => r.report_id === hit.parent_id)) || hit;
     RW.list = runOf(root, all);
+    // Owner 2026-12-13: "the 3D brain should be in the neurobuddy report": an EEG comparison opens on its 3D brain.
+    const brain = root.pipeline_id === 'P02' && root.module_id === 'eeg' && root.role === 'comparison' && window.AtlasBrain3D
+      ? {brain: true, report_id: root.report_id, title: `3D brain: ${root.title}`, created_at: root.created_at} : null;
+    if (brain) RW.list.unshift(brain);
     $('rw-eyebrow').textContent = `${root.pipeline_id} ${pipelineName(root.pipeline_id)} / ${moduleName(root.pipeline_id, root.module_id)}`.toUpperCase();
     $('rw-title').textContent = `${RW.names[root.athlete_id] || root.athlete_name || ''}${RW.names[root.athlete_id] || root.athlete_name ? ' · ' : ''}${root.title}`;
     const sec = (name, items) => items.length ? `<div class="rw-sec">${esc(name)}</div>${items.map(r => { const k = RW.list.indexOf(r);
       return `<button type="button" class="rw-item" data-rw-go="${k}"><strong>${esc(rwLabel(r, RW.list))}</strong><small>${esc(dateOf(r))}${r.quality ? ' · quality ' + esc(r.quality) : ''}</small></button>`; }).join('')}` : '';
-    $('rw-nav').innerHTML = sec('This run', [root]) + sec('Baselines', RW.list.filter(r => r.group_role === 'baseline'))
-      + sec('Testing', RW.list.filter(r => r.parent_id && r.group_role !== 'baseline'));
+    $('rw-nav').innerHTML = sec('This run', brain ? [brain, root] : [root]) + sec('Baselines', RW.list.filter(r => r.group_role === 'baseline'))
+      + sec('Testing', RW.list.filter(r => !r.brain && r.parent_id && r.group_role !== 'baseline'));
     $('rw-nav').hidden = RW.list.length < 2;
     if (!$('report-window').open) $('report-window').showModal();
-    showRW(Math.max(0, RW.list.indexOf(hit)));
+    showRW(brain && hit === root ? 0 : Math.max(0, RW.list.indexOf(hit)));
     ($('rw-nav').hidden ? $('rw-close') : $('rw-nav').querySelector('.rw-item.active'))?.focus();   // arrows work at once
   }
   function showRW(i) {
     if (i < 0 || i >= RW.list.length) return;
     RW.i = i; const r = RW.list[i];
-    $('rw-loading').hidden = false;
-    $('rw-frame').title = r.title;
-    $('rw-frame').src = r.html_url;           // one report at a time: the previous one is unloaded
-    $('rw-newtab').href = r.html_url;
-    $('rw-meta').textContent = `${rwLabel(r, RW.list)} · ${i + 1} of ${RW.list.length} · ${r.title}${r.measurement_date ? ' · measured ' + r.measurement_date : ''}`;
+    $('rw-brain').hidden = !r.brain; $('rw-frame').hidden = !!r.brain; $('rw-newtab').hidden = !!r.brain;
+    if (r.brain) {                            // the run's 3D brain (brain3d.js), in place of a report frame
+      $('rw-loading').hidden = true; $('rw-frame').src = 'about:blank';
+      safe(() => window.AtlasBrain3D.renderReport($('rw-brain'), r.report_id));
+    } else {
+      window.AtlasBrain3D?.closeReport(); $('rw-brain').innerHTML = '';
+      $('rw-loading').hidden = false;
+      $('rw-frame').title = r.title;
+      $('rw-frame').src = r.html_url;         // one report at a time: the previous one is unloaded
+      $('rw-newtab').href = r.html_url;
+    }
+    $('rw-meta').textContent = `${rwLabel(r, RW.list)} · ${i + 1} of ${RW.list.length}${r.brain ? '' : ' · ' + r.title}${r.measurement_date ? ' · measured ' + r.measurement_date : ''}`;
     $('rw-prev').disabled = i === 0; $('rw-next').disabled = i === RW.list.length - 1;
     $('rw-nav').querySelectorAll('[data-rw-go]').forEach(b => { const on = Number(b.dataset.rwGo) === i; b.classList.toggle('active', on); b.setAttribute('aria-current', on ? 'true' : 'false'); if (on) b.scrollIntoView({block: 'nearest'}); });
   }
@@ -3504,9 +3516,9 @@ Thanks,
   $('rw-prev').addEventListener('click', () => showRW(RW.i - 1));
   $('rw-next').addEventListener('click', () => showRW(RW.i + 1));
   $('rw-close').addEventListener('click', () => $('report-window').close());
-  $('report-window').addEventListener('close', () => { $('rw-frame').src = 'about:blank'; document.body.classList.remove('rw-open'); });
+  $('report-window').addEventListener('close', () => { $('rw-frame').src = 'about:blank'; window.AtlasBrain3D?.closeReport(); $('rw-brain').innerHTML = ''; document.body.classList.remove('rw-open'); });
   document.addEventListener('keydown', e => {
-    if (!$('report-window').open || e.target.closest?.('input, select, textarea')) return;
+    if (!$('report-window').open || e.target.closest?.('input, select, textarea, canvas')) return;
     if (e.key === 'ArrowLeft') { e.preventDefault(); showRW(RW.i - 1); }
     if (e.key === 'ArrowRight') { e.preventDefault(); showRW(RW.i + 1); }
   });
