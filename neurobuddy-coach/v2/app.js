@@ -26,14 +26,16 @@
   function notify(message,type='normal') {const el=$('global-banner');el.textContent=message;el.className='banner'+(type==='error'?' error':type==='success'?' success':'');el.hidden=false;}
   async function safe(fn){try{await fn();}catch(e){notify(e.message,'error');console.error(e);}}
   function navigate(tab){
-    if(!['library','analysis','advanced'].includes(tab))return;
+    if(!['library','analysis','advanced','brain'].includes(tab))return;
     state.tab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);
-    for(const id of ['library','analysis','advanced'])$('view-'+id).hidden=tab!==id;
+    for(const id of ['library','analysis','advanced','brain'])$('view-'+id).hidden=tab!==id;
     window.Atlas?.showEEG(tab); // EEG workspace = Pipeline Atlas P02; hides the other Atlas views
     history.replaceState(null,'','#'+tab);
     if(tab==='library')safe(loadLibrary);
     if(tab==='analysis')safe(loadJobs);
     if(tab==='advanced')safe(loadAdvanced);
+    if(tab==='brain')safe(()=>window.AtlasBrain3D?.load()); // 3D brain (v2/brain3d.js), moved here from the removed Imaging tab
+    if(tab==='library'||tab==='analysis')safe(()=>window.Atlas?.eegReports?.()); // report window panel (v2/atlas.js)
   }
   async function loadLibrary(){await window.NeurobuddyShelf.refresh();}
   function findAthlete(id){for(const t of state.library.teams){const a=t.athletes.find(x=>x.id===id);if(a)return {team:t,athlete:a};}return null;}
@@ -98,6 +100,7 @@
     $('job-count').textContent=state.jobs.filter(j=>j.status==='completed').length;
     $('job-list').innerHTML=state.jobs.map(j=>`<div class="job-entry"><div class="job-entry-head"><button type="button" data-job="${html(j.id)}" class="run-item ${state.selectedJob===j.id?'active':''}"><strong>${j.mode==='single'?'Single EEG':j.mode==='team'?'Team batch':'Athlete comparison'} · ${html(new Date(j.created_at).toLocaleString())}</strong>${badge(j.status)}<small>Job ${html(j.id.slice(0,8))}</small>${j.error?`<small class="error-text">${html(j.error)}</small>`:''}</button><button type="button" class="danger-icon" data-delete-report="${html(j.id)}" title="${j.mode==='team'?'Delete this team analysis':'Delete this report'}">${j.mode==='team'?'Delete team analysis':'Delete'}</button></div>${j.status==='completed'&&j.mode!=='team'?`<div class="job-report-link">${reportLink(j.id,j.mode==='single'?'report.html':'athlete_report.html','Open HTML report')}</div>`:j.status==='completed'?'<p class="helper job-report-link">Select to view athlete reports</p>':''}</div>`).join('')||'<div class="empty">No jobs yet. Process an EEG in Dataset Library.</div>';
     if(state.selectedJob&&state.jobs.some(j=>j.id===state.selectedJob))await loadReport(state.selectedJob);
+    window.Atlas?.eegReports?.();
   }
   async function loadReport(id){
     const job=await api('/v2/jobs/'+encodeURIComponent(id));state.selectedJob=id;
@@ -475,7 +478,7 @@ ${body.innerHTML}
   });
   $('preview-package').addEventListener('click',()=>{if(state.advancedSelection){$('package-json').textContent=JSON.stringify(state.advancedSelection,null,2);$('package-json').hidden=false;}});
   $('download-package').addEventListener('click',()=>{if(state.advancedSelection)downloadJSON(state.advancedSelection,`neurobuddy-${state.advancedSelection.type}-analysis.json`);});
-  const eegHash=()=>['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):null; // other hashes belong to the Atlas (v2/atlas.js)
+  const eegHash=()=>['library','analysis','advanced','brain'].includes(location.hash.slice(1))?location.hash.slice(1):null; // other hashes belong to the Atlas (v2/atlas.js)
   window.addEventListener('hashchange',()=>{if(eegHash())navigate(eegHash());});
   setInterval(()=>safe(async()=>{try{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';}catch{$('online-dot').classList.add('off');$('server-status').textContent='Server disconnected';}}),15000);
   setInterval(()=>{if(state.tab==='analysis'&&state.jobs.some(j=>['queued','running'].includes(j.status)))safe(loadJobs);},2500);

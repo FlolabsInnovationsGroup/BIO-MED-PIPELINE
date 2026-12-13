@@ -323,6 +323,23 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | Parts a connected app fills stay on the form (owner 2026-12-13): P05 sleep is typed even with a sleep app; sleep, weigh-ins and workouts also take the app's export file from the form | implemented/tested (browser, SYNTHETIC demo apps) |
 | Green marker on each form part an app already sent: app name, count, newest date (Polar/Withings/Concept2/Intervals/Wahoo/Garmin sessions; Dropbox and Muse files; Health record lab results). Each trial an app sent says "from <app>" in the folders (new `athlete_inbox.source`) | implemented/tested (Dropbox + Polar demo; FHIR source set, not browser-checked) |
 
+## 3D brain in the EEG workspace, and report windows (owner requests 2026-12-13)
+
+Free route only: everything runs on the Atlas server, nothing goes to an AI service. Not a medical device, no diagnosis.
+The Imaging tab was built and then removed the same day (owner: "remove the tab and place the 3D brain overviews in the
+neurobuddy pipelines"; then "Remove them too" for its scan viewer, flat brain and body map and SynthSeg/DeepACSA
+research outlines). Only the 3D brain stays.
+
+| Item | Status |
+|---|---|
+| "3D Brain" tab in the Neuro-Buddy EEG workspace (`#brain`, `v2/brain3d.js`, `/api/v3/brain3d/*`): team and athlete picker; old `#imaging` links go there | implemented/tested |
+| 3D brain (owner "realistic, 3D, rotatable"; heart and body dropped: "just do the brain"): BodyParts3D 4.0 (CC BY 4.0, Mitsuhashi 2009; 65 MB archive downloaded once, SHA-256 pinned) built into a brain scene on the server (`anatomy.py`), drawn with three.js r187 (MIT, vendored `v2/vendor`). Reference adult male brain, not the athlete. Brains off screen are not redrawn | implemented/tested (SYNTHETIC archive in tests; real archive on the preview) |
+| 3D brain by state: Sleep and Wakefulness settings; one brain per P02 EEG Test Type the athlete has (Sleep; Oddball, Motor imagery, Unspecified under Wakefulness), each from that test's latest comparison. EEG channel rows (`eeg_map.py`, the report's own flags) -> lobe/gyrus under the electrode by 10-20 name (location of the electrode, not the source); per-brain statistic picker; single recordings and missing states say so. P05 sleep-study EEG (one reference channel) listed under Sleep, not drawn | implemented/tested (SYNTHETIC rows) |
+| 3D brain over time ("show brain activity change over the course of the file duration"): "Over time" mode per EEG brain with band (delta/theta/alpha/beta relative power), time slider and Play; sleep has a stage selector. Testing recording cut into windows (30 s sleep; awake ~90 steps of 4-60 s), each electrode's window z vs all baseline windows of the same test (sleep: same stage, from the reports' scored or YASA stages; unscored windows not compared). Original files matched by SHA-256; computed on the server in the background, cached next to the report (`brain_timeline.py`) | implemented/tested (SYNTHETIC known answers) |
+| Report window (owner: "every single pipeline with their baselines and testing could open a context window ... scroll through without lagging"): each live pipeline page, and the EEG Dataset Library and Analysis tabs, list the report runs with "Open reports (n)"; one large window shows the run's report, then each baseline file report, then the testing file report, with a side list, Previous/Next (arrow keys) and "Open in a new tab". One report is loaded at a time in one frame that fills the window (unloaded on close). Also opened from a finished run's "Open reports" and from the Reports tab | implemented/tested (contract tests; browser-checked on the preview) |
+| 3D brain inside the Neuro-Buddy report (owner: "the 3D brain should be in the neurobuddy report"): opening a P02 EEG comparison's reports opens the window on that run's own 3D brain (same card: state, statistic, "Over time"), listed first under "This run", then its longitudinal, baseline and testing reports. `GET /api/v3/brain3d/reports/{id}` (P02 EEG only, 422 otherwise). The Neuro-Buddy HTML report itself is unchanged (engine and `/api/v2` preserved) | implemented/tested (route + contract tests; WebGL-checked on the preview) |
+| Scans (DICOM/NIfTI/pictures), viewer, flat brain and body map, SynthSeg, DeepACSA, imaging measures | removed (owner 2026-12-13) |
+
 ## Not in this release
 
 | Item | Status |

@@ -393,6 +393,10 @@ def test_neurobuddy_eeg_reports_appear_under_p02(cli, tmp_path):
     assert page.status_code == 307 and page.headers['location'] == f'/api/v2/artifacts/{job}/report.html'
     prev = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     assert prev['packages'][0]['sections'][1]['reports'][0]['report_id'] == f'eeg-{job}'
+    # Owner 2026-12-13: the report window shows this recording's 3D brain (a single recording: placed, nothing compared).
+    b = cli.get(f'/api/v3/brain3d/reports/eeg-{job}').json()
+    assert b['report_id'] == f'eeg-{job}' and b['state'] == 'wake' and b['role'] == 'descriptive'
+    assert b['lit'] == [] and b['message'] and 'not' in b['note'].lower()
 
 
 def test_ai_text_has_no_evidence_or_report_ids():

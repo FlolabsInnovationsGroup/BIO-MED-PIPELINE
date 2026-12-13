@@ -8,9 +8,12 @@
   <link rel="icon" href="v2/assets/atlas-hand-logo.png" type="image/png">
   <link rel="stylesheet" href="v2/styles.css">
   <link rel="stylesheet" href="v2/atlas.css">
+  <link rel="stylesheet" href="v2/brain3d.css">
   <script defer src="v2/shelf-ui.js"></script>
   <script defer src="v2/app.js"></script>
   <script defer src="v2/atlas.js"></script>
+  <script defer src="v2/brain3d.js"></script>
+  <script type="module" src="v2/anatomy3d.js"></script>
 </head>
 <body>
   <!-- Entry (owner 2026-12-09): coach dashboard or athlete Atlas. No login (owner decision): a choice, not an account. -->
@@ -59,6 +62,7 @@
           <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Dataset Library</button>
           <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
           <button type="button" data-tab="advanced" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Advanced Analysis</button>
+          <button type="button" data-tab="brain" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> 3D Brain</button>
         </div>
       </div>
 
@@ -87,6 +91,7 @@
         <header class="page-header"><div><div class="eyebrow" id="pipeline-eyebrow">PIPELINE</div><h1 id="pipeline-title">Pipeline</h1><p id="pipeline-scope"></p></div>
           <label class="field atlas-inline-field">Process this part<select id="module-select"></select></label></header>
         <div id="pipeline-sources" class="atlas-sources" aria-label="Data sources for this sub-pipeline"></div>
+        <section id="pipeline-reports" class="panel rw-panel" aria-label="Reports from this pipeline" hidden></section>
         <div id="pipeline-planned" class="panel" hidden></div>
         <div id="pipeline-workspace" class="workspace-grid">
           <section class="panel library-panel" aria-labelledby="atlas-dir-title">
@@ -195,6 +200,7 @@
           </div>
           <div class="header-chip"><span class="online-dot"></span><span id="published-label">No dataset published</span></div>
         </header>
+        <section id="eeg-reports-library" class="panel rw-panel" aria-label="EEG reports" hidden></section>
         <div class="workflow-toolbar" aria-label="EEG shelf intake settings">
   <div class="workflow-intro"><span class="tiny-symbol">◫</span><div><strong>EEG Shelf Setup</strong><small>Configure the next shelf, or select an existing shelf to update it</small></div></div>
   <label class="field">TEST TYPE
@@ -237,6 +243,7 @@
 
       <section id="view-analysis" class="view" hidden>
         <header class="page-header"><div><div class="eyebrow">WORKSPACE / ANALYSIS</div><h1>Scientific Analysis</h1><p>Results from Neurobuddy v0.7.1, including general, oddball, motor and sleep routes plus longitudinal comparisons.</p></div><button class="secondary-button" id="refresh-jobs">Refresh results</button></header>
+        <section id="eeg-reports-analysis" class="panel rw-panel" aria-label="EEG reports" hidden></section>
         <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">PIPELINE RUNS</div><h2>Reports & Jobs</h2><div id="job-list" class="run-list"><div class="empty">No analysis jobs yet.</div></div></section><section class="panel report-panel"><div id="report-content" class="report"><div class="empty">Select a completed analysis to open its original interactive HTML report.</div></div></section></div>
       </section>
 
@@ -244,8 +251,35 @@
         <header class="page-header"><div><div class="eyebrow">WORKSPACE / ADVANCED ANALYSIS</div><h1>Advanced Athlete Analysis</h1><p>Versioned scientific results, athlete report packages, JSON exports, and AI interpretation of generated HTML reports.</p></div><span class="not-connected" id="ai-status-chip">AI backend: checking…</span></header>
         <div class="workspace-grid"><section class="panel"><div class="eyebrow">ANALYSIS PACKAGES</div><h2>Teams & Athletes</h2><p class="panel-intro">Drag a Team into the processing area to send the latest longitudinal report of every athlete in it, or drag one athlete's longitudinal report. A longitudinal report compares the testing session with that athlete's baselines. The same selection can be exported as a JSON package. Delete athlete removes that athlete and their EEG shelves. Delete team removes that team, its athletes, and their shelves. Analysis reports stay.</p><div id="advanced-tree" class="tree"><div class="empty">Run EEG analyses to create packages.</div></div></section><section class="panel"><div class="eyebrow">AI PROCESSING</div><h2>Report Analysis</h2><div id="advanced-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop a team or a longitudinal report here"><span class="drop-icon"><img src="v2/assets/atlas-hand-logo.png" alt=""></span><strong>Drop a team or a longitudinal report here</strong><p>A team sends every athlete's longitudinal report. You can also drag one athlete's longitudinal report.</p></div><div id="advanced-selection" class="helper"></div><div class="actions"><button type="button" class="secondary-button" id="preview-package" disabled>Preview JSON</button><button type="button" class="secondary-button" id="download-package" disabled>Download package</button></div><button class="primary-button wide" type="button" id="process-ai" disabled title="Drop a team or a longitudinal report first">Process with AI</button><p class="helper" id="ai-help">The HTML report is sent to the AI analysis API, which looks for EEG patterns associated with overtraining, stress, fatigue and sleep loss. Results are exploratory, not a diagnosis.</p><pre class="json-preview" id="package-json" hidden tabindex="0"></pre></section></div><section class="panel ai-result-panel" id="ai-result-panel" hidden><div class="panel-title"><div><div class="eyebrow">AI INTERPRETATION · EXPLORATORY</div><h2 id="ai-result-title">AI report analysis</h2><p id="ai-result-meta"></p></div><div class="actions"><button type="button" class="primary-button small-btn" id="download-ai-html">Download HTML report</button><button type="button" class="secondary-button small-btn" id="download-ai-result">Download (.md)</button></div></div><div class="ai-result" id="ai-result" tabindex="0"></div><p class="helper">Generated by an AI model from the report above. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</p></section>
       </section>
+
+      <!-- 3D brain (owner 2026-12-13): moved from the removed Imaging tab into the Neuro-Buddy EEG workspace. -->
+      <section id="view-brain" class="view" hidden>
+        <header class="page-header"><div><div class="eyebrow">WORKSPACE / 3D BRAIN</div><h1>3D Brain</h1><p>One brain per EEG test the athlete has: sleep under Sleep, oddball, motor imagery and unspecified under Wakefulness. Each lights up from the latest EEG comparison against the athlete's own baselines, as a whole or window by window over the recording.</p></div>
+          <div class="img-pick"><label class="field">Team<select id="img-team"></select></label><label class="field">Athlete<select id="img-athlete"></select></label></div></header>
+        <p class="img-notice" id="img-notice"></p>
+        <div id="img-empty" class="panel" hidden></div>
+        <section class="panel img-3d-panel" aria-labelledby="img-3d-title"><div class="eyebrow">3D BRAIN · REFERENCE MODEL · RESEARCH USE ONLY</div>
+            <div class="img-3d-head"><h2 id="img-3d-title">Brain in 3D</h2>
+              <div class="img-3d-tabs" role="tablist" aria-label="Brain state"><button type="button" class="secondary-button small-btn active" data-3d="sleep" role="tab">Sleep</button><button type="button" class="secondary-button small-btn" data-3d="wake" role="tab">Wakefulness</button></div>
+              <label class="img-3d-see"><input type="checkbox" id="img-3d-see"> See through the cortex</label></div>
+            <div class="img-legend" id="img-3d-legend"><span><i style="background:#ff4a3b"></i>Outside personal range, above</span><span><i style="background:#2140f0"></i>Outside personal range, below</span><span><i style="background:#2f8f80"></i>Within personal range</span><span><i style="background:#d2a24c"></i>No baseline yet</span><span><i style="background:#c9a9a4"></i>No data (anatomy colour)</span></div>
+            <p class="img-3d-note" id="img-3d-note"></p>
+            <div class="img-3d-brains" id="img-3d-brains"><p class="helper" id="img-3d-msg">Loading the 3D brain…</p></div>
+            <p class="helper" id="img-3d-attrib">Drag to rotate, scroll to zoom, click a part to see what lit it up.</p></section>
+      </section>
+
     </main>
   </div>
+
+  <!-- Report window (owner 2026-12-13): a pipeline's longitudinal report with its baseline and testing file reports,
+       one report loaded at a time so long reports scroll smoothly. -->
+  <dialog id="report-window" class="rw-dialog" aria-labelledby="rw-title">
+    <div class="rw-head"><div class="rw-titles"><div class="eyebrow" id="rw-eyebrow">REPORTS</div><h2 id="rw-title">Reports</h2><p class="helper" id="rw-meta"></p></div>
+      <div class="rw-actions"><button type="button" class="secondary-button small-btn" id="rw-prev" title="Previous report (left arrow)">‹ Previous</button><button type="button" class="secondary-button small-btn" id="rw-next" title="Next report (right arrow)">Next ›</button>
+        <a class="secondary-button small-btn" id="rw-newtab" href="#" target="_blank" rel="noopener">Open in a new tab <span aria-hidden="true">↗</span></a><button type="button" class="icon-button" id="rw-close" aria-label="Close the report window">×</button></div></div>
+    <div class="rw-body"><nav class="rw-nav" id="rw-nav" aria-label="Reports in this run"></nav>
+      <div class="rw-stage"><p class="rw-loading" id="rw-loading">Loading the report…</p><iframe id="rw-frame" title="Report" sandbox="allow-scripts allow-popups"></iframe><div class="rw-brain" id="rw-brain" hidden></div></div></div>
+  </dialog>
 
   <dialog id="name-dialog" class="coach-dialog" aria-labelledby="name-dialog-title">
     <form id="name-form"><div class="dialog-title"><h2 id="name-dialog-title">Create Team</h2><button type="button" class="icon-button" id="name-cancel" aria-label="Close">×</button></div>

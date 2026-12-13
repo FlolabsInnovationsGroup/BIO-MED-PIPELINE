@@ -5,7 +5,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const MIME = 'application/x-api-workspace-object';
-  const EEG_TABS = ['library', 'analysis', 'advanced'];
+  const EEG_TABS = ['library', 'analysis', 'advanced', 'brain'];   // brain = 3D brain (v2/brain3d.js), owner 2026-12-13
   const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
@@ -80,6 +80,7 @@
     if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
     if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; $('rc-tab').hidden = false; setRCOpen(st.rcOpen); safe(loadReports); return; }
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
+    if (view === 'imaging') { location.hash = '#brain'; return; }   // the Imaging tab was removed; its 3D brain lives in the EEG workspace (owner 2026-12-13)
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
   }
   document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { location.hash = '#' + b.dataset.view; }));
@@ -117,6 +118,8 @@
     $('pipeline-sources').innerHTML = (m.providers || []).map(pr => `<div class="atlas-source atlas-${esc(pr.status)}"><strong>${esc(pr.name)}</strong><small>${esc(pr.kind.replace('_', ' '))} · ${esc(pr.status)}</small></div>`).join('')
       || (m.references ? `<div class="atlas-source atlas-reference"><strong>Source: ${esc(m.references)}</strong><small>reference view · not recalculated</small></div>` : '<div class="atlas-source atlas-planned"><strong>No data source connected yet</strong><small>Sources appear here when this sub-pipeline is built.</small></div>');
     const usable = RUNNABLE.includes(m.status) && m.id !== 'ai_analysis';
+    $('pipeline-reports').hidden = true;
+    if (LIVE.includes(m.status) && m.id !== 'ai_analysis') safe(() => renderReportsPanel($('pipeline-reports'), p.id, null, m.id));
     $('pipeline-workspace').hidden = !usable;
     $('pipeline-planned').hidden = usable;
     if (m.status === 'reference') { await renderReference(p, m); return; }
@@ -1260,18 +1263,19 @@
   }));
   async function pollJob(id, autoLabel = null) {
     const j = await api('/v3/jobs/' + id);
-    const links = (j.report_ids || []).map(rid => `<a class="secondary-button small-btn" href="#reports" data-open-report="${esc(rid)}">Open report</a>`).join(' ');
+    const links = (j.report_ids || []).map(rid => `<button type="button" class="primary-button small-btn" data-rw-open="${esc(rid)}">Open reports</button>`).join(' ');
     const children = (j.result?.children || []).map(c => `<li>${esc(c.athlete_name)}: ${badge(c.status)} ${esc(c.error || '')}</li>`).join('');
     $('atlas-progress').innerHTML = `<div class="report-meta"><p>Job ${badge(j.status)} · stage ${esc(j.stage || '')}</p>${j.error ? `<p class="error-text">${esc(j.error)}</p>` : ''}${children ? `<ul>${children}</ul>` : ''}<div class="actions">${links}${['failed', 'interrupted'].includes(j.status) ? `<button type="button" class="secondary-button small-btn" data-retry="${esc(j.id)}">Retry</button>` : ''}</div></div>`;
     if (['queued', 'running', 'generating_report'].includes(j.status)) setTimeout(() => safe(() => pollJob(id, autoLabel)), 1000);
     else {
       await loadDirectory(); $('atlas-run').disabled = !st.validation?.eligible;
+      if (st.pipeline) safe(() => renderReportsPanel($('pipeline-reports'), st.pipeline.id, null, st.module?.id));
       if (autoLabel) notify(j.status === 'completed' ? `${autoLabel}: report ready (Reports, or "Open report" under Processing).` : `${autoLabel}: processing ${j.status}. ${j.error || ''}`, j.status === 'completed' ? 'success' : 'error');
     }
   }
   $('atlas-progress').addEventListener('click', e => {
     const r = e.target.closest('[data-retry]'); if (r) safe(async () => { const j = await post(`/v3/jobs/${r.dataset.retry}/retry`, {}); pollJob(j.id); });
-    const o = e.target.closest('[data-open-report]'); if (o) { st.openReport = o.dataset.openReport; }
+    const o = e.target.closest('[data-rw-open]'); if (o) safe(() => openReportWindow(o.dataset.rwOpen));
   });
 
   // ------------------------------------------------------------------ import dialog (per-pipeline connector)
@@ -1484,10 +1488,13 @@
       <p>${esc(r.pipeline_id)} ${esc(pipelineName(r.pipeline_id))} / ${esc(moduleName(r.pipeline_id, r.module_id))} · ${esc(r.role)} · revision ${r.revision}${r.active ? ' (active)' : ' (earlier)'}</p>
       ${r.parent_id ? `<p>Filed under the longitudinal report: <button type="button" class="link-button" data-report="${esc(r.parent_id)}">${esc(st.reports.reports.find(x => x.report_id === r.parent_id)?.title || 'open')}</button></p>` : ''}
       <p>Measured ${esc(r.measurement_date || 'not recorded')} · generated ${esc(r.created_at.slice(0, 19).replace('T', ' '))} · engine ${esc(r.engine_version)} · source ${esc(r.source || '–')} · quality ${esc(r.quality || '–')}</p>
-      <div class="actions"><a class="primary-button small-btn" href="${esc(r.html_url)}" target="_blank" rel="noopener">Open original HTML</a><a class="secondary-button small-btn" href="${esc(download)}" download>Download</a><a class="secondary-button small-btn" href="${esc(r.evidence_url)}" target="_blank" rel="noopener">Evidence JSON</a></div></div>
+      <div class="actions"><button type="button" class="primary-button small-btn" data-rw-open="${esc(r.report_id)}">Open in the report window</button><a class="secondary-button small-btn" href="${esc(r.html_url)}" target="_blank" rel="noopener">Open original HTML</a><a class="secondary-button small-btn" href="${esc(download)}" download>Download</a><a class="secondary-button small-btn" href="${esc(r.evidence_url)}" target="_blank" rel="noopener">Evidence JSON</a></div></div>
       <iframe class="atlas-frame" title="${esc(r.title)}" sandbox="allow-scripts allow-popups" src="${esc(r.html_url)}"></iframe>`;
   }
-  $('report-preview').addEventListener('click', e => { const b = e.target.closest('[data-report]'); if (b) showReport(b.dataset.report); });
+  $('report-preview').addEventListener('click', e => {
+    const w = e.target.closest('[data-rw-open]'); if (w) { safe(() => openReportWindow(w.dataset.rwOpen, st.reports?.reports)); return; }
+    const b = e.target.closest('[data-report]'); if (b) showReport(b.dataset.report);
+  });
   $('reports-tree').addEventListener('click', e => {
     const team = e.target.closest('[data-del-team]');
     if (team) {
@@ -3398,7 +3405,126 @@ Thanks,
     else if (sessionStorage.getItem(ROLE) !== 'coach') showEntry('choose');
   }
 
-  window.Atlas = {showEEG};
+  // ------------------------------------------------------------------ report window (owner 2026-12-13)
+  // Each pipeline page (and the EEG workspace) lists the runs that made reports. "Open reports" opens one large window
+  // with the longitudinal report, then each baseline file report, then the testing file report. Only one report is
+  // loaded at a time, in a single frame that fills the window, so long reports scroll at full speed.
+  const RW = {list: [], i: 0, names: {}, more: {}};
+  const ROLE_NAME = {comparison: 'Comparison with baselines', descriptive: 'Single file', single: 'Single file'};
+  const TEST_NAME = {sleep: 'Sleep', oddball: 'Oddball', motor: 'Motor imagery', unspecified: 'Unspecified'};   // EEG Test Type
+  const dateOf = r => (r.measurement_date || r.created_at || '').slice(0, 10);
+  function runOf(root, all) {      // the run's own report first, then baselines (oldest first), then the testing file
+    const kids = all.map((r, k) => [r, k]).filter(([r]) => r.parent_id === root.report_id && !r.reference);
+    kids.sort(([a, i], [b, j]) => (a.group_role === 'testing') - (b.group_role === 'testing') || (a.created_at || '').localeCompare(b.created_at || '') || i - j);
+    return [root, ...kids.map(([r]) => r)];
+  }
+  function rwLabel(r, list) {
+    if (r.brain) return '3D brain';
+    if (!r.parent_id) return r.group_role === 'longitudinal' ? 'Longitudinal report' : 'Report';
+    if (r.group_role === 'baseline') return `Baseline ${list.filter(x => x.group_role === 'baseline').indexOf(r) + 1}`;
+    return r.group_role === 'testing' ? 'Testing' : 'File report';
+  }
+  async function renderReportsPanel(host, pid, onlyModule, currentModule) {
+    if (!host) return;
+    if (!st.pipelines.length) await loadPipelines();
+    const data = await api(`/v3/reports?include_files=true&pipeline_id=${encodeURIComponent(pid)}`);
+    RW.names = Object.fromEntries(data.athletes.map(a => [a.id, a.name]));
+    RW.all = data.reports;
+    const tops = data.reports.filter(r => !r.parent_id && r.role !== 'ai' && (!onlyModule || r.module_id === onlyModule))
+      .sort((a, b) => (a.module_id !== currentModule) - (b.module_id !== currentModule) || (b.created_at || '').localeCompare(a.created_at || ''));
+    const kids = {};
+    for (const r of data.reports) if (r.parent_id) kids[r.parent_id] = (kids[r.parent_id] || 0) + 1;
+    const fresh = Date.now() - 15 * 60 * 1000;
+    const LIMIT = 8, open = RW.more[host.id], shown = open ? tops : tops.slice(0, LIMIT);
+    host.hidden = false;
+    host.innerHTML = `<div class="rw-panel-head"><div><div class="eyebrow">HTML REPORTS · ${esc(pid)} ${esc(pipelineName(pid).toUpperCase())}${onlyModule ? ' · ' + esc(moduleName(pid, onlyModule).toUpperCase()) : ''}</div>
+        <h2>${tops.length ? `${tops.length} report run${tops.length === 1 ? '' : 's'} ready to open` : 'No reports yet'}</h2></div>
+        <div class="actions">${pid === 'P02' && onlyModule === 'eeg' ? '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' : ''}<button type="button" class="secondary-button small-btn" data-rw-refresh>Refresh</button></div></div>
+      ${pid === 'P02' && onlyModule === 'eeg' ? '<p class="rw-brain-note">3D brain overview: Open reports on a comparison opens that run\'s own rotatable 3D brain first, then its reports. The 3D Brain tab shows one brain per EEG test side by side.</p>' : ''}
+      ${tops.length ? `<p class="helper">Open reports shows the longitudinal report with every baseline and testing file report of that run in one window.</p>
+      <div class="rw-rows">${shown.map(r => {
+        const n = 1 + (kids[r.report_id] || 0), nb = data.reports.filter(c => c.parent_id === r.report_id && c.group_role === 'baseline').length;
+        const what = (r.submodule ? `${TEST_NAME[r.submodule] || r.submodule} · ` : '')
+          + (r.group_role === 'longitudinal' ? `testing vs ${nb} baseline${nb === 1 ? '' : 's'}` : (ROLE_NAME[r.role] || r.role));
+        return `<div class="rw-row${(Date.parse(r.created_at) || 0) > fresh ? ' rw-new' : ''}"><div class="rw-row-text"><strong>${esc(RW.names[r.athlete_id] || r.athlete_name || 'Athlete')}</strong>
+          <small>${onlyModule ? '' : esc(moduleName(r.pipeline_id, r.module_id)) + ' · '}${esc(what)} · ${esc(dateOf(r))}${r.source === 'synthetic_fixture' || /SYNTHETIC/.test(r.title || '') ? ' · SYNTHETIC' : ''}${r.reference ? ' · shown from ' + esc(r.reference_of?.pipeline_id || 'another pipeline') : ''}</small></div>
+          ${(Date.parse(r.created_at) || 0) > fresh ? '<span class="status ready">New</span>' : ''}
+          ${r.pipeline_id === 'P02' && r.module_id === 'eeg' && r.role === 'comparison' ? `<button type="button" class="secondary-button small-btn" data-rw-brain="${esc(r.athlete_id)}">3D brain</button>` : ''}
+          <button type="button" class="primary-button small-btn" data-rw-open="${esc(r.report_id)}">Open reports (${n})</button></div>`; }).join('')}</div>
+      ${tops.length > LIMIT ? `<button type="button" class="link-button" data-rw-more="${esc(host.id)}">${open ? 'Show fewer' : `Show all ${tops.length}`}</button>` : ''}`
+      : `<p class="helper">Run this pipeline below: each run's longitudinal report, with its baseline and testing reports, opens from here.</p>`}`;
+    host.dataset.pid = pid; host.dataset.only = onlyModule || ''; host.dataset.current = currentModule || '';
+  }
+  async function eegReports() {      // the EEG workspace (app.js): Dataset Library and Analysis
+    for (const id of ['eeg-reports-library', 'eeg-reports-analysis']) {
+      const h = $(id); if (h && !h.closest('.view').hidden) await renderReportsPanel(h, 'P02', 'eeg', 'eeg');
+    }
+  }
+  document.addEventListener('click', e => {
+    const o = e.target.closest('.rw-panel [data-rw-open]'); if (o) { safe(() => openReportWindow(o.dataset.rwOpen)); return; }
+    const br = e.target.closest('.rw-panel [data-rw-brain]');     // this athlete's brains (brain3d.js reads the same key)
+    if (br) { try { localStorage.setItem('atlas.brain3d', JSON.stringify({athlete: br.dataset.rwBrain})); } catch {} location.hash = '#brain'; return; }
+    const m = e.target.closest('.rw-panel [data-rw-more]');
+    const f = e.target.closest('.rw-panel [data-rw-refresh]');
+    if (!(m || f)) return;
+    const host = (m || f).closest('.rw-panel');
+    if (m) RW.more[host.id] = !RW.more[host.id];
+    safe(() => renderReportsPanel(host, host.dataset.pid, host.dataset.only || null, host.dataset.current || null));
+  });
+  async function openReportWindow(id, all) {
+    all = all || RW.all;
+    if (!all?.some(r => r.report_id === id)) all = (await api(`/v3/reports?include_files=true&pipeline_id=${encodeURIComponent((await api('/v3/reports/' + encodeURIComponent(id))).pipeline_id)}`)).reports;
+    if (!st.pipelines.length) await loadPipelines();
+    const hit = all.find(r => r.report_id === id); if (!hit) throw new Error('Report not found.');
+    const root = (hit.parent_id && all.find(r => r.report_id === hit.parent_id)) || hit;
+    RW.list = runOf(root, all);
+    // Owner 2026-12-13: "the 3D brain should be in the neurobuddy report": an EEG comparison opens on its 3D brain.
+    const brain = root.pipeline_id === 'P02' && root.module_id === 'eeg' && root.role === 'comparison' && window.AtlasBrain3D
+      ? {brain: true, report_id: root.report_id, title: `3D brain: ${root.title}`, created_at: root.created_at} : null;
+    if (brain) RW.list.unshift(brain);
+    $('rw-eyebrow').textContent = `${root.pipeline_id} ${pipelineName(root.pipeline_id)} / ${moduleName(root.pipeline_id, root.module_id)}`.toUpperCase();
+    $('rw-title').textContent = `${RW.names[root.athlete_id] || root.athlete_name || ''}${RW.names[root.athlete_id] || root.athlete_name ? ' · ' : ''}${root.title}`;
+    const sec = (name, items) => items.length ? `<div class="rw-sec">${esc(name)}</div>${items.map(r => { const k = RW.list.indexOf(r);
+      return `<button type="button" class="rw-item" data-rw-go="${k}"><strong>${esc(rwLabel(r, RW.list))}</strong><small>${esc(dateOf(r))}${r.quality ? ' · quality ' + esc(r.quality) : ''}</small></button>`; }).join('')}` : '';
+    $('rw-nav').innerHTML = sec('This run', brain ? [brain, root] : [root]) + sec('Baselines', RW.list.filter(r => r.group_role === 'baseline'))
+      + sec('Testing', RW.list.filter(r => !r.brain && r.parent_id && r.group_role !== 'baseline'));
+    $('rw-nav').hidden = RW.list.length < 2;
+    if (!$('report-window').open) $('report-window').showModal();
+    showRW(brain && hit === root ? 0 : Math.max(0, RW.list.indexOf(hit)));
+    ($('rw-nav').hidden ? $('rw-close') : $('rw-nav').querySelector('.rw-item.active'))?.focus();   // arrows work at once
+  }
+  function showRW(i) {
+    if (i < 0 || i >= RW.list.length) return;
+    RW.i = i; const r = RW.list[i];
+    $('rw-brain').hidden = !r.brain; $('rw-frame').hidden = !!r.brain; $('rw-newtab').hidden = !!r.brain;
+    if (r.brain) {                            // the run's 3D brain (brain3d.js), in place of a report frame
+      $('rw-loading').hidden = true; $('rw-frame').src = 'about:blank';
+      safe(() => window.AtlasBrain3D.renderReport($('rw-brain'), r.report_id));
+    } else {
+      window.AtlasBrain3D?.closeReport(); $('rw-brain').innerHTML = '';
+      $('rw-loading').hidden = false;
+      $('rw-frame').title = r.title;
+      $('rw-frame').src = r.html_url;         // one report at a time: the previous one is unloaded
+      $('rw-newtab').href = r.html_url;
+    }
+    $('rw-meta').textContent = `${rwLabel(r, RW.list)} · ${i + 1} of ${RW.list.length}${r.brain ? '' : ' · ' + r.title}${r.measurement_date ? ' · measured ' + r.measurement_date : ''}`;
+    $('rw-prev').disabled = i === 0; $('rw-next').disabled = i === RW.list.length - 1;
+    $('rw-nav').querySelectorAll('[data-rw-go]').forEach(b => { const on = Number(b.dataset.rwGo) === i; b.classList.toggle('active', on); b.setAttribute('aria-current', on ? 'true' : 'false'); if (on) b.scrollIntoView({block: 'nearest'}); });
+  }
+  $('rw-frame').addEventListener('load', () => { $('rw-loading').hidden = true; });
+  $('rw-nav').addEventListener('click', e => { const b = e.target.closest('[data-rw-go]'); if (b) showRW(Number(b.dataset.rwGo)); });
+  $('rw-prev').addEventListener('click', () => showRW(RW.i - 1));
+  $('rw-next').addEventListener('click', () => showRW(RW.i + 1));
+  $('rw-close').addEventListener('click', () => $('report-window').close());
+  $('report-window').addEventListener('close', () => { $('rw-frame').src = 'about:blank'; window.AtlasBrain3D?.closeReport(); $('rw-brain').innerHTML = ''; document.body.classList.remove('rw-open'); });
+  document.addEventListener('keydown', e => {
+    if (!$('report-window').open || e.target.closest?.('input, select, textarea, canvas')) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); showRW(RW.i - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); showRW(RW.i + 1); }
+  });
+  new MutationObserver(() => document.body.classList.toggle('rw-open', $('report-window').open)).observe($('report-window'), {attributes: true, attributeFilter: ['open']});
+
+  window.Atlas = {showEEG, eegReports, openReportWindow};
   // Start on the Atlas unless an EEG workspace hash was requested (app.js handles those).
   const start = location.hash.slice(1);
   if (!EEG_TABS.includes(start)) safe(async () => { await loadPipelines(); route(); });

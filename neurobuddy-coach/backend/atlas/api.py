@@ -2299,6 +2299,75 @@ def install(app, base):
         database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
         shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf))
 
+    # ------------------------------------------------------------------ 3D brain in the EEG workspace (owner 2026-12-13)
+    from . import brain3d_routes
+
+    def _latest_reports(db, athlete_id):
+        """For the 3D brain: the athlete's latest P02 EEG report per Test Type (sleep, oddball, motor, unspecified) and
+        latest P05 sleep study, a comparison before a single-file report, with their rows."""
+        best = {}
+        for r in all_reports(db, athlete_id=athlete_id, include_references=False):
+            if (r['pipeline_id'], r['module_id']) not in (('P02', 'eeg'), ('P05', 'sleep_study')):
+                continue
+            k = (r['pipeline_id'], r['module_id'])
+            if r['pipeline_id'] == 'P02' and r['module_id'] == 'eeg':
+                k += (str(r.get('submodule') or 'unspecified').lower(),)   # one per EEG test (3D brains by test)
+            cur = best.get(k)
+            if cur is None or (cur['role'] != 'comparison' and r['role'] == 'comparison'):
+                best[k] = r
+        out = []
+        for r in best.values():
+            try:
+                rows = report_evidence_rows(db, r)
+            except (OSError, ValueError, HTTPException):
+                rows = []
+            out.append({**r, 'evidence': rows})
+        return out
+
+    def _eeg_source(report_id):
+        """For the 3D brain timeline: one P02 comparison's folder, test, its reports and the athlete's stored files."""
+        with database() as db:
+            r = next((x for x in _eeg_reports(db) if x['report_id'] == report_id and x['role'] == 'comparison'), None)
+            if r is None:
+                raise HTTPException(404, 'EEG comparison not found.')
+            row = db.execute('SELECT result FROM jobs WHERE id=?', (r['job_id'],)).fetchone()
+            recs = [dict(x) for x in db.execute('SELECT * FROM recordings WHERE athlete_id=?', (r['athlete_id'],))]
+        result = json.loads(row['result']) if row and row['result'] else {}
+        if result.get('mode') == 'team':
+            result = next((m.get('result') or {} for m in result.get('members') or [] if m.get('athlete_id') == r['athlete_id']), {})
+        items = result.get('individual') or []
+        tests = [i['result'] for i in items if i.get('classification') == 'testing' and isinstance(i.get('result'), dict)]
+        bases = [i['result'] for i in items if i.get('classification') == 'baseline' and isinstance(i.get('result'), dict)]
+        if not tests:
+            raise HTTPException(409, 'This comparison has no testing recording report.')
+        job_dir = (base.REPORTS / r['job_id'] / (r.get('_folder') or '')).resolve()
+        if not job_dir.is_relative_to(base.REPORTS.resolve()):
+            raise HTTPException(400, 'Unsafe report folder.')
+        files = []
+        for rec in recs:
+            try:
+                folder = base.recording_path(rec)
+            except ValueError:
+                continue
+            if rec.get('source_name'):
+                files.append(folder / rec['source_name'])
+        return {'job_dir': job_dir, 'task': (r.get('submodule') or 'unspecified').lower(), 'test_report': tests[-1],
+                'base_reports': bases, 'candidates': files}
+
+    def _report_with_rows(report_id):
+        """For the 3D brain inside the report window: one report (any revision or run) with its evidence rows."""
+        with database() as db:
+            r = _find_report(db, report_id)
+            try:
+                rows = report_evidence_rows(db, r)
+            except (OSError, ValueError, HTTPException):
+                rows = []
+        return {**r, 'evidence': rows}
+
+    brain3d_routes.install(router, SimpleNamespace(
+        database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,
+        report=_report_with_rows))
+
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.
     from . import reports_chat

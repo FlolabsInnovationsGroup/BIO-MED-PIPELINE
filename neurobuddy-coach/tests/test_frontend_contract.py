@@ -70,7 +70,7 @@ def test_guided_intake_is_an_extra_front_door():
     import re
     page, script = source("Index.html"), source("v2/atlas.js")
     assert 'data-view="intake"' in page and 'id="view-intake"' in page
-    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];" in script
+    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];" in script   # Imaging tab removed (owner 2026-12-13)
     # Every intake element the script uses exists in the page.
     for el in set(re.findall(r"\$\('(intake-[a-z-]+)'\)", script)):
         assert f'id="{el}"' in page or f'id="{el}"' in script, el   # static, or rendered by the script
@@ -101,3 +101,48 @@ def test_ai_tab_offers_ideal_training_protocol():
     for el in ('ai-protocol', 'ai-protocol-create', 'ai-protocol-body'):
         assert f'id="{el}"' in page
     assert 'Create ideal training protocol' in page and "'/v3/ai/protocol/'" in script
+
+
+def test_3d_brain_lives_in_the_eeg_workspace():
+    """Owner 2026-12-13: the Imaging tab, its scans and body map are removed; the 3D brain is the EEG workspace's
+    "3D Brain" tab (#brain). Every element the script reaches by id is in the page or rendered by the script."""
+    import re
+    page, script = source("Index.html"), source("v2/brain3d.js")
+    assert 'data-view="imaging"' not in page and 'id="view-imaging"' not in page and 'imaging' not in script
+    assert not (ROOT / "v2" / "imaging.js").exists() and not (ROOT / "v2" / "imaging.css").exists()
+    assert 'data-tab="brain"' in page and 'id="view-brain"' in page and 'src="v2/brain3d.js"' in page and 'href="v2/brain3d.css"' in page
+    for el in set(re.findall(r"\$\('(img-[a-z0-9-]+)'\)", script)):
+        assert f'id="{el}"' in page or f'id="{el}"' in script, el
+    assert "if(tab==='brain')safe(()=>window.AtlasBrain3D?.load());" in source("v2/app.js")
+    assert "if (view === 'imaging') { location.hash = '#brain'; return; }" in source("v2/atlas.js")
+    # 3D anatomy (BodyParts3D CC BY 4.0, three.js MIT): module script, vendored renderer and its licence
+    three = source("v2/anatomy3d.js")
+    assert 'type="module" src="v2/anatomy3d.js"' in page and "./vendor/three-atlas.min.js" in three and "/api/v3/brain3d/anatomy/" in three
+    assert (ROOT / "v2" / "vendor" / "three-atlas.min.js").is_file() and (ROOT / "v2" / "vendor" / "three-LICENSE.txt").is_file()
+    assert all(f'data-3d="{s}"' in page for s in ("sleep", "wake")) and 'data-3d="structure"' not in page
+
+def test_every_pipeline_opens_its_reports_in_one_window():
+    """Owner 2026-12-13: after a run, each pipeline's page offers its HTML reports; the longitudinal report with its
+    baseline and testing reports opens in one large window that loads one report at a time (smooth scrolling)."""
+    page, script, app = source("Index.html"), source("v2/atlas.js"), source("v2/app.js")
+    for el in ("report-window", "rw-title", "rw-meta", "rw-nav", "rw-frame", "rw-prev", "rw-next", "rw-newtab", "rw-close",
+               "rw-loading", "rw-eyebrow", "pipeline-reports", "eeg-reports-library", "eeg-reports-analysis"):
+        assert f'id="{el}"' in page, el
+    assert page.count('<iframe id="rw-frame"') == 1 and 'sandbox="allow-scripts allow-popups"' in page
+    # Atlas pipeline pages, the EEG workspace (P02) and the job result all lead to the window.
+    assert "renderReportsPanel($('pipeline-reports'), p.id, null, m.id)" in script
+    assert "renderReportsPanel(h, 'P02', 'eeg', 'eeg')" in script and "window.Atlas?.eegReports?.()" in app
+    assert 'data-rw-open="${esc(rid)}">Open reports</button>' in script
+    # Reading order: the run's report, baselines, then testing; one frame whose source changes, unloaded on close.
+    assert "(a.group_role === 'testing') - (b.group_role === 'testing')" in script
+    assert "$('rw-frame').src = r.html_url;" in script and "$('rw-frame').src = 'about:blank';" in script
+    # The EEG panel leads to the 3D brain (owner could not find the tab): a button in the panel and on each comparison.
+    assert '<a class="primary-button small-btn" href="#brain">Open the 3D brain</a>' in script and "data-rw-brain=" in script
+    # Owner 2026-12-13 "the 3D brain should be in the neurobuddy report": an EEG comparison's window opens on its brain.
+    assert 'id="rw-brain"' in page and "window.AtlasBrain3D.renderReport($('rw-brain'), r.report_id)" in script
+    assert "{brain: true, report_id: root.report_id" in script and "showRW(brain && hit === root ? 0" in script
+    b3 = source("v2/brain3d.js")
+    assert "api(`/v3/brain3d/reports/${encodeURIComponent(reportId)}`)" in b3 and "if (gone()) return;" in b3
+    assert "window.AtlasBrain3D?.closeReport()" in script      # Next / close stop the brain's drawing
+    # The 3D brains stop drawing while off screen.
+    assert "if (!this.onScreen) return;" in source("v2/anatomy3d.js")
