@@ -75,6 +75,7 @@ class InjuryBloodAdapter(RecoveryBloodAdapter):
     pipeline_id = 'P09'
     module_id, name, part, noun = 'injury_blood', 'Blood markers linked to injury risk', 'injury_blood', 'blood test'
     engine_version = 'atlas-injury-blood/1.0.0'
+    family = FAMILY
     metrics = BLOOD_METRICS
     MARKERS = INJURY_MARKERS
     FIELDS = INJURY_FIELDS

@@ -141,6 +141,7 @@ class _TypedAdapter(Adapter):
     one_test_per_protocol = True
     part = ''
     noun = 'session'
+    family = FAMILY
 
     def describe_inputs(self, names):
         ok = [n for n in names if n.lower().endswith('.json')]
@@ -161,7 +162,13 @@ class _TypedAdapter(Adapter):
             raise AdapterInputError(f'{self.name} takes no video or other files. Remove it from this shelf.')
         if not entry:
             raise AdapterInputError(self.intake_note)
-        doc, fmeta = read_entry(folder / entry, self.part, family=FAMILY)
+        try:
+            doc, fmeta = read_entry(folder / entry, self.part, family=self.family)
+        except AdapterInputError:
+            if self.family == FAMILY:
+                raise
+            # P09 blood entries were read as p05.injury_blood/1 (the coach form and the athlete form write p09.injury_blood/1)
+            doc, fmeta = read_entry(folder / entry, self.part, family=FAMILY)
         e = self.clean(doc)
         vals, notes, quality = self.values_for(e)
         sess = {'session_id': f'{entry}#{e["date"] or 1}', 'date': e['date'], 'quality': quality, 'values': vals,
@@ -778,6 +785,10 @@ class RecoveryBloodAdapter(_TypedAdapter):
                               'not_used': [str(x)[:300] for x in (pdf.get('not_used') or [])[:40]],
                               'pdf_fasting': str(pdf.get('pdf_fasting') or '')[:4],
                               'pdf_collection_time': str(pdf.get('pdf_collection_time') or '')[:5]}
+        fh = e.get('fhir')
+        if isinstance(fh, dict):          # read from the athlete's health record (SMART on FHIR), not typed
+            out['fhir'] = {'system': str(fh.get('system') or '')[:120], 'read_at': str(fh.get('read_at') or '')[:25],
+                           'observations': [str(x)[:64] for x in (fh.get('observations') or [])[:40]]}
         return out
 
     def values_for(self, e):
@@ -900,6 +911,10 @@ class RecoveryBloodAdapter(_TypedAdapter):
             if rec['corrections']:
                 res['notes'].append(f'{len(rec["corrections"])} value(s) were corrected by the coach after reading the PDF: '
                                     + '; '.join(f'{c["field"]} {c["read"] or "(not read)"} -> {c["saved"]}' for c in rec['corrections']) + '.')
+        elif e.get('fhir'):
+            res['source']['form'] = f'health record ({e["fhir"]["system"] or "SMART on FHIR"}), read automatically'
+            res['notes'].append(f'Values were read from the athlete\'s health record ({e["fhir"]["system"] or "SMART on FHIR"}) '
+                                f'with their units and the lab\'s own ranges; {len(e["fhir"]["observations"])} result(s) used.')
         else:
             res['notes'].append('Values were typed without a lab report PDF.')
         return res

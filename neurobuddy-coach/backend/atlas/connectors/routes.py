@@ -45,7 +45,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, athlete_form, demo, drop_page, exports, face_lock, mapping, mindmonitor, pages, sorter, vault
+from . import athlete_folder, athlete_form, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages, sorter, vault
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 
@@ -229,6 +229,12 @@ def install(app, router, ctx):
           account_id TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, item_date TEXT, at TEXT NOT NULL,
           PRIMARY KEY(account_id, kind, item_id));
         CREATE TABLE IF NOT EXISTS connector_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS fhir_launch (
+          state TEXT PRIMARY KEY, iss TEXT NOT NULL, system TEXT NOT NULL, vendor TEXT NOT NULL, token_endpoint TEXT NOT NULL,
+          created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS fhir_sent (
+          account_key TEXT NOT NULL, shelf TEXT NOT NULL, date TEXT NOT NULL, digest TEXT NOT NULL, iid TEXT, at TEXT NOT NULL,
+          PRIMARY KEY(account_key, shelf, date));
         CREATE TABLE IF NOT EXISTS connector_drop_log (
           id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, at TEXT NOT NULL, filename TEXT, ok INTEGER NOT NULL, detail TEXT);
         ''')
@@ -251,7 +257,10 @@ def install(app, router, ctx):
     def provider(pid: str):
         if pid not in PROVIDERS:
             raise HTTPException(404, 'Unknown app.')
-        return get_provider(pid, demo.transport(pid) if demo.enabled() else None)
+        p = get_provider(pid, demo.transport(pid) if demo.enabled() else None)
+        if pid == 'fhir':
+            p.keys = fhir.KeyStore(setting, set_setting)
+        return p
 
     def ready(p) -> bool:
         return demo.enabled() or p.configured()
@@ -398,6 +407,9 @@ def install(app, router, ctx):
     @router.post('/connectors/athletes/{aid}/{pid}/start')
     def start(aid: str, pid: str, body: StartBody, request: Request):
         p = provider(pid)
+        if pid == 'fhir':
+            raise HTTPException(422, 'The athlete connects their health record from their own Atlas (Connect your apps), '
+                                     'where they pick their health system and sign in to their patient portal.')
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet: FloLabs needs a {p.name} developer app '
                                      f'({", ".join(p.describe()["env"])}).')
@@ -411,6 +423,9 @@ def install(app, router, ctx):
     @router.post('/connectors/athletes/{aid}/{pid}/invite', status_code=201)
     def invite(aid: str, pid: str, body: InviteBody, request: Request):
         p = provider(pid)
+        if pid == 'fhir':
+            raise HTTPException(422, 'The athlete connects their health record from their own Atlas (Connect your apps), '
+                                     'where they pick their health system and sign in to their patient portal.')
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet.')
         email = (body.email or '').strip() or None
@@ -1920,7 +1935,9 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin')  # garmin: only when set up
+    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin', 'fhir')  # garmin: only when set up
+    FHIR_BACKFILL_DAYS = int(os.environ.get('ATLAS_FHIR_BACKFILL_DAYS') or 365)    # first reading: lab results of the last year
+    FHIR_OVERLAP_DAYS = 30            # later readings look back 30 days (results reach the record days after the draw)
     sync_guard = threading.Lock()
     sync_locks: dict[str, threading.Lock] = {}
     pending: set[str] = set()
@@ -2006,6 +2023,8 @@ def install(app, router, ctx):
             return {'error': str(exc.detail), 'new': 0}
         if getattr(p, 'file_source', False):
             return sync_files(a, p, t, why, now)
+        if getattr(p, 'lab_source', False):
+            return sync_labs(a, p, t, why, now)
         start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
                  dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
         found, errors = [], []
@@ -2086,6 +2105,93 @@ def install(app, router, ctx):
             db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                        (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
         return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors}
+
+    BLOOD_SHELVES = ('P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood')
+
+    def sync_labs(a, p, t, why, now):
+        """Health record (SMART on FHIR): each collection date with one of the Atlas's markers becomes a trial on the blood
+        shelves (P01 lab CSV, P05 / P09 entry JSON), like a file the athlete adds. The shelves the coach's plan asks for get
+        it; with no blood shelf in the plan, every shelf with at least one of its markers. A date is sent once per version:
+        a result that reaches the record later replaces a version the coach has not imported yet."""
+        aid = a['athlete_id']
+        key = f'{aid}:{p.id}'
+        x = t.extra or {}
+        since = (now.date() - dt.timedelta(days=FHIR_BACKFILL_DAYS) if not a['last_sync_at'] else
+                 dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=FHIR_OVERLAP_DAYS))
+        errors, notes, sent = [], [], 0
+        try:
+            groups = fhir.by_date(p.observations(t, since))
+            gender = str(p.patient(t).get('gender') or '').lower()
+        except ConnectorError as exc:
+            groups, gender = {}, ''
+            errors.append(str(exc))
+        sex = gender if gender in ('male', 'female') else 'not given'
+        synthetic = x.get('vendor') in ('smart', 'epic-sandbox') or demo.enabled()
+        system = x.get('system') or 'Health record'
+        counts, asked = shelf_counts(aid)
+        planned = [s for s in BLOOD_SHELVES if s in asked]
+        plan_new: dict[str, list] = {}
+        with database() as db:
+            prior = {(r['shelf'], r['date']): dict(r) for r in db.execute('SELECT * FROM fhir_sent WHERE account_key=?', (key,))}
+        for date in sorted(groups):
+            rows = groups[date]
+            dg = fhir.digest(rows)
+            for shelf in (planned or BLOOD_SHELVES):
+                if shelf == 'P01/biomarkers':
+                    made = fhir.p01_csv(date, rows, sex, system, synthetic)
+                    doc = (f'health_record_labs_{date.replace("-", "")}.csv', made[0]) if made else None
+                else:
+                    made = fhir.blood_entry(shelf, date, rows, sex, system, synthetic)
+                    doc = None
+                    if made:
+                        pid_, mid_ = shelf.split('/')
+                        body = {'atlas_entry': f'{pid_.lower()}.{mid_}/1', **made[0],
+                                athlete_form.FORM_TAG: {'protocol': 'morning_fasted', 'label': f'Health record labs {date}', 'via': 'fhir'}}
+                        doc = (f'{mid_}_entry_{date.replace("-", "")}.json', json.dumps(body, indent=1).encode())
+                if not made:
+                    continue
+                notes += made[1]
+                old = prior.get((shelf, date))
+                if old and old['digest'] == dg:
+                    continue
+                role = None
+                if old and old['iid']:
+                    with LOCK, database() as db:
+                        r = db.execute('SELECT imported_at, role FROM athlete_inbox WHERE id=?', (old['iid'],)).fetchone()
+                        if r and r['imported_at']:
+                            notes.append(f'{shelf} {date}: newer results reached the record after the coach imported this date; '
+                                         'the imported version stays (add the newer values by hand if needed).')
+                            db.execute('UPDATE fhir_sent SET digest=?, at=? WHERE account_key=? AND shelf=? AND date=?',
+                                       (dg, now.isoformat(), key, shelf, date))
+                            continue
+                        if r:
+                            role = r['role']
+                            db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=?', (now.isoformat(), old['iid']))
+                plan_new.setdefault(shelf, []).append((date, dg, doc, role))
+        for shelf, items in plan_new.items():
+            part = athlete_folder.part(*shelf.split('/'))
+            need = (asked.get(shelf) or {}).get('baselines') or 2
+            have = counts.get(shelf, {}).get('baseline', 0)
+            n_new, k = sum(1 for i in items if i[3] is None), 0
+            for date, dg, doc, role in items:
+                if role is None:   # oldest first are baselines; the newest is the test once enough baselines are on file
+                    role = 'testing' if k == n_new - 1 and have + k >= need else 'baseline'
+                    k += 1
+                res = keep_file(aid, part, io.BytesIO(doc[1]), doc[0], {'id': str(uuid4()), 'role': role, 'date': date})
+                sent += 1
+                with LOCK, database() as db:
+                    db.execute('INSERT OR REPLACE INTO fhir_sent VALUES(?,?,?,?,?,?)', (key, shelf, date, dg, res.get('iid'), now.isoformat()))
+                    db.execute('INSERT OR IGNORE INTO connector_synced VALUES(?,?,?,?,?)', (key, 'lab', f'{shelf}|{date}|{dg}', date, now.isoformat()))
+        note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {'lab': sent} if sent else {}, 'errors': errors[:3],
+                           'notes': sorted(set(notes))[:20], 'dates': len(groups)})
+        with LOCK, database() as db:
+            if errors and not groups:
+                db.execute('UPDATE connector_accounts SET last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                           ('; '.join(errors[:3]), note, ctx.now(), a['id']))
+            else:
+                db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                           (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
+        return {'new': sent, 'counts': {'lab': sent} if sent else {}, 'errors': errors, 'notes': sorted(set(notes))}
 
     def kick(acc_id):
         """A webhook said there is something new: check this account once, a few seconds later (bursts collapse)."""
@@ -2286,7 +2392,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin'):
+        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'garmin', 'fhir'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -2300,6 +2406,9 @@ def install(app, router, ctx):
                                        'put the same webhook token in ATLAS_WAHOO_WEBHOOK_TOKEN)')
         out['dropbox']['webhook_url'] = f'{base}/api/v3/connectors/dropbox/webhook (paste in the Dropbox app console; signed with the app secret)'
         out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read.'
+        out['fhir']['jwks_url'] = f'{base}/api/v3/connectors/fhir/jwks.json (fhir.epic.com: Non-Production and Production JWK Set URL)'
+        out['fhir']['auth'] = fhir.SmartFhir.client('epic')['auth']
+        out['fhir']['sandbox'] = fhir.sandbox_on()
         return {'base_url': base, 'base_url_set': bool(mailer.config()['base_url']), 'apps': out, 'hourly_check_min': POLL_MIN}
 
     # ------------------------------------------------------------------ provider side
@@ -2317,6 +2426,13 @@ def install(app, router, ctx):
         with database() as db:
             existing = account(db, row['athlete_id'], pid)
         acc_id = existing['id'] if existing else str(uuid4())
+        if pid == 'fhir':
+            with database() as db:
+                ln = db.execute('SELECT * FROM fhir_launch WHERE state=?', (state,)).fetchone()
+            if ln is None:
+                return page(pages.result(False, p.name, 'This sign-in is not linked to a health system. Start again from the Atlas.',
+                                         drop_back(row['invite_token'])), 400)
+            p.launch = dict(ln)
         try:
             tokens = p.exchange_code(code, redirect_uri(request, pid), row['verifier'])
             tokens = p.after_connect(tokens, acc_id)
@@ -2453,6 +2569,16 @@ def install(app, router, ctx):
         p = provider(pid)
         if not ready(p):
             return page(pages.result(False, p.name, f'Your coach\'s Atlas is not set up for {p.name} yet.', f'/drop/{token}#apps'), 409)
+        if pid == 'fhir':
+            q = (request.query_params.get('q') or '').strip()[:60]
+            found, problem = [], None
+            if q or fhir.sandbox_on():
+                try:
+                    found = health_systems(q)
+                except ConnectorError as exc:
+                    problem = str(exc)
+            return page(pages.fhir_connect((r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/fhir', f'/drop/{token}#apps',
+                                           q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS)))
         return page(pages.athlete_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/go', f'/drop/{token}#apps',
                                           SYNC_BACKFILL_DAYS))
 
@@ -2463,9 +2589,93 @@ def install(app, router, ctx):
             return stop
         if pid not in ATHLETE_APPS or not ready(provider(pid)):
             return RedirectResponse(f'/drop/{token}#apps', status_code=303)
+        if pid == 'fhir':
+            return fhir_go(request, r, token)
         with LOCK, database() as db:
             state, challenge = new_state(db, r['athlete_id'], pid, 'athlete_page', f'drop:{r["token_hash"]}')
         return RedirectResponse(auth_url(request, pid, state, challenge), status_code=303)
+
+    # ---- health record (SMART on FHIR): the athlete picks their health system from a known list, never a typed URL
+    def epic_directory() -> list[dict]:
+        """Epic's public list of patient-access FHIR R4 endpoints (one per health system), kept a week on the data volume."""
+        path = ctx.data_root / 'fhir_epic_endpoints.json'
+        try:
+            if path.is_file() and time.time() - path.stat().st_mtime < 7 * 86400:
+                return json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+        p = provider('fhir')
+        try:
+            with p.http() as c:
+                r = c.get(fhir.EPIC_DIRECTORY, headers={'Accept': 'application/json'}, timeout=60)
+            b = r.json() if r.status_code == 200 else {}
+        except (httpx_error(), ValueError):
+            b = {}
+        rows = []
+        for e in b.get('entry') or []:
+            res = e.get('resource') or {}
+            iss = str(res.get('address') or '').rstrip('/')
+            if iss.startswith('https://') and res.get('name'):
+                rows.append({'id': 'epic:' + hashlib.sha256(iss.encode()).hexdigest()[:16], 'name': str(res['name'])[:120],
+                             'iss': iss, 'vendor': 'epic'})
+        if rows:
+            path.write_text(json.dumps(rows))
+            return rows
+        if path.is_file():
+            return json.loads(path.read_text())
+        raise ConnectorError('The list of health systems could not be loaded. Try again in a few minutes.')
+
+    def httpx_error():
+        import httpx
+        return httpx.HTTPError
+
+    def health_systems(q: str) -> list[dict]:
+        out = [{'id': k, **v} for k, v in fhir.SANDBOXES.items() if fhir.sandbox_on()
+               and (k == 'smart-sandbox' or fhir.SmartFhir.client('epic-sandbox')['id'])]
+        if demo.enabled():
+            out = [{'id': 'demo', 'name': 'SYNTHETIC Demo Health (test patient)', 'iss': demo.FHIR_ISS, 'vendor': 'smart'}] + out
+        if q and fhir.SmartFhir.client('epic')['id']:
+            words = q.lower().split()
+            out += [s for s in epic_directory() if all(w in s['name'].lower() for w in words)][:25]
+        elif q:
+            out = [s for s in out if all(w in s['name'].lower() for w in q.lower().split())]
+        return out
+
+    def system_by_id(sid: str) -> dict | None:
+        if sid == 'demo' and demo.enabled():
+            return {'id': 'demo', 'name': 'SYNTHETIC Demo Health (test patient)', 'iss': demo.FHIR_ISS, 'vendor': 'smart'}
+        if sid in fhir.SANDBOXES and fhir.sandbox_on():
+            return {'id': sid, **fhir.SANDBOXES[sid]}
+        if sid.startswith('epic:') and fhir.SmartFhir.client('epic')['id']:
+            return next((s for s in epic_directory() if s['id'] == sid), None)
+        return None
+
+    def fhir_go(request, r, token):
+        back = f'/drop/{token}/apps/fhir'
+        s = system_by_id(str(request.query_params.get('sys') or '')[:40])
+        p = provider('fhir')
+        if s is None:
+            return page(pages.result(False, p.name, 'Choose your health system from the list.', back), 400)
+        try:
+            conf = p.discover(s['iss'])
+        except ConnectorError as exc:
+            return page(pages.result(False, p.name, str(exc), back), 502)
+        with LOCK, database() as db:
+            state, challenge = new_state(db, r['athlete_id'], 'fhir', 'athlete_page', f'drop:{r["token_hash"]}')
+            db.execute('INSERT INTO fhir_launch VALUES(?,?,?,?,?,?)',
+                       (state, s['iss'], s['name'], s['vendor'], conf['token_endpoint'], ctx.now()))
+        if demo.enabled() and s['id'] == 'demo':
+            return RedirectResponse(f'{redirect_uri(request, "fhir")}?code={demo.DEMO_CODE}&state={state}', status_code=303)
+        try:
+            url = p.authorize_for(conf, s['iss'], s['vendor'], redirect_uri(request, 'fhir'), state, challenge)
+        except ConnectorError as exc:
+            return page(pages.result(False, p.name, str(exc), back), 409)
+        return RedirectResponse(url, status_code=303)
+
+    @router.get('/connectors/fhir/jwks.json', include_in_schema=False)
+    def fhir_jwks():
+        """The Atlas's public signing key, for health systems that authenticate the Atlas with private_key_jwt."""
+        return JSONResponse(provider('fhir').keys.jwks(), headers={'Cache-Control': 'public, max-age=3600'})
 
     @app.post('/drop/{token}/apps/{pid}/sync', include_in_schema=False)
     def drop_app_sync(token: str, pid: str, request: Request):

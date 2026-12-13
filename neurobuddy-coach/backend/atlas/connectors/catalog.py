@@ -23,6 +23,9 @@ from .registry import PROVIDERS
 
 # ---------------------------------------------------------------- shared entries
 LABS = [
+    {'name': 'US health record (Epic MyChart and other SMART on FHIR portals)', 'url': None,
+     'export': 'nothing to export: the athlete connects their health record under "Connect your apps" in their Atlas, '
+               'and results arrive on these shelves by themselves'},
     {'name': 'MyQuest (Quest Diagnostics)', 'url': 'https://myquest.questdiagnostics.com', 'export': 'the result report as PDF'},
     {'name': 'Labcorp Patient', 'url': 'https://patient.labcorp.com', 'export': 'the result report as PDF'},
     {'name': 'Synlab', 'url': 'https://www.synlab.com', 'export': 'the result report as PDF from your country\'s Synlab portal'},
