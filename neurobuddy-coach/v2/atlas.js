@@ -3491,7 +3491,7 @@ Thanks,
     $('rw-frame').title = r.title;
     $('rw-frame').src = r.html_url;           // one report at a time: the previous one is unloaded
     $('rw-newtab').href = r.html_url;
-    $('rw-meta').textContent = `${rwLabel(r, RW.list)} · ${i + 1} of ${RW.list.length} · ${r.title} · measured ${r.measurement_date || 'not recorded'}`;
+    $('rw-meta').textContent = `${rwLabel(r, RW.list)} · ${i + 1} of ${RW.list.length} · ${r.title}${r.measurement_date ? ' · measured ' + r.measurement_date : ''}`;
     $('rw-prev').disabled = i === 0; $('rw-next').disabled = i === RW.list.length - 1;
     $('rw-nav').querySelectorAll('[data-rw-go]').forEach(b => { const on = Number(b.dataset.rwGo) === i; b.classList.toggle('active', on); b.setAttribute('aria-current', on ? 'true' : 'false'); if (on) b.scrollIntoView({block: 'nearest'}); });
   }
