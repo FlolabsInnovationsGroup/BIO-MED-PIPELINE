@@ -405,7 +405,7 @@
       paintCard(i, b);
     }
     const attrib = T.views[0]?.data?.meta?.attribution;
-    $('img-3d-attrib').textContent = `Drag to rotate, scroll to zoom, click a part to see what lit it up. ${attrib || ''}`;
+    $('img-3d-attrib').textContent = `Opens seen from above and in front, so the athlete's left is on your right. Drag to rotate, scroll to zoom, click a part to see what lit it up. ${attrib || ''}`;
   }
   function paintCard(i, b) {
     const view = T.views[i]; if (!view) return;

@@ -96,7 +96,7 @@ export class AnatomyView {
       const box = new Box3().setFromObject(this.group), size = box.getSize(new Vector3()), c = box.getCenter(new Vector3());
       const r = Math.max(size.x, size.y, size.z);
       this.controls.target.copy(c);
-      const view = new Vector3(-0.9, 0.45, 0.6);         // from the front left, a little above
+      const view = new Vector3(0, 1, 0.5);   // from above and in front: both hemispheres, like a scalp EEG map
       this.camera.position.copy(c).add(view.normalize().multiplyScalar(r * 2.1));
       this.camera.near = r / 50; this.camera.far = r * 20; this.camera.updateProjectionMatrix();
       this.name = name; this.data = data;
