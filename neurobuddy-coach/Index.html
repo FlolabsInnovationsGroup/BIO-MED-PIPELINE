@@ -151,6 +151,34 @@
         </section>
       </aside>
 
+      <!-- AI modes beside the AI Analysis tab (owner 2026-12-13 05:54Z): same look and logic as the statistics chat.
+           Each conversation is one mode of the coach chat; Original is the chat as built. -->
+      <button type="button" class="rc-tab" id="am-tab" hidden aria-expanded="false" aria-controls="am-side">🧭 AI modes<span id="am-tab-mode"></span></button>
+      <aside class="rc-side" id="am-side" hidden aria-labelledby="am-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="am-chat-title">AI modes</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="am-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="am-close" aria-label="Close the AI modes chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (mode of the coach chat)<select id="am-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="am-new">+ New conversation</button>
+            <button type="button" class="danger-button small-btn" id="am-delete" hidden>Delete</button>
+          </div>
+          <p class="rc-now" id="am-now"></p>
+          <details class="rc-build" id="am-build"><summary>Build your mode <small id="am-build-count"></small></summary><div id="am-toggles"></div>
+            <label class="rc-field">In your own words (style and emphasis, up to 300 characters)<textarea id="am-wish" rows="2" maxlength="300"></textarea></label>
+            <button type="button" class="secondary-button small-btn" id="am-wish-save">Save these words</button></details>
+          <div class="ai-chat-log" id="am-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="am-options"></div>
+          <form class="ai-chat-form" id="am-form">
+            <label class="sr-only" for="am-input">Message</label>
+            <textarea id="am-input" rows="2" maxlength="2000" placeholder="Say how the AI should explain, for example: the chemistry in depth, focus on causes"></textarea>
+            <button type="submit" class="primary-button" id="am-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="am-questions"></div>
+        </section>
+      </aside>
+
       <section id="view-ai" class="view atlas-view" hidden>
         <header class="page-header"><div><div class="eyebrow">ATHLETIC PERFORMANCE INTELLIGENCE / AI ANALYSIS</div><h1>AI Analysis</h1><p>Drag reports, an athlete or a team. Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
         <div class="workspace-grid"><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
@@ -174,7 +202,7 @@
               <iframe id="ai-report-frame" title="AI analysis report" sandbox="allow-scripts allow-popups" hidden></iframe>
             </aside>
             <section class="ai-chat" aria-labelledby="ai-chat-title">
-              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat</h3>
+              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat <small class="am-chip" id="ai-chat-mode"></small></h3>
                 <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ai-chat-full" aria-pressed="false" title="Show the chat and the AI report over the whole window (Esc to leave)">⤢ Full window</button>
                 <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div></div>
               <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>

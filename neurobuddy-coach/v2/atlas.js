@@ -45,11 +45,13 @@
     $('eeg-subnav').hidden = true;
     document.body.classList.remove('ai-full-open');   // the full-window chat lives in the AI view only
     $('rc-tab').hidden = $('rc-side').hidden = true; document.body.classList.remove('rc-open');   // statistics chat: Reports only
+    $('am-tab').hidden = $('am-side').hidden = true;                                              // AI modes: AI Analysis only
   }
   function setNav(view) { document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); }
   function showEEG() {  // called by app.js navigate() after it shows its own view
     for (const v of ATLAS_VIEWS) $('view-' + v).hidden = true;
     $('eeg-subnav').hidden = false; setNav('atlas'); document.body.classList.remove('ai-full-open', 'rc-open'); $('rc-tab').hidden = $('rc-side').hidden = true;
+    $('am-tab').hidden = $('am-side').hidden = true;
     remember({pipeline: 'P02', module: 'eeg'});
   }
   // Embedded in the Input tab's check window: the pipeline page alone, filtered to the athlete being entered.
@@ -79,7 +81,7 @@
     if (view === 'atlas' && !EMBED) { location.hash = '#intake'; return; }    // the Pipeline Atlas tab is merged into Input (owner 2026-12-08)
     if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
     if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; $('rc-tab').hidden = false; setRCOpen(st.rcOpen); safe(loadReports); return; }
-    if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
+    if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; $('am-tab').hidden = false; setAMOpen(st.amOpen); safe(loadAI); return; }
     if (view === 'imaging') { location.hash = '#brain'; return; }   // the Imaging tab was removed; its 3D brain lives in the EEG workspace (owner 2026-12-13)
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
   }
@@ -1744,6 +1746,126 @@
     });
   });
 
+  // ------------------------------------------------------------------ AI modes side chat (owner 2026-12-13 05:54Z)
+  // Same pattern as the statistics chat: each conversation is a mode of the coach chat; Original is the chat as built.
+  // A mode only shapes how the coach chat explains (validated choices + the coach's words); evidence and numbers stay.
+  st.aiMode = (() => { try { return localStorage.getItem('atlas.aiMode') || 'original'; } catch (e) { return 'original'; } })();
+  st.amOpen = (() => { try { return localStorage.getItem('atlas.amOpen') === '1'; } catch (e) { return false; } })();
+  st.amFull = false;
+  const AM_NEW_SET = 'Show me a new set of options.';
+  const currentMode = () => (st.modes || []).find(m => m.id === st.aiMode) || {id: 'original', name: 'Original', summary: [], on: [], settings: {}};
+  async function loadModes() {
+    const d = await api('/v3/ai-modes'); st.modes = d.modes; st.modeCat = d.catalogue;
+    if (!st.modes.some(m => m.id === st.aiMode)) { st.aiMode = 'original'; store('atlas.aiMode', 'original'); }
+    $('am-convo').innerHTML = st.modes.map(m => `<option value="${esc(m.id)}"${m.id === st.aiMode ? ' selected' : ''}>${m.id === 'original' ? 'Original (the chat as built)' : esc(m.name)}</option>`).join('');
+    renderModeNow();
+  }
+  function renderModeNow() {
+    const m = currentMode(), orig = m.id === 'original';
+    $('am-now').innerHTML = orig ? 'The coach chat runs as built (<strong>Original</strong>). Start a conversation to make a mode: how deep it explains, through which science, what it puts weight on.'
+      : `The coach chat follows <strong>${esc(m.name)}</strong>: ${esc(m.summary.join('; ').replace(/\.$/, ''))}.`;
+    $('am-tab-mode').textContent = orig ? '' : ' · ' + m.name;
+    $('ai-chat-mode').textContent = orig ? '' : 'mode: ' + m.name;
+    $('am-delete').hidden = orig;
+    const cat = st.modeCat; if (!cat) return;
+    const on = new Set(m.on || []);
+    $('am-build-count').textContent = orig ? '· Original' : `· ${Object.keys(m.settings || {}).length} change(s)`;
+    $('am-toggles').innerHTML = cat.groups.map(g => `<span class="q-head">${esc(g.label.toUpperCase())}${g.one_choice ? '' : ' (pick any)'}</span><div class="rc-chips">`
+      + g.choices.map(c => `<button type="button" class="rc-chip${on.has(c.id) ? ' on' : ''}" data-am-steer="${esc(c.id)}">${on.has(c.id) ? '✓ ' : ''}${esc(c.label)}</button>`).join('') + '</div>').join('')
+      + `<p class="helper">A mode cannot: ${esc(cat.cannot_do.join(' '))}</p>`;
+    $('am-wish').value = m.settings?.wish || '';
+  }
+  function setAMOpen(on) {
+    st.amOpen = !!on; store('atlas.amOpen', st.amOpen ? '1' : '0');
+    const show = st.amOpen && !$('view-ai').hidden;
+    $('am-side').hidden = !show; $('am-tab').setAttribute('aria-expanded', String(show));
+    document.body.classList.toggle('rc-open', show);
+    $('am-side').classList.toggle('full', st.amFull);
+    if (show) safe(async () => { if (!st.modes) await loadModes(); if (!st.mc) await loadMC(true); });
+    else if (!st.modes) safe(loadModes);
+  }
+  $('am-tab').addEventListener('click', () => setAMOpen(!st.amOpen));
+  $('am-close').addEventListener('click', () => setAMOpen(false));
+  $('am-full').addEventListener('click', () => { st.amFull = !st.amFull; $('am-side').classList.toggle('full', st.amFull); $('am-full').textContent = st.amFull ? '⤡ Side panel' : '⤢ Full window'; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && st.amFull && !$('am-side').hidden) $('am-full').click(); });
+  async function switchMode(id) { st.aiMode = id; store('atlas.aiMode', id); st.mc = null; renderModeNow(); $('am-convo').value = id; await loadMC(true); }
+  $('am-convo').addEventListener('change', () => safe(() => switchMode($('am-convo').value)));
+  async function newMode() { const m = await post('/v3/ai-modes', {}); await loadModes(); await switchMode(m.id); return m; }
+  $('am-new').addEventListener('click', () => safe(newMode));
+  $('am-delete').addEventListener('click', () => safe(async () => {
+    const m = currentMode(); if (m.id === 'original') return;
+    if (!confirm(`Delete the mode "${m.name}"? Its conversation goes; the coach chat goes back to Original.`)) return;
+    await api('/v3/ai-modes/' + encodeURIComponent(m.id), {method: 'DELETE'}); await loadModes(); await switchMode('original');
+  }));
+  async function modeSteer(body) {
+    if (st.aiMode === 'original') await newMode();
+    await post(`/v3/ai-modes/${encodeURIComponent(st.aiMode)}/steer`, body);
+    await loadModes(); notify(`"${currentMode().name}" updated. The coach chat follows it from the next answer.`, 'success');
+  }
+  $('am-build').addEventListener('click', e => {
+    const b = e.target.closest('[data-am-steer]'); if (!b) return;
+    const id = b.dataset.amSteer, on = (currentMode().on || []).includes(id);
+    safe(() => modeSteer({steers: [{id, remove: on}]}));
+  });
+  $('am-wish-save').addEventListener('click', () => safe(() => modeSteer({steers: [], wish: $('am-wish').value})));
+  async function loadMC(start) {
+    const mid = st.aiMode;
+    if (mid === 'original') { st.mc = {turns: [], status: 'idle', categories: {}}; renderMC(); return; }
+    let c = await api('/v3/ai-modes/' + encodeURIComponent(mid) + '/chat');
+    if (st.aiMode !== mid) return;
+    if (start && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured && !$('am-side').hidden) {
+      try { c = await post('/v3/ai-modes/' + encodeURIComponent(mid) + '/chat', {}); } catch (e) { c = {...c, status: 'failed', error: e.message}; }
+    }
+    st.mc = c; renderMC();
+    clearTimeout(st.mcTimer);
+    if (c.status === 'thinking') st.mcTimer = setTimeout(() => safe(() => loadMC(false)), 2500);
+  }
+  function renderMC() {
+    const c = st.mc, log = $('am-log'), busy = !c || c.status === 'thinking';
+    $('am-send').disabled = busy || !st.aiStatus?.configured; $('am-new').disabled = busy;
+    if (!st.aiStatus?.configured) { log.innerHTML = '<p class="helper">Configure the AI backend to use AI modes.</p>'; $('am-options').innerHTML = $('am-questions').innerHTML = ''; return; }
+    if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
+    if (st.aiMode === 'original' && !c.turns.length) {
+      log.innerHTML = '<p class="helper">Say how the coach chat should explain, or press "+ New conversation". Each conversation is one mode; pick it again later from the dropdown. Original is always there.</p>';
+      $('am-options').innerHTML = '<span class="q-head">STEER THE AI</span>' + ['Explain the biology and chemistry behind every finding in depth.', 'Put more weight on what is causing each finding, and the context around it.', 'Write the answers so the athlete can read them directly.', 'Keep answers brief: the three most important points.'].map(q => `<button type="button" data-am-ask="${esc(q)}">${esc(q)}</button>`).join('');
+      $('am-questions').innerHTML = ''; return;
+    }
+    let n = 0;
+    log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start.')).map(t => {
+      if (t.role === 'user') return `<div class="ai-msg user">${esc(t.text === AM_NEW_SET ? '↻ Show me a new set of options' : t.text)}</div>`;
+      const i = n++, p = t.proposal;
+      return `<div class="ai-msg assistant">${t.reply_html}${p ? `<div class="rc-proposal"><strong>Suggested change to this mode: ${esc(p.name)}</strong>${p.description ? `<p>${esc(p.description)}</p>` : ''}
+        <ul>${p.steers.map(x => `<li>${x.remove ? '✕ Remove' : '✓ Add'}: ${esc(x.label)}</li>`).join('')}${p.wish ? `<li>In your words: "${esc(p.wish)}"</li>` : ''}</ul>
+        ${p.problems.length ? `<p class="warning-text">A mode cannot: ${esc(p.problems.join(' '))}</p>` : ''}
+        <div class="actions"><button type="button" class="primary-button small-btn" data-am-apply="${i}"${p.problems.length ? ' disabled' : ''}>Apply to this mode</button>
+        <button type="button" class="secondary-button small-btn" data-am-ask="${esc(AM_NEW_SET)}">↻ Suggest a different set</button></div></div>` : ''}</div>`;
+    }).join('') + (c.status === 'thinking' ? '<p class="ai-thinking">Claude is answering…</p>' : '') + (c.status === 'failed' ? `<p class="error-text">${esc(c.error || 'The answer failed.')} Send it again.</p>` : '');
+    log.scrollTop = log.scrollHeight;
+    st.mcProposals = c.turns.filter(t => t.role === 'assistant').map(t => t.proposal);
+    const last = [...c.turns].reverse().find(t => t.role === 'assistant');
+    $('am-options').innerHTML = last && !busy ? '<span class="q-head">STEER THE AI</span>' + last.options.map(o => `<button type="button" data-am-ask="${esc(o.prompt)}" title="${esc(o.prompt)}">${esc(c.categories[o.category] || o.category)}: ${esc(o.label)}</button>`).join('')
+      + `<button type="button" class="rc-new-set" data-am-ask="${esc(AM_NEW_SET)}">↻ Show me a new set of options</button>` : '';
+    $('am-questions').innerHTML = last && !busy && last.coach_questions.length ? '<span class="q-head">REQUESTS A COACH COULD MAKE</span>' + last.coach_questions.map(q => `<button type="button" data-am-ask="${esc(q)}">${esc(q)}</button>`).join('') : '';
+  }
+  async function sendMC(text) {
+    text = (text || '').trim(); if (!text) return;
+    if (st.aiMode === 'original') await newMode();
+    st.mc = await post('/v3/ai-modes/' + encodeURIComponent(st.aiMode) + '/chat', {message: text});
+    $('am-input').value = ''; renderMC(); await loadMC(false);
+  }
+  $('am-form').addEventListener('submit', e => { e.preventDefault(); safe(() => sendMC($('am-input').value)); });
+  $('am-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); safe(() => sendMC($('am-input').value)); } });
+  for (const id of ['am-options', 'am-questions', 'am-log']) $(id).addEventListener('click', e => {
+    const q = e.target.closest('[data-am-ask]'), ap = e.target.closest('[data-am-apply]');
+    if (q) return safe(() => sendMC(q.dataset.amAsk));
+    if (ap) return safe(async () => {
+      const p = st.mcProposals[+ap.dataset.amApply], m = currentMode(); if (m.id === 'original') return;
+      await api('/v3/ai-modes/' + encodeURIComponent(m.id), {method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name: p.name || m.name, description: p.description, settings: p.settings})});
+      await loadModes(); notify(`"${currentMode().name}" saved. The coach chat follows it from the next answer.`, 'success');
+    });
+  });
+
   // ------------------------------------------------------------------ AI analysis
   async function loadAI() {
     if (!st.pipelines.length) await loadPipelines();
@@ -1763,6 +1885,8 @@
       </div></details>`).join('') || '<p class="helper">No reports yet.</p>'}</div></details>`).join('') || '<div class="empty">No reports yet.</div>';
     renderAISelection();
     renderAIReports();
+    if (!st.modes) safe(loadModes);
+    if (!$('am-side').hidden) safe(() => loadMC(true));   // the AI status is known now
   }
   // Owner 2026-12-06: the generated AI report is shown at the bottom of the AI Analysis page.
   // Owner 2026-12-06 22:14Z: the report sits in a drawer on the left that the coach opens; a coach chat sits beside it.
@@ -1843,7 +1967,7 @@
     const id = st.chatFor; if (!id) return;
     let c = await api('/v3/ai/chat/' + encodeURIComponent(id));
     if (id !== st.chatFor) return;
-    if (start && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured) c = await post('/v3/ai/chat/' + encodeURIComponent(id), {});
+    if (start && !c.turns.length && c.status !== 'thinking' && st.aiStatus?.configured) c = await post('/v3/ai/chat/' + encodeURIComponent(id), {mode_id: st.aiMode});
     st.chat = c; renderChat();
     clearTimeout(st.chatTimer);
     if (c.status === 'thinking') st.chatTimer = setTimeout(() => safe(() => loadChat(false)), 2500);
@@ -1856,7 +1980,7 @@
     if (!c) { log.innerHTML = '<p class="ai-thinking">Loading…</p>'; return; }
     log.innerHTML = c.turns.filter(t => !(t.role === 'user' && t.text === 'Start the briefing.')).map(t => t.role === 'user'
       ? `<div class="ai-msg user">${esc(t.text)}</div>`
-      : `<div class="ai-msg assistant">${t.reply_html}
+      : `<div class="ai-msg assistant">${t.mode ? `<small class="am-chip">mode: ${esc(t.mode)}</small>` : ''}${t.reply_html}
           ${t.pipelines.map(p => `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong><p class="abn">${esc(p.abnormal)}</p><p>${esc(p.interpretation)}</p></div>`).join('')}
           ${t.combined ? `<div class="ai-combined"><strong>What it means together</strong><p>${esc(t.combined)}</p></div>` : ''}
           ${t.research?.length ? `<div class="ai-research"><strong>Research behind this answer</strong><ol>${t.research.map(r => `<li><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.short)}</a>: ${esc(r.title)}. <em>${esc(r.journal)}</em></li>`).join('')}</ol></div>` : ''}
@@ -1871,7 +1995,7 @@
   }
   async function sendChat(text) {
     text = (text || '').trim(); if (!text || !st.chatFor) return;
-    st.chat = await post('/v3/ai/chat/' + encodeURIComponent(st.chatFor), {message: text});
+    st.chat = await post('/v3/ai/chat/' + encodeURIComponent(st.chatFor), {message: text, mode_id: st.aiMode});
     $('ai-chat-input').value = ''; renderChat(); await loadChat(false);
   }
   $('ai-chat-form').addEventListener('submit', e => { e.preventDefault(); safe(() => sendChat($('ai-chat-input').value)); });

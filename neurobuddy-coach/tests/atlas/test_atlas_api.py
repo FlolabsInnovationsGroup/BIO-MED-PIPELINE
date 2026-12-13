@@ -243,13 +243,29 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert len(c['turns']) == 4 and c['turns'][3]['pipelines'] == [] and c['turns'][3]['combined'] == ''
     assert c['turns'][3]['numeric_warnings'] == []
     assert [m['role'] for m in asked[1]] == ['user', 'assistant', 'user'] and asked[1][2]['content'] == 'Ideal training week?'
+    # AI modes (owner 2026-12-13 05:54Z): Original sends no mode block; a mode adds its fixed instructions after the cache
+    systems = []
+    def spy(system, messages, schema):
+        systems.append(system)
+        return fake_chat(system, messages, schema)
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', spy)
+    mode = cli.post('/api/v3/ai-modes', json={'name': 'Deep chemistry', 'settings': {'science': ['chemistry'], 'depth': 'expert'}}).json()
+    cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'Why is RMSSD low?', 'mode_id': mode['id']})
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert len(systems[-1]) == 3 and 'Deep chemistry' in systems[-1][2]['text'] and 'chemistry' in systems[-1][2]['text']
+    assert systems[-1][1]['cache_control'] == {'type': 'ephemeral'} and c['turns'][-1]['mode'] == 'Deep chemistry'
+    cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'And now plainly?', 'mode_id': 'original'})
+    c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
+    assert len(systems[-1]) == 2 and c['turns'][-1]['mode'] is None
+    assert cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'x', 'mode_id': 'no-such-mode'}).status_code == 404
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake_chat)
 
     def broken(system, messages, schema):
         raise ai_analysis.AIRequestFailed('boom', 502)
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', broken)
     cli.post(f'/api/v3/ai/chat/{rid}', json={'message': 'again'})
     c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
-    assert c['status'] == 'failed' and c['error'] == 'boom' and len(c['turns']) == 4   # unanswered message dropped
+    assert c['status'] == 'failed' and c['error'] == 'boom' and len(c['turns']) == 8   # unanswered message dropped
     pipeline_report = next(r for r in index if r['pipeline_id'] == 'P01' and not r.get('reference'))
     assert cli.post(f'/api/v3/ai/chat/{pipeline_report["report_id"]}', json={}).status_code == 422
     assert cli.delete(f'/api/v3/ai/chat/{rid}').json() == {'deleted': True}

@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 
 from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
+from . import ai_modes
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -149,6 +150,18 @@ class AIBody(BaseModel):
 
 class ChatBody(BaseModel):
     message: str | None = Field(default=None, max_length=2000)   # coach_chat.MAX_MESSAGE_CHARS
+    mode_id: str | None = Field(default=None, max_length=36)     # AI Analysis mode for this answer (None/'original' = Original)
+
+
+class ModeBody(BaseModel):
+    name: str = Field(default='', max_length=80)
+    description: str = Field(default='', max_length=400)
+    settings: dict = Field(default_factory=dict)
+
+
+class ModeSteerBody(BaseModel):
+    steers: list[dict] = Field(default_factory=list, max_length=40)
+    wish: str | None = Field(default=None, max_length=300)
 
 
 def install(app, base):
@@ -236,6 +249,13 @@ def install(app, base):
         db.execute('CREATE TABLE IF NOT EXISTS atlas_version_chats (id TEXT PRIMARY KEY, turns TEXT NOT NULL, '
                    'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
         db.execute("UPDATE atlas_version_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
+                   "WHERE status='thinking'")
+        # AI Analysis modes (owner 2026-12-13 05:54Z): each mode conversation is one mode of the coach chat
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_ai_modes (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, '
+                   'settings TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS atlas_ai_mode_chats (id TEXT PRIMARY KEY, turns TEXT NOT NULL, '
+                   'status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL)')
+        db.execute("UPDATE atlas_ai_mode_chats SET status='failed', error='Server stopped while Claude was answering. Send it again.' "
                    "WHERE status='thinking'")
         if 'job_id' not in {r['name'] for r in db.execute('PRAGMA table_info(atlas_checkin_requests)')}:
             db.execute('ALTER TABLE atlas_checkin_requests ADD COLUMN job_id TEXT')   # the auto-run of an answered testing check-in
@@ -1981,15 +2001,18 @@ def install(app, base):
         return {'report_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': coach_chat.CHAT_VERSION,
                 'categories': coach_chat.CATEGORIES, 'turns': [coach_chat.turn_out(t) for t in turns]}
 
-    def _chat_turn(report_id, turns, package, report_md):
+    def _chat_turn(report_id, turns, package, report_md, mode=None):
         briefing = len(turns) == 1
         try:
-            ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md),
-                                                  coach_chat.api_messages(turns), coach_chat.SCHEMA)
+            blocks = coach_chat.system_blocks(package, report_md)
+            extra = ai_modes.instructions(mode)
+            if extra:      # after the cached evidence, so switching modes keeps the cache
+                blocks = blocks + [{'type': 'text', 'text': extra}]
+            ans = ai_analysis.call_anthropic_json(blocks, coach_chat.api_messages(turns), coach_chat.SCHEMA)
             data = coach_chat.clean(ans['data'], briefing)
             warn = coach_chat.answer_warnings(data, package)
             turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model'],
-                              'numeric_warnings': warn}]
+                              'numeric_warnings': warn, 'mode': mode['name'] if mode and mode.get('settings') else None}]
             status, error = 'idle', None
         except Exception as exc:
             msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
@@ -2010,6 +2033,8 @@ def install(app, base):
             raise HTTPException(503, 'The AI backend is not configured.')
         package, report_md = _chat_context(report_id)
         text = (body.message or '').strip()
+        with database() as db:
+            mode = _mode(db, body.mode_id)
         with LOCK, database() as db:
             row = _chat_row(db, report_id)
             if row['status'] == 'thinking':
@@ -2024,7 +2049,7 @@ def install(app, base):
                        "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
                        (report_id, json.dumps(turns), 'thinking', None, base.now()))
             row = _chat_row(db, report_id)
-        ai_workers.submit(_chat_turn, report_id, turns, package, report_md)
+        ai_workers.submit(_chat_turn, report_id, turns, package, report_md, mode)
         return _chat_out(row)
 
     @router.delete('/ai/chat/{report_id}')
@@ -2712,6 +2737,141 @@ def install(app, base):
             row = _rchat_row(db, version_id)
         ai_workers.submit(_rchat_turn, version_id, turns, context)
         return _rchat_out(row)
+
+    # ------------------------------------------------------------------ AI Analysis modes (owner 2026-12-13 05:54Z)
+    def _mode(db, mode_id):
+        if not mode_id or mode_id == ai_modes.ORIGINAL_ID:
+            return None
+        row = must(db, 'atlas_ai_modes', mode_id, 'Mode')
+        return {'id': row['id'], 'name': row['name'], 'settings': json.loads(row['settings'])}
+
+    def _mode_out(row):
+        settings = json.loads(row['settings'])
+        return {'id': row['id'], 'name': row['name'], 'description': row['description'] or '', 'settings': settings,
+                'summary': ai_modes.summary(settings), 'on': ai_modes.active(settings),
+                'created_at': row['created_at'], 'updated_at': row['updated_at']}
+
+    def _check_mode(settings):
+        try:
+            clean, problems = ai_modes.validate(settings)
+        except ai_modes.ModeError as exc:
+            raise HTTPException(422, {'message': str(exc), 'problems': [str(exc)]})
+        if problems:
+            raise HTTPException(422, {'message': 'A mode cannot do some of these.', 'problems': problems})
+        return clean
+
+    @router.get('/ai-modes')
+    def list_modes():
+        with database() as db:
+            rows = [_mode_out(r) for r in db.execute('SELECT * FROM atlas_ai_modes ORDER BY created_at')]
+        orig = {'id': ai_modes.ORIGINAL_ID, 'name': ai_modes.ORIGINAL_NAME, 'description': 'The AI Analysis chat as built.',
+                'settings': {}, 'summary': ai_modes.summary({}), 'on': ai_modes.active({}), 'created_at': None, 'updated_at': None}
+        return {'modes': [orig] + rows, 'catalogue': ai_modes.catalogue_out()}
+
+    @router.post('/ai-modes', status_code=201)
+    def create_mode(body: ModeBody):
+        with LOCK, database() as db:
+            settings = _check_mode(body.settings)
+            name = body.name.strip()
+            if not name:
+                n = db.execute('SELECT COUNT(*) FROM atlas_ai_modes').fetchone()[0] + 1
+                while db.execute('SELECT 1 FROM atlas_ai_modes WHERE name=?', (f'AI mode {n}',)).fetchone():
+                    n += 1
+                name = f'AI mode {n}'
+            if db.execute('SELECT 1 FROM atlas_ai_modes WHERE lower(name)=lower(?)', (name,)).fetchone() \
+                    or name.lower() == ai_modes.ORIGINAL_NAME.lower():
+                raise HTTPException(409, 'A mode with this name already exists.')
+            mid = str(uuid4())
+            db.execute('INSERT INTO atlas_ai_modes VALUES(?,?,?,?,?,?)',
+                       (mid, name, body.description.strip(), json.dumps(settings), base.now(), base.now()))
+            return _mode_out(must(db, 'atlas_ai_modes', mid, 'Mode'))
+
+    @router.put('/ai-modes/{mode_id}')
+    def update_mode(mode_id: str, body: ModeBody):
+        with LOCK, database() as db:
+            old = must(db, 'atlas_ai_modes', mode_id, 'Mode')
+            settings = _check_mode(body.settings)
+            name = body.name.strip() or old['name']
+            if db.execute('SELECT 1 FROM atlas_ai_modes WHERE lower(name)=lower(?) AND id<>?', (name, mode_id)).fetchone():
+                name = old['name']
+            db.execute('UPDATE atlas_ai_modes SET name=?, description=?, settings=?, updated_at=? WHERE id=?',
+                       (name, body.description.strip(), json.dumps(settings), base.now(), mode_id))
+            return _mode_out(must(db, 'atlas_ai_modes', mode_id, 'Mode'))
+
+    @router.post('/ai-modes/{mode_id}/steer')
+    def steer_mode(mode_id: str, body: ModeSteerBody):
+        with LOCK, database() as db:
+            row = must(db, 'atlas_ai_modes', mode_id, 'Mode')
+            settings, problems = ai_modes.apply_steers(json.loads(row['settings']), body.steers, body.wish)
+            if problems:
+                raise HTTPException(422, {'message': 'A mode cannot do some of these.', 'problems': problems})
+            db.execute('UPDATE atlas_ai_modes SET settings=?, updated_at=? WHERE id=?', (json.dumps(settings), base.now(), mode_id))
+            return _mode_out(must(db, 'atlas_ai_modes', mode_id, 'Mode'))
+
+    @router.delete('/ai-modes/{mode_id}')
+    def delete_mode(mode_id: str):
+        with LOCK, database() as db:
+            must(db, 'atlas_ai_modes', mode_id, 'Mode')
+            db.execute('DELETE FROM atlas_ai_mode_chats WHERE id=?', (mode_id,))
+            db.execute('DELETE FROM atlas_ai_modes WHERE id=?', (mode_id,))
+        return {'deleted': True}
+
+    def _mchat_row(db, mid):
+        row = db.execute('SELECT * FROM atlas_ai_mode_chats WHERE id=?', (mid,)).fetchone()
+        return dict(row) if row else {'id': mid, 'turns': '[]', 'status': 'idle', 'error': None, 'updated_at': None}
+
+    def _mchat_out(row):
+        out = []
+        for t in json.loads(row['turns']):
+            if t['role'] == 'user':
+                out.append({'role': 'user', 'text': t['text'], 'at': t.get('at')})
+            else:
+                d = t['data']
+                out.append({'role': 'assistant', 'at': t.get('at'), 'reply_html': evidence.markdown_html(d['reply']),
+                            'proposal': d.get('proposal'), 'options': d['options'], 'coach_questions': d['coach_questions']})
+        return {'chat_id': row['id'], 'status': row['status'], 'error': row['error'], 'version': ai_modes.CHAT_VERSION,
+                'categories': ai_modes.CATEGORIES, 'turns': out}
+
+    def _mchat_turn(mid, turns, mode):
+        try:
+            ans = ai_analysis.call_anthropic_json(ai_modes.system_blocks(ai_modes.context(mode)),
+                                                  ai_modes.api_messages(turns), ai_modes.SCHEMA)
+            data = ai_modes.clean(ans['data'], mode['settings'])
+            turns = turns + [{'role': 'assistant', 'data': data, 'at': base.now(), 'model': ans['model']}]
+            status, error = 'idle', None
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
+            turns, status, error = turns[:-1], 'failed', msg[:500]
+        with LOCK, database() as db:
+            db.execute('UPDATE atlas_ai_mode_chats SET turns=?, status=?, error=?, updated_at=? WHERE id=?',
+                       (json.dumps(turns), status, error, base.now(), mid))
+
+    @router.get('/ai-modes/{mode_id}/chat')
+    def get_mode_chat(mode_id: str):
+        with database() as db:
+            must(db, 'atlas_ai_modes', mode_id, 'Mode')
+            return _mchat_out(_mchat_row(db, mode_id))
+
+    @router.post('/ai-modes/{mode_id}/chat', status_code=202)
+    def post_mode_chat(mode_id: str, body: ChatBody):
+        if not ai_analysis.is_configured():
+            raise HTTPException(503, 'The AI backend is not configured.')
+        text = (body.message or '').strip()
+        with LOCK, database() as db:
+            mode = _mode(db, mode_id)
+            row = _mchat_row(db, mode_id)
+            if row['status'] == 'thinking':
+                raise HTTPException(409, 'Claude is still answering the last message.')
+            turns = json.loads(row['turns'])
+            if not text and turns:
+                raise HTTPException(422, 'Type a message or pick an option.')
+            turns.append({'role': 'user', 'text': text or ai_modes.START, 'at': base.now()})
+            db.execute('INSERT INTO atlas_ai_mode_chats(id,turns,status,error,updated_at) VALUES(?,?,?,?,?) '
+                       "ON CONFLICT(id) DO UPDATE SET turns=excluded.turns, status='thinking', error=NULL, updated_at=excluded.updated_at",
+                       (mode_id, json.dumps(turns), 'thinking', None, base.now()))
+            row = _mchat_row(db, mode_id)
+        ai_workers.submit(_mchat_turn, mode_id, turns, mode)
+        return _mchat_out(row)
 
     app.include_router(router)
     return router
