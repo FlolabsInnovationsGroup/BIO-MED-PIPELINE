@@ -1,9 +1,0 @@
-# Free research outlines in the Imaging tab (owner 2026-12-13), run on this server's CPU. Included from requirements.txt.
-# CPU-only PyTorch wheels: the default PyPI wheel pulls ~3 GB of CUDA libraries the server cannot use.
---extra-index-url https://download.pytorch.org/whl/cpu
-torch>=2.2
-# SynthSeg brain MRI segmentation, PyTorch port (DIPY, BSD-3; SynthSeg weights Apache-2.0 from DIPY's figshare mirror)
-dipy>=1.12
-# DeepACSA muscle ultrasound models (Keras .h5, Apache-2.0) loaded by Keras 3 on the PyTorch backend
-keras>=3.10
-h5py>=3.10

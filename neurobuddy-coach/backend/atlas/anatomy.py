@@ -1,14 +1,14 @@
-"""Realistic 3D brain for the Imaging tab (owner 2026-12-13): one rotatable brain per EEG test, under Sleep or
-Wakefulness, lit from the pipelines. (Heart and body were tried and dropped by the owner: "just do the brain".)
+"""Realistic 3D brain in the Neuro-Buddy EEG workspace (owner 2026-12-13): one rotatable brain per EEG test, under Sleep
+or Wakefulness, lit from the athlete's EEG comparisons. (Heart and body were tried and dropped by the owner: "just do
+the brain". The Imaging tab it started in, with its scans and research outlines, was removed the same day.)
 
 Geometry: BodyParts3D 4.0 (Database Center for Life Science, Japan), CC BY 4.0, "partof" release, 99% polygon
 reduction. Mitsuhashi N. et al. (2009) Nucleic Acids Res 37:D782-D785, doi:10.1093/nar/gkn613. It is one adult male
 reference body (from the TARO MRI set), not the athlete's own anatomy. The archive (65 MB) is downloaded once on first
 use, checked against a pinned SHA-256, and turned into one small brain scene that is cached on the volume.
 
-What "lighting up" means here is written next to every rule (LIGHT_RULES) and shown in the app. Nothing on these
-model is a measurement of the athlete's brain except the scan outline volumes, which come from the
-athlete's own scan.
+What "lighting up" means is written in BRAIN_NOTE and shown in the app. The model is not the athlete's brain: each
+part only takes the colour of the EEG electrodes that sit over it.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import imaging
+from . import eeg_map
 
 ATTRIBUTION = ('3D anatomy: BodyParts3D, © The Database Center for Life Science, licensed under CC BY 4.0 '
                '(Mitsuhashi et al. 2009, doi:10.1093/nar/gkn613). Adapted: parts merged and re-centred. '
@@ -73,8 +73,7 @@ SCENES = {'brain': _sided(BRAIN) + BRAIN_MID}
 # ------------------------------------------------------------------ what lights up, and why (shown in the app)
 
 BRAIN_NOTE = ('Scalp EEG is drawn on the lobe that lies under each electrode (standard 10-20 placement). EEG at the scalp '
-              'mixes activity from a wide area, so this shows where the electrode sits, not where the signal comes from. '
-              'Scan volumes light up the structure that was measured on the athlete\'s own MRI.')
+              'mixes activity from a wide area, so this shows where the electrode sits, not where the signal comes from.')
 # 10-20 electrode name prefix -> brain parts under it (sides added below). Longest prefixes first.
 ELECTRODE_LOBES = [
     ('FP', ['frontal']), ('AF', ['frontal']), ('FT', ['temporal']), ('FC', ['frontal', 'precentral']),
@@ -98,24 +97,16 @@ def electrode_parts(name: str) -> list[str]:
     return [f'{lobe}_{s}' for lobe in lobes for s in sides]
 
 
-# SynthSeg measure -> brain parts (all on the athlete's own scan)
-SCAN_PARTS = {
-    'mri.vol.hippocampus_ml': ['hippocampus_l', 'hippocampus_r'],
-    'mri.vol.left_hippocampus_ml': ['hippocampus_l'], 'mri.vol.right_hippocampus_ml': ['hippocampus_r'],
-    'mri.vol.lateral_ventricles_ml': ['lateral_ventricle_l', 'lateral_ventricle_r'],
-    'mri.vol.left_lateral_ventricle_ml': ['lateral_ventricle_l'], 'mri.vol.right_lateral_ventricle_ml': ['lateral_ventricle_r'],
-    'mri.vol.cerebellum_ml': ['cerebellum'], 'mri.vol.brainstem_ml': ['brainstem'], 'mri.vol.brain_stem_ml': ['brainstem'],
-    'mri.vol.cortex_ml': [f'{lobe}_{s}' for lobe in ('frontal', 'precentral', 'postcentral', 'parietal', 'temporal', 'occipital', 'insula', 'limbic') for s in 'lr'],
-}
-
 # ------------------------------------------------------------------ download and build
 
 _LOCK = threading.Lock()
 _STATE = {'building': False, 'error': None}
 
 
+MODEL_DIR: Path = Path(os.environ.get('ATLAS_DATA_ROOT', 'data')) / 'atlas' / 'models'   # set by brain3d_routes.install
+
+
 def model_dir() -> Path:
-    from .segmenters import MODEL_DIR
     return Path(MODEL_DIR) / 'anatomy'
 
 
@@ -240,7 +231,7 @@ def ensure_started() -> dict:
             def run():
                 try:
                     build_all()
-                except Exception as exc:   # shown to the coach; the flat maps still work
+                except Exception as exc:   # shown to the coach in place of the brains
                     _STATE['error'] = f'The 3D anatomy could not be prepared: {exc}'
                 finally:
                     _STATE['building'] = False
@@ -249,16 +240,6 @@ def ensure_started() -> dict:
 
 
 # ------------------------------------------------------------------ lighting from the athlete's results
-
-def _worse(a: dict | None, b: dict) -> dict:
-    if a is None:
-        return b
-    ra, rb = imaging.STATUS_RANK.get(a['status'], 0), imaging.STATUS_RANK.get(b['status'], 0)
-    if rb != ra:
-        return b if rb > ra else a
-    za, zb = abs(a.get('z') or 0), abs(b.get('z') or 0)
-    return b if zb > za else a
-
 
 # EEG test types (Neuro-Buddy "Test Type" of the recordings: shelves.TASKS) and the brain state each one shows
 TESTS = {
@@ -289,7 +270,7 @@ SLEEP_STUDY_NOTE = ('Sleep study (P05) EEG values come from one reference channe
 def _worse(a: dict | None, b: dict) -> dict:
     if a is None:
         return b
-    ra, rb = imaging.STATUS_RANK.get(a['status'], 0), imaging.STATUS_RANK.get(b['status'], 0)
+    ra, rb = eeg_map.STATUS_RANK.get(a['status'], 0), eeg_map.STATUS_RANK.get(b['status'], 0)
     if rb != ra:
         return b if rb > ra else a
     za, zb = abs(a.get('z') or 0), abs(b.get('z') or 0)
@@ -317,7 +298,7 @@ def _eeg_brain(rep: dict) -> dict:
     task = str(rep.get('submodule') or 'unspecified').lower()
     task = task if task in TESTS else 'unspecified'
     state, label = TESTS[task]
-    one = imaging.build_map({'id': '', 'name': ''}, {'id': '', 'name': ''}, [rep])['brain']['electrodes']
+    one = eeg_map.electrodes(rep)
     electrodes = [{'name': e['name'], 'parts': electrode_parts(e['name']),
                    'metrics': {k: {'value': v.get('value'), 'z': v.get('z'), 'status': v.get('status')}
                                for k, v in e['metrics'].items()}} for e in one]
@@ -339,11 +320,11 @@ def _eeg_brain(rep: dict) -> dict:
             'lit': sorted(k for k, v in lit.items() if v['status'] != 'none'), 'message': message}
 
 
-def brains(reports: list[dict], measures: list[dict]) -> dict:
-    """The 3D brains of one athlete: one per EEG test (latest report of each test), grouped by Sleep / Wakefulness,
-    plus the MRI structure brain when the athlete has SynthSeg volumes. reports: latest reports (one per P02 test)."""
+def brains(reports: list[dict]) -> dict:
+    """The 3D brains of one athlete: one per EEG test (latest report of each test), grouped by Sleep / Wakefulness.
+    reports: the athlete's latest reports (one per P02 EEG test, plus P05 sleep study)."""
     out = {'states': {s: {'name': n, 'brains': [], 'empty': EMPTY[s], 'extra': []} for s, n in STATES.items()},
-           'structure': None, 'note': BRAIN_NOTE}
+           'note': BRAIN_NOTE}
     order = list(TESTS)
     eeg = [r for r in reports if r.get('pipeline_id') == 'P02' and r.get('module_id') == 'eeg']
     for rep in sorted(eeg, key=lambda r: order.index(str(r.get('submodule') or 'unspecified').lower())
@@ -352,25 +333,8 @@ def brains(reports: list[dict], measures: list[dict]) -> dict:
         out['states'][b['state']]['brains'].append(b)
     for rep in reports:                       # P05 sleep study: whole-night EEG on one channel, listed only
         if rep.get('pipeline_id') == 'P05' and rep.get('module_id') == 'sleep_study':
-            rows = [imaging._row_out(r, rep, ('brain',), 'Sleep study EEG') for r in rep.get('evidence') or []
-                    if str(r.get('metric_id') or '').startswith('eeg.')]
+            rows = [eeg_map.row_out(r, rep) for r in rep.get('evidence') or [] if str(r.get('metric_id') or '').startswith('eeg.')]
             if rows:
                 out['states']['sleep']['extra'].append({'title': rep.get('title') or 'Sleep study', 'note': SLEEP_STUDY_NOTE,
                                                         'rows': [{k: r.get(k) for k in ('label', 'metric_id', 'value', 'unit', 'z', 'status')} for r in rows]})
-    parts: dict[str, dict] = {}
-    for g in measures:                        # athlete's own MRI (SynthSeg research outlines)
-        if g.get('tool') != 'synthseg':
-            continue
-        for r in g['rows']:
-            for p in SCAN_PARTS.get(r['metric_id'], []):
-                row = {'label': r['label'], 'metric_id': r['metric_id'], 'value': r.get('value'), 'unit': r.get('unit'),
-                       'z': r.get('z'), 'status': imaging.status_of(str(r.get('flag') or ''))}
-                slot = parts.setdefault(p, {'status': 'none', 'z': None, 'rows': []})
-                slot['rows'].append(row)
-                best = _worse({'status': slot['status'], 'z': slot['z']} if slot['status'] != 'none' else None, row)
-                slot['status'], slot['z'] = best['status'], best.get('z')
-    if parts:
-        out['structure'] = {'kind': 'structure', 'label': 'Brain structure (MRI volumes)', 'parts': parts,
-                            'lit': sorted(parts), 'note': 'Volumes measured on the athlete\'s own MRI (research outline). '
-                            'Not a state of sleep or wakefulness.'}
     return out

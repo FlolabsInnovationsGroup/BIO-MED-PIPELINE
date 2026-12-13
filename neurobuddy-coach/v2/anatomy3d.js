@@ -1,7 +1,7 @@
-/* 3D brain for the Imaging tab (owner 2026-12-13): rotatable brains (one per EEG test, under Sleep or Wakefulness)
+/* 3D brain in the Neuro-Buddy EEG workspace (owner 2026-12-13): rotatable brains (one per EEG test, under Sleep or Wakefulness)
    that light up from the athlete's pipeline results. Geometry: BodyParts3D 4.0 (CC BY 4.0), prepared by the Atlas server. Rendering:
    three.js (MIT, v2/vendor). This file only draws: which part lights up, its status and z come from the pipelines'
-   own flags (anatomy.py; imaging.js only picks the worst flag per part for the chosen statistic). */
+   own flags (anatomy.py; brain3d.js only picks the worst flag per part for the chosen statistic). */
 import {
   WebGLRenderer, Scene, PerspectiveCamera, Color, HemisphereLight, DirectionalLight, BufferGeometry, BufferAttribute,
   Mesh, MeshStandardMaterial, Group, Box3, Vector3, Vector2, Raycaster, DoubleSide, SRGBColorSpace, OrbitControls,
@@ -28,11 +28,11 @@ export function partColour(scene, key, light) {
 const cache = {};
 async function loadScene(name) {
   if (cache[name]) return cache[name];
-  const meta = await fetch(`/api/v3/imaging/anatomy/${name}`, {cache: 'no-store'}).then(async r => {
+  const meta = await fetch(`/api/v3/brain3d/anatomy/${name}`, {cache: 'no-store'}).then(async r => {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'The 3D anatomy is not ready yet.');
     return r.json();
   });
-  const buf = await fetch(`/api/v3/imaging/anatomy/${name}/mesh`).then(r => { if (!r.ok) throw new Error('3D mesh download failed.'); return r.arrayBuffer(); });
+  const buf = await fetch(`/api/v3/brain3d/anatomy/${name}/mesh`).then(r => { if (!r.ok) throw new Error('3D mesh download failed.'); return r.arrayBuffer(); });
   const pos = new Float32Array(buf, meta.offsets.positions, meta.vertices * 3);
   const idx = new Uint32Array(buf, meta.offsets.indices, meta.indices);
   cache[name] = {meta, pos, idx};
@@ -64,11 +64,15 @@ export class AnatomyView {
     });
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
-    const loop = () => { this.raf = requestAnimationFrame(loop); this.controls.update(); this.renderer.render(this.scene, this.camera); };
+    // Draw only while the brain is on screen: a hidden tab or a brain scrolled away costs nothing (owner: no lag).
+    this.onScreen = true;
+    this.io = new IntersectionObserver(es => { this.onScreen = es[es.length - 1].isIntersecting; });
+    this.io.observe(host);
+    const loop = () => { this.raf = requestAnimationFrame(loop); if (!this.onScreen) return; this.controls.update(); this.renderer.render(this.scene, this.camera); };
     loop();
   }
   dispose() {                                         // several brains per page: free each WebGL context
-    cancelAnimationFrame(this.raf); this.controls.dispose();
+    cancelAnimationFrame(this.raf); this.io.disconnect(); this.controls.dispose();
     this.meshes.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
     this.renderer.dispose(); this.renderer.forceContextLoss(); this.renderer.domElement.remove();
   }

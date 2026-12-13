@@ -1,5 +1,5 @@
-"""3D brain for the Imaging tab: one brain per EEG test (Sleep / Wakefulness), what lights up, and the scene builder
-(SYNTHETIC meshes and SYNTHETIC EEG rows)."""
+"""3D brain in the Neuro-Buddy EEG workspace: one brain per EEG test (Sleep / Wakefulness), what lights up, the EEG rows
+by electrode, and the scene builder (SYNTHETIC meshes and SYNTHETIC EEG rows)."""
 import gzip
 import importlib
 import io
@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.atlas import anatomy, imaging, segmenters
+from backend.atlas import anatomy, eeg_map
 
 
 @pytest.mark.parametrize('name, parts', [
@@ -44,7 +44,7 @@ def _fake_archive(tmp_path):
 
 
 def test_scene_builder_claims_each_element_once_and_converts_the_frame(tmp_path, monkeypatch):
-    monkeypatch.setattr(segmenters, 'MODEL_DIR', tmp_path / 'models')
+    monkeypatch.setattr(anatomy, 'MODEL_DIR', tmp_path / 'models')
     _fake_archive(tmp_path)
     with zipfile.ZipFile(anatomy.model_dir() / 'partof_BP3D_4.0_obj_99.zip') as zf:
         meta, blob = anatomy.build_scene('brain', zf, anatomy._elements())
@@ -61,7 +61,7 @@ def test_scene_builder_claims_each_element_once_and_converts_the_frame(tmp_path,
 
 
 def test_download_is_refused_when_the_checksum_differs(tmp_path, monkeypatch):
-    monkeypatch.setattr(segmenters, 'MODEL_DIR', tmp_path / 'models')
+    monkeypatch.setattr(anatomy, 'MODEL_DIR', tmp_path / 'models')
     monkeypatch.setitem(anatomy.FILES, 'partof_element_parts.txt', ('0' * 64, 5))
 
     class Fake(io.BytesIO):
@@ -90,7 +90,7 @@ def test_one_brain_per_eeg_test_under_sleep_or_wakefulness():
         _eeg(None, [], role='descriptive', rid='eeg-single'),                     # no Test Type: unspecified
         {'report_id': 'q', 'pipeline_id': 'P06', 'module_id': 'checkin', 'evidence': [{'metric_id': 'brums.tension', 'value': 4}]},
     ]
-    B = anatomy.brains(reports, [])
+    B = anatomy.brains(reports)
     sleep, wake = B['states']['sleep']['brains'], B['states']['wake']['brains']
     assert [b['test'] for b in sleep] == ['sleep'] and [b['test'] for b in wake] == ['oddball', 'motor', 'unspecified']
     assert [b['label'] for b in wake][1] == 'Motor imagery'
@@ -99,29 +99,25 @@ def test_one_brain_per_eeg_test_under_sleep_or_wakefulness():
     assert set(odd['lit']) == {'precentral_l', 'postcentral_l', 'occipital_r'} and odd['stats'] == ['alpha_rel']
     assert odd['default_stat'] == ''                                    # its usual band (alpha_relative) is not there
     rel = anatomy.brains([_eeg('motor', [_ch('C3', 'beta_relative', -4.0, 'below_personal_range'),
-                                          _ch('O1', 'kurtosis', 5.0, 'above_personal_range')])], [])['states']['wake']['brains'][0]
+                                          _ch('O1', 'kurtosis', 5.0, 'above_personal_range')])])['states']['wake']['brains'][0]
     assert rel['default_stat'] == 'beta_relative' and rel['lit'] == ['postcentral_l', 'precentral_l']   # opens on beta
     lit = anatomy.light_electrodes(odd['electrodes'])
     assert lit['precentral_l']['status'] == 'outside' and lit['precentral_l']['z'] == 3.4
     assert lit['occipital_r']['status'] == 'within' and 'frontal_l' not in lit   # nothing measured there: nothing lit
     assert anatomy.light_electrodes(odd['electrodes'], 'beta_rel') == {}          # one statistic chosen: only that one
     assert wake[2]['message'] == anatomy.SINGLE and wake[2]['lit'] == []       # single recording: nothing to compare
-    assert B['structure'] is None
+    assert 'structure' not in B                                              # MRI volumes removed (owner)
 
 
 def test_empty_states_say_so_and_sleep_study_is_listed_not_drawn():
     study = {'report_id': 's', 'pipeline_id': 'P05', 'module_id': 'sleep_study', 'title': 'Sleep study', 'evidence': [
         {'metric_id': 'eeg.spindle_density_n2', 'value': 2.1, 'z': 3.2, 'flag': 'above_personal_range'},
         {'metric_id': 'psg.tst_min', 'value': 420}]}
-    measures = [{'tool': 'synthseg', 'rows': [{'metric_id': 'mri.vol.hippocampus_ml', 'label': 'Hippocampus', 'value': 8.1,
-                                                'unit': 'ml', 'z': -4.0, 'flag': 'below_personal_range'}]}]
-    B = anatomy.brains([study], measures)
+    B = anatomy.brains([study])
     assert B['states']['sleep']['brains'] == [] and 'No sleep EEG' in B['states']['sleep']['empty']
     assert B['states']['wake']['brains'] == [] and 'No awake EEG' in B['states']['wake']['empty']
     extra = B['states']['sleep']['extra'][0]
     assert [r['metric_id'] for r in extra['rows']] == ['eeg.spindle_density_n2'] and 'one reference channel' in extra['note']
-    s = B['structure']
-    assert s['parts']['hippocampus_l']['status'] == 'outside' and s['parts']['hippocampus_r']['z'] == -4.0
 
 
 @pytest.fixture()
@@ -130,23 +126,48 @@ def cli(tmp_path, monkeypatch):
     monkeypatch.delenv('NEUROBUDDY_AI_API_URL', raising=False)
     sys.modules.pop('backend.app', None)
     client = TestClient(importlib.import_module('backend.app').app)
-    monkeypatch.setattr(segmenters, 'MODEL_DIR', tmp_path / 'models')
+    monkeypatch.setattr(anatomy, 'MODEL_DIR', tmp_path / 'models')
     return client
 
 
 def test_routes_build_and_serve_the_scenes(cli, tmp_path, monkeypatch):
     _fake_archive(tmp_path)
-    assert cli.get('/api/v3/imaging/anatomy?start=false').json()['ready'] is False
-    assert cli.get('/api/v3/imaging/anatomy/brain').status_code == 409
+    assert cli.get('/api/v3/brain3d/anatomy?start=false').json()['ready'] is False
+    assert cli.get('/api/v3/brain3d/anatomy/brain').status_code == 409
     monkeypatch.setattr(anatomy, '_download', lambda name: anatomy.model_dir() / name)   # SYNTHETIC files already there
     anatomy.build_all()
-    assert cli.get('/api/v3/imaging/anatomy?start=false').json()['ready'] is True
-    assert cli.get('/api/v3/imaging/anatomy/heart').status_code == 404                    # owner: just the brain
-    brain = cli.get('/api/v3/imaging/anatomy/brain').json()
-    mesh = cli.get('/api/v3/imaging/anatomy/brain/mesh')
+    assert cli.get('/api/v3/brain3d/anatomy?start=false').json()['ready'] is True
+    assert cli.get('/api/v3/brain3d/anatomy/heart').status_code == 404                    # owner: just the brain
+    brain = cli.get('/api/v3/brain3d/anatomy/brain').json()
+    mesh = cli.get('/api/v3/brain3d/anatomy/brain/mesh')
     assert mesh.status_code == 200 and len(mesh.content) == brain['offsets']['indices'] + brain['indices'] * 4
-    assert cli.get('/api/v3/imaging/anatomy/lungs').status_code == 404
-    t = cli.post('/api/v3/teams', json={'name': 'Imaging team'}).json()
-    a = cli.post('/api/v3/athletes', json={'team_id': t['id'], 'name': 'Img'}).json()
-    m = cli.get(f'/api/v3/imaging/athletes/{a["id"]}/map').json()
+    assert cli.get('/api/v3/brain3d/anatomy/lungs').status_code == 404
+    t = cli.post('/api/v3/teams', json={'name': 'Brain team'}).json()
+    a = cli.post('/api/v3/athletes', json={'team_id': t['id'], 'name': 'Brain'}).json()
+    m = cli.get(f'/api/v3/brain3d/athletes/{a["id"]}').json()
     assert set(m['anatomy']['states']) == {'sleep', 'wake'} and m['anatomy']['states']['wake']['brains'] == []
+    assert m['athlete']['name'] == 'Brain' and 'not a diagnosis' in m['not_diagnostic']
+    # The Imaging tab, its scans, body map and research outlines are gone (owner 2026-12-13)
+    for gone in ('/api/v3/imaging/options', f'/api/v3/imaging/athletes/{a["id"]}/map', '/api/v3/imaging/anatomy'):
+        assert cli.get(gone).status_code == 404, gone
+
+
+def test_eeg_rows_by_electrode_keep_the_reports_own_flags():
+    rows = [
+        {'metric_id': 'eeg.shared.channel.EEG Fz-Ref.alpha_rel', 'value': 0.3, 'z': 3.4, 'flag': 'above_personal_range'},
+        {'metric_id': 'eeg.shared.channel.Oz.alpha_rel', 'value': 0.2, 'z': 0.5, 'flag': 'within_range_higher'},
+        {'metric_id': 'eeg.shared.channel.Oz.alpha_rel', 'value': 0.2, 'z': 0.5, 'flag': 'within_range_higher'},   # repeated
+        {'metric_id': 'eeg.shared.channel.Oz.theta_rel', 'value': float('nan'), 'z': None, 'flag': 'descriptive'},
+        {'metric_id': 'eeg.shared.quality.Oz.bad_pct', 'value': 1, 'z': 9, 'flag': 'above_personal_range'},
+        {'metric_id': 'hr.hrr60_bpm', 'value': 30, 'z': -1, 'flag': 'within_range_lower'},
+    ]
+    el = {e['name']: e for e in eeg_map.electrodes({'report_id': 'r1', 'pipeline_id': 'P02', 'module_id': 'eeg', 'evidence': rows})}
+    assert set(el) == {'FZ', 'OZ'}                                              # quality and heart rows are not brain measures
+    assert el['FZ']['raw'] == 'EEG Fz-Ref' and el['FZ']['metrics']['alpha_rel']['status'] == 'outside'
+    assert el['OZ']['metrics']['alpha_rel']['status'] == 'within' and el['OZ']['metrics']['alpha_rel']['z'] == 0.5
+    assert el['OZ']['metrics']['theta_rel']['value'] is None and el['OZ']['metrics']['theta_rel']['status'] == 'descriptive'
+
+
+@pytest.mark.parametrize('raw, key', [('EEG Fp1-Ref', 'FP1'), ('TP9', 'TP9'), ('Fz-Cz', 'FZ'), ('eeg_c3', 'C3'), ('O2/A1', 'O2')])
+def test_electrode_names_are_normalised(raw, key):
+    assert eeg_map.channel_key(raw) == key

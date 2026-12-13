@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import anatomy, imaging
+from . import anatomy, eeg_map
 
 VERSION = 1
 BANDS = {'delta': (0.5, 4.0), 'theta': (4.0, 8.0), 'alpha': (8.0, 13.0), 'beta': (13.0, 30.0)}
@@ -117,7 +117,7 @@ def band_windows(path: Path, win_s: float) -> tuple[list[str], list[float], np.n
         names = [ch for ch, kind in zip(raw.ch_names, raw.get_channel_types()) if kind == 'eeg']
         keep, keys = [], []
         for ch in names:
-            k = imaging.channel_key(ch)
+            k = eeg_map.channel_key(ch)
             if anatomy.electrode_parts(k) and k not in keys:
                 keep.append(ch); keys.append(k)
         if not keep:
