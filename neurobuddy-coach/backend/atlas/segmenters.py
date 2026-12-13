@@ -170,7 +170,16 @@ def run_synthseg(vol: np.ndarray, meta: dict, model=None) -> dict:
     sz, sy, sx = meta['spacing_mm']
     t1 = np.transpose(np.asarray(vol, dtype=np.float32), (2, 1, 0))       # back to (x, y, z)
     affine = np.diag([sx, sy, sz, 1.0])
-    labels, names, _mask = model.predict(t1, affine)
+    # DIPY's predict() runs the network without no_grad, so autograd keeps every
+    # activation of the 192^3 U-Net and a run went past the 8 GB server. Inference only.
+    try:
+        import torch
+        guard = torch.inference_mode()
+    except ImportError:          # tests with a fake model
+        import contextlib
+        guard = contextlib.nullcontext()
+    with guard:
+        labels, names, _mask = model.predict(t1, affine)
     labels = np.transpose(np.asarray(labels), (2, 1, 0)).astype(np.uint8)  # (z, y, x)
     return synthseg_measures(labels, meta['spacing_mm'], names)
 
