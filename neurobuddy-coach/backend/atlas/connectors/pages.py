@@ -127,7 +127,7 @@ def fhir_connect(first: str, url: str, back: str, q: str, systems: list[dict], p
 <div class="card"><p class="intro">{hi}Bring your blood test results from your doctor straight into your Atlas.</p>
 <details><summary>What is shared</summary><ul>{items}</ul></details>
 <form method="get" action="{escape(url)}" style="margin:12px 0"><label>Your health system or hospital
-<input type="search" name="q" value="{escape(q)}" maxlength="60" placeholder="for example Mayo Clinic" required></label>
+<input type="search" name="q" value="{escape(q)}" maxlength="60" placeholder="for example Cleveland Clinic" required></label>
 <button type="submit">Find</button></form>
 {f'<p class="err">{escape(problem)}</p>' if problem else ''}{found}
 <p><a href="{escape(back)}">Not now, back to my Atlas</a></p></div>""")
