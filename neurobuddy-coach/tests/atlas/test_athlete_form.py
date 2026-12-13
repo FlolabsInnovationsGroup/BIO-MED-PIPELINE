@@ -149,3 +149,39 @@ def test_athlete_picks_the_role_and_each_import_makes_a_coach_test_folder(ath):
     assert 'Coach test 2 · imported 2026-12-13' in html and 'Compared with the baselines here and in Coach test 1.' in html
     assert 'Uploaded, not imported yet' not in html
     assert 'Coach test 2' in c.get(path + '/form').text          # the form shows the same folders
+
+
+def test_parts_an_app_fills_stay_on_the_form_with_a_marker(cli, monkeypatch):  # noqa: F811
+    """Owner 2026-12-13: the form still takes what a connected app can send (typed or as the app's export file), and
+    says on each part what the app already sent."""
+    import base64
+    from test_connector_autosync import connect
+    monkeypatch.setenv('ATLAS_CONNECTORS_DEMO', '1')
+    monkeypatch.setenv('ATLAS_CONNECTOR_KEY', base64.b64encode(b'k' * 32).decode())
+    team = cli.post('/api/v3/teams', json={'name': 'Form apps (SYNTHETIC)'}).json()['id']
+    aid = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Linked'}).json()['id']
+    link = cli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json={'items': [
+        {'pipeline_id': p, 'module_id': m, 'baselines': 2} for p, m in
+        (('P05', 'sleep'), ('P11', 'event'), ('P04', 'sprint'), ('P02', 'eeg'), ('P04', 'strength'))], 'note': ''}).json()['link']
+    drop = link[link.index('/drop/'):]
+    html = cli.get(drop + '/form').text
+    assert 'P05 Sleep' in html and 'Already sent by your app' not in html
+    connect(cli, drop, 'polar')
+    connect(cli, drop, 'dropbox')
+    html = cli.get(drop + '/form').text
+
+    def part(key):
+        i = html.index(f'id="f-{key}"')
+        return html[i:html.index('</section>', i)]
+    sleep, event, sprint, eeg, strength = (part(k) for k in ('P05-sleep', 'P11-event', 'P04-sprint', 'P02-eeg', 'P04-strength'))
+    assert 'Already sent by your app' in sleep and 'Polar: ' in sleep and 'nights' in sleep and 'name="bed"' in sleep
+    assert 'Polar: ' in event and 'sessions' in event
+    assert 'Dropbox: ' in sprint and 'from Dropbox' in sprint                    # marker + badge on each trial it sent
+    assert 'Dropbox (Muse): 1 file' in eeg and 'from Dropbox (Muse)' in eeg
+    assert 'Already sent' not in strength and 'export file' not in strength       # no app sends strength sets
+    # the app's export file can go up from the form too; video stays on the typed send
+    assert f'action="{drop}/P05/sleep"' in sleep and 'name="back" value="form"' in sleep
+    acc = event[event.index('Choose the export file'):]
+    assert '.fit' in acc[:400] and '.mp4' not in acc[:400]
+    r = cli.post(f'{drop}/P05/sleep', data={'back': 'form'}, files={'upload': ('SYNTHETIC.gpx', b'<gpx></gpx>', 'application/gpx+xml')})
+    assert f'href="{drop}/form"' in r.text

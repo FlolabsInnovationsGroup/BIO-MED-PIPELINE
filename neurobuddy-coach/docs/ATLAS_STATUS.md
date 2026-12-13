@@ -320,6 +320,8 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | P09 resting EEG eyes and P05 morning position are not asked on the form (coach defaults: eyes closed, supine) | deferred |
 | Athlete picks baseline or test on every form send, as many as the coach asks (owner 2026-12-12) | implemented/tested |
 | Folders per part in the athlete's Atlas: one "Coach test N" folder per coach Import (Baselines + Tests), newer uploads in "Uploaded, not imported yet"; every test is compared with all baselines so far; 2+ tests in one Import each get their own report (owner chose 2026-12-12) | implemented/tested (browser: 2 Imports, test 2 used 3 baselines) |
+| Parts a connected app fills stay on the form (owner 2026-12-13): P05 sleep is typed even with a sleep app; sleep, weigh-ins and workouts also take the app's export file from the form | implemented/tested (browser, SYNTHETIC demo apps) |
+| Green marker on each form part an app already sent: app name, count, newest date (Polar/Withings/Concept2/Intervals/Wahoo/Garmin sessions; Dropbox and Muse files; Health record lab results). Each trial an app sent says "from <app>" in the folders (new `athlete_inbox.source`) | implemented/tested (Dropbox + Polar demo; FHIR source set, not browser-checked) |
 
 ## Not in this release
 
