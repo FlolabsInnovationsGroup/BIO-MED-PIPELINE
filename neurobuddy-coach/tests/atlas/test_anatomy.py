@@ -1,4 +1,5 @@
-"""3D anatomy for the Imaging tab: which part lights up for which result, and the scene builder (SYNTHETIC meshes)."""
+"""3D brain for the Imaging tab: one brain per EEG test (Sleep / Wakefulness), what lights up, and the scene builder
+(SYNTHETIC meshes and SYNTHETIC EEG rows)."""
 import gzip
 import importlib
 import io
@@ -25,31 +26,6 @@ def test_each_electrode_lights_the_lobe_under_it(name, parts):
     assert anatomy.electrode_parts(name) == parts
 
 
-@pytest.mark.parametrize('metric, parts', [
-    ('hr.resting_bpm', ['right_atrium']), ('heart.ln_rmssd', ['right_atrium']), ('hrv.rmssd_ms', ['right_atrium']),
-    ('hr.hrr60_bpm', ['right_atrium']), ('vo2.o2_pulse_ml_beat', ['left_ventricle']),
-    ('vo2.peak_ml_kg_min', ['right_atrium', 'left_atrium', 'right_ventricle', 'left_ventricle', 'lung_left', 'lung_right']),
-    ('lactate.peak_mmol_l', []), ('endurance.m_per_beat', []),
-])
-def test_heart_results_light_the_part_that_sets_them(metric, parts):
-    assert anatomy.heart_parts(metric)[0] == parts
-
-
-@pytest.mark.parametrize('h, x, region', [
-    (0.95, 0, 'brain'), (0.75, 0, 'trunk'), (0.75, 190, 'upper_body'), (0.40, 230, 'upper_body'), (0.52, 0, 'hips'),
-    (0.40, 60, 'thigh_left'), (0.40, -60, 'thigh_right'), (0.27, 60, 'knees'), (0.15, -50, 'leg_right'),
-    (0.15, 50, 'leg_left'), (0.02, 60, 'feet'), (0.84, 0, 'upper_body'),
-])
-def test_body_surface_zones(h, x, region):
-    assert anatomy.body_region(h, x, half_shoulder=230.0) == region
-
-
-def test_obj_reader_triangulates_and_handles_negative_indices():
-    v, f = anatomy.parse_obj('v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\nf -4/1 -3/2 -2/3\n')
-    assert v.shape == (4, 3)
-    assert f.tolist() == [[0, 1, 2], [0, 2, 3], [0, 1, 2]]
-
-
 def _fake_archive(tmp_path):
     """SYNTHETIC two-part brain: a gyrus listed before its lobe is drawn on its own, and left out of the lobe."""
     d = anatomy.model_dir()
@@ -63,8 +39,7 @@ def _fake_archive(tmp_path):
         'FMA1\tleft frontal lobe\tFJ1\nFMA1\tleft frontal lobe\tFJ2\n'
         'FMA2\tleft precentral gyrus\tFJ2\n'
         'FMA3\tcerebellum\tFJ3\n'
-        'FMA4\tskin\tFJ4\n'
-        'FMA5\tright atrium\tFJ3\n', encoding='utf-8')
+        'FMA4\tskin\tFJ4\n', encoding='utf-8')
     return d
 
 
@@ -85,15 +60,6 @@ def test_scene_builder_claims_each_element_once_and_converts_the_frame(tmp_path,
     assert 'BodyParts3D' in meta['attribution'] and 'CC BY 4.0' in meta['attribution']
 
 
-def test_body_scene_gives_every_vertex_a_region(tmp_path, monkeypatch):
-    monkeypatch.setattr(segmenters, 'MODEL_DIR', tmp_path / 'models')
-    _fake_archive(tmp_path)
-    with zipfile.ZipFile(anatomy.model_dir() / 'partof_BP3D_4.0_obj_99.zip') as zf:
-        meta, blob = anatomy.build_scene('body', zf, anatomy._elements())
-    reg = np.frombuffer(blob[meta['offsets']['regions']:], np.uint8)
-    assert len(reg) == meta['vertices'] and reg.max() < len(meta['vertex_regions'])
-
-
 def test_download_is_refused_when_the_checksum_differs(tmp_path, monkeypatch):
     monkeypatch.setattr(segmenters, 'MODEL_DIR', tmp_path / 'models')
     monkeypatch.setitem(anatomy.FILES, 'partof_element_parts.txt', ('0' * 64, 5))
@@ -107,33 +73,51 @@ def test_download_is_refused_when_the_checksum_differs(tmp_path, monkeypatch):
     assert not (anatomy.model_dir() / 'partof_element_parts.txt').exists()
 
 
-def test_lighting_follows_the_pipelines_own_flags():
-    rows = [
-        {'metric_id': 'eeg.shared.channel.C3.alpha_rel', 'value': 0.3, 'z': 3.4, 'flag': 'above_personal_range'},
-        {'metric_id': 'eeg.shared.channel.O2.alpha_rel', 'value': 0.2, 'z': 0.5, 'flag': 'within_range_higher'},
-        {'metric_id': 'brums.tension', 'value': 4, 'flag': 'descriptive'},
-        {'metric_id': 'hr.resting_bpm', 'value': 70, 'z': -3.5, 'flag': 'below_personal_range'},
-        {'metric_id': 'vo2.o2_pulse_ml_beat', 'value': 20, 'z': 1, 'flag': 'within_range_higher'},
-        {'metric_id': 'scr.nordic_left_n', 'value': 300, 'flag': 'descriptive'},
+def _eeg(task, rows, role='comparison', rid=None):
+    return {'report_id': rid or f'eeg-{task}', 'pipeline_id': 'P02', 'module_id': 'eeg', 'submodule': task, 'role': role,
+            'title': f'EEG longitudinal comparison ({task})', 'created_at': '2026-12-13T00:00:00Z', 'evidence': rows}
+
+
+def _ch(ch, stat, z, flag):
+    return {'metric_id': f'eeg.shared.channel.{ch}.{stat}', 'value': 0.3, 'z': z, 'flag': flag, 'synthetic': True}
+
+
+def test_one_brain_per_eeg_test_under_sleep_or_wakefulness():
+    reports = [
+        _eeg('oddball', [_ch('C3', 'alpha_rel', 3.4, 'above_personal_range'), _ch('O2', 'alpha_rel', 0.5, 'within_range_higher')]),
+        _eeg('sleep', [_ch('Fpz', 'delta_rel', -3.1, 'below_personal_range')]),
+        _eeg('motor', [_ch('C4', 'beta_rel', 1.0, 'within_range_higher')]),
+        _eeg(None, [], role='descriptive', rid='eeg-single'),                     # no Test Type: unspecified
+        {'report_id': 'q', 'pipeline_id': 'P06', 'module_id': 'checkin', 'evidence': [{'metric_id': 'brums.tension', 'value': 4}]},
     ]
-    m = imaging.build_map({'id': 'a', 'name': 'A'}, {'id': 't', 'name': 'T'},
-                          [{'report_id': 'r1', 'pipeline_id': 'P02', 'module_id': 'x', 'title': 'X', 'evidence': rows}])
+    B = anatomy.brains(reports, [])
+    sleep, wake = B['states']['sleep']['brains'], B['states']['wake']['brains']
+    assert [b['test'] for b in sleep] == ['sleep'] and [b['test'] for b in wake] == ['oddball', 'motor', 'unspecified']
+    assert [b['label'] for b in wake][1] == 'Motor imagery'
+    assert sleep[0]['lit'] == ['frontal_l', 'frontal_r']                      # Fpz sits over both frontal lobes
+    odd = wake[0]
+    assert set(odd['lit']) == {'precentral_l', 'postcentral_l', 'occipital_r'} and odd['stats'] == ['alpha_rel']
+    lit = anatomy.light_electrodes(odd['electrodes'])
+    assert lit['precentral_l']['status'] == 'outside' and lit['precentral_l']['z'] == 3.4
+    assert lit['occipital_r']['status'] == 'within' and 'frontal_l' not in lit   # nothing measured there: nothing lit
+    assert anatomy.light_electrodes(odd['electrodes'], 'beta_rel') == {}          # one statistic chosen: only that one
+    assert wake[2]['message'] == anatomy.SINGLE and wake[2]['lit'] == []       # single recording: nothing to compare
+    assert B['structure'] is None
+
+
+def test_empty_states_say_so_and_sleep_study_is_listed_not_drawn():
+    study = {'report_id': 's', 'pipeline_id': 'P05', 'module_id': 'sleep_study', 'title': 'Sleep study', 'evidence': [
+        {'metric_id': 'eeg.spindle_density_n2', 'value': 2.1, 'z': 3.2, 'flag': 'above_personal_range'},
+        {'metric_id': 'psg.tst_min', 'value': 420}]}
     measures = [{'tool': 'synthseg', 'rows': [{'metric_id': 'mri.vol.hippocampus_ml', 'label': 'Hippocampus', 'value': 8.1,
                                                 'unit': 'ml', 'z': -4.0, 'flag': 'below_personal_range'}]}]
-    L = anatomy.lighting(m, measures)
-    assert L['brain']['precentral_l']['status'] == 'outside' and L['brain']['precentral_l']['z'] == 3.4
-    assert L['brain']['occipital_r']['status'] == 'within'
-    assert 'frontal_l' not in L['brain']                                    # nothing measured there: nothing lit
-    assert L['brain']['hippocampus_l']['status'] == 'outside' and L['brain']['hippocampus_r']['z'] == -4.0
-    assert [r['label'] for r in L['not_on_brain']] == ['brums.tension']    # questionnaires are not drawn on the brain
-    assert L['heart']['right_atrium']['status'] == 'outside' and L['heart']['right_atrium']['z'] == -3.5
-    assert L['heart']['left_ventricle']['status'] == 'within'
-    assert L['body']['thigh_left']['status'] == 'descriptive' and L['body']['feet']['status'] == 'none'
-    assert all(row['why'] for part in L['heart'].values() for row in part['rows'])
-    # one EEG statistic chosen: only that statistic lights the brain
-    only = anatomy.lighting(m, [], eeg_metric='alpha_rel')
-    assert only['brain']['precentral_l']['rows'][0]['metric_id'] == 'alpha_rel'
-    assert anatomy.lighting(m, [], eeg_metric='beta_rel')['brain'] == {}
+    B = anatomy.brains([study], measures)
+    assert B['states']['sleep']['brains'] == [] and 'No sleep EEG' in B['states']['sleep']['empty']
+    assert B['states']['wake']['brains'] == [] and 'No awake EEG' in B['states']['wake']['empty']
+    extra = B['states']['sleep']['extra'][0]
+    assert [r['metric_id'] for r in extra['rows']] == ['eeg.spindle_density_n2'] and 'one reference channel' in extra['note']
+    s = B['structure']
+    assert s['parts']['hippocampus_l']['status'] == 'outside' and s['parts']['hippocampus_r']['z'] == -4.0
 
 
 @pytest.fixture()
@@ -153,12 +137,12 @@ def test_routes_build_and_serve_the_scenes(cli, tmp_path, monkeypatch):
     monkeypatch.setattr(anatomy, '_download', lambda name: anatomy.model_dir() / name)   # SYNTHETIC files already there
     anatomy.build_all()
     assert cli.get('/api/v3/imaging/anatomy?start=false').json()['ready'] is True
-    assert [p['key'] for p in cli.get('/api/v3/imaging/anatomy/heart').json()['parts']] == ['right_atrium']
+    assert cli.get('/api/v3/imaging/anatomy/heart').status_code == 404                    # owner: just the brain
     brain = cli.get('/api/v3/imaging/anatomy/brain').json()
     mesh = cli.get('/api/v3/imaging/anatomy/brain/mesh')
     assert mesh.status_code == 200 and len(mesh.content) == brain['offsets']['indices'] + brain['indices'] * 4
     assert cli.get('/api/v3/imaging/anatomy/lungs').status_code == 404
     t = cli.post('/api/v3/teams', json={'name': 'Imaging team'}).json()
     a = cli.post('/api/v3/athletes', json={'team_id': t['id'], 'name': 'Img'}).json()
-    m = cli.get(f'/api/v3/imaging/athletes/{a["id"]}/map?eeg_metric=nonsense').json()
-    assert set(m['anatomy']) >= {'brain', 'heart', 'body', 'notes'} and m['anatomy']['eeg_metric'] == ''
+    m = cli.get(f'/api/v3/imaging/athletes/{a["id"]}/map').json()
+    assert set(m['anatomy']['states']) == {'sleep', 'wake'} and m['anatomy']['states']['wake']['brains'] == []

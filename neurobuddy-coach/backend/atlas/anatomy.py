@@ -1,12 +1,13 @@
-"""Realistic 3D anatomy for the Imaging tab (owner 2026-12-13): brain, heart and body that light up from the pipelines.
+"""Realistic 3D brain for the Imaging tab (owner 2026-12-13): one rotatable brain per EEG test, under Sleep or
+Wakefulness, lit from the pipelines. (Heart and body were tried and dropped by the owner: "just do the brain".)
 
 Geometry: BodyParts3D 4.0 (Database Center for Life Science, Japan), CC BY 4.0, "partof" release, 99% polygon
 reduction. Mitsuhashi N. et al. (2009) Nucleic Acids Res 37:D782-D785, doi:10.1093/nar/gkn613. It is one adult male
 reference body (from the TARO MRI set), not the athlete's own anatomy. The archive (65 MB) is downloaded once on first
-use, checked against a pinned SHA-256, and turned into three small scenes that are cached on the volume.
+use, checked against a pinned SHA-256, and turned into one small brain scene that is cached on the volume.
 
 What "lighting up" means here is written next to every rule (LIGHT_RULES) and shown in the app. Nothing on these
-models is a measurement of the athlete's brain or heart except the scan outline volumes, which come from the
+model is a measurement of the athlete's brain except the scan outline volumes, which come from the
 athlete's own scan.
 """
 from __future__ import annotations
@@ -39,7 +40,7 @@ OBJ_DIR = 'partof_BP3D_4.0_obj_99/'
 SCENE_VERSION = 1
 
 # BodyParts3D frame: millimetres, +Z up, +X = the body's LEFT, -Y = front. Checked on the archive: left lung centroid
-# x +75, right lung x -58; eyes at y -154, cerebellum at y -44.
+# x +75, right lung x -58; eyes at y -154, cerebellum at y -44. (BodyParts3D 4.0 'lung' = airways and vessels only.)
 
 # Scene parts: (key, label, [FMA names], side). Parts are claimed in this order, so a gyrus listed before its lobe
 # is drawn as its own part and left out of the lobe.
@@ -59,20 +60,6 @@ BRAIN_MID = [
     ('cerebellum', 'Cerebellum', ['cerebellum']),
     ('brainstem', 'Brain stem', ['brainstem']),
 ]
-HEART = [
-    ('right_atrium', 'Right atrium (holds the heart\'s pacemaker, the sinoatrial node)', ['right atrium']),
-    ('left_atrium', 'Left atrium', ['left atrium']),
-    ('right_ventricle', 'Right ventricle', ['right ventricle']),
-    ('left_ventricle', 'Left ventricle (pumps blood to the body)', ['left ventricle']),
-    ('aorta', 'Aorta (first part)', ['ascending aorta', 'arch of aorta']),
-    ('pulmonary_trunk', 'Pulmonary trunk', ['pulmonary trunk']),
-    ('heart_other', 'Rest of the heart (valves, vessels on the heart)', ['heart']),
-    ('lung_right', 'Right lung', ['right lung']),
-    ('lung_left', 'Left lung', ['left lung']),
-]
-BODY = [('skin', 'Body surface', ['skin'])]
-
-
 def _sided(parts):
     out = []
     for key, label, names in parts:
@@ -81,25 +68,13 @@ def _sided(parts):
     return out
 
 
-SCENES = {
-    'brain': _sided(BRAIN) + BRAIN_MID,
-    'heart': HEART,
-    'body': BODY,
-}
+SCENES = {'brain': _sided(BRAIN) + BRAIN_MID}
 
 # ------------------------------------------------------------------ what lights up, and why (shown in the app)
 
 BRAIN_NOTE = ('Scalp EEG is drawn on the lobe that lies under each electrode (standard 10-20 placement). EEG at the scalp '
               'mixes activity from a wide area, so this shows where the electrode sits, not where the signal comes from. '
               'Scan volumes light up the structure that was measured on the athlete\'s own MRI.')
-HEART_NOTE = ('Heart rate and HRV do not come from one chamber. Heart rate is set by the sinoatrial node in the right '
-              'atrium, and HRV reflects the nerves acting on that node, so they light up the right atrium. Oxygen '
-              'pulse follows how much blood the left ventricle pumps per beat, so it lights up the left ventricle. '
-              'VO2 peak is a whole heart, lung and muscle measure, so it lights up the heart and lungs together. '
-              'Nothing here is an image of the athlete\'s heart.')
-BODY_NOTE = ('The body is a reference model. Each area takes the colour of the pipeline results placed there '
-             '(the same placement as the flat map).')
-
 # 10-20 electrode name prefix -> brain parts under it (sides added below). Longest prefixes first.
 ELECTRODE_LOBES = [
     ('FP', ['frontal']), ('AF', ['frontal']), ('FT', ['temporal']), ('FC', ['frontal', 'precentral']),
@@ -132,50 +107,6 @@ SCAN_PARTS = {
     'mri.vol.cerebellum_ml': ['cerebellum'], 'mri.vol.brainstem_ml': ['brainstem'], 'mri.vol.brain_stem_ml': ['brainstem'],
     'mri.vol.cortex_ml': [f'{lobe}_{s}' for lobe in ('frontal', 'precentral', 'postcentral', 'parietal', 'temporal', 'occipital', 'insula', 'limbic') for s in 'lr'],
 }
-
-HEART_RULES = [   # (regex on metric_id, parts, why)
-    (r'^(hr|hrv)\.|^heart\.(resting_hr|ln_rmssd|rmssd)|^lactate\.hr_at', ['right_atrium'],
-     'Heart rate is set by the sinoatrial node in the right atrium; HRV reflects the nerves acting on it.'),
-    (r'^vo2\.o2_pulse', ['left_ventricle'], 'Oxygen pulse follows the blood the left ventricle pumps per beat.'),
-    (r'^vo2\.', ['right_atrium', 'left_atrium', 'right_ventricle', 'left_ventricle', 'lung_left', 'lung_right'],
-     'VO2 is a whole heart, lung and muscle measure.'),
-]
-_HEART_RULES = [(re.compile(p), parts, why) for p, parts, why in HEART_RULES]
-
-
-def heart_parts(metric_id: str) -> tuple[list[str], str]:
-    for rx, parts, why in _HEART_RULES:
-        if rx.search(str(metric_id or '')):
-            return parts, why
-    return [], ''
-
-
-# Body surface: each skin vertex gets one flat-map region from its height (fraction of standing height, feet = 0)
-# and side. Approximate zones of a reference adult; arms are split off by distance from the midline.
-BODY_REGIONS = ['brain', 'upper_body', 'trunk', 'hips', 'thigh_left', 'thigh_right', 'knees', 'leg_left', 'leg_right', 'feet']
-
-
-def body_region(h: float, x_left: float, half_shoulder: float) -> str:
-    """h: height fraction 0..1; x_left: mm toward the body's left (negative = right)."""
-    ax = abs(x_left)
-    if h >= 0.86:
-        return 'brain'
-    if h >= 0.50 and ax > half_shoulder * 0.62:
-        return 'upper_body'                               # shoulders and arms (hands hang to about h 0.45)
-    if h < 0.50 and ax > half_shoulder * 0.78 and h > 0.36:
-        return 'upper_body'                               # hands beside the thighs
-    if h >= 0.60:
-        return 'trunk' if h < 0.83 else 'upper_body'      # neck counted with shoulders
-    if h >= 0.47:
-        return 'hips'
-    if h >= 0.30:
-        return 'thigh_left' if x_left > 0 else 'thigh_right'
-    if h >= 0.24:
-        return 'knees'
-    if h >= 0.045:
-        return 'leg_left' if x_left > 0 else 'leg_right'
-    return 'feet'
-
 
 # ------------------------------------------------------------------ download and build
 
@@ -264,15 +195,7 @@ def build_scene(scene: str, zf: zipfile.ZipFile, elements: dict[str, set[str]]) 
             'size_mm': [round(float(x), 1) for x in (hi - lo)], 'attribution': ATTRIBUTION,
             'frame': 'mm; +Y up, +X = the body\'s left, +Z = front'}
     blob = [view.tobytes(), np.concatenate(idx_chunks).astype(np.uint32).tobytes()]
-    if scene == 'body':
-        h = (pos[:, 2] - lo[2]) / max(hi[2] - lo[2], 1e-6)
-        x_left = pos[:, 0] - c[0]
-        band = (h > 0.78) & (h < 0.82)                       # shoulder line: widest point near h 0.8
-        half_shoulder = float(np.percentile(np.abs(x_left[band]), 99)) if band.any() else 200.0
-        reg = np.array([BODY_REGIONS.index(body_region(float(a), float(b), half_shoulder)) for a, b in zip(h, x_left)], dtype=np.uint8)
-        meta['vertex_regions'] = BODY_REGIONS
-        blob.append(reg.tobytes())
-    meta['offsets'] = {'positions': 0, 'indices': len(blob[0]), 'regions': len(blob[0]) + len(blob[1]) if scene == 'body' else None}
+    meta['offsets'] = {'positions': 0, 'indices': len(blob[0]), 'regions': None}
     return meta, b''.join(blob)
 
 
@@ -337,58 +260,105 @@ def _worse(a: dict | None, b: dict) -> dict:
     return b if zb > za else a
 
 
-def lighting(the_map: dict, measures: list[dict], eeg_metric: str = '') -> dict:
-    """Per scene and part: status, the signed z that sets the colour, and the rows behind it, with why each row is
-    there. the_map: imaging_routes map payload (regions, brain electrodes). measures: imaging measure groups."""
-    out = {'brain': {}, 'heart': {}, 'body': {}, 'notes': {'brain': BRAIN_NOTE, 'heart': HEART_NOTE, 'body': BODY_NOTE},
-           'not_on_brain': [], 'eeg_metric': eeg_metric}
+# EEG test types (Neuro-Buddy "Test Type" of the recordings: shelves.TASKS) and the brain state each one shows
+TESTS = {
+    'sleep': ('sleep', 'Sleep EEG'),
+    'oddball': ('wake', 'Oddball (attention task, P300)'),
+    'motor': ('wake', 'Motor imagery'),
+    'unspecified': ('wake', 'Unspecified (resting or other awake recording)'),
+}
+STATES = {'sleep': 'Sleep', 'wake': 'Wakefulness'}
+EMPTY = {
+    'sleep': 'No sleep EEG for this athlete yet. Add a P02 EEG recording with Test Type "Sleep" (baselines and a testing night) and this brain lights up.',
+    'wake': 'No awake EEG for this athlete yet. Add P02 EEG recordings with Test Type Oddball, Motor imagery or Unspecified (baselines and a testing file).',
+}
+SINGLE = ('A single recording: there are no baselines to compare it with, so nothing lights up yet. '
+          'Add at least two baselines and a testing recording of this test.')
+SLEEP_STUDY_NOTE = ('Sleep study (P05) EEG values come from one reference channel over the whole night, so they are listed '
+                    'here and not drawn on a lobe.')
 
-    def add(scene, part, row):
-        slot = out[scene].setdefault(part, {'status': 'none', 'z': None, 'rows': []})
-        slot['rows'].append(row)
-        best = _worse({'status': slot['status'], 'z': slot['z']} if slot['status'] != 'none' else None, row)
-        slot['status'], slot['z'] = best['status'], best.get('z')
 
-    # brain: EEG electrodes -> lobes under them
-    for e in the_map['brain']['electrodes']:
-        parts = electrode_parts(e['name'])
-        if not parts:
-            continue
-        items = [(eeg_metric, e['metrics'][eeg_metric])] if eeg_metric and eeg_metric in e['metrics'] else \
-            ([] if eeg_metric else list(e['metrics'].items()))
-        for mid, m in items:
+def _worse(a: dict | None, b: dict) -> dict:
+    if a is None:
+        return b
+    ra, rb = imaging.STATUS_RANK.get(a['status'], 0), imaging.STATUS_RANK.get(b['status'], 0)
+    if rb != ra:
+        return b if rb > ra else a
+    za, zb = abs(a.get('z') or 0), abs(b.get('z') or 0)
+    return b if zb > za else a
+
+
+def light_electrodes(electrodes: list[dict], stat: str = '') -> dict:
+    """Brain parts lit by scalp electrodes: part -> {status, z, rows}. stat '' = every statistic (largest change)."""
+    out: dict[str, dict] = {}
+    for e in electrodes:
+        for mid, m in e['metrics'].items():
+            if stat and mid != stat:
+                continue
             row = {'label': f'{e["name"]}: {mid}', 'metric_id': mid, 'value': m.get('value'), 'z': m.get('z'),
-                   'status': m.get('status') or 'descriptive', 'why': f'Electrode {e["name"]} sits over this area (scalp EEG).',
-                   'pipeline_id': 'P02', 'report_id': m.get('report_id')}
-            for p in parts:
-                add('brain', p, row)
-    # brain: scan outline measures (athlete's own MRI)
-    for g in measures:
+                   'status': m.get('status') or 'descriptive'}
+            for p in e['parts']:
+                slot = out.setdefault(p, {'status': 'none', 'z': None, 'rows': []})
+                slot['rows'].append(row)
+                best = _worse({'status': slot['status'], 'z': slot['z']} if slot['status'] != 'none' else None, row)
+                slot['status'], slot['z'] = best['status'], best.get('z')
+    return out
+
+
+def _eeg_brain(rep: dict) -> dict:
+    task = str(rep.get('submodule') or 'unspecified').lower()
+    task = task if task in TESTS else 'unspecified'
+    state, label = TESTS[task]
+    one = imaging.build_map({'id': '', 'name': ''}, {'id': '', 'name': ''}, [rep])['brain']['electrodes']
+    electrodes = [{'name': e['name'], 'parts': electrode_parts(e['name']),
+                   'metrics': {k: {'value': v.get('value'), 'z': v.get('z'), 'status': v.get('status')}
+                               for k, v in e['metrics'].items()}} for e in one]
+    placed = [e for e in electrodes if e['parts']]
+    lit = light_electrodes(placed)
+    message = ''
+    if rep.get('role') != 'comparison':
+        message = SINGLE
+    elif not placed:
+        message = 'This comparison has no results by electrode on standard 10-20 positions, so nothing can be placed on the brain.'
+    return {'kind': 'eeg', 'test': task, 'state': state, 'label': label, 'report_id': rep.get('report_id'),
+            'title': rep.get('title'), 'date': str(rep.get('created_at') or '')[:10], 'role': rep.get('role'),
+            'electrodes': placed, 'unplaced': sorted(e['name'] for e in electrodes if not e['parts']),
+            'stats': sorted({k for e in placed for k in e['metrics']}),
+            'lit': sorted(k for k, v in lit.items() if v['status'] != 'none'), 'message': message}
+
+
+def brains(reports: list[dict], measures: list[dict]) -> dict:
+    """The 3D brains of one athlete: one per EEG test (latest report of each test), grouped by Sleep / Wakefulness,
+    plus the MRI structure brain when the athlete has SynthSeg volumes. reports: latest reports (one per P02 test)."""
+    out = {'states': {s: {'name': n, 'brains': [], 'empty': EMPTY[s], 'extra': []} for s, n in STATES.items()},
+           'structure': None, 'note': BRAIN_NOTE}
+    order = list(TESTS)
+    eeg = [r for r in reports if r.get('pipeline_id') == 'P02' and r.get('module_id') == 'eeg']
+    for rep in sorted(eeg, key=lambda r: order.index(str(r.get('submodule') or 'unspecified').lower())
+                      if str(r.get('submodule') or 'unspecified').lower() in order else len(order)):
+        b = _eeg_brain(rep)
+        out['states'][b['state']]['brains'].append(b)
+    for rep in reports:                       # P05 sleep study: whole-night EEG on one channel, listed only
+        if rep.get('pipeline_id') == 'P05' and rep.get('module_id') == 'sleep_study':
+            rows = [imaging._row_out(r, rep, ('brain',), 'Sleep study EEG') for r in rep.get('evidence') or []
+                    if str(r.get('metric_id') or '').startswith('eeg.')]
+            if rows:
+                out['states']['sleep']['extra'].append({'title': rep.get('title') or 'Sleep study', 'note': SLEEP_STUDY_NOTE,
+                                                        'rows': [{k: r.get(k) for k in ('label', 'metric_id', 'value', 'unit', 'z', 'status')} for r in rows]})
+    parts: dict[str, dict] = {}
+    for g in measures:                        # athlete's own MRI (SynthSeg research outlines)
         if g.get('tool') != 'synthseg':
             continue
         for r in g['rows']:
-            parts = SCAN_PARTS.get(r['metric_id'])
-            if not parts:
-                continue
-            flag = str(r.get('flag') or '')
-            row = {'label': r['label'], 'metric_id': r['metric_id'], 'value': r.get('value'), 'unit': r.get('unit'), 'z': r.get('z'),
-                   'status': imaging.status_of(flag), 'why': 'Volume measured on the athlete\'s own MRI (research outline).',
-                   'pipeline_id': 'IMG'}
-            for p in parts:
-                add('brain', p, row)
-    # brain region rows that have no place on the brain (questionnaires, sleep, global EEG)
-    brain_region = next((r for r in the_map['regions'] if r['id'] == 'brain'), None)
-    if brain_region:
-        out['not_on_brain'] = [{'label': r.get('label') or r['metric_id'], 'group': r.get('group'), 'status': r['status']}
-                               for r in brain_region['rows'] if not imaging.EEG_CHANNEL.match(r['metric_id'])]
-    # heart
-    hl = next((r for r in the_map['regions'] if r['id'] == 'heart_lungs'), None)
-    for r in (hl['rows'] if hl else []):
-        parts, why = heart_parts(r['metric_id'])
-        for p in parts:
-            add('heart', p, {**{k: r.get(k) for k in ('label', 'metric_id', 'value', 'unit', 'z', 'status', 'pipeline_id', 'report_id')}, 'why': why})
-    # body: the flat-map regions
-    for r in the_map['regions']:
-        if r['id'] in BODY_REGIONS:
-            out['body'][r['id']] = {'status': r['status'], 'z': None, 'rows': [], 'count': len(r['rows'])}
+            for p in SCAN_PARTS.get(r['metric_id'], []):
+                row = {'label': r['label'], 'metric_id': r['metric_id'], 'value': r.get('value'), 'unit': r.get('unit'),
+                       'z': r.get('z'), 'status': imaging.status_of(str(r.get('flag') or ''))}
+                slot = parts.setdefault(p, {'status': 'none', 'z': None, 'rows': []})
+                slot['rows'].append(row)
+                best = _worse({'status': slot['status'], 'z': slot['z']} if slot['status'] != 'none' else None, row)
+                slot['status'], slot['z'] = best['status'], best.get('z')
+    if parts:
+        out['structure'] = {'kind': 'structure', 'label': 'Brain structure (MRI volumes)', 'parts': parts,
+                            'lit': sorted(parts), 'note': 'Volumes measured on the athlete\'s own MRI (research outline). '
+                            'Not a state of sleep or wakefulness.'}
     return out

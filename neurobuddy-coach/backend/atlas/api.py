@@ -2304,12 +2304,15 @@ def install(app, base):
     from . import imaging_routes
 
     def _latest_reports(db, athlete_id):
-        """The athlete's latest main report per sub-pipeline (a comparison before a single-file report), with its rows."""
+        """The athlete's latest main report per sub-pipeline (a comparison before a single-file report), with its rows.
+        P02 EEG: one per Test Type (sleep, oddball, motor, unspecified)."""
         best = {}
         for r in all_reports(db, athlete_id=athlete_id, include_references=False):
             if r['pipeline_id'] == 'P10':
                 continue
             k = (r['pipeline_id'], r['module_id'])
+            if r['pipeline_id'] == 'P02' and r['module_id'] == 'eeg':
+                k += (str(r.get('submodule') or 'unspecified').lower(),)   # one per EEG test (3D brains by test)
             cur = best.get(k)
             if cur is None or (cur['role'] != 'comparison' and r['role'] == 'comparison'):
                 best[k] = r

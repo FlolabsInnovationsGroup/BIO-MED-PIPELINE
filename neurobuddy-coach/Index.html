@@ -256,12 +256,13 @@
         <p class="img-notice" id="img-notice"></p>
         <div id="img-empty" class="panel" hidden></div>
         <div id="img-body" hidden>
-          <section class="panel img-3d-panel" aria-labelledby="img-3d-title"><div class="eyebrow">3D ANATOMY · REFERENCE MODEL · RESEARCH USE ONLY</div>
-            <div class="img-3d-head"><h2 id="img-3d-title">Brain, heart and body in 3D</h2>
-              <div class="img-3d-tabs" role="tablist"><button type="button" class="secondary-button small-btn active" data-3d="brain" role="tab">Brain</button><button type="button" class="secondary-button small-btn" data-3d="heart" role="tab">Heart</button><button type="button" class="secondary-button small-btn" data-3d="body" role="tab">Body</button></div>
+          <section class="panel img-3d-panel" aria-labelledby="img-3d-title"><div class="eyebrow">3D BRAIN · REFERENCE MODEL · RESEARCH USE ONLY</div>
+            <div class="img-3d-head"><h2 id="img-3d-title">Brain in 3D</h2>
+              <div class="img-3d-tabs" role="tablist" aria-label="Brain state"><button type="button" class="secondary-button small-btn active" data-3d="sleep" role="tab">Sleep</button><button type="button" class="secondary-button small-btn" data-3d="wake" role="tab">Wakefulness</button><button type="button" class="secondary-button small-btn" data-3d="structure" role="tab" hidden>MRI structure</button></div>
               <label class="img-3d-see"><input type="checkbox" id="img-3d-see"> See through the cortex</label></div>
-            <div class="img-3d-grid"><div class="img-3d-stage" id="img-3d-stage"><p class="helper" id="img-3d-msg">Loading the 3D anatomy…</p></div>
-              <aside class="img-3d-info" id="img-3d-info" aria-live="polite"></aside></div>
+            <div class="img-legend" id="img-3d-legend"><span><i style="background:#ff4a3b"></i>Outside personal range, above</span><span><i style="background:#2140f0"></i>Outside personal range, below</span><span><i style="background:#2f8f80"></i>Within personal range</span><span><i style="background:#d2a24c"></i>No baseline yet</span><span><i style="background:#c9a9a4"></i>No data (anatomy colour)</span></div>
+            <p class="img-3d-note" id="img-3d-note"></p>
+            <div class="img-3d-brains" id="img-3d-brains"><p class="helper" id="img-3d-msg">Loading the 3D brain…</p></div>
             <p class="helper" id="img-3d-attrib">Drag to rotate, scroll to zoom, click a part to see what lit it up.</p></section>
           <div class="img-maps">
             <section class="panel img-map-panel" aria-labelledby="img-brain-title"><div class="eyebrow">BRAIN AND MIND</div><h2 id="img-brain-title">Brain</h2>

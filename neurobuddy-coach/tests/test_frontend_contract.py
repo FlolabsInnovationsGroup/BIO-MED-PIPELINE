@@ -114,4 +114,4 @@ def test_imaging_tab_elements_exist():
     three = source("v2/anatomy3d.js")
     assert 'type="module" src="v2/anatomy3d.js"' in page and "./vendor/three-atlas.min.js" in three
     assert (ROOT / "v2" / "vendor" / "three-atlas.min.js").is_file() and (ROOT / "v2" / "vendor" / "three-LICENSE.txt").is_file()
-    assert all(f'data-3d="{s}"' in page for s in ("brain", "heart", "body"))
+    assert all(f'data-3d="{s}"' in page for s in ("sleep", "wake", "structure"))

@@ -163,14 +163,17 @@ def install(router, ctx):
                 'tools': tools, 'not_diagnostic': imaging.NOT_DIAGNOSTIC, 'research_only': segmenters.RESEARCH_ONLY}
 
     @router.get('/imaging/athletes/{athlete_id}/map')
-    def imaging_map(athlete_id: str, eeg_metric: str = Query(default='', max_length=200)):
+    def imaging_map(athlete_id: str):
         with database() as db:
             a = must(db, 'athletes', athlete_id, 'Athlete')
             t = must(db, 'teams', a['team_id'], 'Team')
             reports = ctx.latest_reports(db, athlete_id)
             scans = [scan_out(r) for r in db.execute('SELECT * FROM imaging_scans WHERE athlete_id=? ORDER BY scan_date, created_at', (athlete_id,))]
             comps = measures_for(db, athlete_id)
-        m = imaging.build_map(a, t, reports)
+        eeg = [r for r in reports if r.get('pipeline_id') == 'P02' and r.get('module_id') == 'eeg']
+        keep = next((r for r in eeg if r.get('role') == 'comparison'), eeg[0] if eeg else None)
+        # flat head map: one EEG report as before (tests are never mixed on it); the 3D brains show each test
+        m = imaging.build_map(a, t, [r for r in reports if r not in eeg or r is keep])
         regions = {r['id']: r for r in m['regions']}
         for c in comps:                       # segmentation measures sit on the body part they were measured in
             reg = imaging.SCAN_TO_MAP.get(c['region'], 'other')
@@ -184,7 +187,7 @@ def install(router, ctx):
             reg['scans'] = [s['id'] for s in scans if imaging.SCAN_TO_MAP.get(s['region']) == reg['id']]
         m['scans'] = scans
         m['imaging_measures'] = comps
-        m['anatomy'] = anatomy.lighting(m, comps, eeg_metric if eeg_metric in m['brain']['metrics'] else '')
+        m['anatomy'] = anatomy.brains(reports, comps)
         return m
 
     # ------------------------------------------------------------------ 3D anatomy (BodyParts3D, CC BY 4.0)

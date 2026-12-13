@@ -1,14 +1,14 @@
-/* 3D anatomy for the Imaging tab (owner 2026-12-13): a rotatable brain, heart and body that light up from the
-   athlete's pipeline results. Geometry: BodyParts3D 4.0 (CC BY 4.0), prepared by the Atlas server. Rendering:
-   three.js (MIT, v2/vendor). This file only draws: which part lights up, its status and z all come from the server
-   (anatomy.py). */
+/* 3D brain for the Imaging tab (owner 2026-12-13): rotatable brains (one per EEG test, under Sleep or Wakefulness)
+   that light up from the athlete's pipeline results. Geometry: BodyParts3D 4.0 (CC BY 4.0), prepared by the Atlas server. Rendering:
+   three.js (MIT, v2/vendor). This file only draws: which part lights up, its status and z come from the pipelines'
+   own flags (anatomy.py; imaging.js only picks the worst flag per part for the chosen statistic). */
 import {
   WebGLRenderer, Scene, PerspectiveCamera, Color, HemisphereLight, DirectionalLight, BufferGeometry, BufferAttribute,
   Mesh, MeshStandardMaterial, Group, Box3, Vector3, Vector2, Raycaster, DoubleSide, SRGBColorSpace, OrbitControls,
 } from './vendor/three-atlas.min.js';
 
 const BASE = {   // resting colours (no data), anatomical but muted
-  brain: 0xc9a9a4, brain_deep: 0x9fb4c8, heart: 0xa8545a, vessel: 0xb86a6e, lung: 0xc7a2a6, skin: 0xb59a86,
+  brain: 0xc9a9a4, brain_deep: 0x9fb4c8,
 };
 const STATUS_COLOUR = {within: 0x2f8f80, descriptive: 0xd2a24c, none: null};
 const DEEP = /^(hippocampus|lateral_ventricle)/;
@@ -22,9 +22,7 @@ function zColour(z) {                               // same diverging scale as t
 export function partColour(scene, key, light) {
   if (light && light.status === 'outside') return zColour(light.z);
   if (light && STATUS_COLOUR[light.status]) return new Color(STATUS_COLOUR[light.status]);
-  if (scene === 'brain') return new Color(DEEP.test(key) ? BASE.brain_deep : BASE.brain);
-  if (scene === 'heart') return new Color(key.startsWith('lung') ? BASE.lung : key === 'aorta' || key === 'pulmonary_trunk' ? BASE.vessel : BASE.heart);
-  return new Color(BASE.skin);
+  return new Color(DEEP.test(key) ? BASE.brain_deep : BASE.brain);
 }
 
 const cache = {};
@@ -37,8 +35,7 @@ async function loadScene(name) {
   const buf = await fetch(`/api/v3/imaging/anatomy/${name}/mesh`).then(r => { if (!r.ok) throw new Error('3D mesh download failed.'); return r.arrayBuffer(); });
   const pos = new Float32Array(buf, meta.offsets.positions, meta.vertices * 3);
   const idx = new Uint32Array(buf, meta.offsets.indices, meta.indices);
-  const reg = meta.offsets.regions !== null && meta.offsets.regions !== undefined ? new Uint8Array(buf, meta.offsets.regions, meta.vertices) : null;
-  cache[name] = {meta, pos, idx, reg};
+  cache[name] = {meta, pos, idx};
   return cache[name];
 }
 
@@ -70,6 +67,11 @@ export class AnatomyView {
     const loop = () => { this.raf = requestAnimationFrame(loop); this.controls.update(); this.renderer.render(this.scene, this.camera); };
     loop();
   }
+  dispose() {                                         // several brains per page: free each WebGL context
+    cancelAnimationFrame(this.raf); this.controls.dispose();
+    this.meshes.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
+    this.renderer.dispose(); this.renderer.forceContextLoss(); this.renderer.domElement.remove();
+  }
   resize() {
     const w = this.host.clientWidth || 600, h = this.host.clientHeight || 460;
     this.renderer.setSize(w, h, false); this.renderer.domElement.style.width = w + 'px'; this.renderer.domElement.style.height = h + 'px';
@@ -85,9 +87,8 @@ export class AnatomyView {
         g.setAttribute('position', new BufferAttribute(data.pos.subarray(p.v0 * 3, (p.v0 + p.nv) * 3), 3));
         const local = data.idx.subarray(p.i0, p.i0 + p.ni);
         g.setIndex(new BufferAttribute(local, 1));                 // indices are local to each part
-        if (data.reg) g.setAttribute('color', new BufferAttribute(new Float32Array(p.nv * 3), 3));
         g.computeVertexNormals();
-        const mat = new MeshStandardMaterial({roughness: 0.62, metalness: 0.02, side: DoubleSide, vertexColors: !!data.reg});
+        const mat = new MeshStandardMaterial({roughness: 0.62, metalness: 0.02, side: DoubleSide});
         const mesh = new Mesh(g, mat); mesh.userData = {key: p.key, label: p.label, v0: p.v0};
         this.group.add(mesh); this.meshes.push(mesh);
       }
@@ -95,8 +96,8 @@ export class AnatomyView {
       const box = new Box3().setFromObject(this.group), size = box.getSize(new Vector3()), c = box.getCenter(new Vector3());
       const r = Math.max(size.x, size.y, size.z);
       this.controls.target.copy(c);
-      const view = name === 'brain' ? new Vector3(-0.9, 0.45, 0.6) : name === 'heart' ? new Vector3(0, 0.1, 1) : new Vector3(0, 0.05, 1);
-      this.camera.position.copy(c).add(view.normalize().multiplyScalar(r * (name === 'body' ? 1.75 : 2.1)));
+      const view = new Vector3(-0.9, 0.45, 0.6);         // from the front left, a little above
+      this.camera.position.copy(c).add(view.normalize().multiplyScalar(r * 2.1));
       this.camera.near = r / 50; this.camera.far = r * 20; this.camera.updateProjectionMatrix();
       this.name = name; this.data = data;
     }
@@ -106,17 +107,10 @@ export class AnatomyView {
     this.lighting = lighting || {};
     for (const m of this.meshes) {
       const {key} = m.userData;
-      if (this.data.reg) {                                  // body: colour each vertex by its flat-map region
-        const regions = this.data.meta.vertex_regions, col = m.geometry.getAttribute('color');
-        const colours = regions.map(r => partColour('body', r, this.lighting[r]));
-        for (let i = 0; i < col.count; i++) { const c = colours[this.data.reg[m.userData.v0 + i]]; col.setXYZ(i, c.r, c.g, c.b); }
-        col.needsUpdate = true; m.material.color = new Color(0xffffff);
-      } else {
-        m.material.color = partColour(this.name, key, this.lighting[key]);
-      }
-      const lung = key.startsWith('lung'), deep = DEEP.test(key);
-      const ghost = (this.name === 'brain' && this.seeThrough && !deep && !['cerebellum', 'brainstem'].includes(key)) || lung;
-      m.material.transparent = ghost; m.material.opacity = lung ? 0.22 : ghost ? 0.18 : 1; m.material.depthWrite = !ghost;
+      m.material.color = partColour(this.name, key, this.lighting[key]);
+      const deep = DEEP.test(key);
+      const ghost = this.seeThrough && !deep && !['cerebellum', 'brainstem'].includes(key);
+      m.material.transparent = ghost; m.material.opacity = ghost ? 0.18 : 1; m.material.depthWrite = !ghost;
       m.renderOrder = ghost ? 2 : 1;
       m.material.emissive = new Color(this.selected === key ? 0x332a10 : 0x000000);
       m.material.needsUpdate = true;
@@ -130,9 +124,8 @@ export class AnatomyView {
     const hits = this.ray.intersectObjects(this.meshes.filter(m => m.material.opacity > 0.5 || !m.material.transparent), false);
     if (!hits.length) return;
     const hit = hits[0], m = hit.object;
-    let key = m.userData.key, label = m.userData.label;
-    if (this.data.reg) { key = this.data.meta.vertex_regions[this.data.reg[m.userData.v0 + hit.face.a]]; label = null; }
-    this.selected = this.data.reg ? null : key; this.paint(this.lighting);
+    const {key, label} = m.userData;
+    this.selected = key; this.paint(this.lighting);
     this.onPick?.(this.name, key, label);
   }
   partLabel(key) { return this.data?.meta.parts.find(p => p.key === key)?.label || key; }
