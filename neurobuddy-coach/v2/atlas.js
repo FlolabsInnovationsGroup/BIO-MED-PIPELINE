@@ -6,7 +6,7 @@
   const $ = id => document.getElementById(id);
   const MIME = 'application/x-api-workspace-object';
   const EEG_TABS = ['library', 'analysis', 'advanced'];
-  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];
+  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'imaging'];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
   const STORE = 'atlas.last';
@@ -80,6 +80,7 @@
     if (view === 'intake') { setNav('intake'); $('view-intake').hidden = false; safe(loadIntake); return; }
     if (view === 'reports') { setNav('reports'); $('view-reports').hidden = false; $('rc-tab').hidden = false; setRCOpen(st.rcOpen); safe(loadReports); return; }
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; safe(loadAI); return; }
+    if (view === 'imaging') { setNav('imaging'); $('view-imaging').hidden = false; safe(() => window.AtlasImaging?.load(pid)); return; }   // imaging.js
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
   }
   document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { location.hash = '#' + b.dataset.view; }));

@@ -1576,6 +1576,7 @@ def install(app, base):
                 db.execute('DELETE FROM teams WHERE id=?', (team_id,))
         for sid in shelves:
             shutil.rmtree(shelf_dir(sid), ignore_errors=True)
+        _purge_imaging(list(aids))           # Imaging tab: scans and outlines of these athletes
         for rid in reports:
             shutil.rmtree(report_dir(rid), ignore_errors=True)
         for rec in recs:
@@ -2298,6 +2299,31 @@ def install(app, base):
     connector_routes.install(app, router, SimpleNamespace(
         database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
         shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf))
+
+    # ------------------------------------------------------------------ Imaging tab (owner 2026-12-13)
+    from . import imaging_routes
+
+    def _latest_reports(db, athlete_id):
+        """The athlete's latest main report per sub-pipeline (a comparison before a single-file report), with its rows."""
+        best = {}
+        for r in all_reports(db, athlete_id=athlete_id, include_references=False):
+            if r['pipeline_id'] == 'P10':
+                continue
+            k = (r['pipeline_id'], r['module_id'])
+            cur = best.get(k)
+            if cur is None or (cur['role'] != 'comparison' and r['role'] == 'comparison'):
+                best[k] = r
+        out = []
+        for r in best.values():
+            try:
+                rows = report_evidence_rows(db, r)
+            except (OSError, ValueError, HTTPException):
+                rows = []
+            out.append({**r, 'evidence': rows})
+        return out
+
+    _purge_imaging = imaging_routes.install(router, SimpleNamespace(
+        database=database, LOCK=LOCK, must=must, now=base.now, root=ROOT, latest_reports=_latest_reports))
 
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.

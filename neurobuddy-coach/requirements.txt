@@ -24,3 +24,5 @@ mediapipe>=0.10.20,<2
 inflate64>=1.0,<2
 cryptography>=43
 fitdecode>=0.10,<1          # MIT; FIT activity files in connector exports
+# Imaging tab: free research outlines (SynthSeg brain MRI, DeepACSA muscle ultrasound) on the server CPU
+-r requirements-imaging.txt

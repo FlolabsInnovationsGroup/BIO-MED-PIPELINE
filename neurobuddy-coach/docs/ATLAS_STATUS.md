@@ -323,6 +323,24 @@ provenance in the shelf). Code: `backend/atlas/connectors/`, tests `tests/atlas/
 | Parts a connected app fills stay on the form (owner 2026-12-13): P05 sleep is typed even with a sleep app; sleep, weigh-ins and workouts also take the app's export file from the form | implemented/tested (browser, SYNTHETIC demo apps) |
 | Green marker on each form part an app already sent: app name, count, newest date (Polar/Withings/Concept2/Intervals/Wahoo/Garmin sessions; Dropbox and Muse files; Health record lab results). Each trial an app sent says "from <app>" in the folders (new `athlete_inbox.source`) | implemented/tested (Dropbox + Polar demo; FHIR source set, not browser-checked) |
 
+## Imaging tab: brain and body from the pipelines, plus scans (owner request 2026-12-13)
+
+Free route only (owner 2026-12-13): no paid image model; everything runs on the Atlas server. Not a medical device, no
+diagnosis. Scans and outlines never go to an AI service.
+
+| Item | Status |
+|---|---|
+| Imaging nav tab (`v2/imaging.js`, `/api/v3/imaging/*`): team and athlete picker | implemented/tested |
+| Brain map: P02 EEG channel statistics (`eeg.shared.channel.<ch>.<stat>`) on a 10-05 head (MNE positions, azimuthal projection, centred on the Fpz-T7-Oz-T8 ring), coloured by z of the chosen statistic or the largest change; brain list = other EEG, sleep EEG, sleep, mood and stress, reaction time | implemented/tested (known-answer positions); no real P02 head map seen yet |
+| Body map: every evidence row of the athlete's latest report per sub-pipeline placed by metric id (`imaging.RULES`), coloured by the row's own flag; sided only where the metric is sided; whole body, conditions (P08), not placed | implemented/tested |
+| Scans: DICOM (uncompressed; series sorted by position; multi-frame as frames), NIfTI (canonical RAS, radiological display), PNG/JPEG/TIFF; DICOM headers dropped (only modality, body part, spacing, date kept); ultrasound scale from DICOM ultrasound regions; burned-in text warning | implemented/tested (generated DICOM/NIfTI); compressed DICOM refused with a message |
+| Viewer: axial/coronal/sagittal, slice slider, auto contrast, CT windows, outline overlay | implemented/tested (browser) |
+| SYNTHETIC phantoms (brain MRI, thigh ultrasound) to try the viewer | implemented/tested |
+| SynthSeg (DIPY PyTorch port; Billot 2023; Apache-2.0 weights via DIPY figshare, MD5) for 3D brain MRI (NIfTI): 32 structures, volumes in ml, totals | fake-model tested; real model: see the PR |
+| DeepACSA (Ritsche 2022; Apache-2.0; Zenodo record 19130694, MD5 + size checked) RF, VL, VM, GM, BFlh: muscle ACSA in cm2 and echo intensity, DeepACSA post-processing (largest region, holes < 5000 px, 10 px smoothing); scale from DICOM or typed (mm/px or depth) | known-answer area with a fake model; real model: see the PR |
+| Imaging measures vs baseline: per tool and body part, >= 2 baseline scans vs the latest testing scan with `baseline.py` (+-3 SD), charts; placed on the body map | implemented/tested (fake model) |
+| FastSurfer (authors advise against CPU-only; 8+ GB RAM on CPU), TotalSegmentator (CT), DEXA image reading, NiiVue 3D viewer | not built |
+
 ## Not in this release
 
 | Item | Status |

@@ -70,7 +70,7 @@ def test_guided_intake_is_an_extra_front_door():
     import re
     page, script = source("Index.html"), source("v2/atlas.js")
     assert 'data-view="intake"' in page and 'id="view-intake"' in page
-    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai'];" in script
+    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'imaging'];" in script   # + Imaging (owner 2026-12-13)
     # Every intake element the script uses exists in the page.
     for el in set(re.findall(r"\$\('(intake-[a-z-]+)'\)", script)):
         assert f'id="{el}"' in page or f'id="{el}"' in script, el   # static, or rendered by the script
@@ -101,3 +101,12 @@ def test_ai_tab_offers_ideal_training_protocol():
     for el in ('ai-protocol', 'ai-protocol-create', 'ai-protocol-body'):
         assert f'id="{el}"' in page
     assert 'Create ideal training protocol' in page and "'/v3/ai/protocol/'" in script
+
+
+def test_imaging_tab_elements_exist():
+    """Owner 2026-12-13: Imaging tab. Every element the script reaches by id is in the page or rendered by the script."""
+    import re
+    page, script = source("Index.html"), source("v2/imaging.js")
+    assert 'data-view="imaging"' in page and 'id="view-imaging"' in page and 'src="v2/imaging.js"' in page
+    for el in set(re.findall(r"\$\('(img-[a-z-]+)'\)", script)):
+        assert f'id="{el}"' in page or f'id="{el}"' in script or f"'img-o-' + k" in script, el
