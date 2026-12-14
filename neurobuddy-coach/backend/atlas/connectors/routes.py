@@ -1094,7 +1094,8 @@ def install(app, router, ctx):
         part = fits(key, name)
         res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date})
         also = []
-        for k in (parts if mm else []):          # a Muse recording goes on EVERY pipeline it fits (owner 2026-12-11)
+        every = bool(mm) or bool(c.get('every'))  # a Muse recording (owner 2026-12-11) or a lab report (2026-12-14) goes on EVERY part it fits
+        for k in (parts if every else []):
             if k == key:
                 continue
             fh.seek(0)
@@ -1107,7 +1108,7 @@ def install(app, router, ctx):
                          'date_from_file': bool(c['date']), 'what': c['what'], 'asked': key in asked,
                          'number': counts.get(key, {}).get(role, 0) + 1,
                          'need': (asked.get(key) or {}).get('baselines') or 2}
-        res['moves'] = [] if mm else [{'key': k, 'name': f"{x['pipeline_id']} {x['name']}"} for k in parts if k != key and (x := fits(k, name))]
+        res['moves'] = [] if every else [{'key': k, 'name': f"{x['pipeline_id']} {x['name']}"} for k in parts if k != key and (x := fits(k, name))]
         return res
 
     def one_file(r, part, f, name, trial=None):

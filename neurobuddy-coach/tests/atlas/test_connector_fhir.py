@@ -44,7 +44,8 @@ def test_p01_csv_known_answer_vitamin_d_is_converted():
     data, notes = fhir.p01_csv(d, g[d], 'male', 'SYNTHETIC Demo Health', True)
     text = data.decode()
     assert text.startswith('# SYNTHETIC') and '# sex: male' in text
-    assert 'Cortisol' not in text and 'Testosterone' not in text          # P05-only markers stay off the P01 CSV
+    for name in ('Cortisol (morning)', 'Testosterone (total)', 'Urea nitrogen (BUN)', 'Ferritin', 'Haemoglobin'):
+        assert f',{name},' in text                                     # all 8 markers reach P01 (owner 2026-12-14)
     vd = next(r for r in g[d] if r['key'] == '25_oh_vitamin_d')
     folder = Path(tempfile.mkdtemp())
     (folder / 'a.csv').write_text(text)
@@ -69,6 +70,8 @@ def test_afternoon_cortisol_is_left_out():
     d = sorted(g)[2]                                                    # cortisol drawn 15:30
     e, notes = fhir.blood_entry('P05/recovery_blood', d, g[d], 'male', 'S', True)
     assert 'cortisol' not in e and any('15:30' in n for n in notes)
+    text, notes = fhir.p01_csv(d, g[d], 'male', 'S', True)
+    assert 'Cortisol' not in text.decode() and any('15:30' in n for n in notes)   # same rule on P01
     d0 = sorted(g)[0]
     e0, _ = fhir.blood_entry('P05/recovery_blood', d0, g[d0], 'male', 'S', True)
     assert e0['cortisol_unit'] == 'ug/dL' and e0['cortisol_ref_low'] == 7

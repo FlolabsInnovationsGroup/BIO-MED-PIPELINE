@@ -58,7 +58,8 @@ LOINC = {
 MARKERS = {'ferritin': 'Ferritin', 'haemoglobin': 'Haemoglobin', 'creatine_kinase': 'Creatine kinase',
            '25_oh_vitamin_d': '25-OH vitamin D', 'c_reactive_protein': 'CRP', 'cortisol': 'Cortisol (morning)',
            'testosterone': 'Testosterone (total)', 'urea_nitrogen': 'Urea nitrogen (BUN)'}
-P01_KEYS = ('ferritin', 'haemoglobin', 'creatine_kinase', '25_oh_vitamin_d', 'c_reactive_protein')
+P01_KEYS = tuple(MARKERS)   # all 8 (owner 2026-12-14: every blood marker through one connector); cortisol, testosterone
+# and BUN are kept as given in P01, like a P01 lab PDF (biomarkers.CATALOGUE p05_only)
 # entry field per catalogue key, per shelf (recovery.BLOOD_MARKERS / injury.INJURY_MARKERS)
 P05_FIELDS = {'creatine_kinase': 'ck', 'c_reactive_protein': 'crp', 'urea_nitrogen': 'urea', 'cortisol': 'cortisol',
               'testosterone': 'testosterone'}
@@ -352,6 +353,11 @@ def p01_csv(date: str, rows: list[dict], sex: str, system: str, synthetic: bool)
     lines += [f'# source: {system} (SMART on FHIR, read automatically)', f'# sex: {sex}',
               'date,marker,value,unit,method,reference_low,reference_high,lab,fasting']
     for key, r in got.items():
+        if key == 'cortisol':
+            ok, why = morning_cortisol(r)
+            if not ok:
+                notes.append(why)
+                continue
         if biomarkers.standardise_key(key, r['unit']) is None:
             notes.append(f'{MARKERS[key]} {r["value"]:g} {r["unit"]}: unit not known to the Atlas, left out.')
             continue
