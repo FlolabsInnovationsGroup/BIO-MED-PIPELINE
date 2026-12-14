@@ -322,5 +322,86 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json(intervals_wellness(today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':
                 return httpx.Response(200)
+        if provider_id == 'fhir':
+            got = fhir_answer(request, path, form, token_ok, today)
+            if got is not None:
+                return got
         return _json({'error': f'SYNTHETIC demo: no answer for {request.method} {path}'}, 404)
     return httpx.MockTransport(handle)
+
+
+# ------------------------------------------------------------------ SYNTHETIC health record (SMART on FHIR)
+FHIR_ISS = 'https://fhir.synthetic-demo.invalid/r4'
+FHIR_PATIENT = 'syn-patient-1'
+
+
+def _obs(oid, loinc, display, value, unit, when, low=None, high=None, comparator=None, status='final'):
+    q = {'value': value, 'unit': unit, 'system': 'http://unitsofmeasure.org', 'code': unit}
+    if comparator:
+        q['comparator'] = comparator
+    o = {'resourceType': 'Observation', 'id': oid, 'status': status,
+         'category': [{'coding': [{'system': 'http://terminology.hl7.org/CodeSystem/observation-category', 'code': 'laboratory'}]}],
+         'code': {'coding': [{'system': 'http://loinc.org', 'code': loinc, 'display': display}], 'text': display},
+         'subject': {'reference': f'Patient/{FHIR_PATIENT}'}, 'effectiveDateTime': when, 'valueQuantity': q}
+    if low is not None or high is not None:
+        o['referenceRange'] = [{k: {'value': v, 'unit': unit} for k, v in (('low', low), ('high', high)) if v is not None}]
+    return o
+
+
+def fhir_observations(today=None) -> list[dict]:
+    """Four SYNTHETIC blood draws over the last year (oldest first), plus records the Atlas must ignore."""
+    today = today or dt.date.today()
+    r = _rng(77)
+    out = []
+    for k, back in enumerate((300, 200, 100, 10)):
+        d = (today - dt.timedelta(days=back)).isoformat()
+        t = f'{d}T08:{10 + k:02d}:00-05:00'
+        out += [_obs(f'fer{k}', '2276-4', 'Ferritin', round(80 + r.uniform(-12, 12)), 'ng/mL', t, 30, 400),
+                _obs(f'hb{k}', '718-7', 'Hemoglobin', round(15 + r.uniform(-.4, .4), 1), 'g/dL', t, 13.2, 16.6),
+                _obs(f'ck{k}', '2157-6', 'Creatine kinase', round(220 + r.uniform(-50, 50)), 'U/L', t, 39, 308),
+                _obs(f'vd{k}', '62292-8', '25-Hydroxyvitamin D2+D3', round(32 + r.uniform(-4, 4), 1), 'ng/mL', t, 30, 100),
+                _obs(f'crp{k}', '1988-5', 'C reactive protein', 1.0 if k == 1 else round(1.5 + r.uniform(0, 1), 1), 'mg/L', t,
+                     None, 5, comparator='<' if k == 1 else None),
+                _obs(f'cor{k}', '2143-6', 'Cortisol', round(15 + r.uniform(-3, 3), 1), 'ug/dL',
+                     t if k != 2 else f'{d}T15:30:00-05:00', 7, 25),
+                _obs(f'tes{k}', '2986-8', 'Testosterone', round(600 + r.uniform(-80, 80)), 'ng/dL', t, 240, 950),
+                _obs(f'bun{k}', '3094-0', 'Urea nitrogen', round(16 + r.uniform(-3, 3)), 'mg/dL', t, 8, 24),
+                _obs(f'glu{k}', '2345-7', 'Glucose', 90, 'mg/dL', t)]
+    out.append(_obs('prelim', '2276-4', 'Ferritin', 999, 'ng/mL', f'{today.isoformat()}T07:00:00-05:00', status='preliminary'))
+    return out
+
+
+def fhir_answer(request, path, form, token_ok, today=None):
+    base = '/r4'
+    if path == f'{base}/.well-known/smart-configuration':
+        return _json({'authorization_endpoint': 'https://fhir.synthetic-demo.invalid/auth/authorize',
+                      'token_endpoint': 'https://fhir.synthetic-demo.invalid/auth/token',
+                      'code_challenge_methods_supported': ['S256'], 'capabilities': ['launch-standalone', 'client-public']})
+    if path == '/auth/token':
+        if not token_ok:
+            return _json({'error': 'invalid_grant'}, 400)
+        if form.get('grant_type') == 'authorization_code' and not form.get('code_verifier'):
+            return _json({'error': 'invalid_request', 'error_description': 'PKCE code_verifier missing'}, 400)
+        return _json({'access_token': 'syn-fhir-token', 'token_type': 'Bearer', 'expires_in': 3600, 'refresh_token': 'syn-fhir-refresh',
+                      'scope': 'patient/Observation.read', 'patient': FHIR_PATIENT})
+    if request.headers.get('authorization') != 'Bearer syn-fhir-token':
+        return _json({'resourceType': 'OperationOutcome'}, 401) if path.startswith(base) else None
+    if path == f'{base}/Patient/{FHIR_PATIENT}':
+        return _json({'resourceType': 'Patient', 'id': FHIR_PATIENT, 'gender': 'male', 'name': [{'text': 'SYNTHETIC Patient'}]})
+    if path == f'{base}/Observation':
+        q = parse_qs(request.url.query.decode() if isinstance(request.url.query, bytes) else request.url.query)
+        if q.get('patient') != [FHIR_PATIENT] or q.get('category') != ['laboratory']:
+            return _json({'resourceType': 'Bundle', 'type': 'searchset', 'entry': []})
+        rows = fhir_observations(today)
+        since = (q.get('date') or [''])[0][2:]
+        rows = [o for o in rows if o['effectiveDateTime'][:10] >= since]
+        page = int((q.get('_page') or ['0'])[0])
+        chunk = rows[page * 20:(page + 1) * 20]
+        b = {'resourceType': 'Bundle', 'type': 'searchset', 'entry': [{'resource': o} for o in chunk], 'link': []}
+        if (page + 1) * 20 < len(rows):
+            nq = {k: v[0] for k, v in q.items()}
+            nq['_page'] = page + 1
+            from urllib.parse import urlencode
+            b['link'].append({'relation': 'next', 'url': f'{FHIR_ISS}/Observation?{urlencode(nq)}'})
+        return _json(b)
+    return None

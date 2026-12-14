@@ -98,3 +98,19 @@ def test_page_has_the_box_and_platforms_for_every_pipeline(ath):
     assert 'Oura' not in names['intake'] and 'Fitbit (Google Takeout)' not in names['intake']   # no weight in those exports
     assert 'Polar Flow (.fit)' not in names['sleep'] and 'Oura' in names['sleep']
     assert page.count('class="plats"') >= 9
+
+
+def test_one_lab_report_fills_every_blood_shelf_that_uses_its_markers(ath):
+    """Owner 2026-12-14: all blood markers through one connector. One SYNTHETIC lab PDF goes on every blood shelf
+    that uses at least one of its markers, and no move buttons are offered."""
+    from backend.atlas import labpdf
+    c, aid, drop = ath
+    full = labpdf.synthetic_lab_pdf('us_table', dt.date(2026, 11, 2), 'male', {
+        'ferritin': 80, 'haemoglobin': 15.1, 'creatine_kinase': 210, '25_oh_vitamin_d': 32, 'c_reactive_protein': 1.2,
+        'cortisol': 15, 'testosterone': 600, 'urea_nitrogen': 15})
+    r = send(c, drop, 'labs_full.pdf', full)
+    assert r.status_code == 201 and 'P05 Recovery blood' in r.text and 'P09 Blood markers' in r.text, r.text[-800:]
+    assert set(trials(c, aid)) == {'P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood'}
+    iron = labpdf.synthetic_lab_pdf('us_table', dt.date(2026, 11, 9), 'male', {'ferritin': 75, 'haemoglobin': 14.9})
+    cl = sorter.classify('iron.pdf', iron[:4096], whole=lambda: iron)
+    assert sorted(cl['parts']) == ['P01/biomarkers', 'P09/injury_blood'] and cl['every']   # no P05 marker -> not on P05

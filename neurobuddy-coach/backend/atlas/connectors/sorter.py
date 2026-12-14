@@ -119,6 +119,7 @@ def _pdf(data: bytes) -> tuple[list[str], str | None, str]:
         text = ' '.join(labpdf.pdf_pages(data)).lower()
     except Exception:  # noqa: BLE001 - not a readable PDF: still a PDF, the part's reader explains at import
         return ['P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood'], None, 'a PDF (no readable text)'
+    found = _lab_markers(data)
     rec = sum(w in f' {text} ' for w in RECOVERY_WORDS)
     inj = sum(w in text for w in INJURY_WORDS)
     order = ['P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood']
@@ -130,7 +131,29 @@ def _pdf(data: bytes) -> tuple[list[str], str | None, str]:
     date = _date(m[2]) if m else None
     if not date:
         date = next((d for t in re.findall(r'\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4}', text) if (d := _date(t))), None)
+    if found:   # owner 2026-12-14: one lab report fills every blood shelf that uses one of its markers
+        order = [k for k in order if found & BLOOD_KEYS[k]] or order
+        return order, date, 'a lab report (' + ', '.join(sorted(found)) + ')'
     return order, date, 'a lab report'
+
+
+BLOOD_SHELVES = ('P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood')
+BLOOD_KEYS = {'P01/biomarkers': {'ferritin', 'haemoglobin', 'creatine_kinase', '25_oh_vitamin_d', 'c_reactive_protein',
+                                 'cortisol', 'testosterone', 'urea_nitrogen'},
+              'P05/recovery_blood': {'creatine_kinase', 'c_reactive_protein', 'urea_nitrogen', 'cortisol', 'testosterone'},
+              'P09/injury_blood': {'25_oh_vitamin_d', 'ferritin', 'haemoglobin', 'creatine_kinase', 'c_reactive_protein',
+                                   'testosterone'}}
+
+
+def _lab_markers(data: bytes) -> set:
+    """Catalogue keys the lab PDF reader is sure of (a value and a unit), so each shelf gets the PDF only when the
+    PDF holds one of that shelf's markers."""
+    from .. import labpdf
+    try:
+        parsed = labpdf.read_lab_pdf(data)
+    except Exception:  # noqa: BLE001
+        return set()
+    return {r['marker_key'] for r in parsed['results'] if r.get('marker_key') and r['status'] == 'ok' and r['value'] is not None}
 
 
 def video_date(head: bytes, tail: bytes) -> str | None:
@@ -161,7 +184,8 @@ def classify(name: str, head: bytes, tail: bytes = b'', whole=None) -> dict:
         return {'kind': 'export', 'parts': [], 'date': None, 'what': 'an app export'}
     if ext == '.pdf':
         parts, date, what = _pdf(whole() if whole else head)
-        return {'kind': 'file', 'parts': parts, 'date': date, 'what': what}
+        return {'kind': 'file', 'parts': parts, 'date': date, 'what': what,
+                'every': what.startswith('a lab report (')}
     if ext in ('.edf',):
         parts, date, what = _edf(head)
         return {'kind': 'file', 'parts': parts, 'date': date, 'what': what}

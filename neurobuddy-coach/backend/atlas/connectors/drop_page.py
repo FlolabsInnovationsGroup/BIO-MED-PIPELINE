@@ -204,7 +204,8 @@ def _shelf_platforms(sh: dict) -> str:
 
 
 APP_WHAT = {'sleep': 'nights (P05 Sleep)', 'activity': 'timed workouts (P11 Event)', 'weight': 'weigh-ins (P07 Nutrition)',
-            'file': 'videos and files, sorted onto your shelves'}
+            'file': 'videos and files, sorted onto your shelves',
+            'lab': 'blood test results from your doctor (P01 Biomarkers, P05 and P09 blood markers)'}
 
 
 def _when(iso: str | None, tz: str) -> str:
@@ -246,7 +247,7 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
             terms = ''.join(f'<li>{escape(t)}</li>' for t in a.get('consent') or [])
             body = ((f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
                     + (f'<details class="from"><summary>What is shared</summary><ul class="small">{terms}</ul></details>' if terms else '')
-                    + f'<a class="appgo" href="{escape(base)}/go">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>'
+                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>'
                     + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'

@@ -131,7 +131,7 @@ def test_polar_skips_sessions_with_no_p11_sport():
 def test_provider_list_and_consent_text(dcli):
     body = dcli.get('/api/v3/connectors').json()
     ids = {p['id']: p for p in body['providers']}
-    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox'} and body['demo']
+    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'fhir'} and body['demo']
     assert all(p['configured'] for p in ids.values())
     assert any('password' in line.lower() for line in ids['polar']['consent'])
 
