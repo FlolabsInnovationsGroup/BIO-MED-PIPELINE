@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import date, timedelta
 
 from . import biomarkers, health_catalogue as hc, viz
@@ -319,3 +320,74 @@ def explain_numbers_ok(text: str, data: dict) -> list[str]:
                 walk(x)
     walk(data)
     return evidence.unmatched_against(text, known)
+
+
+# ---- Advanced Analysis Buddy (owner 2026-12-15 21:06Z): "The thorough AI analysis of health flo and its inclusion with
+# all the other pipelines should be included in the advanced Analysis buddy." The AI report and the coach chat get one
+# compact, deterministic Health Flo section built from the same portal data. Nothing is recalculated here.
+AI_SECTION = 'atlas-health-ai/1'
+
+
+def _ai_marker(m: dict) -> dict:
+    L, p = m['latest'], m['personal'] or {}
+    out = {'measure': m['name'], 'system': m['system'], 'unit': m['unit'], 'tier': m['tier'], 'attention': m['attention'],
+           'latest': {'date': L['date'], 'value': L['censored'] or L['value'], 'role': L['role']},
+           'lab_range': {'low': L['lab_low'], 'high': L['lab_high'], 'check': lab_text(L['lab_flag'])},
+           'values_in_order': [[s['date'], s['censored'] or s['value'], s['role']] for s in m['series']]}
+    if m['band']:
+        out['guideline'] = {'band': m['band'].get('label'), 'level': m['band'].get('level'), 'source': m['band'].get('source'),
+                            'note': m['band'].get('note', '')}
+    if p:
+        out['athlete_usual'] = {'mean': p.get('mean'), 'low': p.get('low'), 'high': p.get('high'), 'baselines': p.get('n'),
+                                'z': p.get('z'), 'status': p.get('status')}
+    if any(s['derived'] for s in m['series']):
+        out['calculated'] = next(s['derived'] for s in m['series'] if s['derived'])
+    return out
+
+
+def ai_section(portal: dict) -> dict | None:
+    """The Health Flo part of the AI evidence package, or None when the athlete has no health results."""
+    ms = list(portal.get('markers', {}).values())
+    if not ms:
+        return None
+    ms.sort(key=lambda m: (LEVEL_ORDER.get(m['attention'], 3), m['system'], m['name']))
+    flagged = [m for m in ms if m['attention'] in ('act', 'watch')]
+    usual = [m for m in ms if m['attention'] not in ('act', 'watch')]
+    return {'schema': AI_SECTION, 'name': 'Health Flo', 'note': NOTE, 'synthetic': portal.get('synthetic', False),
+            'summary': portal.get('summary', ''),
+            'rules': 'Two separate checks per measure: the lab range printed on the report (outside = worth a doctor\'s look) '
+                     'and the athlete\'s usual from the P01 biomarkers pipeline (outside mean ±3 SD = flagged). Guideline '
+                     'bands where a named guideline sets cut-points.',
+            'reports': [{'date': r['date'], 'role': r['role'], 'source': r['source'], 'results': r['results']}
+                        for r in portal.get('reports', [])],
+            'counts': {'measures': len(ms), 'worth_a_doctors_look': sum(1 for m in ms if m['attention'] == 'act'),
+                       'worth_watching': sum(1 for m in ms if m['attention'] == 'watch'), 'usual': len(usual)},
+            'attention': [_ai_marker(m) for m in flagged],
+            'usual': [{'measure': m['name'], 'system': m['system'], 'value': m['latest']['censored'] or m['latest']['value'],
+                       'unit': m['unit'], 'date': m['latest']['date']} for m in usual],
+            'systems': [{'name': s['name'], 'status': s['status'], 'not_tested': s['counts']['missing']}
+                        for s in portal.get('systems', [])],
+            'never_tested': [d['name'] for d in portal.get('due', []) if d['status'] == 'never'],
+            'due_again': [d['name'] for d in portal.get('due', []) if d['status'] == 'due'],
+            'profile': {k: v for k, v in ((portal.get('profile') or {}).get('data') or {}).items() if v}}
+
+
+def ai_numbers(section: dict | None) -> list[float]:
+    """Every number in the Health Flo section, for the AI text's numbers check."""
+    out = []
+    def walk(v):
+        if isinstance(v, bool):
+            return
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            out.append(float(v))
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str):
+            for t in re.findall(r'(?<![\w.])\d+(?:\.\d+)?', v):
+                out.append(float(t))
+    walk(section or {})
+    return out

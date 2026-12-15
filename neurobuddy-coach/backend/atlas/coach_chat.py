@@ -14,7 +14,7 @@ import json
 
 from . import evidence, research
 
-CHAT_VERSION = 'atlas-coach-chat/7'
+CHAT_VERSION = 'atlas-coach-chat/8'   # 8: Health Flo entry + health in Putting it all together
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
 START = 'Start the briefing.'
@@ -94,9 +94,15 @@ Every answer is one JSON object:
   add how the metric moved across the baseline files to the test when the progression data show it, values in file
   order, no new calculations). meaning: one or two plain-English sentences under it: what it means for this athlete, the
   likely mechanism and the main alternative, and what it means for training this week.
+  Health Flo (owner 2026-12-15): when the package's "health" object is not null, add ONE more entry after the
+  pipelines with pipeline_id "HF" and name "Health Flo": one finding per health measure in health.attention (outside the
+  lab range or a guideline band first, then flagged against the athlete's usual), statistic with the value, date, lab
+  range, guideline band and the athlete's usual where given; meaning in plain English with "may be related to" and, for
+  anything outside the lab range, that it is worth showing to the team doctor. If health.attention is empty, one entry
+  whose statistic starts "Nothing outside the lab range or the athlete's usual:".
 - together ("Putting it all together"): ONLY in the briefing, [] later. Three to six entries in the same format, each
-  linking findings across pipelines (weather and conditions, competition, performance, biomechanics, recovery, check-in,
-  nutrition, injury screening and EEG). statistic: the linked statistical findings with their pipelines and dates.
+  linking findings across pipelines AND Health Flo (weather and conditions, competition, performance, biomechanics,
+  recovery, check-in, nutrition, injury screening, EEG and health markers). statistic: the linked statistical findings with their pipelines and dates.
   meaning: what they mean together in plain English. Line up the dates first; only link findings measured close enough in
   time, and say when they are not.
 - options: exactly five, one per category in this order: training_protocol (the ideal training plan from these

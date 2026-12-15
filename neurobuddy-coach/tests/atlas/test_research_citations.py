@@ -69,7 +69,7 @@ def test_package_offers_checked_studies_per_section_and_for_the_integrated_analy
     assert p05['research'][0]['key'] == 'fullagar2015'
     lib = [e['key'] for e in pkg['research_library']]
     assert lib[:3] == ['plews2013', 'buchheit2014', 'shaffer2017'] and 'fullagar2015' in lib
-    assert 'research' in evidence.PROMPT and 'never cite' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/8'
+    assert 'research' in evidence.PROMPT and 'never cite' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/9'
 
 
 def test_report_turns_markers_into_linked_references_and_drops_invented_ones():

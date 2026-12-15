@@ -204,3 +204,40 @@ def test_front_end_has_the_health_flo_portal():
     assert "window.AtlasHealth" in js
     app = (root / 'v2' / 'atlas.js').read_text()
     assert 'window.AtlasHealth?.open(pid)' in app
+
+
+def test_advanced_analysis_gets_a_health_flo_section(cli):              # owner 2026-12-15 21:06Z
+    from backend.atlas import coach_chat, evidence
+    ath = _athlete(cli)
+    for fx, role in (('health_b1', 'baseline'), ('health_b2', 'baseline'), ('health_b3', 'baseline'), ('health_test', 'testing')):
+        _shelf(cli, ath, 'P01', 'biomarkers', role, fx, 'morning_fasted_rest_day')
+    _run(cli, ath, 'P01', 'biomarkers')
+    pkg = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()['packages'][0]
+    h = pkg['health']
+    assert h['schema'] == 'atlas-health-ai/1' and h['synthetic'] and h['counts']['measures'] >= 50
+    names = {m['measure']: m for m in h['attention']}
+    assert 'Ferritin' in names and names['Ferritin']['athlete_usual']['status'] == 'outside'
+    crp = next(m for m in h['attention'] if m['measure'].startswith('C-reactive protein'))
+    assert crp['attention'] == 'act' and crp['guideline']['source'].startswith('AHA/CDC')
+    assert [v[2] for v in crp['values_in_order']] == ['baseline'] * 3 + ['testing']
+    # the numbers check knows the health values (the lab range and the athlete's usual), and still catches invented ones
+    text = (f'Ferritin was {names["Ferritin"]["latest"]["value"]} with a lab range of {names["Ferritin"]["lab_range"]["low"]} '
+            f'to {names["Ferritin"]["lab_range"]["high"]}.')
+    assert evidence.unmatched_numbers(text, pkg) == []
+    assert evidence.unmatched_numbers('Ferritin was 12345.6.', pkg) == ['12345.6']
+    # the prompt and the coach chat ask for the section, before the integrated analysis
+    p = evidence.PROMPT
+    assert p.index(f'## {evidence.HEALTH_HEADING}') < p.index(f'## {evidence.COMBINED_HEADING}')
+    for sub in evidence.HEALTH_SUBHEADINGS:
+        assert f'### {sub}' in p
+    assert 'may be related to' in p and 'pipeline_id "HF"' in coach_chat.PROMPT and 'AND Health Flo' in coach_chat.PROMPT
+    # the report shows the AI's health reading and the deterministic table under it
+    md = (f'## P01 Physiological\nok\n## {evidence.HEALTH_HEADING}\n### What was tested\n- 4 reports.\n'
+          f'## {evidence.COMBINED_HEADING}\n### Timeline\n- ok\n')
+    page = evidence.render_ai_report('r1', pkg, {'analysis_markdown': md, 'model': 'test'}, [])
+    assert 'id="health-flo"' in page and 'Health measures that need attention' in page and 'Ferritin' in page
+    assert page.index('id="health-flo"') < page.index('id="integrated"') and 'The AI text has no Health Flo section' not in page
+    assert '(AI)</h3>' not in page                                           # not repeated as an extra section
+    # an athlete without health results: one line
+    empty = evidence.render_ai_report('r2', {**pkg, 'health': None}, {'analysis_markdown': md}, [])
+    assert 'No health results in scope' in empty

@@ -25,6 +25,10 @@ from pydantic import BaseModel, Field
 from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
 from . import ai_modes, modes_common, ui_modes
 from . import viz
+from . import health
+import logging
+
+log = logging.getLogger('atlas.api')
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -1885,7 +1889,12 @@ def install(app, base):
                 rows = report_evidence_rows(db, r)
                 reports.append({**r, 'evidence': rows, **report_graphs_and_progression(db, r, rows, shelves)})
             mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid, include_references=False))]
-            packages.append(evidence.build_athlete_package(athlete, team, reports, mine, scope=scope))
+            try:                                                   # Health Flo (owner 2026-12-15 21:06Z)
+                hsec = health.ai_section(health_ns.portal(db, aid))
+            except Exception as e:                                 # never let the health part stop the analysis
+                log.warning('Health Flo section skipped for %s: %s', aid, e)
+                hsec = None
+            packages.append(evidence.build_athlete_package(athlete, team, reports, mine, scope=scope, health=hsec))
         return packages, excluded
 
     @router.post('/ai/preview')

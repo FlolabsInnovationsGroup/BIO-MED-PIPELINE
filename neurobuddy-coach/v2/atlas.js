@@ -2403,7 +2403,8 @@
       const f = p.findings || [];
       const body = f.length ? chatFindings(f, n) : `<p class="abn">${esc(p.abnormal || '')}</p><p>${esc(p.interpretation || '')}</p>`;
       n += f.length;
-      return `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong>${body}</div>`;
+      const title = p.pipeline_id === 'HF' ? 'Health Flo (health markers)' : `${p.pipeline_id} ${p.name}`;   // Health Flo: owner 2026-12-15
+      return `<div class="ai-pipe${p.pipeline_id === 'HF' ? ' ai-pipe-health' : ''}"><strong>${esc(title)}</strong>${body}</div>`;
     }).join('');
     const tog = t.together?.length ? `<div class="ai-combined"><strong>Putting it all together</strong>${chatFindings(t.together, 1)}</div>`
       : t.combined ? `<div class="ai-combined"><strong>Putting it all together</strong><p>${esc(t.combined)}</p></div>` : '';
