@@ -86,6 +86,43 @@
     H.data = await api('/v3/health/athletes/' + encodeURIComponent(H.sel));
     H.sys = null; H.table = false;
     render();
+    watchAuto();
+  }
+
+  // Owner 2026-12-15 22:04Z: the plain-English reading is written automatically for every measure. The server writes the
+  // missing ones in the background; the page asks every few seconds and fills each card as its reading arrives.
+  let pollT = null;
+  function watchAuto() {
+    clearTimeout(pollT);
+    const sel = H.sel, st = H.data?.ai_auto;
+    if (!st || st.status !== 'running') return;
+    pollT = setTimeout(async () => {
+      if (H.sel !== sel || $('view-health')?.hidden) return;
+      try {
+        const r = await api('/v3/health/athletes/' + encodeURIComponent(sel) + '/explain-status');
+        if (H.sel !== sel) return;
+        for (const [mid, text] of Object.entries(r.explanations)) {
+          const m = H.data.markers[mid];
+          if (m && !m.ai_explanation) { m.ai_explanation = text; fillAI(mid); }
+        }
+        H.data.ai_auto = r.auto;
+        if (r.auto.status !== 'running') for (const m of Object.values(H.data.markers)) if (!m.ai_explanation) fillAI(m.id);
+        autoLine();
+      } catch (e) { console.error(e); }
+      watchAuto();
+    }, 4000);
+  }
+  function autoLine() {
+    const el = $('hf-auto'); if (!el) return;
+    const a = H.data.ai_auto || {}, n = Object.values(H.data.markers).length, got = Object.values(H.data.markers).filter(m => m.ai_explanation).length;
+    el.textContent = !H.data.ai_configured ? 'The AI is not connected on this server, so the plain-English readings are not written.'
+      : a.status === 'running' ? `Claude is writing the plain-English reading of every measure: ${got} of ${n} done.`
+      : got >= n ? `Every measure has its plain-English reading (${n} of ${n}).`
+      : `${got} of ${n} measures have their plain-English reading${a.error ? '. Some could not be written: ' + a.error : ''}. They are tried again the next time this athlete is opened.`;
+  }
+  function fillAI(mid) {
+    const box = document.querySelector(`[data-hf-ai-box="${CSS.escape(mid)}"]`);
+    if (box) box.innerHTML = aiCell(H.data.markers[mid]);
   }
 
   // ---- page ----------------------------------------------------------------------------------------------------------
@@ -97,6 +134,7 @@
         <div class="vz-who"><h2>${esc(D.athlete.name)}</h2><span class="secondary-text">${esc(D.team.name)}</span>${D.synthetic ? '<span class="vz-synth">SYNTHETIC DATA</span>' : ''}</div>
         <p class="vz-summary">${esc(D.summary)}</p>
         <div class="hf-counts">${['act', 'watch', 'ok'].map(k => `<span>${chip(k)} <b>${counts[k] || 0}</b></span>`).join('')}</div>
+        <p class="helper" id="hf-auto" aria-live="polite"></p>
         <p class="hf-dx" role="note"><b>Not a medical diagnosis.</b> ${esc(D.note.replace('Health Flo is for research and coaching use only. It is not a medical diagnosis. ', ''))}</p>
         <details class="hf-how"><summary>How to read Health Flo</summary>
           <p>Every measure has two separate checks, never mixed:</p>
@@ -123,6 +161,7 @@
         <section class="panel" aria-labelledby="hf-doc-h"><div class="eyebrow">DOCUMENTS</div><h3 id="hf-doc-h" class="hf-h3">ECG, bone density and doctor's letters</h3>${docsView()}</section>
       </div>`;
     timeline();
+    autoLine();
     if (H.sys) drill(H.sys, false);
   }
 
@@ -234,9 +273,6 @@
   function card(m) {
     const at = m.attention in AT ? m.attention : 'none';
     const p = m.personal;
-    const aiBtn = H.data.ai_configured
-      ? `<button type="button" class="secondary-button small-btn" data-hf-explain="${esc(m.id)}">${m.ai_explanation ? 'Show the AI explanation' : 'Explain this result (AI)'}</button>`
-      : '<span class="helper">The AI is not connected on this server; the written explanation above is shown.</span>';
     return `<article class="hf-card ${at}" id="hf-m-${esc(m.id.replace(/[^a-z0-9_]/gi, '_'))}">
       <div class="vz-card-top"><strong>${esc(m.name)}</strong><span class="secondary-text">${esc(m.unit)}</span></div>
       <div class="hf-card-st">${chip(at)}<span class="hf-tier">${esc(H.data.tiers[m.tier] || '')}</span>${m.on_list ? '' : '<span class="hf-tier">Not on the Health Flo list</span>'}</div>
@@ -247,7 +283,7 @@
       ${bandScale(m)}
       <div class="vz-plain small"><span class="eyebrow">WHAT THIS SHOWS</span><p>${esc(m.plain)}</p></div>
       <div class="hf-about"><span class="eyebrow">WHAT THIS TEST MEASURES</span><p>${esc(m.about)}</p></div>
-      <div class="hf-ai" data-hf-ai-box="${esc(m.id)}">${aiBtn}<div class="hf-ai-text" hidden>${m.ai_explanation ? aiBox(m.ai_explanation) : ''}</div></div>
+      <div class="hf-ai" data-hf-ai-box="${esc(m.id)}">${aiCell(m)}</div>
       <details class="vz-nums"><summary>The numbers</summary>${numbers(m)}</details></article>`;
   }
   function numbers(m) {
@@ -390,19 +426,22 @@
     }
   });
   const aiBox = t => `<span class="eyebrow">WHAT THIS RESULT COULD MEAN (AI, plain English)</span>${md(t)}<p class="helper">Written by Claude from the numbers above only. Not a diagnosis.</p>`;
-  async function explain(mid, btn) {
-    const box = document.querySelector(`[data-hf-ai-box="${CSS.escape(mid)}"] .hf-ai-text`);
-    const m = H.data.markers[mid];
-    if (m.ai_explanation) { box.hidden = !box.hidden; btn.textContent = box.hidden ? 'Show the AI explanation' : 'Hide the AI explanation'; return; }
+  function aiCell(m) {
+    if (m.ai_explanation) return `<div class="hf-ai-text">${aiBox(m.ai_explanation)}</div>`;
+    if (!H.data.ai_configured) return '<span class="helper">The AI is not connected on this server; the written explanation above is shown.</span>';
+    if ((H.data.ai_auto || {}).status === 'running') return '<p class="helper hf-ai-wait">Claude is writing what this result could mean…</p>';
+    return `<button type="button" class="secondary-button small-btn" data-hf-explain="${esc(m.id)}">Write what this result could mean (AI)</button>`;
+  }
+  async function explain(mid, btn) {   // only when the automatic writer could not do this one
     btn.disabled = true; btn.textContent = 'Claude is reading this result…';
     try {
       const r = await api('/v3/health/athletes/' + encodeURIComponent(H.sel) + '/explain', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({metric_id: mid})});
-      m.ai_explanation = r.explanation;
-      box.innerHTML = aiBox(r.explanation);
-      box.hidden = false; btn.textContent = 'Hide the AI explanation';
+      H.data.markers[mid].ai_explanation = r.explanation;
+      fillAI(mid); autoLine();
     } catch (err) {
-      box.innerHTML = `<p class="error-text">${esc(err.message)}</p>`; box.hidden = false; btn.textContent = 'Explain this result (AI)';
-    } finally { btn.disabled = false; }
+      btn.insertAdjacentHTML('afterend', `<p class="error-text">${esc(err.message)}</p>`);
+      btn.disabled = false; btn.textContent = 'Write what this result could mean (AI)';
+    }
   }
   addEventListener('resize', () => { if (H.data && !$('view-health')?.hidden) timeline(); });
 

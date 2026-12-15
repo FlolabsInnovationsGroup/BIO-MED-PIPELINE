@@ -1999,6 +1999,10 @@ def install(app, base):
                 if waited > AUTO_WAIT_S:
                     state.update(status='failed', error='The pipeline runs did not finish in time; press Generate AI report.'); return
                 time.sleep(AUTO_POLL_S); waited += AUTO_POLL_S
+            try:                                   # Health Flo plain-English reading of every measure (owner 22:04Z)
+                health_ns.auto_explain(aid)
+            except Exception:
+                pass
             body = AIBody(items=[{'kind': 'athlete', 'id': aid}], date_range_days=None)
             with database() as db:
                 packages, _ = _packages(db, body)

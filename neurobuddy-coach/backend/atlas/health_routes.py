@@ -7,7 +7,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import os
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from uuid import UUID as _UUID, uuid4
 
@@ -30,6 +33,7 @@ PROFILE_FIELDS = {   # field -> (label, max characters)
 DOC_KINDS = {'ecg': '12-lead ECG result', 'dxa': 'Bone density (DXA) result', 'letter': 'Doctor\'s letter', 'other': 'Other document'}
 DOC_SUFFIXES = ('.pdf', '.png', '.jpg', '.jpeg', '.txt')
 MAX_DOC_BYTES = 15 * 1024 * 1024
+AUTO_WORKERS = max(1, int(os.environ.get('ATLAS_HEALTH_EXPLAIN_WORKERS', '3')))
 
 
 class ProfileIn(BaseModel):
@@ -145,30 +149,31 @@ def install(router, ns):
                 if m and r['input_hash'] == health.explain_hash(health.explain_input(m, sex)):
                     m['ai_explanation'] = r['text']
         from .. import ai_analysis
+        todo = [mid for mid, m in out['markers'].items() if not m.get('ai_explanation')]
+        state = auto(athlete_id, todo) if todo else (AUTO.get(athlete_id) or {'status': 'none'})
         return {'athlete': {'id': a['id'], 'name': a['name']}, 'team': {'id': t['id'], 'name': t['name']}, **out,
                 'profile_fields': {k: v[0] for k, v in PROFILE_FIELDS.items()}, 'doc_kinds': DOC_KINDS,
-                'ai_configured': ai_analysis.is_configured()}
+                'ai_configured': ai_analysis.is_configured(), 'ai_auto': state}
 
     def _sex(out):
         return ((out.get('profile') or {}).get('data') or {}).get('sex', '')
 
-    @router.post('/health/athletes/{athlete_id}/explain')
-    def health_explain(athlete_id: str, body: ExplainIn):
+    def explain_one(athlete_id, metric_id, out=None):
         """The AI's plain-English explanation of one result (owner 21:06Z: "the AI part is just a plain english explanation
         of what the blood test or metric could mean"). Cached until the result changes."""
         from .. import ai_analysis
         with ns.database() as db:
             ns.must(db, 'athletes', athlete_id, 'Athlete')
-            out = portal(db, athlete_id)
-            m = out['markers'].get(body.metric_id)
+            out = out or portal(db, athlete_id)
+            m = out['markers'].get(metric_id)
             if m is None:
                 raise HTTPException(404, 'No such health result for this athlete.')
             data = health.explain_input(m, _sex(out))
             h = health.explain_hash(data)
             row = db.execute('SELECT text, model, warnings FROM atlas_health_explain WHERE athlete_id=? AND metric_id=? AND input_hash=?',
-                             (athlete_id, body.metric_id, h)).fetchone()
+                             (athlete_id, metric_id, h)).fetchone()
         if row:
-            return {'metric_id': body.metric_id, 'explanation': row['text'], 'model': row['model'],
+            return {'metric_id': metric_id, 'explanation': row['text'], 'model': row['model'],
                     'warnings': json.loads(row['warnings'] or '[]'), 'cached': True}
         system, messages = health.explain_messages(data)
         try:
@@ -177,14 +182,86 @@ def install(router, ns):
             raise HTTPException(503, 'The AI is not connected on this server, so only the written explanation is shown.') from exc
         except ai_analysis.AIRequestFailed as exc:
             raise HTTPException(getattr(exc, 'status_code', 502), str(exc)) from exc
-        text = str(ans['data'].get('explanation') or '').replace('—', ', ').strip()[:3000]
+        text = str(ans['data'].get('explanation') or '').replace('\u2014', ', ').strip()[:3000]
         warnings = health.explain_numbers_ok(text, data)
         if warnings:
             text += ('\n\n_Check: these numbers are not in the results and may be the AI\'s own: ' + ', '.join(warnings[:6]) + '._')
         with ns.database() as db:
             db.execute('INSERT OR REPLACE INTO atlas_health_explain VALUES(?,?,?,?,?,?,?)',
-                       (athlete_id, body.metric_id, h, text, ans.get('model'), json.dumps(warnings), now()))
-        return {'metric_id': body.metric_id, 'explanation': text, 'model': ans.get('model'), 'warnings': warnings, 'cached': False}
+                       (athlete_id, metric_id, h, text, ans.get('model'), json.dumps(warnings), now()))
+        return {'metric_id': metric_id, 'explanation': text, 'model': ans.get('model'), 'warnings': warnings, 'cached': False}
+
+    @router.post('/health/athletes/{athlete_id}/explain')
+    def health_explain(athlete_id: str, body: ExplainIn):
+        return explain_one(athlete_id, body.metric_id)
+
+    # Owner 2026-12-15 22:04Z: "the in plain words cells should be automatically done for every single metric that is
+    # taken". One background writer per athlete fills in every measure that has no explanation for its current results
+    # (AUTO_WORKERS calls at a time). Started when Health Flo opens the athlete and after the athlete's automatic AI
+    # analysis; a result that changes gets a new explanation the next time. Failures are kept per measure and not
+    # retried in the same pass (the next open tries again).
+    AUTO: dict[str, dict] = {}
+    AUTO_LOCK = threading.Lock()
+
+    def missing_explanations(db, athlete_id, out=None):
+        out = out or portal(db, athlete_id)
+        sex = _sex(out)
+        have = {(r['metric_id'], r['input_hash']) for r in db.execute(
+            'SELECT metric_id, input_hash FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))}
+        return [mid for mid, m in out['markers'].items()
+                if (mid, health.explain_hash(health.explain_input(m, sex))) not in have]
+
+    def auto_run(athlete_id, state):
+        try:
+            with ns.database() as db:
+                out = portal(db, athlete_id)
+                todo = missing_explanations(db, athlete_id, out)
+            state.update(total=len(todo), done=0, failed=0)
+            def one(mid):
+                try:
+                    explain_one(athlete_id, mid, out)
+                    with AUTO_LOCK:
+                        state['done'] += 1
+                except Exception as exc:          # noqa: BLE001 - kept for the page; the next open retries
+                    with AUTO_LOCK:
+                        state['failed'] += 1
+                    state['error'] = str(getattr(exc, 'detail', exc))[:300]
+            with ThreadPoolExecutor(AUTO_WORKERS) as pool:
+                list(pool.map(one, todo))
+            state['status'] = 'completed'
+        except Exception as exc:                  # noqa: BLE001
+            state.update(status='failed', error=str(exc)[:300])
+
+    def auto(athlete_id, todo=None):
+        """Start the background writer for this athlete unless it runs already or nothing is missing. Returns its state."""
+        from .. import ai_analysis
+        if not ai_analysis.is_configured():
+            return {'status': 'not_configured'}
+        with AUTO_LOCK:
+            cur = AUTO.get(athlete_id)
+            if cur and cur['status'] == 'running':
+                return cur
+            if todo is None:
+                with ns.database() as db:
+                    todo = missing_explanations(db, athlete_id)
+            if not todo:
+                return cur or {'status': 'none'}
+            state = AUTO[athlete_id] = {'status': 'running', 'total': len(todo), 'done': 0, 'failed': 0, 'error': None,
+                                        'started_at': now()}
+        threading.Thread(target=auto_run, args=(athlete_id, state), daemon=True, name='atlas-health-explain').start()
+        return state
+
+    ns.auto_explain = auto
+
+    @router.get('/health/athletes/{athlete_id}/explain-status')
+    def health_explain_status(athlete_id: str):
+        with ns.database() as db:
+            ns.must(db, 'athletes', athlete_id, 'Athlete')
+            rows = {r['metric_id']: r['text'] for r in db.execute(
+                'SELECT metric_id, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))}
+            todo = set(missing_explanations(db, athlete_id))
+        return {'auto': AUTO.get(athlete_id) or {'status': 'none'},
+                'explanations': {k: v for k, v in rows.items() if k not in todo}}
 
     @router.get('/health/athletes/{athlete_id}/profile')
     def health_profile(athlete_id: str):

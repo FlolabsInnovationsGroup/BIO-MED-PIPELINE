@@ -241,3 +241,36 @@ def test_advanced_analysis_gets_a_health_flo_section(cli):              # owner 
     # an athlete without health results: one line
     empty = evidence.render_ai_report('r2', {**pkg, 'health': None}, {'analysis_markdown': md}, [])
     assert 'No health results in scope' in empty
+
+
+def test_every_measure_gets_its_plain_english_reading_automatically(cli, monkeypatch):   # owner 2026-12-15 22:04Z
+    import time
+    from backend import ai_analysis
+    ath = _athlete(cli)
+    for fx, role in (('health_b1', 'baseline'), ('health_b2', 'baseline'), ('health_b3', 'baseline'), ('health_test', 'testing')):
+        _shelf(cli, ath, 'P01', 'biomarkers', role, fx, 'morning_fasted_rest_day')
+    _run(cli, ath, 'P01', 'biomarkers')
+    base = f'/api/v3/health/athletes/{ath["id"]}'
+    assert cli.get(base).json()['ai_auto']['status'] == 'not_configured'       # no AI on this server: nothing starts
+    cfg = dict(ai_analysis.settings(), provider='anthropic', api_key='test-key')
+    monkeypatch.setattr(ai_analysis, 'settings', lambda: cfg)
+    calls = []
+    def fake(system, messages, schema, max_tokens):
+        calls.append(messages)
+        return {'data': {'explanation': 'This result may be related to training. SYNTHETIC data.'}, 'model': 'claude-test'}
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
+    out = cli.get(base).json()
+    n = len(out['markers'])
+    assert out['ai_auto']['status'] == 'running' and out['ai_auto']['total'] == n
+    for _ in range(200):
+        st = cli.get(base + '/explain-status').json()
+        if st['auto']['status'] != 'running':
+            break
+        time.sleep(0.05)
+    assert st['auto']['status'] == 'completed' and st['auto']['done'] == n and st['auto']['failed'] == 0
+    assert len(st['explanations']) == n and len(calls) == n                    # every single measure, once each
+    again = cli.get(base).json()
+    assert all(m['ai_explanation'] for m in again['markers'].values())
+    assert again['ai_auto']['status'] == 'completed' and len(calls) == n       # cached: no new calls
+    js = (Path(__file__).resolve().parents[2] / 'v2' / 'health.js').read_text()
+    assert '/explain-status' in js and 'Claude is writing' in js
