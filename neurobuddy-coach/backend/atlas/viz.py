@@ -163,6 +163,101 @@ def fmt_day(d) -> str:
 MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 
+# ------------------------------------------------------------------ plain English (owner 2026-12-15 20:26Z)
+# "On each of the cells and the drill down menu, include a plain English explanation for what is observed."
+# No SD, z or statistics words here; the statistical sentence stays beside it. Size words follow |z| bands:
+
+def size_words(z) -> str:
+    """How far from usual, in words. |z| < 1 about usual, 1-2 a little, 2-3 noticeably, 3-10 much, >= 10 far."""
+    z = _f(z)
+    if z is None:
+        return ''
+    a, side = abs(z), ('higher' if z > 0 else 'lower')
+    if a < ABOUT_USUAL:
+        return 'about the same as usual'
+    if a < NEAR_EDGE:
+        return f'a little {side} than usual'
+    if a < 3:
+        return f'noticeably {side} than usual'
+    if a < 10:
+        return f'much {side} than usual'
+    return f'far {side} than usual'
+
+
+def good_words(z, higher_is) -> str:
+    """'(better)' / '(worse)' only where it is clear which way is better and the value moved."""
+    z = _f(z)
+    if z is None or abs(z) < ABOUT_USUAL or higher_is not in ('better', 'worse'):
+        return ''
+    return ' (better)' if (z > 0) == (higher_is == 'better') else ' (worse)'
+
+
+def plain(m: dict) -> str:
+    """What is observed for one measure, in everyday words."""
+    L, lab = m['latest'], m['label']
+    bases = [s['value'] for s in m['sessions'] if s['kind'] == 'baseline' and s['value'] is not None]
+    if L.get('z') is None:
+        return (f'{lab} was recorded on {fmt_day(L.get("date"))}, but there is no usual range for this athlete yet, '
+                'so it cannot be called high or low.')
+    z, v = L['z'], L.get('value')
+    s = f'At the latest test ({fmt_day(L.get("date"))}), {lab} was {size_words(z)}'
+    if m['direction'] == 'improving':
+        s += ', which is better for this measure.'
+    elif m['direction'] == 'declining':
+        s += ', which is worse for this measure.'
+    elif abs(z) >= ABOUT_USUAL and m['higher_is'] is None:
+        s += '. Whether that is good depends on the athlete and the context.'
+    else:
+        s += '.'
+    if bases and v is not None and len(bases) >= 2:
+        if v > max(bases):
+            s += f' It is higher than every one of the {len(bases)} baseline sessions.'
+        elif v < min(bases):
+            s += f' It is lower than every one of the {len(bases)} baseline sessions.'
+        else:
+            s += f' It sits among the values seen in the {len(bases)} baseline sessions.'
+    if m['status'] == 'outside':
+        s += ' This is a big enough change to be flagged for the coach to look at.'
+    elif m['status'] == 'near':
+        s += ' Not flagged, but close to the point where it would be.'
+    tr = m['trend']
+    if tr['direction'] in ('rising', 'falling'):
+        s += f' Over its {tr["n"]} sessions it has been going {"up" if tr["direction"] == "rising" else "down"} steadily.'
+    elif tr['direction'] == 'steady':
+        s += (f' Over its {tr["n"]} sessions there is no steady climb or drop'
+              + ('; the change shows up at the latest test.' if abs(z) >= ABOUT_USUAL else '.'))
+    else:
+        s += f' There are not enough sessions yet to see a longer trend ({tr["n"]} of {TREND_MIN}).'
+    return s
+
+
+def cell_plain(c: dict, pipeline_name: str) -> str:
+    """What happened in one pipeline on one date, in everyday words."""
+    when = fmt_day(c['date'])
+    parts = []
+    if c['test']:
+        parts.append(f'On {when}, {pipeline_name} tested {c["test"]} measure{"s" if c["test"] != 1 else ""} against this '
+                     "athlete's usual range.")
+        out = c['observed_outside']
+        if out:
+            shown = '; '.join(out[:4]) + ('; and others' if len(out) > 4 else '')
+            parts.append(f'{len(out)} changed enough to be flagged: {shown}.')
+        if c['near']:
+            parts.append(f'{c["near"]} more {"was" if c["near"] == 1 else "were"} close to being flagged.')
+        rest = c['test'] - len(out) - c['near']
+        if rest > 0:
+            parts.append(f'The other {rest} stayed within the usual range.' if out or c['near'] else
+                         'All of them stayed within the usual range.')
+    if c['baseline']:
+        parts.append(f'{"Also on this date, " if c["test"] else f"On {when}, "}{c["baseline"]} baseline value'
+                     f'{"s were" if c["baseline"] != 1 else " was"} recorded. Baselines build the athlete\'s usual range; '
+                     'nothing is judged on a baseline day.')
+    if c['single']:
+        parts.append(f'{c["single"]} single file{"s" if c["single"] != 1 else ""} recorded with no baselines to compare '
+                     'against yet.')
+    return ' '.join(parts)
+
+
 # ------------------------------------------------------------------ building the athlete's picture
 
 def context(rep: dict) -> str:
@@ -238,6 +333,7 @@ def metric_view(key: str, entries: list[dict]) -> dict | None:
     if latest.get('z') is None:
         m['direction'] = 'unknown'
     m['text'] = sentence(m)
+    m['plain'] = plain(m)
     return m
 
 
@@ -278,7 +374,24 @@ def pipeline_view(pid: str, metrics: list[dict], singles: list[dict]) -> dict:
             parts.append(f'Biggest change: {top["label"]} ({nice(abs(top["latest"]["z"]))} SD '
                          f'{"above" if top["latest"]["z"] > 0 else "below"} usual).')
         text = ' '.join(parts)
-    return {'id': pid, 'name': p.get('name') or pid, 'n_metrics': n, 'outside': len(outside), 'near': len(near),
+    if not n:
+        plain_text = text
+    else:
+        bits = []
+        k = len(outside)
+        bits.append(f'{k} of {n} measures moved far enough from this athlete\'s usual to be flagged.' if k else
+                    f'None of the {n} measures moved far enough from this athlete\'s usual to be flagged.')
+        if counts['improving'] or counts['declining']:
+            bits.append(f'Of the measures where it is clear which way is better, {counts["improving"]} got better and '
+                        f'{counts["declining"]} got worse.')
+        movers = [m for m in ranked if m['latest'].get('z') is not None and abs(m['latest']['z']) >= ABOUT_USUAL][:2]
+        if movers:
+            bits.append('Biggest moves: ' + '; '.join(f'{m["label"]} was {size_words(m["latest"]["z"])}'
+                                                      + good_words(m['latest']['z'], m['higher_is']) for m in movers) + '.')
+        if dates:
+            bits.append(f'Latest data: {fmt_day(dates[-1])}.')
+        plain_text = ' '.join(bits)
+    return {'id': pid, 'name': p.get('name') or pid, 'n_metrics': n, 'plain': plain_text, 'outside': len(outside), 'near': len(near),
             'counts': counts, 'first_date': dates[0] if dates else None, 'last_date': dates[-1] if dates else None,
             'headline': head['key'] if head else None, 'metric_keys': [m['key'] for m in ranked],
             'singles': singles, 'text': text}
@@ -293,21 +406,25 @@ def timeline(metrics: list[dict], singles: list[dict]) -> list[dict]:
                 continue
             c = cells.setdefault((m['pipeline_id'], s['date']), {'pipeline_id': m['pipeline_id'], 'date': s['date'],
                                                                 'baseline': 0, 'test': 0, 'outside': 0, 'near': 0,
-                                                                'single': 0, 'flagged': []})
+                                                                'single': 0, 'flagged': [], 'observed_outside': []})
             c[s['kind']] += 1
             if s['kind'] == 'test' and s.get('status') in ('outside', 'near'):
                 c[s['status']] += 1
                 if s['status'] == 'outside':
                     c['flagged'].append(m['label'])
+                    c['observed_outside'].append(f'{m["label"]} was {size_words(s.get("z"))}'
+                                                 + good_words(s.get('z'), m['higher_is']))
     for s in singles:
         if s['date']:
             c = cells.setdefault((s['pipeline_id'], s['date']), {'pipeline_id': s['pipeline_id'], 'date': s['date'],
                                                                 'baseline': 0, 'test': 0, 'outside': 0, 'near': 0,
-                                                                'single': 0, 'flagged': []})
+                                                                'single': 0, 'flagged': [], 'observed_outside': []})
             c['single'] += 1
     out = sorted(cells.values(), key=lambda c: (c['date'], c['pipeline_id']))
     for c in out:
+        c['plain'] = cell_plain(c, (registry.pipeline(c['pipeline_id']) or {}).get('name') or c['pipeline_id'])
         c['flagged'] = c['flagged'][:6]
+        c['observed_outside'] = c['observed_outside'][:8]
     return out
 
 

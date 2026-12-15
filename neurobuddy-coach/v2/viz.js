@@ -14,7 +14,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const STORE = 'atlas.viz';
   const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch { return {}; } })();
-  const V = {links: false, dir: null, sel: saved.sel || null, data: null, pipe: null, range: saved.range || 'all', filter: 'all', table: false, more: 0};
+  const V = {day: null, links: false, dir: null, sel: saved.sel || null, data: null, pipe: null, range: saved.range || 'all', filter: 'all', table: false, more: 0};
   const remember = () => { try { localStorage.setItem(STORE, JSON.stringify({sel: V.sel, range: V.range})); } catch {} };
 
   // Colours: status steps (outside / near / within) and direction steps; each always comes with a symbol and a word.
@@ -174,22 +174,21 @@
       const cx = x(c.date), cy = yOf[c.pipeline_id];
       if (cy == null) continue;
       const pn = pipes.find(p => p.id === c.pipeline_id)?.name || c.pipeline_id;
-      const lines = [`<b>${esc(c.pipeline_id)} ${esc(pn)}</b>, ${fmt(c.date)}`];
+      const head = `<b>${esc(c.pipeline_id)} ${esc(pn)}</b>, ${fmt(c.date)}<span class="vz-tip-plain">${esc(c.plain)}</span>`;
+      const lines = [];
       if (c.baseline) lines.push(`${c.baseline} baseline measure(s)`);
       if (c.test) lines.push(`${c.test} test measure(s)${c.outside ? `, <b style="color:${ST.outside.c}">${c.outside} outside range</b>` : ''}${c.near ? `, ${c.near} close to the edge` : ''}`);
-      if (c.flagged.length) lines.push('Flagged: ' + c.flagged.map(esc).join(', ') + (c.outside > c.flagged.length ? '…' : ''));
       if (c.single) lines.push(`${c.single} single file(s), no comparison`);
-      lines.push('<i>Click to open this pipeline</i>');
-      const t = lines.join('<br>');
+      const t = head + `<span class="vz-tip-nums">${lines.join('<br>')}</span><i>Click to open this pipeline at this date</i>`;
       if (c.test) {
         const st = c.outside ? 'outside' : c.near ? 'near' : 'within';
-        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-tip="${esc(t)}"><circle cx="${cx}" cy="${cy}" r="12" fill="transparent"/>
+        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-vz-date="${c.date}" data-tip="${esc(t)}"><circle cx="${cx}" cy="${cy}" r="12" fill="transparent"/>
           <circle cx="${cx}" cy="${cy}" r="${c.outside ? 8 : 6.5}" fill="${ST[st].c}" stroke="#121a2e" stroke-width="2"/>
           ${c.outside ? `<text x="${cx}" y="${cy + 3.5}" text-anchor="middle" class="vz-bang">!</text>` : ''}</g>`;
       } else if (c.baseline) {
-        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-tip="${esc(t)}"><circle cx="${cx}" cy="${cy}" r="11" fill="transparent"/><circle cx="${cx}" cy="${cy}" r="5" fill="#121a2e" stroke="${BASE_C}" stroke-width="2"/></g>`;
+        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-vz-date="${c.date}" data-tip="${esc(t)}"><circle cx="${cx}" cy="${cy}" r="11" fill="transparent"/><circle cx="${cx}" cy="${cy}" r="5" fill="#121a2e" stroke="${BASE_C}" stroke-width="2"/></g>`;
       } else {
-        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-tip="${esc(t)}"><rect x="${cx - 10}" y="${cy - 10}" width="20" height="20" fill="transparent"/><rect x="${cx - 5}" y="${cy - 5}" width="10" height="10" rx="2" fill="#5d6a87"/></g>`;
+        svg += `<g class="vz-mark" data-vz-pipe="${c.pipeline_id}" data-vz-date="${c.date}" data-tip="${esc(t)}"><rect x="${cx - 10}" y="${cy - 10}" width="20" height="20" fill="transparent"/><rect x="${cx - 5}" y="${cy - 5}" width="10" height="10" rx="2" fill="#5d6a87"/></g>`;
       }
     }
     svg += '</svg>';
@@ -212,7 +211,7 @@
       <div class="vz-tile-st">${chip}<span class="secondary-text">${p.last_date ? 'latest ' + fmt(p.last_date) : ''}</span></div>
       ${m ? `<div class="vz-spark-label">${esc(m.label)}${m.unit && !m.label.includes('(' + m.unit + ')') ? ` (${esc(m.unit)})` : ''} ${dirBadge(m.direction)}</div>${chart(m, 280, 74, true)}` : ''}
       <div class="vz-dirs">${dirs}</div>
-      <p class="vz-tile-text">${esc(p.text)}</p></button>`;
+      <p class="vz-tile-text">${esc(p.plain)}</p></button>`;
   }
   const dirBadge = d => `<span class="vz-badge" style="--c:${DIR[d].c}"><i>${DIR[d].a}</i> ${DIR[d].w}</span>`;
 
@@ -264,7 +263,9 @@
     box.hidden = false;
     box.innerHTML = `<div class="vz-row"><div><div class="eyebrow">PIPELINE DRILL-DOWN</div><h3>${esc(p.id)} ${esc(p.name)}</h3></div>
         <div class="actions"><button type="button" class="secondary-button small-btn" data-vz-table aria-pressed="${V.table}">${V.table ? 'Show as charts' : 'Show as table'}</button><button type="button" class="secondary-button small-btn" data-vz-close>Close</button></div></div>
-      <p class="vz-summary">${esc(p.text)}</p>
+      ${V.day ? dayBox(pid, V.day) : ''}
+      <div class="vz-plain"><span class="eyebrow">IN PLAIN WORDS</span><p>${esc(p.plain)}</p></div>
+      <p class="vz-numbers"><b>The numbers:</b> ${esc(p.text)}</p>
       <div class="vz-filters" role="group" aria-label="Filter measures">${FILTERS.map(([k, l]) => {
         const n = all.filter(m => k === 'all' || m.status === k || m.direction === k || (k === 'moved' && (m.direction === 'rising' || m.direction === 'falling'))).length;
         return `<button type="button" class="secondary-button small-btn${V.filter === k ? ' active' : ''}" data-vz-filter="${k}" aria-pressed="${V.filter === k}"${n ? '' : ' disabled'}>${l} ${n}</button>`; }).join('')}</div>
@@ -273,13 +274,20 @@
       ${list.length > shown.length ? `<button type="button" class="secondary-button" data-vz-more>Show ${Math.min(12, list.length - shown.length)} more of ${list.length - shown.length}</button>` : ''}`;
     if (scroll) box.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
+  function dayBox(pid, date) {
+    const c = V.data.timeline.find(x => x.pipeline_id === pid && x.date === date);
+    if (!c) return '';
+    return `<div class="vz-plain day"><span class="eyebrow">WHAT HAPPENED ON ${esc(fmt(date).toUpperCase())}</span><p>${esc(c.plain)}</p>
+      <button type="button" class="secondary-button small-btn" data-vz-day-clear>Hide</button></div>`;
+  }
   function card(m) {
     const st = ST[m.status];
     return `<article class="vz-card ${m.status}">
       <div class="vz-card-top"><strong>${esc(m.label)}</strong>${m.unit ? `<span class="secondary-text">${esc(m.unit)}</span>` : ''}</div>
       <div class="vz-card-st"><span class="vz-chip ${m.status}">${st.s} ${st.w}</span>${dirBadge(m.direction)}</div>
       ${chart(m, 360, 140, false)}
-      <p class="vz-card-text">${esc(m.text)}</p>
+      <div class="vz-plain small"><span class="eyebrow">WHAT THIS SHOWS</span><p>${esc(m.plain)}</p></div>
+      <details class="vz-nums"><summary>The numbers</summary><p class="vz-card-text">${esc(m.text)}</p></details>
       ${m.latest.report_id ? `<a class="vz-open" href="/api/v3/reports/${encodeURIComponent(m.latest.report_id)}/html" target="_blank" rel="noopener">Open the report ↗</a>` : ''}</article>`;
   }
   function table(list) {
@@ -300,9 +308,10 @@
     if (lb) { V.links = !V.links; lb.classList.toggle('active', V.links); lb.setAttribute('aria-pressed', V.links); swim(); return; }
     if (e.target.closest('[data-vz-more]')) { V.more += 12; drill(V.pipe, false); return; }
     if (e.target.closest('[data-vz-table]')) { V.table = !V.table; drill(V.pipe, false); return; }
-    if (e.target.closest('[data-vz-close]')) { V.pipe = null; $('vz-drill').hidden = true; document.querySelectorAll('.vz-tile').forEach(t => t.classList.remove('active')); return; }
+    if (e.target.closest('[data-vz-close]')) { V.pipe = null; V.day = null; $('vz-drill').hidden = true; document.querySelectorAll('.vz-tile').forEach(t => t.classList.remove('active')); return; }
+    if (e.target.closest('[data-vz-day-clear]')) { V.day = null; drill(V.pipe, false); return; }
     const p = e.target.closest('[data-vz-pipe]');
-    if (p) { if (V.pipe !== p.dataset.vzPipe) { V.filter = 'all'; V.more = 0; } drill(p.dataset.vzPipe); }
+    if (p) { if (V.pipe !== p.dataset.vzPipe) { V.filter = 'all'; V.more = 0; } V.day = p.dataset.vzDate || null; drill(p.dataset.vzPipe); }
   });
   let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (V.data && !$('view-viz').hidden) swim(); }, 150); });
 

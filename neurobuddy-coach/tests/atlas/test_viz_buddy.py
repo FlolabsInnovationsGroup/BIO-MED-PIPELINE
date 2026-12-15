@@ -145,3 +145,34 @@ def test_front_end_has_the_visualization_buddy_button_and_view():
     assert '/v3/viz/athletes/' in js and 'may be related to' in js
     app = (ROOT / 'v2' / 'atlas.js').read_text()
     assert "viz: 'viz'" in app and "view === 'viz'" in app
+
+
+def test_plain_english_has_no_statistics_words():                    # owner 2026-12-15 20:26Z
+    assert [viz.size_words(z) for z in (0.5, 1.5, -2.5, 4, -12)] == [
+        'about the same as usual', 'a little higher than usual', 'noticeably lower than usual', 'much higher than usual',
+        'far lower than usual']
+    assert viz.good_words(-4, 'worse') == ' (better)' and viz.good_words(4, 'worse') == ' (worse)'
+    assert viz.good_words(4, None) == '' and viz.good_words(0.5, 'better') == ''
+    files = [['B1', '2026-11-01', 10.0], ['B2', '2026-11-08', 11.0], ['B3', '2026-11-15', 10.5]]
+    rows = [row('sprint.time_s', 9.0, -4.0, 'below_personal_range', label='10 m time'),
+            row('hr.mean_bpm', 10.6, 0.4, label='Heart rate')]
+    V = viz.build([rep('P04', 'sprint', rows, [prog('sprint.time_s', files), prog('hr.mean_bpm', files)]),
+                   rep('P04', 'sprint', [], role='baseline', date='2026-11-20', rid='s')])
+    t = V['metrics']['P04/sprint|sprint.time_s']['plain']
+    assert t.startswith('At the latest test (1 Dec 2026), 10 m time was much lower than usual, which is better for this measure.')
+    assert 'lower than every one of the 3 baseline sessions' in t and 'flagged for the coach' in t
+    assert 'not enough sessions yet' in t and '(4 of 5)' in t
+    h = V['metrics']['P04/sprint|hr.mean_bpm']['plain']
+    assert 'about the same as usual.' in h and 'among the values seen in the 3 baseline sessions' in h
+    for m in V['metrics'].values():
+        assert not any(w in m['plain'] for w in (' SD', 'z-score', 'Kendall', ' p ', '±'))
+    cell = next(c for c in V['timeline'] if c['date'] == '2026-12-01')
+    assert cell['plain'] == ("On 1 Dec 2026, Endurance and performance tested 2 measures against this athlete's usual range. "
+                             '1 changed enough to be flagged: 10 m time was much lower than usual (better). '
+                             'The other 1 stayed within the usual range.')
+    base = next(c for c in V['timeline'] if c['date'] == '2026-11-01')
+    assert 'baseline values were recorded' in base['plain'] and 'nothing is judged on a baseline day' in base['plain']
+    assert 'single file recorded' in next(c for c in V['timeline'] if c['date'] == '2026-11-20')['plain']
+    p = V['pipelines'][0]
+    assert p['plain'].startswith("1 of 2 measures moved far enough from this athlete's usual to be flagged.")
+    assert 'Biggest moves: 10 m time was much lower than usual (better).' in p['plain'] and 'Latest data: 1 Dec 2026.' in p['plain']
