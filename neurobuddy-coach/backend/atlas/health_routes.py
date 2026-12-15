@@ -1,0 +1,280 @@
+"""Health Flo API (owner 2026-12-15): /api/v3/health/... The numbers come from the P01 biomarkers pipeline (backend/atlas/
+health.py explains how). Also kept here: the athlete's health profile (medical history, typed once and updated) and
+health documents (ECG or DXA results as the doctor wrote them: stored and listed, never read or interpreted).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from datetime import date, datetime, timezone
+from uuid import UUID as _UUID, uuid4
+
+from fastapi import File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from . import adapters, health
+
+PROFILE_FIELDS = {   # field -> (label, max characters)
+    'birth_year': ('Year of birth', 4), 'sex': ('Sex', 12), 'height_cm': ('Height (cm)', 6),
+    'medications': ('Medicines taken regularly', 1500), 'supplements': ('Supplements', 1500),
+    'allergies': ('Allergies', 800), 'conditions': ('Past or current illnesses, operations or injuries', 2000),
+    'family_heart': ('Family member with heart disease before 50 or sudden death before 50', 12),
+    'family_history': ('Other family history', 1500), 'vaccinations': ('Vaccinations', 800),
+    'cycle_regular': ('Menstrual cycle regular (if it applies)', 20), 'cycle_missed_3m': ('Missed periods in the last 3 months', 20),
+    'cycle_length_days': ('Usual cycle length (days)', 4), 'last_period': ('First day of the last period', 10),
+    'notes': ('Anything else the doctor or coach should know', 2000),
+}
+DOC_KINDS = {'ecg': '12-lead ECG result', 'dxa': 'Bone density (DXA) result', 'letter': 'Doctor\'s letter', 'other': 'Other document'}
+DOC_SUFFIXES = ('.pdf', '.png', '.jpg', '.jpeg', '.txt')
+MAX_DOC_BYTES = 15 * 1024 * 1024
+
+
+class ProfileIn(BaseModel):
+    data: dict = Field(default_factory=dict)
+
+
+class ExplainIn(BaseModel):
+    metric_id: str = Field(min_length=3, max_length=160)
+
+
+def clean_profile(data: dict) -> dict:
+    out = {}
+    for k, (label, n) in PROFILE_FIELDS.items():
+        v = data.get(k)
+        if v is None or v == '':
+            continue
+        v = re.sub(r'[\x00-\x08\x0b-\x1f]', '', str(v)).strip()[:n]
+        if k == 'birth_year' and not (re.fullmatch(r'\d{4}', v) and 1900 <= int(v) <= date.today().year - 10):
+            raise HTTPException(422, 'Year of birth must be a 4-digit year.')
+        if k in ('height_cm', 'cycle_length_days') and not re.fullmatch(r'\d{1,3}(\.\d)?', v):
+            raise HTTPException(422, f'{label} must be a number.')
+        if k == 'last_period' and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', v):
+            raise HTTPException(422, 'The last period date must be YYYY-MM-DD.')
+        if k == 'sex' and v not in ('male', 'female', 'not given'):
+            raise HTTPException(422, 'Sex must be male, female or not given.')
+        if k == 'family_heart' and v not in ('yes', 'no', 'not sure'):
+            raise HTTPException(422, 'Family heart history must be yes, no or not sure.')
+        out[k] = v
+    return out
+
+
+def install(router, ns):
+    """ns: database, must, root, shelf_files, shelf_dir, analyze_generic, body_reports."""
+    DOCS = ns.root / 'health_docs'
+
+    def now():
+        return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+    def tables(db):
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS atlas_health_profiles (athlete_id TEXT PRIMARY KEY, data TEXT NOT NULL, source TEXT,
+          updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atlas_health_explain (athlete_id TEXT NOT NULL, metric_id TEXT NOT NULL,
+          input_hash TEXT NOT NULL, text TEXT NOT NULL, model TEXT, warnings TEXT, created_at TEXT NOT NULL,
+          PRIMARY KEY (athlete_id, metric_id, input_hash));
+        CREATE TABLE IF NOT EXISTS atlas_health_docs (id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, kind TEXT NOT NULL,
+          label TEXT NOT NULL, doc_date TEXT, name TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+          note TEXT, source TEXT NOT NULL, created_at TEXT NOT NULL);
+        ''')
+
+    with ns.database() as db:
+        tables(db)
+
+    def shelves_of(db, athlete_id):
+        ad = adapters.get('P01', 'biomarkers')
+        out = []
+        rows = db.execute("SELECT * FROM atlas_shelves WHERE athlete_id=? AND pipeline_id='P01' AND module_id='biomarkers' "
+                          "AND role IN ('baseline','testing') ORDER BY measurement_date, created_at", (athlete_id,)).fetchall()
+        for s in rows:
+            s = dict(s)
+            if not ns.shelf_files(db, s['id']):
+                continue
+            item = {'id': s['id'], 'label': s['label'], 'role': s['role'], 'date': s.get('measurement_date')}
+            try:
+                _, _, res = ns.analyze_generic(db, ad, s['id'], dict(ad.default_params))
+                item.update(rows=res['detail']['rows'], meta=res['source'].get('meta') or {}, form=res['source'].get('form', ''))
+                for r in item['rows']:
+                    r['date'] = r.get('date') or s.get('measurement_date')
+            except Exception as exc:    # one unreadable report must not hide the others; it is listed with the reason
+                item.update(rows=[], meta={}, error=str(getattr(exc, 'detail', exc))[:300])
+            out.append(item)
+        return out
+
+    def comparisons_of(db, athlete_id):
+        best = {}
+        for r in ns.body_reports(db, athlete_id):
+            if r.get('pipeline_id') != 'P01' or r.get('module_id') != 'biomarkers' or r.get('role') != 'comparison':
+                continue
+            for row in r.get('evidence') or []:
+                k = row.get('metric_id')
+                d = (str(row.get('date') or r.get('measurement_date') or ''), str(r.get('created_at') or ''))
+                if k and (k not in best or d >= best[k][0]):
+                    best[k] = (d, row)
+        return {k: v[1] for k, v in best.items()}
+
+    def profile_of(db, athlete_id):
+        row = db.execute('SELECT data, source, updated_at FROM atlas_health_profiles WHERE athlete_id=?', (athlete_id,)).fetchone()
+        if not row:
+            return {}
+        return {'data': json.loads(row['data']), 'source': row['source'], 'updated_at': row['updated_at'],
+                'labels': {k: v[0] for k, v in PROFILE_FIELDS.items()}}
+
+    def docs_of(db, athlete_id):
+        return [dict(r) for r in db.execute('SELECT id, kind, label, doc_date, name, size_bytes, note, source, created_at '
+                                            'FROM atlas_health_docs WHERE athlete_id=? ORDER BY doc_date DESC, created_at DESC',
+                                            (athlete_id,))]
+
+    def portal(db, athlete_id):
+        return health.build(shelves_of(db, athlete_id), comparisons_of(db, athlete_id), profile_of(db, athlete_id),
+                            docs_of(db, athlete_id))
+
+    @router.get('/health/athletes/{athlete_id}')
+    def health_athlete(athlete_id: str):
+        """Health Flo: every health measure of one athlete over time, the lab range, the athlete's own usual range (P01
+        comparison), guideline bands, what is due, the health profile and documents. Not a diagnosis."""
+        with ns.database() as db:
+            a = ns.must(db, 'athletes', athlete_id, 'Athlete')
+            t = ns.must(db, 'teams', a['team_id'], 'Team')
+            out = portal(db, athlete_id)
+            sex = _sex(out)
+            for r in db.execute('SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,)):
+                m = out['markers'].get(r['metric_id'])
+                if m and r['input_hash'] == health.explain_hash(health.explain_input(m, sex)):
+                    m['ai_explanation'] = r['text']
+        from .. import ai_analysis
+        return {'athlete': {'id': a['id'], 'name': a['name']}, 'team': {'id': t['id'], 'name': t['name']}, **out,
+                'profile_fields': {k: v[0] for k, v in PROFILE_FIELDS.items()}, 'doc_kinds': DOC_KINDS,
+                'ai_configured': ai_analysis.is_configured()}
+
+    def _sex(out):
+        return ((out.get('profile') or {}).get('data') or {}).get('sex', '')
+
+    @router.post('/health/athletes/{athlete_id}/explain')
+    def health_explain(athlete_id: str, body: ExplainIn):
+        """The AI's plain-English explanation of one result (owner 21:06Z: "the AI part is just a plain english explanation
+        of what the blood test or metric could mean"). Cached until the result changes."""
+        from .. import ai_analysis
+        with ns.database() as db:
+            ns.must(db, 'athletes', athlete_id, 'Athlete')
+            out = portal(db, athlete_id)
+            m = out['markers'].get(body.metric_id)
+            if m is None:
+                raise HTTPException(404, 'No such health result for this athlete.')
+            data = health.explain_input(m, _sex(out))
+            h = health.explain_hash(data)
+            row = db.execute('SELECT text, model, warnings FROM atlas_health_explain WHERE athlete_id=? AND metric_id=? AND input_hash=?',
+                             (athlete_id, body.metric_id, h)).fetchone()
+        if row:
+            return {'metric_id': body.metric_id, 'explanation': row['text'], 'model': row['model'],
+                    'warnings': json.loads(row['warnings'] or '[]'), 'cached': True}
+        system, messages = health.explain_messages(data)
+        try:
+            ans = ai_analysis.call_anthropic_json(system, messages, health.EXPLAIN_SCHEMA, max_tokens=4000)
+        except ai_analysis.AINotConfigured as exc:
+            raise HTTPException(503, 'The AI is not connected on this server, so only the written explanation is shown.') from exc
+        except ai_analysis.AIRequestFailed as exc:
+            raise HTTPException(getattr(exc, 'status_code', 502), str(exc)) from exc
+        text = str(ans['data'].get('explanation') or '').replace('—', ', ').strip()[:3000]
+        warnings = health.explain_numbers_ok(text, data)
+        if warnings:
+            text += ('\n\n_Check: these numbers are not in the results and may be the AI\'s own: ' + ', '.join(warnings[:6]) + '._')
+        with ns.database() as db:
+            db.execute('INSERT OR REPLACE INTO atlas_health_explain VALUES(?,?,?,?,?,?,?)',
+                       (athlete_id, body.metric_id, h, text, ans.get('model'), json.dumps(warnings), now()))
+        return {'metric_id': body.metric_id, 'explanation': text, 'model': ans.get('model'), 'warnings': warnings, 'cached': False}
+
+    @router.get('/health/athletes/{athlete_id}/profile')
+    def health_profile(athlete_id: str):
+        with ns.database() as db:
+            ns.must(db, 'athletes', athlete_id, 'Athlete')
+            return {**profile_of(db, athlete_id), 'fields': {k: v[0] for k, v in PROFILE_FIELDS.items()}}
+
+    def save_profile(db, athlete_id, data, source):
+        clean = clean_profile(data)
+        old = db.execute('SELECT data FROM atlas_health_profiles WHERE athlete_id=?', (athlete_id,)).fetchone()
+        merged = {**(json.loads(old['data']) if old else {}), **clean}
+        db.execute('INSERT OR REPLACE INTO atlas_health_profiles VALUES(?,?,?,?)', (athlete_id, json.dumps(merged), source, now()))
+        return merged
+
+    ns.save_profile = save_profile
+
+    @router.put('/health/athletes/{athlete_id}/profile')
+    def health_profile_put(athlete_id: str, body: ProfileIn):
+        with ns.database() as db:
+            ns.must(db, 'athletes', athlete_id, 'Athlete')
+            db.execute('DELETE FROM atlas_health_profiles WHERE athlete_id=?', (athlete_id,))
+            save_profile(db, athlete_id, body.data, 'coach')
+            return profile_of(db, athlete_id)
+
+    def store_doc(db, athlete_id, kind, label, doc_date, note, name, data, source):
+        if kind not in DOC_KINDS:
+            raise HTTPException(422, 'Unknown document kind.')
+        name = re.sub(r'[^A-Za-z0-9._ -]+', '_', name or 'document')[:120]
+        if not name.lower().endswith(DOC_SUFFIXES):
+            raise HTTPException(422, 'Documents must be PDF, PNG, JPG or TXT.')
+        if not data or len(data) > MAX_DOC_BYTES:
+            raise HTTPException(413, 'The document is empty or larger than 15 MB.')
+        if doc_date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', doc_date):
+            raise HTTPException(422, 'The date must be YYYY-MM-DD.')
+        did = str(uuid4())
+        folder = DOCS / did
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+        db.execute('INSERT INTO atlas_health_docs VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                   (did, athlete_id, kind, (label or DOC_KINDS[kind])[:120], doc_date or None, name,
+                    hashlib.sha256(data).hexdigest(), len(data), (note or '')[:1000], source, now()))
+        return did
+
+    ns.store_doc = store_doc
+
+    @router.post('/health/athletes/{athlete_id}/documents', status_code=201)
+    async def health_doc_upload(athlete_id: str, kind: str = Form(...), label: str = Form(''), doc_date: str = Form(''),
+                                note: str = Form(''), upload: UploadFile = File(...)):
+        data = await upload.read(MAX_DOC_BYTES + 1)
+        with ns.database() as db:
+            ns.must(db, 'athletes', athlete_id, 'Athlete')
+            did = store_doc(db, athlete_id, kind, label, doc_date, note, upload.filename, data, 'coach')
+        return {'id': did}
+
+    def doc_row(db, doc_id):
+        try:
+            _UUID(doc_id)
+        except ValueError as exc:
+            raise HTTPException(404, 'Document not found.') from exc
+        row = db.execute('SELECT * FROM atlas_health_docs WHERE id=?', (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Document not found.')
+        return dict(row)
+
+    @router.get('/health/documents/{doc_id}/file')
+    def health_doc_file(doc_id: str):
+        with ns.database() as db:
+            d = doc_row(db, doc_id)
+        p = (DOCS / doc_id / d['name']).resolve()
+        if not p.is_relative_to(DOCS.resolve()) or not p.is_file():
+            raise HTTPException(404, 'Document file missing.')
+        return FileResponse(p, filename=d['name'])
+
+    @router.delete('/health/documents/{doc_id}', status_code=204)
+    def health_doc_delete(doc_id: str):
+        with ns.database() as db:
+            doc_row(db, doc_id)
+            db.execute('DELETE FROM atlas_health_docs WHERE id=?', (doc_id,))
+        shutil.rmtree(DOCS / doc_id, ignore_errors=True)
+
+    def purge(db, athlete_ids):
+        """Called when athletes are deleted: their profile, explanations and documents go too."""
+        if not athlete_ids:
+            return
+        am = ','.join('?' * len(athlete_ids))
+        for r in db.execute(f'SELECT id FROM atlas_health_docs WHERE athlete_id IN ({am})', athlete_ids).fetchall():
+            shutil.rmtree(DOCS / r['id'], ignore_errors=True)
+        for t in ('atlas_health_docs', 'atlas_health_profiles', 'atlas_health_explain'):
+            db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', athlete_ids)
+
+    ns.purge = purge
+    ns.portal = portal
+    return ns

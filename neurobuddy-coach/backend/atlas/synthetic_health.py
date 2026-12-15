@@ -107,8 +107,9 @@ def health_pdf(when: date, sex: str, values: dict, patient: str = 'SYNTHETIC ATH
         t(40, 775, 'ATLAS SYNTHETIC LAB  (demo, Health Flo panel)', 13)
         if first:
             t(40, 752, f'Patient: {patient}'); t(330, 752, f'Sex: {"Male" if sex == "male" else "Female"}'); t(460, 752, f'Age: {age}')
-            t(40, 738, f'Date Collected: {when.strftime("%m/%d/%Y")} {collected}'); t(330, 738, 'Fasting: Yes')
-            t(40, 724, f'Date Reported: {when.strftime("%m/%d/%Y")}')
+            # month written as a word: 12/01/2026 could be 12 January or 1 December, and the reader never guesses
+            t(40, 738, f'Date Collected: {when.strftime("%b %d, %Y")} {collected}'); t(330, 738, 'Fasting: Yes')
+            t(40, 724, f'Date Reported: {when.strftime("%b %d, %Y")}')
         t(40, 690, 'Test'); t(260, 690, 'Result and Flag'); t(370, 690, 'Units'); t(450, 690, 'Reference Interval')
 
     head(True)

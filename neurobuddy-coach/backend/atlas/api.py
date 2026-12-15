@@ -1638,6 +1638,7 @@ def install(app, base):
             db.execute(f'DELETE FROM atlas_baselines WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_checkin_requests WHERE athlete_id IN ({am})', aids)
             db.execute(f'DELETE FROM atlas_schedules WHERE athlete_id IN ({am})', aids)   # Scheduling Buddy
+            health_ns.purge(db, aids)                                                     # Health Flo
             db.execute(f'DELETE FROM atlas_jobs WHERE team_id=? OR athlete_id IN ({am}) OR target_id=? OR target_id IN ({am})', [tid, *aids, tid, *aids])
             db.execute(f'DELETE FROM recording_files WHERE recording_id IN ({rm})', rids)
             db.execute(f'DELETE FROM recordings WHERE athlete_id IN ({am})', aids)
@@ -2784,6 +2785,12 @@ def install(app, base):
                 'note': ('Research and coaching use only, not a diagnosis. Every number comes from the athlete\'s own '
                          'pipeline reports and personal baselines. Flags are the pipelines\' own ±3 SD rule. "Flagged '
                          'together" means "may be related to", never a cause.')}
+
+    # Health Flo (owner 2026-12-15): the health portal; numbers from the P01 biomarkers pipeline (backend/atlas/health.py)
+    from . import health_routes
+    health_ns = health_routes.install(router, SimpleNamespace(
+        database=database, must=must, root=ROOT, shelf_files=shelf_files, shelf_dir=shelf_dir,
+        analyze_generic=_analyze_generic, body_reports=_body_reports))
 
     brain3d_routes.install(router, SimpleNamespace(
         database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,

@@ -379,6 +379,11 @@ class BiomarkerAdapter(Adapter):
         {'id': 'panel_baseline', 'label': 'Synthetic lab panel, 3 earlier dates (2026-09 to 2026-11)',
          'files': ['biomarkers/lab_panel_baseline_fixture.csv']},
         {'id': 'panel_test', 'label': 'Synthetic lab panel, test date 2026-12-01', 'files': ['biomarkers/lab_panel_test_fixture.csv']},
+        # Health Flo (2026-12-15): the full health panel as SYNTHETIC lab report PDFs (backend/atlas/synthetic_health.py)
+        {'id': 'health_b1', 'label': 'SYNTHETIC health panel PDF, 2026-09-08', 'files': ['biomarkers/health_panel_baseline_1_SYNTHETIC.pdf']},
+        {'id': 'health_b2', 'label': 'SYNTHETIC health panel PDF, 2026-10-06', 'files': ['biomarkers/health_panel_baseline_2_SYNTHETIC.pdf']},
+        {'id': 'health_b3', 'label': 'SYNTHETIC health panel PDF, 2026-11-03', 'files': ['biomarkers/health_panel_baseline_3_SYNTHETIC.pdf']},
+        {'id': 'health_test', 'label': 'SYNTHETIC health panel PDF, test 2026-12-01', 'files': ['biomarkers/health_panel_test_SYNTHETIC.pdf']},
     ]
     limitations = [
         'Lab reference ranges are population ranges supplied by the lab. They are shown as context, not as a diagnosis, '
@@ -391,6 +396,10 @@ class BiomarkerAdapter(Adapter):
         'Only when the source is NHANES: it is a general-population survey: one undated blood draw per person and no clinical '
         'reference ranges, so it shows the format and methods, not an athlete trend.',
         'Biomarkers vary with time of day, fasting, hydration, recent exercise, illness and assay. Interpret with a qualified professional.',
+        'Calculated values (non-HDL cholesterol, transferrin saturation, CKD-EPI 2021 eGFR) are written only when the lab did '
+        'not report them, and eGFR only when the report gives age and sex. Creatinine-based eGFR can read low in very '
+        'muscular athletes; the creatinine-cystatin C equation is shown too when cystatin C was measured (KDIGO 2024).',
+        'Guideline bands (ADA, ATP III, ACC/AHA, KDIGO, AHA/CDC, NIH ODS) are context shown in Health Flo, never a diagnosis.',
     ]
     method_html = '<p class="note">' + esc(__doc__.split('Methods:')[1].strip()).replace('\n', '<br>') + '</p>'
 

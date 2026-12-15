@@ -142,3 +142,52 @@ def test_urea_in_mass_units_is_never_relabelled_as_urea_nitrogen():
                                   (40, 700, 9, 'Urea'), (260, 700, 9, '40'), (370, 700, 9, 'mg/dL'), (450, 700, 9, '15-45')]])
     rows = b.parse(b.pdf_to_csv(pdf, 'u.pdf'))[1]
     assert rows[0]['marker'] == 'Urea' and not rows[0]['standardised']
+
+
+# ------------------------------------------------------------------ the Health Flo API on the SYNTHETIC panel
+from test_atlas_api import cli, wait  # noqa: E402,F401
+from test_biosignals import _athlete, _run, _shelf  # noqa: E402
+
+
+def test_api_health_flo_on_the_synthetic_panel(cli):
+    ath = _athlete(cli)
+    for fx, role in (('health_b1', 'baseline'), ('health_b2', 'baseline'), ('health_b3', 'baseline'), ('health_test', 'testing')):
+        _shelf(cli, ath, 'P01', 'biomarkers', role, fx, 'morning_fasted_rest_day')
+    rid, ev = _run(cli, ath, 'P01', 'biomarkers')
+    out = cli.get(f'/api/v3/health/athletes/{ath["id"]}').json()
+    assert out['schema'] == 'atlas-health/1' and out['synthetic'] and 'not a medical diagnosis' in out['note']
+    assert len(out['reports']) == 4 and all(r['source'] == 'Lab report PDF' and r['results'] >= 50 for r in out['reports'])
+    ms = out['markers']
+    fer = next(m for m in ms.values() if m['key'] == 'ferritin')
+    assert [p['role'] for p in fer['series']] == ['baseline'] * 3 + ['testing']
+    assert fer['personal']['status'] == 'outside' and fer['personal']['z'] < -3            # the pipeline's own ±3 SD flag
+    assert fer['personal']['z'] == ev[fer['id']]['z']                                      # not recalculated
+    assert 'lower than usual' in fer['plain'] and 'z' not in fer['plain'].replace('size', '')
+    crp = next(m for m in ms.values() if m['key'] == 'c_reactive_protein')
+    assert crp['band']['source'].startswith('AHA/CDC') and crp['latest']['lab_flag'] == 'above_lab_range'
+    assert crp['attention'] == 'act' and 'doctor' in crp['plain']
+    egfr = [m for m in ms.values() if m['key'] == 'egfr']
+    assert {m['method'] for m in egfr} == {'calculated (CKD-EPI 2021 creatinine)', 'calculated (CKD-EPI 2021 creatinine-cystatin C)'}
+    systems = {s['id']: s for s in out['systems']}
+    assert systems['iron']['status'] in ('watch', 'act') and systems['heart']['counts']['missing']
+    due = {d['key']: d for d in out['due']}
+    assert due['lpa']['status'] == 'once_done' and due['ferritin']['status'] in ('ok', 'due')
+    assert out['ai_configured'] in (True, False)
+
+
+def test_health_profile_and_documents(cli):
+    ath = _athlete(cli)
+    r = cli.put(f'/api/v3/health/athletes/{ath["id"]}/profile', json={'data': {'birth_year': '1999', 'sex': 'female',
+                                                                               'family_heart': 'no', 'medications': 'none'}})
+    assert r.status_code == 200 and r.json()['data']['birth_year'] == '1999'
+    assert cli.put(f'/api/v3/health/athletes/{ath["id"]}/profile', json={'data': {'birth_year': '99'}}).status_code == 422
+    up = cli.post(f'/api/v3/health/athletes/{ath["id"]}/documents', data={'kind': 'ecg', 'doc_date': '2026-11-02'},
+                  files={'upload': ('ecg_SYNTHETIC.pdf', b'%PDF-1.4 SYNTHETIC', 'application/pdf')})
+    assert up.status_code == 201
+    out = cli.get(f'/api/v3/health/athletes/{ath["id"]}').json()
+    assert out['documents'][0]['kind'] == 'ecg' and out['profile']['data']['sex'] == 'female'
+    assert cli.get(f'/api/v3/health/documents/{up.json()["id"]}/file').content == b'%PDF-1.4 SYNTHETIC'
+    assert cli.post(f'/api/v3/health/athletes/{ath["id"]}/documents', data={'kind': 'ecg'},
+                    files={'upload': ('x.exe', b'MZ', 'application/octet-stream')}).status_code == 422
+    assert cli.delete(f'/api/v3/health/documents/{up.json()["id"]}').status_code == 204
+    assert cli.post(f'/api/v3/health/athletes/{ath["id"]}/explain', json={'metric_id': 'bio.none.x.y'}).status_code == 404
