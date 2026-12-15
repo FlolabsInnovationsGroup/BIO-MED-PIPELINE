@@ -277,4 +277,6 @@ def install(router, ns):
 
     ns.purge = purge
     ns.portal = portal
+    ns.profile_of = profile_of
+    ns.profile_fields = PROFILE_FIELDS
     return ns

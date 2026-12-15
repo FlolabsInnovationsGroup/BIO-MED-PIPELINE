@@ -28,6 +28,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import io
+from html import escape
 import json
 import os
 import secrets
@@ -1469,7 +1470,99 @@ def install(app, router, ctx):
         trials = {}
         for t in trials_of(rows):
             trials.setdefault(f"{t['pipeline_id']}/{t['module_id']}", []).append(t)
-        return HTMLResponse(athlete_form.page(r['athlete_name'], token, secs, nexts, trials, import_batches(aid)), headers=DROP_HEADERS)
+        return HTMLResponse(athlete_form.page(r['athlete_name'], token, secs, nexts, trials, import_batches(aid),
+                                              health=health_card(aid, token, trials)), headers=DROP_HEADERS)
+
+    def health_card(aid, token, trials=None, error='', which=''):
+        """Health Flo on the athlete's form (owner 2026-12-15): lab report, typed measures, medical history, documents."""
+        from .. import health_routes
+        if getattr(ctx, 'health', None) is None:
+            return ''
+        with database() as db:
+            prof = ctx.health().profile_of(db, aid)
+        fields = {k: v for k, v in health_routes.PROFILE_FIELDS.items()}
+        sent = drop_page.folders((trials or {}).get('P01/biomarkers', []), import_batches(aid)) if trials is not None else ''
+        return athlete_form.health_html(token, fields, health_routes.DOC_KINDS, prof, app_fed(aid).get('P01/biomarkers', []),
+                                        error, which, sent)
+
+    @app.post('/drop/{token}/health/{what}/send', include_in_schema=False)
+    async def drop_health_send(token: str, what: str, request: Request):
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return page(drop_page.face_needed(token), 401)
+        if what not in athlete_form.HEALTH_WHATS or getattr(ctx, 'health', None) is None:
+            return page(drop_page.received(token, [{'filename': what, 'error': 'This part is not on your form.'}]), 404)
+        aid = r['athlete_id']
+        try:
+            length = int(request.headers.get('content-length') or -1)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= DROP_MAX_BYTES:
+            return page(drop_page.received(token, [{'filename': 'Health Flo', 'error': f'Up to {DROP_MAX_BYTES // 1024 ** 2} MB per send.'}]), 413)
+        since = (utc() - dt.timedelta(hours=24)).isoformat()
+        with database() as db:
+            used = db.execute('SELECT COUNT(*) FROM connector_drop_log WHERE token_hash=? AND at>=?', (r['token_hash'], since)).fetchone()[0]
+        if used >= DROP_DAILY:
+            return page(drop_page.received(token, [{'filename': 'Health Flo', 'error': f'This link takes {DROP_DAILY} sends a day. Try again tomorrow.'}]), 429)
+        try:
+            form = await request.form(max_files=2, max_fields=40)
+        except Exception:  # noqa: BLE001
+            return page(drop_page.received(token, [{'filename': 'Health Flo', 'error': 'Send one file at a time.'}]), 400)
+        part, H = athlete_form.health_part(), ctx.health()
+        def again(msg, code):
+            return HTMLResponse(drop_page._page('My form', '<h1>My form</h1>' + health_card(aid, token, None, msg, what)
+                                                + f'<p><a href="/drop/{escape(token)}/form">Back to my form</a></p>')
+                                .replace('</style>', athlete_form.STYLE + '</style>', 1), status_code=code, headers=DROP_HEADERS)
+        try:
+            files = [f for f in form.getlist('upload') if hasattr(f, 'filename') and f.filename]
+            today = dt.date.today()
+            if what in ('labs', 'measures'):
+                role = str(form.get('role') or '')
+                if role not in ('baseline', 'testing'):
+                    raise athlete_form.FormError('Say whether this is a baseline or a test.')
+                if what == 'labs':
+                    if len(files) != 1 or not files[0].filename.lower().endswith(('.pdf', '.csv')):
+                        raise athlete_form.FormError('Add the lab report as one PDF or CSV file.')
+                    date = athlete_form._day(form, today)
+                    trial = {'id': str(uuid4()), 'role': role, 'date': date}
+                    name = files[0].filename.replace('\\', '/').split('/')[-1][:200]
+                    await run_in_threadpool(keep_file, aid, part, files[0].file, name, trial)
+                    label, msg = name, f'Lab report {name}, dated {date}, as {"a test" if role == "testing" else "a baseline"}.'
+                else:
+                    fname, data, date, label = athlete_form.measures_csv(form, today)
+                    trial = {'id': str(uuid4()), 'role': role, 'date': date}
+                    await run_in_threadpool(keep_file, aid, part, io.BytesIO(data), fname, trial)
+                    msg = f'{label}, dated {date}, as {"a test" if role == "testing" else "a baseline"}.'
+                msg += ' It shows in your Atlas until your coach imports it into the biomarkers pipeline.'
+            elif what == 'history':
+                data = {k: str(form.get(k) or '').strip() for k in H.profile_fields}
+                with LOCK, database() as db:
+                    H.save_profile(db, aid, data, 'athlete')
+                label, msg = 'medical history', 'Your medical history is saved. Your coach sees it in Health Flo.'
+            else:
+                if len(files) != 1:
+                    raise athlete_form.FormError('Add one file.')
+                f = files[0]
+                blob = await f.read(DROP_MAX_BYTES + 1)
+                with LOCK, database() as db:
+                    H.store_doc(db, aid, str(form.get('kind') or ''), '', str(form.get('doc_date') or ''), '',
+                                f.filename.replace('\\', '/').split('/')[-1], blob, 'athlete')
+                label, msg = f.filename[:120], f'{f.filename} is stored with your health documents.'
+        except athlete_form.FormError as exc:
+            return again(str(exc), 422)
+        except HTTPException as exc:
+            return again(str(exc.detail), exc.status_code)
+        finally:
+            await form.close()
+        with LOCK, database() as db:
+            db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
+                       (str(uuid4()), r['token_hash'], utc().isoformat(), f'health:{what}', 1, label[:200]))
+            db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
+        return HTMLResponse(drop_page._page('Saved', f'<h1>Saved</h1><div class="card"><ul class="got"><li class="ok"><b>Health Flo</b>: '
+                                            f'{escape(msg)}</li></ul><p><a href="/drop/{escape(token)}/form#f-health">Back to my form</a> · '
+                                            f'<a href="/drop/{escape(token)}">My folder</a></p></div>'), status_code=201, headers=DROP_HEADERS)
 
     @app.post('/drop/{token}/form/{pipeline_id}/{module_id}', include_in_schema=False)
     async def drop_athlete_form_send(token: str, pipeline_id: str, module_id: str, request: Request):

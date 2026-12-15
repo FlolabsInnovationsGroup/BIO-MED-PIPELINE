@@ -2695,7 +2695,8 @@ def install(app, base):
     from .connectors import routes as connector_routes
     connector_routes.install(app, router, SimpleNamespace(
         database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
-        shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf))
+        shelf_dir=shelf_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf,
+        health=lambda: health_ns))                          # Health Flo part of the athlete form (installed below)
 
     # ------------------------------------------------------------------ 3D brain in the EEG workspace (owner 2026-12-13)
     from . import brain3d_routes
