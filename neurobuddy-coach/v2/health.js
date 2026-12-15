@@ -101,6 +101,10 @@
       try {
         const r = await api('/v3/health/athletes/' + encodeURIComponent(sel) + '/explain-status');
         if (H.sel !== sel) return;
+        const before = Object.keys(H.data.report_explanations || {}).length;
+        H.data.report_explanations = r.report_explanations || {};
+        H.data.report_cells = r.report_cells ?? H.data.report_cells;
+        if (Object.keys(H.data.report_explanations).length !== before || r.auto.status !== 'running') refreshReports();
         for (const [mid, text] of Object.entries(r.explanations)) {
           const m = H.data.markers[mid];
           if (m && !m.ai_explanation) { m.ai_explanation = text; fillAI(mid); }
@@ -115,10 +119,11 @@
   function autoLine() {
     const el = $('hf-auto'); if (!el) return;
     const a = H.data.ai_auto || {}, n = Object.values(H.data.markers).length, got = Object.values(H.data.markers).filter(m => m.ai_explanation).length;
+    const rn = H.data.report_cells || 0, rg = Object.keys(H.data.report_explanations || {}).length;
     el.textContent = !H.data.ai_configured ? 'The AI is not connected on this server, so the plain-English readings are not written.'
-      : a.status === 'running' ? `Claude is writing the plain-English reading of every measure: ${got} of ${n} done.`
-      : got >= n ? `Every measure has its plain-English reading (${n} of ${n}).`
-      : `${got} of ${n} measures have their plain-English reading${a.error ? '. Some could not be written: ' + a.error : ''}. They are tried again the next time this athlete is opened.`;
+      : a.status === 'running' ? `Claude is writing the plain-English readings: ${got} of ${n} measures and ${rg} of ${rn} lab reports by body system done.`
+      : got >= n && rg >= rn ? `Every measure (${n}) and every lab report by body system (${rn}) has its plain-English reading.`
+      : `${got} of ${n} measures and ${rg} of ${rn} lab reports have their plain-English reading${a.error ? '. Some could not be written: ' + a.error : ''}. The rest are tried again the next time this athlete is opened.`;
   }
   function fillAI(mid) {
     const box = document.querySelector(`[data-hf-ai-box="${CSS.escape(mid)}"]`);
@@ -149,7 +154,9 @@
       </section>
       <section id="hf-drill" class="panel hf-drill" hidden></section>
       <section class="panel" aria-labelledby="hf-time-h"><div class="eyebrow">HEALTH OVER TIME</div><h3 id="hf-time-h" class="hf-h3">Each lab report, by body system</h3>
+        <p class="helper">Every lab report, baseline and test, is explained in plain English for each body system. Click a square to read it.</p>
         <div id="hf-time" class="vz-swim"></div>
+        <div id="hf-day" class="vz-plain day" hidden aria-live="polite"></div>
         <div class="vz-legend">${['act', 'watch', 'ok'].map(k => `<span><svg width="14" height="14"><rect x="1" y="1" width="12" height="12" rx="3" fill="${AT[k].c}"/></svg> ${AT[k].w}</span>`).join('')}<span><svg width="14" height="14"><rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${BASE_C}" stroke-width="2"/></svg> Baseline report (builds the usual range)</span></div></section>
       <div class="hf-two">
         <section class="panel" aria-labelledby="hf-due-h"><div class="eyebrow">WHAT IS DUE</div><h3 id="hf-due-h" class="hf-h3">Tests to book</h3>${dueList()}</section>
@@ -267,7 +274,9 @@
       <div class="vz-plain"><span class="eyebrow">IN PLAIN WORDS</span><p>${esc(s.plain)}</p></div>
       ${!ms.length ? `<p class="helper">No results for this system yet. ${s.counts.missing.length ? 'On the list: ' + esc(s.counts.missing.join(', ')) + '.' : ''}</p>`
         : H.table ? table(ms) : `<div class="hf-cards">${ms.map(card).join('')}</div>`}
-      ${ms.length && s.counts.missing.length ? `<p class="helper">Not tested yet: ${esc(s.counts.missing.join(', '))}.</p>` : ''}`;
+      ${ms.length && s.counts.missing.length ? `<p class="helper">Not tested yet: ${esc(s.counts.missing.join(', '))}.</p>` : ''}
+      ${ms.length ? `<div class="hf-reps"><div class="eyebrow">REPORT BY REPORT</div><h4 class="hf-h4">Each baseline and the test, in plain English</h4>
+        <div id="hf-reps-list">${repList(s)}</div></div>` : ''}`;
     if (scroll) box.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
   function card(m) {
@@ -326,10 +335,10 @@
         const unusual = isLatest ? ms.filter(([m]) => m.personal?.status === 'outside' && m.latest.date === d) : [];
         const lvl = out.length ? 'act' : unusual.length ? 'watch' : 'ok';
         const cx = L + col * i + col / 2, cy = y + rowH / 2;
-        const t = `<b>${esc(sy.name)}</b>, ${fmt(d)} (${role === 'baseline' ? 'baseline' : 'test'})<br>${ms.length} result(s)${out.length ? `<br><b style="color:${AT.act.c}">Outside the lab range:</b> ${out.map(([m]) => esc(shortName(m))).join(', ')}` : ''}${unusual.length ? `<br><b style="color:${AT.watch.c}">Unusual for them:</b> ${unusual.map(([m]) => esc(shortName(m))).join(', ')}` : ''}<br><i>Click to open ${esc(sy.name)}</i>`;
+        const t = `<b>${esc(sy.name)}</b>, ${fmt(d)} (${role === 'baseline' ? 'baseline' : 'test'})<br>${ms.length} result(s)${out.length ? `<br><b style="color:${AT.act.c}">Outside the lab range:</b> ${out.map(([m]) => esc(shortName(m))).join(', ')}` : ''}${unusual.length ? `<br><b style="color:${AT.watch.c}">Unusual for them:</b> ${unusual.map(([m]) => esc(shortName(m))).join(', ')}` : ''}<br><i>Click to read this report in plain English</i>`;
         s += role === 'baseline' && lvl === 'ok'
-          ? `<g data-hf-sys="${esc(sy.id)}" data-hf-tip="${esc(t)}" class="vz-mark"><rect x="${cx - 9}" y="${cy - 9}" width="18" height="18" rx="4" fill="#121a2e" stroke="${BASE_C}" stroke-width="2"/></g>`
-          : `<g data-hf-sys="${esc(sy.id)}" data-hf-tip="${esc(t)}" class="vz-mark"><rect x="${cx - 9}" y="${cy - 9}" width="18" height="18" rx="4" fill="${AT[lvl].c}"/>${lvl !== 'ok' ? `<text x="${cx}" y="${cy + 4}" text-anchor="middle" class="vz-bang">${AT[lvl].s}</text>` : ''}</g>`;
+          ? `<g data-hf-cell="${esc(d + '|' + sy.id)}" data-hf-tip="${esc(t)}" class="vz-mark"><rect x="${cx - 9}" y="${cy - 9}" width="18" height="18" rx="4" fill="#121a2e" stroke="${BASE_C}" stroke-width="2"/></g>`
+          : `<g data-hf-cell="${esc(d + '|' + sy.id)}" data-hf-tip="${esc(t)}" class="vz-mark"><rect x="${cx - 9}" y="${cy - 9}" width="18" height="18" rx="4" fill="${AT[lvl].c}"/>${lvl !== 'ok' ? `<text x="${cx}" y="${cy + 4}" text-anchor="middle" class="vz-bang">${AT[lvl].s}</text>` : ''}</g>`;
       });
     });
     box.innerHTML = s + '</svg>';
@@ -396,6 +405,9 @@
     if (ath) { H.data = null; return void open(ath.dataset.hfAth); }
     const sys = e.target.closest('[data-hf-sys]');
     if (sys && sys.closest('#view-health')) { if (H.sys === sys.dataset.hfSys && sys.classList.contains('hf-sys')) { H.sys = null; $('hf-drill').hidden = true; document.querySelectorAll('.hf-sys').forEach(t => t.classList.remove('active')); return; } return void drill(sys.dataset.hfSys); }
+    const cell = e.target.closest('[data-hf-cell]');
+    if (cell) return void showDay(cell.dataset.hfCell);
+    if (e.target.closest('[data-hf-dayclose]')) { $('hf-day').hidden = true; return; }
     if (e.target.closest('[data-hf-close]')) { H.sys = null; $('hf-drill').hidden = true; document.querySelectorAll('.hf-sys').forEach(t => t.classList.remove('active')); return; }
     if (e.target.closest('[data-hf-table]')) { H.table = !H.table; return void drill(H.sys, false); }
     const ex = e.target.closest('[data-hf-explain]');
@@ -426,6 +438,35 @@
     }
   });
   const aiBox = t => `<span class="eyebrow">WHAT THIS RESULT COULD MEAN (AI, plain English)</span>${md(t)}<p class="helper">Written by Claude from the numbers above only. Not a diagnosis.</p>`;
+  const sysDates = s => [...new Set(s.markers.flatMap(k => H.data.markers[k].series.map(p => p.date)).filter(Boolean))].sort();
+  const dayRole = (s, d) => s.markers.some(k => H.data.markers[k].series.some(p => p.date === d && p.role === 'testing')) ? 'testing' : 'baseline';
+  function repText(key) {
+    const t = (H.data.report_explanations || {})[key];
+    if (t) return md(t);
+    if (!H.data.ai_configured) return '<p class="helper">The AI is not connected on this server, so this report is not explained.</p>';
+    if ((H.data.ai_auto || {}).status === 'running') return '<p class="helper hf-ai-wait">Claude is writing what this report shows…</p>';
+    return '<p class="helper">Not written yet. It is tried again the next time this athlete is opened.</p>';
+  }
+  function repList(s) {
+    return sysDates(s).map(d => {
+      const role = dayRole(s, d);
+      return `<article class="hf-rep" data-hf-rep="${esc(d + '|' + s.id)}"><div class="hf-rep-top"><b>${fmt(d)}</b><span class="hf-tier">${role === 'testing' ? 'Test report' : 'Baseline report'}</span></div>${repText(d + '|' + s.id)}</article>`;
+    }).join('');
+  }
+  function showDay(key) {
+    const [d, sid] = key.split('|'), s = H.data.systems.find(x => x.id === sid), box = $('hf-day');
+    if (!s || !box) return;
+    box.hidden = false; box.dataset.key = key;
+    box.innerHTML = `<span class="eyebrow">${esc(s.name.toUpperCase())}, ${esc(fmt(d).toUpperCase())} · ${dayRole(s, d) === 'testing' ? 'TEST REPORT' : 'BASELINE REPORT'} (AI, plain English)</span>
+      ${repText(key)}<p class="helper">Written by Claude from the results of that report only. Not a diagnosis.</p>
+      <div class="actions"><button type="button" class="secondary-button small-btn" data-hf-sys="${esc(sid)}">Open ${esc(s.name)}</button><button type="button" class="secondary-button small-btn" data-hf-dayclose>Close</button></div>`;
+  }
+  function refreshReports() {
+    const box = $('hf-day');
+    if (box && !box.hidden && box.dataset.key) showDay(box.dataset.key);
+    const list = $('hf-reps-list'), s = H.sys && H.data.systems.find(x => x.id === H.sys);
+    if (list && s) list.innerHTML = repList(s);
+  }
   function aiCell(m) {
     if (m.ai_explanation) return `<div class="hf-ai-text">${aiBox(m.ai_explanation)}</div>`;
     if (!H.data.ai_configured) return '<span class="helper">The AI is not connected on this server; the written explanation above is shown.</span>';

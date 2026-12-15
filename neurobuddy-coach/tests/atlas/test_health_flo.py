@@ -260,18 +260,26 @@ def test_every_measure_gets_its_plain_english_reading_automatically(cli, monkeyp
         return {'data': {'explanation': 'This result may be related to training. SYNTHETIC data.'}, 'model': 'claude-test'}
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', fake)
     out = cli.get(base).json()
-    n = len(out['markers'])
-    assert out['ai_auto']['status'] == 'running' and out['ai_auto']['total'] == n
+    n, cells = len(out['markers']), out['report_cells']
+    assert cells == sum(len({p['date'] for k in sy['markers'] for p in out['markers'][k]['series']}) for sy in out['systems'])
+    assert out['ai_auto']['status'] == 'running' and out['ai_auto']['total'] == n + cells
     for _ in range(200):
         st = cli.get(base + '/explain-status').json()
         if st['auto']['status'] != 'running':
             break
         time.sleep(0.05)
-    assert st['auto']['status'] == 'completed' and st['auto']['done'] == n and st['auto']['failed'] == 0
-    assert len(st['explanations']) == n and len(calls) == n                    # every single measure, once each
+    assert st['auto']['status'] == 'completed' and st['auto']['done'] == n + cells and st['auto']['failed'] == 0
+    assert len(st['explanations']) == n and len(calls) == n + cells            # every measure and every report, once each
+    # owner 22:39Z: every baseline and the test report, each body system, has its own reading
+    reps = st['report_explanations']
+    assert len(reps) == cells and all(k.split('|')[1] for k in reps)
+    days = sorted({k.split('|')[0] for k in reps})
+    assert len(days) == 4 and any('LAB REPORT' in m[0]['content'] and '"baseline report"' in m[0]['content'] for m in calls)
+    assert any('"test report"' in m[0]['content'] for m in calls)
     again = cli.get(base).json()
     assert all(m['ai_explanation'] for m in again['markers'].values())
-    assert again['ai_auto']['status'] == 'completed' and len(calls) == n       # cached: no new calls
+    assert again['ai_auto']['status'] == 'completed' and len(calls) == n + cells   # cached: no new calls
+    assert len(again['report_explanations']) == cells
     js = (Path(__file__).resolve().parents[2] / 'v2' / 'health.js').read_text()
     assert '/explain-status' in js and 'Claude is writing' in js
 
@@ -280,3 +288,23 @@ def test_reading_check_allows_retest_timing_but_not_new_results():
     assert hs.explain_numbers_ok('Repeat after a 48-hour rest, a 24 h urine, or in 4 to 8 weeks. It was 44.', {'v': 44}) == []
     assert hs.explain_numbers_ok('It was 99.', {'v': 44}) == ['99']
     assert hs._r3(20.803847577293368) == 20.8 and hs._r3(103.9) == 104 and hs._r3(2.94) == 2.94
+
+
+def test_report_input_baseline_and_test_known_answers(cli):
+    ath = _athlete(cli)
+    for fx, role in (('health_b1', 'baseline'), ('health_b2', 'baseline'), ('health_b3', 'baseline'), ('health_test', 'testing')):
+        _shelf(cli, ath, 'P01', 'biomarkers', role, fx, 'morning_fasted_rest_day')
+    _run(cli, ath, 'P01', 'biomarkers')
+    out = cli.get(f'/api/v3/health/athletes/{ath["id"]}').json()
+    fer = next(m for m in out['markers'].values() if m['key'] == 'ferritin')
+    d0, dt_ = fer['series'][0]['date'], fer['series'][-1]['date']
+    first = hs.report_input(out, d0, 'iron')
+    assert first['report'] == 'baseline report' and not first['latest_test']
+    f0 = next(r for r in first['measures'] if r['measure'] == 'Ferritin')
+    assert f0['earlier_results'] == [] and 'athletes_usual' not in f0            # nothing earlier on the first report
+    test = hs.report_input(out, dt_, 'iron')
+    assert test['report'] == 'test report' and test['latest_test']
+    ft = next(r for r in test['measures'] if r['measure'] == 'Ferritin')
+    assert [d for d, _ in ft['earlier_results']] == [p['date'] for p in fer['series'][:-1]]
+    assert ft['athletes_usual']['range'] == [hs._r3(fer['personal']['low']), hs._r3(fer['personal']['high'])]
+    assert hs.report_input(out, dt_, 'heart') is None and hs.report_input(out, '1999-01-01', 'iron') is None

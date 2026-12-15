@@ -79,6 +79,9 @@ def install(router, ns):
         CREATE TABLE IF NOT EXISTS atlas_health_explain (athlete_id TEXT NOT NULL, metric_id TEXT NOT NULL,
           input_hash TEXT NOT NULL, text TEXT NOT NULL, model TEXT, warnings TEXT, created_at TEXT NOT NULL,
           PRIMARY KEY (athlete_id, metric_id, input_hash));
+        CREATE TABLE IF NOT EXISTS atlas_health_report_explain (athlete_id TEXT NOT NULL, day TEXT NOT NULL,
+          system TEXT NOT NULL, input_hash TEXT NOT NULL, text TEXT NOT NULL, model TEXT, warnings TEXT,
+          created_at TEXT NOT NULL, PRIMARY KEY (athlete_id, day, system));
         CREATE TABLE IF NOT EXISTS atlas_health_docs (id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL, kind TEXT NOT NULL,
           label TEXT NOT NULL, doc_date TEXT, name TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
           note TEXT, source TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -148,9 +151,13 @@ def install(router, ns):
                 m = out['markers'].get(r['metric_id'])
                 if m and r['input_hash'] == health.explain_hash(health.explain_input(m, sex)):
                     m['ai_explanation'] = checked(r['text'], health.explain_input(m, sex))
+            reports = report_readings(db, athlete_id, out)
         from .. import ai_analysis
-        todo = [mid for mid, m in out['markers'].items() if not m.get('ai_explanation')]
+        todo = [('m', mid) for mid, m in out['markers'].items() if not m.get('ai_explanation')]
+        todo += [('r', d, sy) for d, sy in health.report_items(out) if f'{d}|{sy}' not in reports]
         state = auto(athlete_id, todo) if todo else (AUTO.get(athlete_id) or {'status': 'none'})
+        out['report_explanations'] = reports
+        out['report_cells'] = len(health.report_items(out))
         return {'athlete': {'id': a['id'], 'name': a['name']}, 'team': {'id': t['id'], 'name': t['name']}, **out,
                 'profile_fields': {k: v[0] for k, v in PROFILE_FIELDS.items()}, 'doc_kinds': DOC_KINDS,
                 'ai_configured': ai_analysis.is_configured(), 'ai_auto': state}
@@ -199,6 +206,39 @@ def install(router, ns):
                        (athlete_id, metric_id, h, text, ans.get('model'), json.dumps(warnings), now()))
         return {'metric_id': metric_id, 'explanation': text, 'model': ans.get('model'), 'warnings': warnings, 'cached': False}
 
+    def report_one(athlete_id, day, system, out):
+        """The AI's plain-English reading of one lab report (one date) for one body system (owner 22:39Z)."""
+        from .. import ai_analysis
+        data = health.report_input(out, day, system)
+        if data is None:
+            raise HTTPException(404, 'No results for this body system on this date.')
+        h = health.report_hash(data)
+        system_prompt, messages = health.report_messages(data)
+        try:
+            ans = ai_analysis.call_anthropic_json(system_prompt, messages, health.EXPLAIN_SCHEMA, max_tokens=4000)
+        except ai_analysis.AINotConfigured as exc:
+            raise HTTPException(503, 'The AI is not connected on this server.') from exc
+        except ai_analysis.AIRequestFailed as exc:
+            raise HTTPException(getattr(exc, 'status_code', 502), str(exc)) from exc
+        text = str(ans['data'].get('explanation') or '').replace('\u2014', ', ').strip()[:3000]
+        warnings = health.explain_numbers_ok(text, data)
+        with ns.database() as db:
+            db.execute('INSERT OR REPLACE INTO atlas_health_report_explain VALUES(?,?,?,?,?,?,?,?)',
+                       (athlete_id, day, system, h, text, ans.get('model'), json.dumps(warnings), now()))
+        return checked(text, data)
+
+    def report_readings(db, athlete_id, out):
+        """{'date|system': text} for every grid cell whose stored reading matches the results as they are now."""
+        rows = {(r['day'], r['system']): r for r in db.execute(
+            'SELECT day, system, input_hash, text FROM atlas_health_report_explain WHERE athlete_id=?', (athlete_id,))}
+        got = {}
+        for day, system in health.report_items(out):
+            r = rows.get((day, system))
+            data = health.report_input(out, day, system) if r else None
+            if r and data and r['input_hash'] == health.report_hash(data):
+                got[f'{day}|{system}'] = checked(r['text'], data)
+        return got
+
     @router.post('/health/athletes/{athlete_id}/explain')
     def health_explain(athlete_id: str, body: ExplainIn):
         return explain_one(athlete_id, body.metric_id)
@@ -219,15 +259,24 @@ def install(router, ns):
         return [mid for mid, m in out['markers'].items()
                 if (mid, health.explain_hash(health.explain_input(m, sex))) not in have]
 
+    def all_missing(db, athlete_id, out):
+        """Every measure and every lab report cell without a reading for its current results."""
+        todo = [('m', mid) for mid in missing_explanations(db, athlete_id, out)]
+        have = report_readings(db, athlete_id, out)
+        return todo + [('r', d, sy) for d, sy in health.report_items(out) if f'{d}|{sy}' not in have]
+
     def auto_run(athlete_id, state):
         try:
             with ns.database() as db:
                 out = portal(db, athlete_id)
-                todo = missing_explanations(db, athlete_id, out)
+                todo = all_missing(db, athlete_id, out)
             state.update(total=len(todo), done=0, failed=0)
-            def one(mid):
+            def one(item):
                 try:
-                    explain_one(athlete_id, mid, out)
+                    if item[0] == 'm':
+                        explain_one(athlete_id, item[1], out)
+                    else:
+                        report_one(athlete_id, item[1], item[2], out)
                     with AUTO_LOCK:
                         state['done'] += 1
                 except Exception as exc:          # noqa: BLE001 - kept for the page; the next open retries
@@ -251,7 +300,7 @@ def install(router, ns):
                 return cur
             if todo is None:
                 with ns.database() as db:
-                    todo = missing_explanations(db, athlete_id)
+                    todo = all_missing(db, athlete_id, portal(db, athlete_id))
             if not todo:
                 return cur or {'status': 'none'}
             state = AUTO[athlete_id] = {'status': 'running', 'total': len(todo), 'done': 0, 'failed': 0, 'error': None,
@@ -271,7 +320,9 @@ def install(router, ns):
             rows = {r['metric_id']: checked(r['text'], health.explain_input(out['markers'][r['metric_id']], sex)) for r in db.execute(
                 'SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))
                 if current.get(r['metric_id']) == r['input_hash']}        # only readings of the results as they are now
-        return {'auto': AUTO.get(athlete_id) or {'status': 'none'}, 'explanations': rows}
+            reports = report_readings(db, athlete_id, out)
+        return {'auto': AUTO.get(athlete_id) or {'status': 'none'}, 'explanations': rows, 'report_explanations': reports,
+                'report_cells': len(health.report_items(out))}
 
     @router.get('/health/athletes/{athlete_id}/profile')
     def health_profile(athlete_id: str):
@@ -359,7 +410,7 @@ def install(router, ns):
         am = ','.join('?' * len(athlete_ids))
         for r in db.execute(f'SELECT id FROM atlas_health_docs WHERE athlete_id IN ({am})', athlete_ids).fetchall():
             shutil.rmtree(DOCS / r['id'], ignore_errors=True)
-        for t in ('atlas_health_docs', 'atlas_health_profiles', 'atlas_health_explain'):
+        for t in ('atlas_health_docs', 'atlas_health_profiles', 'atlas_health_explain', 'atlas_health_report_explain'):
             db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', athlete_ids)
 
     ns.purge = purge

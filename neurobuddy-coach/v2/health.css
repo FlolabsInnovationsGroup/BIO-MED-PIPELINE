@@ -77,3 +77,13 @@
 .hf-form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .hf-form-grid textarea,.hf-form-grid input,.hf-form-grid select{background:var(--surface);color:var(--text);border:1px solid #445170;border-radius:8px;padding:8px;font:inherit;font-size:13px}
 @media (max-width:760px){.hf-cards,.hf-two{grid-template-columns:1fr}}
+/* every lab report explained (owner 2026-12-15 22:39Z) */
+.hf-h4{margin:2px 0 10px;font-size:14px}
+.hf-reps{display:grid;gap:4px}
+#hf-reps-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.hf-rep{background:#1d1a36;border:1px solid #4a3f7a;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.6;color:#e1e7f7}
+.hf-rep p{margin:6px 0}
+.hf-rep-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#hf-day{margin-top:12px}
+#hf-day p,#hf-day li{font-size:13px;line-height:1.6}
+#hf-day .actions{display:flex;gap:8px}
