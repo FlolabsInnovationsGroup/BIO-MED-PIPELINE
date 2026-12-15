@@ -30,7 +30,7 @@
       <div id="entry-choose">
         <p>How are you using Human Performance Intelligence?</p>
         <div class="entry-options">
-          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Then choose a buddy: Bio-Med Buddy, 3D Analysis Buddy, Scheduling Buddy, Health Flo or Athlete Visualization Buddy.</small></button>
+          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Then choose a buddy: Team Input and Bio-Med Center, Advanced Analysis Buddy, 3D Analysis Buddy, Scheduling Buddy, Health Flo or Athlete Visualization Buddy.</small></button>
           <button type="button" class="entry-option" data-entry="athlete"><strong>Enter as athlete</strong><small>Join your team with the team ID from your coach, then send your files from your own Atlas.</small></button>
         </div>
       </div>
@@ -38,7 +38,8 @@
       <div id="entry-buddies" hidden>
         <p>Which buddy do you want to open?</p>
         <div class="entry-options entry-buddy-options">
-          <button type="button" class="entry-option" data-buddy="biomed"><strong>Bio-Med Buddy</strong><small>Input, Reports, AI Analysis and Architecture: every pipeline for your teams and athletes.</small></button>
+          <button type="button" class="entry-option" data-buddy="biomed"><strong>Team Input and Bio-Med Center</strong><small>Input, Reports and Architecture: every pipeline for your teams and athletes.</small></button>
+          <button type="button" class="entry-option" data-buddy="ai"><strong>Advanced Analysis Buddy</strong><small>Claude's analysis of every athlete across all pipelines, the per-athlete coach chat and the AI modes.</small></button>
           <button type="button" class="entry-option" data-buddy="body"><strong>3D Analysis Buddy</strong><small>The 3D body with its folders, organs and explanation windows.</small></button>
           <button type="button" class="entry-option" data-buddy="schedule"><strong>Scheduling Buddy</strong><small>Each athlete's training calendar, written from the AI report. Edit it yourself or with the AI chat.</small></button>
           <button type="button" class="entry-option" data-buddy="health"><strong>Health Flo</strong><small>Coming next.</small></button>
@@ -62,12 +63,12 @@
   </div>
   <div class="app">
     <aside class="sidebar" aria-label="Application navigation">
-      <div class="brand"><figure class="nb-neuron" aria-label="Bio-Med Buddy logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Bio-Med Buddy</strong><small>PIPELINES · REPORTS · AI</small></div></div>
+      <div class="brand"><figure class="nb-neuron" aria-label="Team Input and Bio-Med Center logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Team Input and Bio-Med Center</strong><small>PIPELINES · REPORTS</small></div></div>
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
         <button type="button" data-view="intake" class="nav-button active"><span aria-hidden="true">✚</span> Input</button>
         <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
-        <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
+        <!-- AI Analysis moved out into its own buddy, the Advanced Analysis Buddy (owner 2026-12-15 20:35Z). -->
         <button type="button" data-view="architecture" class="nav-button"><span aria-hidden="true">◇</span> Architecture</button>
       </nav>
       <button type="button" class="secondary-button small-btn entry-switch" data-entry="switch" title="Choose coach or athlete again">Coach view · switch</button>
@@ -78,13 +79,13 @@
       <!-- Header (owner 2026-12-15 07:30Z): no buddy tabs up here. The buddies are big buttons on the entry card
            (#entry-buddies); "All buddies" opens that card again. -->
       <div class="buddy-bar">
-        <div class="buddy-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="30" height="30"><div><strong>Human Performance Intelligence</strong><small id="buddy-current">BIO-MED BUDDY</small></div></div>
+        <div class="buddy-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="30" height="30"><div><strong>Human Performance Intelligence</strong><small id="buddy-current">TEAM INPUT AND BIO-MED CENTER</small></div></div>
         <button type="button" class="secondary-button small-btn buddy-all" data-entry="buddies" title="Choose another buddy">All buddies</button>
         <button type="button" class="secondary-button small-btn buddy-switch" data-entry="switch" title="Choose coach or athlete again">Coach · switch</button>
       </div>
       <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
       <div id="eeg-subnav" class="atlas-crumbbar" hidden>
-        <nav class="atlas-crumbs" aria-label="Breadcrumb"><a href="#atlas">Bio-Med Buddy</a><span aria-hidden="true">/</span><a href="#pipeline/P02">P02 Neural &amp; cognitive</a><span aria-hidden="true">/</span><strong>EEG (Neuro-Buddy)</strong></nav>
+        <nav class="atlas-crumbs" aria-label="Breadcrumb"><a href="#atlas">Team Input and Bio-Med Center</a><span aria-hidden="true">/</span><a href="#pipeline/P02">P02 Neural &amp; cognitive</a><span aria-hidden="true">/</span><strong>EEG (Neuro-Buddy)</strong></nav>
         <div class="atlas-subtabs" role="group" aria-label="EEG workspace">
           <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Dataset Library</button>
           <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
@@ -94,13 +95,13 @@
       </div>
 
       <section id="view-atlas" class="view atlas-view">
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY</div><h1>Bio-Med Buddy</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><div class="intake-cta"><a class="primary-button" href="#intake">✚ Guided intake: fill every pipeline in one chat</a><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></div></header>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER</div><h1>Team Input and Bio-Med Center</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><div class="intake-cta"><a class="primary-button" href="#intake">✚ Guided intake: fill every pipeline in one chat</a><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></div></header>
         <div class="atlas-legend" aria-label="Sub-pipeline status legend"><span class="atlas-module atlas-implemented">Real data and calculations</span><span class="atlas-module atlas-fixture">Calculations ready, synthetic fixture data only</span><span class="atlas-module atlas-reference">Reference to another pipeline (not recalculated)</span><span class="atlas-module atlas-planned">Planned</span></div>
         <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). When files arrive, press Connector and Import: every pipeline runs, then the AI report. New files later (a new test round) are imported the same way, from the athlete's or the team's conversation. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). When files arrive, press Connector and Import: every pipeline runs, then the AI report. New files later (a new test round) are imported the same way, from the athlete's or the team's conversation. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
         <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
@@ -140,7 +141,7 @@
       </section>
 
       <section id="view-reports" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / REPORTS</div><h1>Reports</h1><p>Every completed HTML report, filed automatically under its team, athlete, pipeline and sub-pipeline.</p></div>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER / REPORTS</div><h1>Reports</h1><p>Every completed HTML report, filed automatically under its team, athlete, pipeline and sub-pipeline.</p></div>
           <div class="atlas-filters"><label class="field">Pipeline<select id="report-filter-pipeline"><option value="">All pipelines</option></select></label><label class="field">Type<select id="report-filter-role"><option value="">All</option><option value="comparison">Comparison</option><option value="descriptive">Single / descriptive</option><option value="ai">AI analysis</option></select></label><label class="field atlas-check"><input type="checkbox" id="report-filter-history"> Show earlier revisions</label></div></header>
         <div id="atlas-jobs" class="atlas-jobs" hidden></div>
         <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">REPORT DIRECTORY</div><h2>Team → Athlete → Pipeline</h2><div id="reports-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
@@ -311,11 +312,11 @@
         </dialog>
       </section>
 
-      <!-- Scheduling Buddy (owner 2026-12-15 06:13Z): the teams and athletes of the Bio-Med Buddy, each athlete with an editable
+      <!-- Scheduling Buddy (owner 2026-12-15 06:13Z): the teams and athletes of the Team Input and Bio-Med Center, each athlete with an editable
            calendar. Claude writes the recommended schedule from the athlete's AI report; the side chat changes it on request. -->
       <section id="view-schedule" class="view atlas-view sch-view" hidden>
         <header class="page-header sch-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / SCHEDULING BUDDY</div><h1>Scheduling Buddy</h1>
-          <p>Each athlete's recommended schedule is written by Claude from their latest AI report in the Bio-Med Buddy, then it is yours: drag sessions to move them, drag their bottom edge to change the length, click to edit, or click an empty time to add one. The chat on the right changes the schedule for you with a steering prompt or your own words. Schedules are kept in each team's folder, one per athlete.</p></div>
+          <p>Each athlete's recommended schedule is written by Claude from their latest AI report in the Advanced Analysis Buddy, then it is yours: drag sessions to move them, drag their bottom edge to change the length, click to edit, or click an empty time to add one. The chat on the right changes the schedule for you with a steering prompt or your own words. Schedules are kept in each team's folder, one per athlete.</p></div>
           <span class="not-connected" id="sch-ai">AI backend: checking…</span></header>
         <div class="sch-shell">
           <aside class="sch-left" aria-label="Calendar navigation and athletes">
@@ -400,12 +401,12 @@
       </section>
 
       <section id="view-architecture" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / ARCHITECTURE</div><h1>Architecture</h1><p>How the Atlas is built. Click any box for the technical term, what it does in the Atlas and why it matters.</p></div><div class="arch-switch"><button type="button" class="secondary-button active" data-arch="overview" aria-pressed="true">Overview</button><button type="button" class="secondary-button" data-arch="wheel" aria-pressed="false">Pipeline math wheel</button><button type="button" class="secondary-button" data-arch="security" aria-pressed="false">Security tree</button><a class="secondary-button" id="arch-newtab" href="architecture/overview?theme=dark" target="_blank" rel="noopener">Open full screen <span aria-hidden="true">↗</span></a></div></header>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER / ARCHITECTURE</div><h1>Architecture</h1><p>How the Atlas is built. Click any box for the technical term, what it does in the Atlas and why it matters.</p></div><div class="arch-switch"><button type="button" class="secondary-button active" data-arch="overview" aria-pressed="true">Overview</button><button type="button" class="secondary-button" data-arch="wheel" aria-pressed="false">Pipeline math wheel</button><button type="button" class="secondary-button" data-arch="security" aria-pressed="false">Security tree</button><a class="secondary-button" id="arch-newtab" href="architecture/overview?theme=dark" target="_blank" rel="noopener">Open full screen <span aria-hidden="true">↗</span></a></div></header>
         <iframe id="arch-frame" class="arch-frame" title="Atlas architecture" sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" loading="lazy"></iframe>
       </section>
 
       <section id="view-ai" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / AI ANALYSIS</div><h1>AI Analysis</h1><p>Every team and athlete with reports is analysed automatically. For each athlete, Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / ADVANCED ANALYSIS BUDDY</div><h1>Advanced Analysis Buddy</h1><p>Every team and athlete with reports is analysed automatically. For each athlete, Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
         <!-- Manual picker + processing area hidden (owner 2026-12-14 21:31Z): every athlete with reports runs automatically. Kept in the DOM so the page script still loads. -->
         <div class="workspace-grid" id="ai-manual" hidden><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
           <section class="panel"><div class="eyebrow">AI REPORT PROCESSING</div><h2>Evidence selection</h2>

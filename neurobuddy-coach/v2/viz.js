@@ -73,7 +73,7 @@
       const all = V.dir.flatMap(t => (t.athletes || []).map(a => a.id));
       if (!V.sel || !all.includes(V.sel)) V.sel = all[0] || null;
       renderTree();
-      if (!V.sel) { $('vz-main').innerHTML = '<div class="panel empty">No athletes yet. Add a team and athletes in the Bio-Med Buddy (Input), then run their pipelines.</div>'; return; }
+      if (!V.sel) { $('vz-main').innerHTML = '<div class="panel empty">No athletes yet. Add a team and athletes in the Team Input and Bio-Med Center (Input), then run their pipelines.</div>'; return; }
       if (!V.data || V.data.athlete.id !== V.sel) await load();
       else render();
     });
@@ -81,7 +81,7 @@
   function renderTree() {
     $('vz-tree').innerHTML = V.dir.length ? V.dir.map(t => `<details class="folder" open><summary>${esc(t.name)}<span class="small-count">${(t.athletes || []).length} athletes</span></summary>
       <div class="folder-inner">${(t.athletes || []).map(a => `<button type="button" class="vz-ath${a.id === V.sel ? ' active' : ''}" data-vz-ath="${esc(a.id)}" aria-pressed="${a.id === V.sel}">${esc(a.name)}</button>`).join('') || '<p class="helper">No athletes in this team yet.</p>'}</div></details>`).join('')
-      : '<p class="helper">No teams yet. Add a team and athletes in the Bio-Med Buddy (Input).</p>';
+      : '<p class="helper">No teams yet. Add a team and athletes in the Team Input and Bio-Med Center (Input).</p>';
   }
   async function load() {
     $('vz-main').innerHTML = '<div class="panel empty">Gathering every pipeline for this athlete…</div>';

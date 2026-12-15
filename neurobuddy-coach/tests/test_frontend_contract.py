@@ -104,7 +104,7 @@ def test_protocol_button_moved_to_the_scheduling_buddy():
     assert '<title>Human Performance Intelligence</title>' in page and 'id="entry-title">Human Performance Intelligence<' in page
     for buddy in ('biomed', 'body', 'schedule', 'health'):
         assert f'data-buddy="{buddy}"' in page
-    for label in ('Bio-Med Buddy', '3D Analysis Buddy', 'Scheduling Buddy', 'Health Flo'):
+    for label in ('Team Input and Bio-Med Center', '3D Analysis Buddy', 'Scheduling Buddy', 'Health Flo'):
         assert label in page
     assert 'data-view="body"' not in page                # the 3D Body moved out of the side menu to a buddy button
     for el in ('view-schedule', 'view-health', 'sch-cal', 'sch-tree', 'sch-chat-form', 'sch-steer', 'sch-event'):
@@ -170,3 +170,17 @@ def test_enter_as_coach_leads_to_buddy_buttons_not_tabs():
     assert 'buddy-tab' not in page and 'role="tablist"' not in page[page.index('class="buddy-bar"'):][:600]
     assert 'data-entry="buddies"' in page
     assert "if (v === 'coach' || v === 'buddies') return showEntry('buddies');" in script
+
+
+def test_ai_analysis_is_its_own_buddy():
+    """Owner 2026-12-15 20:35Z: "make the AI Analysis its own buddy - call it the Advanced Analysis Buddy"."""
+    page = (ROOT / 'Index.html').read_text()
+    script = (ROOT / 'v2' / 'atlas.js').read_text()
+    assert 'data-buddy="ai"' in page and '<strong>Advanced Analysis Buddy</strong>' in page
+    assert 'data-view="ai"' not in page                                    # no longer a side tab of the Team Input and Bio-Med Center
+    assert 'id="view-ai"' in page and '<h1>Advanced Analysis Buddy</h1>' in page   # the same view, moved unchanged
+    assert "const SOLO = {ai: 'ai'," in script and "ai: 'Advanced Analysis Buddy'" in script
+    btn = page.split('data-buddy="ai"')[1].split('</button>')[0]
+    assert '<img' not in btn
+    # Owner 2026-12-15 20:36Z: the Bio-Med Buddy is now called "Team Input and Bio-Med Center"
+    assert '<strong>Team Input and Bio-Med Center</strong>' in page and 'Bio-Med Buddy' not in page

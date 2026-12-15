@@ -21,7 +21,7 @@ GUIDE_VERSION = 'atlas-ui-guide/1'
 
 # group -> (label, single choice?, {value: (label, how the page applies it)}); the first value is the default
 LAYOUT = {
-    'start': ('Opens on', True, {'input': ('Input', None), 'reports': ('Reports', '#reports'), 'ai': ('AI Analysis', '#ai'),
+    'start': ('Opens on', True, {'input': ('Input', None), 'reports': ('Reports', '#reports'), 'ai': ('Advanced Analysis Buddy', '#ai'),
                                  'eeg': ('EEG workspace', '#library')}),
     'menu_first': ('First tab in the menu', True, {'input': ('Input', None), 'reports': ('Reports', None),
                                                    'ai': ('AI Analysis', None)}),
