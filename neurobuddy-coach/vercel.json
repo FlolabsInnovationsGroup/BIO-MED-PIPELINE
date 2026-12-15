@@ -1,6 +1,7 @@
 {
+  "framework": null,
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://atlas-production-1d9a1a96.up.railway.app/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://atlas-atlas-preview-security.up.railway.app/api/:path*" },
     { "source": "/", "destination": "/Index.html" }
   ]
 }
