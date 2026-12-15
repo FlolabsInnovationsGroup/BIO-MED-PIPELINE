@@ -2408,7 +2408,11 @@
     }).join('');
     const tog = t.together?.length ? `<div class="ai-combined"><strong>Putting it all together</strong>${chatFindings(t.together, 1)}</div>`
       : t.combined ? `<div class="ai-combined"><strong>Putting it all together</strong><p>${esc(t.combined)}</p></div>` : '';
-    return pipes + tog;
+    // Owner 2026-12-15 23:20Z: below Putting it all together, what to do right away and later, based on the readings.
+    const actList = (items, head) => items?.length ? `<p class="ai-act-head">${esc(head)}</p><ol class="ai-findings">${items.map(a => `<li><p class="ai-stat">${esc(a.action)}</p>${a.based_on ? `<p class="ai-meaning"><span>Based on:</span> ${esc(a.based_on)}</p>` : ''}</li>`).join('')}</ol>` : '';
+    const acts = t.actions && (t.actions.now?.length || t.actions.later?.length)
+      ? `<div class="ai-combined ai-actions"><strong>What to do to optimise performance</strong>${actList(t.actions.now, 'Do now (today and this week)')}${actList(t.actions.later, 'In the future (coming weeks and months)')}</div>` : '';
+    return pipes + tog + acts;
   }
   function renderChat() {
     const c = st.chat, log = $('ai-chat-log');

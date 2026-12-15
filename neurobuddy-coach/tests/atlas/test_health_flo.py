@@ -311,3 +311,29 @@ def test_report_input_baseline_and_test_known_answers(cli):
     assert [d for d, _ in ft['earlier_results']] == [p['date'] for p in fer['series'][:-1]]
     assert ft['athletes_usual']['range'] == [hs._r3(fer['personal']['low']), hs._r3(fer['personal']['high'])]
     assert hs.report_input(out, dt_, 'heart') is None and hs.report_input(out, '1999-01-01', 'iron') is None
+
+
+def test_nutrition_steer_and_actions_now_and_later():
+    """Owner 2026-12-15 23:20Z: a steer option for optimizing nutrition (practical steps from the readings) and, below
+    Putting it all together, actions to take now and in the future."""
+    from backend.atlas import coach_chat, evidence
+    assert list(coach_chat.CATEGORIES)[2] == 'nutrition' and coach_chat.CATEGORIES['nutrition'] == 'Optimizing nutrition'
+    assert 'exactly six' in coach_chat.PROMPT and 'PRACTICAL steps based on the' in coach_chat.PROMPT
+    assert 'actions' in coach_chat.SCHEMA['required']
+    i = evidence.INTEGRATED_SUBHEADINGS.index
+    assert i('What it means for the athlete now') + 1 == i('Actions now and in the future') < i('What to check or re-test next')
+    assert '**Do now (today and this week)**' in evidence.PROMPT and '**In the future (coming weeks and months)**' in evidence.PROMPT
+    data = {'pipelines': [], 'together': [], 'reply': 'x', 'coach_questions': [],
+            'options': [{'category': c, 'label': c, 'prompt': 'p'} for c in reversed(list(coach_chat.CATEGORIES))],
+            'actions': {'now': [{'action': 'Add a carbohydrate snack after sessions.', 'based_on': 'Health Flo ferritin 13 ng/mL on 2026-11-16'},
+                                {'action': ' ', 'based_on': 'dropped'}],
+                        'later': [{'action': 'Re-test ferritin in 8 to 12 weeks.', 'based_on': 'ferritin 13 ng/mL'}]}}
+    b = coach_chat.clean(data, briefing=True)
+    assert [o['category'] for o in b['options']] == list(coach_chat.CATEGORIES)
+    assert [a['action'] for a in b['actions']['now']] == ['Add a carbohydrate snack after sessions.'] and len(b['actions']['later']) == 1
+    assert coach_chat.clean(data, briefing=False)['actions'] == {'now': [], 'later': []}
+    assert 'ferritin 13 ng/mL' in coach_chat.all_text(b)
+    t = coach_chat.turn_out({'role': 'assistant', 'data': b})
+    assert t['actions']['later'][0]['action'] == 'Re-test ferritin in 8 to 12 weeks.'
+    old = coach_chat.turn_out({'role': 'assistant', 'data': {k: v for k, v in b.items() if k != 'actions'}})
+    assert old['actions'] == {'now': [], 'later': []}       # briefings stored before atlas-coach-chat/10

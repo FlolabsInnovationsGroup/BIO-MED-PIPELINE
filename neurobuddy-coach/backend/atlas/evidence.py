@@ -16,7 +16,8 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/10'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+PROMPT_VERSION = 'atlas-ai-prompt/11'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+                                        # 11: actions now and in the future below what it means (owner 23:20Z)
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
@@ -26,7 +27,7 @@ HEALTH_SUBHEADINGS = ['What was tested', 'Elevations and abnormalities', 'What i
 PIPELINE_SUBHEADINGS = ['What was measured', 'Graphs explained', 'Statistics explained',
                         'Progression from baseline to test', 'What it may mean']
 INTEGRATED_SUBHEADINGS = ['Timeline', 'Where the pipelines agree', 'Where they disagree',
-                          'What it means for the athlete now', 'What to check or re-test next']
+                          'What it means for the athlete now', 'Actions now and in the future', 'What to check or re-test next']
 
 
 def _pipeline_headings() -> list[str]:
@@ -152,6 +153,15 @@ training block, falling free T3 with low energy intake), and "What it means for 
 ### What it means for the athlete now
 Short bullets grouped under these labels, using only areas the evidence covers: Injury resistance, Recovery, Progression,
 Strength, Endurance, Health Flo (always, when the package has health results), Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
+### Actions now and in the future
+Owner 2026-12-15 23:20Z: what should be done, based on these readings, to optimise athletic performance. Two bold
+labels, each with a numbered list of three to six actions, most important first:
+**Do now (today and this week)** and **In the future (coming weeks and months)**. Each action is one concrete sentence
+(training, recovery, sleep, nutrition with example foods and amounts, health follow-up) with its dose, amount or timing;
+future actions say when (for example "in 8 to 12 weeks"). End each action with "Based on:" and the readings behind it
+(pipeline or Health Flo, metric, value and date). General sports-nutrition or sleep figures are allowed when labelled as
+general guidance. Anything about a lab or clinical result (for example iron or vitamin D supplements) says to agree it
+with the team doctor first.
 ### What to check or re-test next
 A short, prioritised numbered list, each item tied to the finding it checks and the pipeline that re-tests it.
 

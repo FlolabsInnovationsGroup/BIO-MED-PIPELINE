@@ -1,8 +1,8 @@
 """Coach chat beside the P10 AI report (owner request 2026-12-06 22:14Z).
 
 The chat opens with a briefing: per pipeline, what was abnormal and what it may mean, then one statement on what the
-findings mean together. Every answer ends with five steer options (training protocol, daily routine, weather and
-conditions, stress and recovery, niche techniques) and questions a coach could ask next.
+findings mean together, then the actions to take now and later. Every answer ends with six steer options (training
+protocol, daily routine, optimizing nutrition, weather and conditions, stress and recovery, niche techniques) and questions a coach could ask next.
 
 The model sees the same deterministic evidence package as the AI report plus the report's own text. It is told to use
 athlete numbers only from the evidence; the briefing is checked with evidence.unmatched_numbers. Recommendations are
@@ -14,7 +14,8 @@ import json
 
 from . import evidence, research
 
-CHAT_VERSION = 'atlas-coach-chat/9'   # 8: Health Flo entry; 9: Health Flo's own spot in Putting it all together (22:54Z)
+CHAT_VERSION = 'atlas-coach-chat/10'  # 8: Health Flo entry; 9: Health Flo's own spot in Putting it all together (22:54Z);
+                                      # 10: nutrition steer option + act now / later actions (owner 23:20Z)
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
 START = 'Start the briefing.'
@@ -22,6 +23,7 @@ START = 'Start the briefing.'
 CATEGORIES = {
     'training_protocol': 'Training protocol',
     'daily_routine': 'Daily routine',
+    'nutrition': 'Optimizing nutrition',   # owner 2026-12-15 23:20Z
     'weather_conditions': 'Weather and conditions',
     'stress_recovery': 'Stress and recovery',
     'niche_techniques': 'Niche techniques',
@@ -35,6 +37,14 @@ FINDING = {
     'required': ['statistic', 'meaning'], 'additionalProperties': False,
 }
 
+# Owner 2026-12-15 23:20Z: below "Putting it all together", the actions to take right away and in the future, each one
+# based on named readings, to optimise athletic performance.
+ACTION = {
+    'type': 'object',
+    'properties': {'action': {'type': 'string'}, 'based_on': {'type': 'string'}},
+    'required': ['action', 'based_on'], 'additionalProperties': False,
+}
+
 SCHEMA = {
     'type': 'object',
     'properties': {
@@ -44,6 +54,9 @@ SCHEMA = {
                            'findings': {'type': 'array', 'items': FINDING}},
             'required': ['pipeline_id', 'name', 'findings'], 'additionalProperties': False}},
         'together': {'type': 'array', 'items': FINDING},
+        'actions': {'type': 'object',
+                    'properties': {'now': {'type': 'array', 'items': ACTION}, 'later': {'type': 'array', 'items': ACTION}},
+                    'required': ['now', 'later'], 'additionalProperties': False},
         'reply': {'type': 'string'},
         'options': {'type': 'array', 'items': {
             'type': 'object',
@@ -52,7 +65,7 @@ SCHEMA = {
             'required': ['category', 'label', 'prompt'], 'additionalProperties': False}},
         'coach_questions': {'type': 'array', 'items': {'type': 'string'}},
     },
-    'required': ['pipelines', 'together', 'reply', 'options', 'coach_questions'],
+    'required': ['pipelines', 'together', 'actions', 'reply', 'options', 'coach_questions'],
     'additionalProperties': False,
 }
 
@@ -109,11 +122,21 @@ Every answer is one JSON object:
   health findings mean together with the rest. statistic: the linked statistical findings with their pipelines and dates.
   meaning: what they mean together in plain English. Line up the dates first; only link findings measured close enough in
   time, and say when they are not.
-- options: exactly five, one per category in this order: training_protocol (the ideal training plan from these
-  findings, built to bulletproof the athlete), daily_routine (daily routines that could help this athlete), weather_conditions (dealing with weather, heat,
+- actions: ONLY in the briefing ({"now": [], "later": []} in later answers). Owner 2026-12-15: below Putting it all
+  together, what should be done to optimise athletic performance based on these readings. now: three to six actions for
+  right away (today and this week); later: three to six actions for the coming weeks and months, each saying when (for
+  example "re-test ferritin in 8 to 12 weeks"). Each entry: action = one concrete sentence with the dose, amount or timing
+  (training, recovery, sleep, nutrition, health follow-up, re-tests); based_on = the readings behind it (pipeline or
+  Health Flo, metric, value and date, from the evidence). Most important first. Anything about a lab or clinical result
+  (for example iron or vitamin D supplements) says to agree it with the team doctor first.
+- options: exactly six, one per category in this order: training_protocol (the ideal training plan from these
+  findings, built to bulletproof the athlete), daily_routine (daily routines that could help this athlete), nutrition
+  (optimizing nutrition: practical steps based on the readings, for example energy and carbohydrate intake, protein,
+  iron- and vitamin D-rich foods, hydration and timing around sessions, tied to P07 nutrition, body mass and the Health
+  Flo markers such as ferritin, vitamin D or glucose), weather_conditions (dealing with weather, heat,
   travel and conditions), stress_recovery (optimising stress, sleep and recovery), niche_techniques (smaller, more niche
   techniques to improve). label: at most 6 words. prompt: the full question the coach would send, specific to this
-  athlete's findings. Keep offering all five after every answer so the coach can steer the conversation.
+  athlete's findings. Keep offering all six after every answer so the coach can steer the conversation.
 - coach_questions: four to six short, specific questions (naming the metric, date or session they are about) a coach could ask next to further the discussion, specific to the
   findings and to what was just discussed.
 
@@ -122,6 +145,13 @@ the athlete and organise it under these areas, in this order, using only the one
 Recovery, Progression, Strength, Endurance, Health, Well-being, Optimisation. Each area names the finding it answers and
 gives concrete doses. Point out that the Scheduling Buddy turns this athlete's AI report into a full editable calendar
 schedule, which the coach can change there by hand or with its own chat.
+
+Nutrition (owner 2026-12-15 23:20Z): when the coach asks about nutrition, answer with PRACTICAL steps based on the
+readings: each step names the reading it answers (P07 intake or body mass, Health Flo marker, recovery or performance
+result, with value and date) and gives what to eat or drink, how much (general sports-nutrition guidance figures are
+allowed, labelled as general guidance), and when (meal timing around sessions, sleep, travel). Give example foods and a
+sample day when useful. Supplements, especially iron, only after the team doctor has seen the blood result. Say what to
+re-test and when to see whether it worked.
 
 Research (owner 2026-12-12): when you explain what an abnormal finding may mean (the briefing's meaning fields,
 and answers about implications), back it with one relevant study from the CHECKED research lists in the
@@ -167,6 +197,11 @@ def clean(data: dict, briefing: bool) -> dict:
     def findings(items):
         return [{'statistic': (f.get('statistic') or '').strip(), 'meaning': (f.get('meaning') or '').strip()}
                 for f in (items or []) if isinstance(f, dict) and ((f.get('statistic') or '').strip() or (f.get('meaning') or '').strip())]
+    def actions(a):
+        a = a if isinstance(a, dict) else {}
+        return {k: [{'action': (x.get('action') or '').strip(), 'based_on': (x.get('based_on') or '').strip()}
+                    for x in (a.get(k) or []) if isinstance(x, dict) and (x.get('action') or '').strip()][:8]
+                for k in ('now', 'later')}
     pipes = []
     for p in (data.get('pipelines') or []) if briefing else []:
         if not p.get('pipeline_id'):
@@ -178,6 +213,7 @@ def clean(data: dict, briefing: bool) -> dict:
     return {
         'pipelines': pipes,
         'together': findings(data.get('together')) if briefing else [],
+        'actions': actions(data.get('actions')) if briefing else {'now': [], 'later': []},
         'combined': (data.get('combined') or '').strip() if briefing else '',   # old free-text form, kept for stored turns
         'reply': (data.get('reply') or '').strip(),
         'options': opts,
@@ -197,6 +233,8 @@ def all_text(d: dict) -> str:
         parts += [p.get('abnormal', ''), p.get('interpretation', '')]
         parts += [f.get('statistic', '') + ' ' + f.get('meaning', '') for f in p.get('findings') or []]
     parts += [f.get('statistic', '') + ' ' + f.get('meaning', '') for f in d.get('together') or []]
+    acts = d.get('actions') if isinstance(d.get('actions'), dict) else {}
+    parts += [x.get('action', '') + ' ' + x.get('based_on', '') for k in ('now', 'later') for x in acts.get(k) or []]
     return '\n'.join(parts + [d.get('combined') or '', d.get('reply') or ''])
 
 
@@ -228,6 +266,8 @@ def turn_out(t: dict) -> dict:
             'research': research.chat_links([k for k in research.used_keys(every) if k in research.REFERENCES]),
             'citation_warnings': research.citation_warnings(every),
             'pipelines': pipes, 'together': numbered(d.get('together')),
+            'actions': {k: [{'action': clean(x.get('action', '')), 'based_on': stat(x.get('based_on', ''))}
+                            for x in ((d.get('actions') or {}).get(k) or [])] for k in ('now', 'later')},
             'combined': clean(d.get('combined') or ''), 'reply_html': evidence.markdown_html(evidence.strip_stats(d['reply'])),
             'options': [{**o, 'label': clean(o['label']), 'prompt': clean(o['prompt'])} for o in d['options']],
             'coach_questions': [clean(q) for q in d['coach_questions']], 'numeric_warnings': t.get('numeric_warnings', []),
