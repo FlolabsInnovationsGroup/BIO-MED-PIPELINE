@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
 from . import ai_modes, modes_common, ui_modes
+from . import viz
 
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 EEG_REPORT_ID = re.compile(r'^eeg-([0-9a-fA-F-]{36})(?:-([0-9a-fA-F-]{36}))?(?:~(b\d{1,4}|t))?$')
@@ -1730,7 +1731,7 @@ def install(app, base):
         path = report_dir(r['report_id']) / 'evidence.json'
         return json.loads(path.read_text(encoding='utf-8')).get('evidence', []) if path.is_file() else []
 
-    def report_graphs_and_progression(db, r, rows, shelves):
+    def report_graphs_and_progression(db, r, rows, shelves, limit=None):
         """Owner 2026-12-08: the AI explains each pipeline's graphs and the progression across baseline and test files.
         Graph titles and captions come from the report HTML; the series from the stored baseline snapshot (no recalculation)."""
         try:
@@ -1742,7 +1743,7 @@ def install(app, base):
                 long_file = folder / 'baseline' / 'longitudinal.json'
                 metrics = json.loads(long_file.read_text(encoding='utf-8')).get('metrics', []) if long_file.is_file() else []
                 return {'graphs': evidence.graphs_from_html(page.read_text(encoding='utf-8', errors='replace')) if page.is_file() else [],
-                        'progression': evidence.progression_from_eeg(metrics, rows)}
+                        'progression': evidence.progression_from_eeg(metrics, rows, **({'limit': limit} if limit else {}))}
             folder = report_dir(r['report_id'])
             page = folder / 'report.html'
             doc_file = folder / 'evidence.json'
@@ -1752,7 +1753,7 @@ def install(app, base):
             test_label = (shelves.get(inputs.get('test_shelf_id')) or {}).get('label') if isinstance(inputs, dict) else None
             rows = [{**x, 'test_file': test_label} for x in rows]
             return {'graphs': evidence.graphs_from_html(page.read_text(encoding='utf-8', errors='replace')) if page.is_file() else [],
-                    'progression': evidence.progression_from_snapshots(doc.get('baselines') or [], rows, shelves)}
+                    'progression': evidence.progression_from_snapshots(doc.get('baselines') or [], rows, shelves, **({'limit': limit} if limit else {}))}
         except (OSError, ValueError, HTTPException):
             return {'graphs': [], 'progression': []}
 
@@ -2762,6 +2763,27 @@ def install(app, base):
                 rows = []
             out.append({**r, 'evidence': rows})
         return out
+
+    @router.get('/viz/athletes/{athlete_id}')
+    def viz_athlete(athlete_id: str):
+        """Athlete Visualization Buddy (owner 2026-12-15 20:00Z): every pipeline's sessions over time, the athlete's
+        direction and a plain interpretation per measure and pipeline (backend/atlas/viz.py). Values are the stored
+        evidence rows and baseline snapshots; nothing is recalculated."""
+        with database() as db:
+            a = must(db, 'athletes', athlete_id, 'Athlete')
+            t = must(db, 'teams', a['team_id'], 'Team')
+            shelves = {row['id']: dict(row) for row in db.execute(
+                'SELECT id, label, measurement_date FROM atlas_shelves WHERE athlete_id=?', (athlete_id,))}
+            reports = []
+            for r in _body_reports(db, athlete_id):
+                prog = (report_graphs_and_progression(db, r, r['evidence'], shelves, limit=100000)['progression']
+                        if r.get('role') == 'comparison' else [])
+                reports.append({**r, 'progression': prog})
+        out = viz.build(reports)
+        return {'athlete': {'id': a['id'], 'name': a['name']}, 'team': {'id': t['id'], 'name': t['name']}, **out,
+                'note': ('Research and coaching use only, not a diagnosis. Every number comes from the athlete\'s own '
+                         'pipeline reports and personal baselines. Flags are the pipelines\' own ±3 SD rule. "Flagged '
+                         'together" means "may be related to", never a cause.')}
 
     brain3d_routes.install(router, SimpleNamespace(
         database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,

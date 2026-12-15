@@ -18,6 +18,8 @@
   <link rel="stylesheet" href="v2/body3d.css">
   <link rel="stylesheet" href="v2/schedule.css">
   <script defer src="v2/schedule.js"></script>
+  <link rel="stylesheet" href="v2/viz.css">
+  <script defer src="v2/viz.js"></script>
   <script type="module" src="v2/body3d.js"></script>
 </head>
 <body>
@@ -28,7 +30,7 @@
       <div id="entry-choose">
         <p>How are you using Human Performance Intelligence?</p>
         <div class="entry-options">
-          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Then choose a buddy: Bio-Med Buddy, 3D Analysis Buddy, Scheduling Buddy or Health Flo.</small></button>
+          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Then choose a buddy: Bio-Med Buddy, 3D Analysis Buddy, Scheduling Buddy, Health Flo or Athlete Visualization Buddy.</small></button>
           <button type="button" class="entry-option" data-entry="athlete"><strong>Enter as athlete</strong><small>Join your team with the team ID from your coach, then send your files from your own Atlas.</small></button>
         </div>
       </div>
@@ -40,6 +42,7 @@
           <button type="button" class="entry-option" data-buddy="body"><strong>3D Analysis Buddy</strong><small>The 3D body with its folders, organs and explanation windows.</small></button>
           <button type="button" class="entry-option" data-buddy="schedule"><strong>Scheduling Buddy</strong><small>Each athlete's training calendar, written from the AI report. Edit it yourself or with the AI chat.</small></button>
           <button type="button" class="entry-option" data-buddy="health"><strong>Health Flo</strong><small>Coming next.</small></button>
+          <button type="button" class="entry-option" data-buddy="viz"><strong>Athlete Visualization Buddy</strong><small>Every pipeline for one athlete over time: which way they are heading, with a plain reading of the numbers.</small></button>
         </div>
         <div class="actions"><button type="button" class="secondary-button" data-entry="back">Back</button></div>
       </div>
@@ -376,6 +379,17 @@
               <button type="button" class="secondary-button" id="sch-ev-cancel">Cancel</button><button type="submit" class="primary-button" id="sch-ev-save">Save</button></div>
           </form>
         </dialog>
+      </section>
+
+      <!-- Athlete Visualization Buddy (owner 2026-12-15 20:00Z): every pipeline's results for one athlete, laid out over
+           time (continuity first), the athlete's direction per pipeline and a plain reading next to each picture. v2/viz.js -->
+      <section id="view-viz" class="view atlas-view vz-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / ATHLETE VISUALIZATION BUDDY</div><h1>Athlete Visualization Buddy</h1>
+          <p>Everything the pipelines have measured for one athlete, on one timeline and in one place. See which way the athlete is heading in each pipeline, then open a pipeline to see every measure over its sessions with a plain sentence that says what the numbers show. Every number comes from the athlete's own reports and baselines; the AI is not used here.</p></div></header>
+        <div class="vz-shell">
+          <aside class="vz-left" aria-label="Teams and athletes"><div class="eyebrow">TEAMS AND ATHLETES</div><div class="tree vz-tree" id="vz-tree"></div></aside>
+          <div class="vz-main" id="vz-main"></div>
+        </div>
       </section>
 
       <!-- Health Flo (renamed by the owner 2026-12-15 07:30Z): "we will get to that, just make the tab for it". -->

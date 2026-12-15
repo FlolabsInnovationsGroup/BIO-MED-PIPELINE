@@ -1,0 +1,83 @@
+/* Athlete Visualization Buddy (owner 2026-12-15 20:00Z). Status colours always come with a symbol and a word. */
+.vz-view .page-header p{max-width:1000px}
+.vz-shell{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}
+.vz-left{position:sticky;top:70px;display:grid;gap:10px;max-height:calc(100vh - 86px);overflow-y:auto;padding-right:4px}
+.vz-tree{max-height:none}
+.vz-ath{display:block;width:100%;text-align:left;background:#101a2d;border:1px solid #303f59;color:var(--text);border-radius:9px;padding:10px 12px;font-size:12px;font-weight:650}
+.vz-ath:hover{background:#1c2744}
+.vz-ath.active{border-color:var(--accent);background:#23264c}
+.vz-main{display:grid;gap:18px;min-width:0}
+.vz-main>.panel{padding:20px 22px}
+.vz-who{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.vz-who h2{margin:0}
+.vz-synth{font-size:10px;letter-spacing:1.2px;font-weight:800;color:#f3cb97;background:#3c3028;border:1px solid #766143;border-radius:6px;padding:3px 7px}
+.vz-summary{font-size:14px;line-height:1.6;color:#d6dcec;max-width:1100px}
+.vz-rules{margin:12px 0 0}
+.vz-rules b{color:#d6dcec}
+.vz-total{margin-top:14px;display:grid;gap:8px;max-width:820px}
+.vz-total-bar{display:flex;gap:2px;height:14px;border-radius:7px;overflow:hidden;background:#1a2440}
+.vz-total-bar span{min-width:4px}
+.vz-total-key{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:#c3cbe3}
+.vz-total-key i{font-style:normal;font-weight:800;margin-right:2px}
+.vz-row{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.vz-row h3{margin:4px 0 10px}
+.vz-seg{display:flex;gap:6px}
+.vz-seg .active,.vz-filters .active{background:#3a3a78;border-color:var(--accent);color:#fff}
+.vz-swim{width:100%;overflow-x:auto}
+.vz-swim svg{display:block;min-width:640px}
+.vz-grid{stroke:#24304a;stroke-width:1}
+.vz-tick{fill:#91a0ba;font-size:10px}
+.vz-lane{fill:transparent;cursor:pointer}
+.vz-lane.odd{fill:#0f1729}
+.vz-lane:hover{fill:#1c2744}
+.vz-lane-label{fill:#d6dcec;font-size:12px;font-weight:650;cursor:pointer}
+.vz-lane-line{stroke:#2c3854;stroke-width:1}
+.vz-mark{cursor:pointer}
+.vz-mark:hover circle:last-of-type,.vz-mark:hover rect:last-of-type{stroke:#fff;stroke-width:2}
+.vz-bang{fill:#fff;font-size:10px;font-weight:900;pointer-events:none}
+.vz-link{stroke:#d0a8ff;stroke-width:2;stroke-dasharray:3 3;opacity:.75}
+.vz-link:hover{opacity:1;stroke-width:3}
+.vz-legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;font-size:11px;color:#c3cbe3}
+.vz-legend span{display:inline-flex;align-items:center;gap:6px}
+.vz-linklist{margin-top:12px;font-size:12px;color:#c9c0e8;background:#1d1a36;border:1px solid #4a3f7a;border-radius:10px;padding:10px 12px;line-height:1.6}
+.vz-board-wrap h3{margin:4px 0 12px}
+.vz-board{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.vz-tile{display:grid;gap:8px;align-content:start;text-align:left;background:var(--panel);border:1px solid var(--outline);border-radius:16px;padding:16px;color:var(--text)}
+.vz-tile:hover{border-color:#5a5e96}
+.vz-tile.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.vz-tile-top{display:flex;align-items:center;gap:8px}
+.vz-tile-top strong{font-size:14px}
+.vz-pid{font-size:10px;font-weight:800;letter-spacing:1px;color:#b9b6ff;background:#29284e;border-radius:6px;padding:3px 6px}
+.vz-tile-st{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.vz-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;border-radius:7px;padding:4px 8px;border:1px solid}
+.vz-chip.outside{color:#ffb3b3;background:#3d1f24;border-color:#8a3a40}
+.vz-chip.near{color:#ffd77a;background:#3a3020;border-color:#7a6230}
+.vz-chip.within{color:#8ee69a;background:#15321d;border-color:#2c6b38}
+.vz-chip.none{color:#b8c1d8;background:#222b42;border-color:#3d4866}
+.vz-spark-label{font-size:11px;color:#b8c1d8;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.vz-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--c);white-space:nowrap}
+.vz-badge i{font-style:normal}
+.vz-dirs{display:flex;flex-wrap:wrap;gap:6px}
+.vz-dir{font-size:11px;color:#d6dcec;background:#1a2440;border:1px solid #2f3b5a;border-left:3px solid var(--c);border-radius:6px;padding:3px 7px}
+.vz-dir i{font-style:normal;color:var(--c);font-weight:800;margin-right:4px}
+.vz-tile-text{font-size:12px;color:#b8c1d8;margin:0}
+.vz-chart{display:block}
+.vz-band{fill:#45dac5;opacity:.12}
+.vz-usual{stroke:#45dac5;stroke-width:1;stroke-dasharray:4 3;opacity:.7}
+.vz-line{fill:none;stroke:#6f7ea3;stroke-width:2}
+.vz-drill{scroll-margin-top:80px}
+.vz-filters{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 14px}
+.vz-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}
+.vz-card{display:grid;gap:8px;align-content:start;background:#101a2d;border:1px solid #303f59;border-left:4px solid #3d4866;border-radius:12px;padding:14px}
+.vz-card.outside{border-left-color:#dc3c3d}
+.vz-card.near{border-left-color:#fbb315}
+.vz-card.within{border-left-color:#0aac23}
+.vz-card-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.vz-card-top .secondary-text{white-space:nowrap;flex:0 0 auto}
+.vz-card-top strong{font-size:13px}
+.vz-card-st{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.vz-card-text{font-size:12px;line-height:1.55;color:#c3cbe3;margin:0}
+.vz-open{font-size:11px;color:#b9b6ff}
+.vz-table td{font-variant-numeric:tabular-nums}
+.vz-tip{position:fixed;z-index:200;max-width:320px;background:#0a0f1d;border:1px solid #4b5472;border-radius:9px;padding:8px 10px;font-size:12px;line-height:1.5;color:#e1e7f7;pointer-events:none;box-shadow:0 8px 24px #0008}
+@media(max-width:1000px){.vz-shell{grid-template-columns:1fr}.vz-left{position:static;max-height:none}}

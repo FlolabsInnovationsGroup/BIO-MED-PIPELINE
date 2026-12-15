@@ -70,7 +70,7 @@ def test_guided_intake_is_an_extra_front_door():
     import re
     page, script = source("Index.html"), source("v2/atlas.js")
     assert 'data-view="intake"' in page and 'id="view-intake"' in page
-    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health'];" in script   # Imaging tab removed, Architecture added (owner 2026-12-13); buddies 2026-12-15
+    assert "const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health', 'viz'];" in script   # Imaging tab removed, Architecture added (owner 2026-12-13); buddies 2026-12-15; Athlete Visualization Buddy 2026-12-15 20:00Z
     # Every intake element the script uses exists in the page.
     for el in set(re.findall(r"\$\('(intake-[a-z-]+)'\)", script)):
         assert f'id="{el}"' in page or f'id="{el}"' in script, el   # static, or rendered by the script

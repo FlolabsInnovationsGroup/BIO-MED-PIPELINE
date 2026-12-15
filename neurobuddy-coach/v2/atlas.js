@@ -7,7 +7,7 @@
   const $ = id => document.getElementById(id);
   const MIME = 'application/x-api-workspace-object';
   const EEG_TABS = ['library', 'analysis', 'advanced', 'brain'];   // brain = 3D brain (v2/brain3d.js), owner 2026-12-13
-  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health'];   // body = 3D Analysis Buddy (v2/body3d.js); schedule = Scheduling Buddy (v2/schedule.js); health = Health Flo (owner 2026-12-15)
+  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health', 'viz'];   // body = 3D Analysis Buddy (v2/body3d.js); schedule = Scheduling Buddy (v2/schedule.js); health = Health Flo (owner 2026-12-15)
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
   const STORE = 'atlas.last';
@@ -54,8 +54,8 @@
   }
   function setNav(view) { document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); }
   // Buddies (owner 2026-12-15 06:13Z, buttons on the entry card since 07:30Z). Bio-Med Buddy keeps the side menu; the other buddies use the whole width.
-  const SOLO = {body: 'body', schedule: 'schedule', health: 'health'};
-  const BUDDY_NAME = {biomed: 'Bio-Med Buddy', body: '3D Analysis Buddy', schedule: 'Scheduling Buddy', health: 'Health Flo'};
+  const SOLO = {body: 'body', schedule: 'schedule', health: 'health', viz: 'viz'};
+  const BUDDY_NAME = {biomed: 'Bio-Med Buddy', body: '3D Analysis Buddy', schedule: 'Scheduling Buddy', health: 'Health Flo', viz: 'Athlete Visualization Buddy'};
   function setBuddy(name) {
     document.body.classList.toggle('buddy-solo', name !== 'biomed');
     document.body.dataset.buddy = name;
@@ -107,6 +107,7 @@
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; $('am-tab').hidden = false; setAMOpen(st.amOpen); safe(loadAI); return; }
     if (view === 'body') { setNav('body'); $('view-body').hidden = false; window.AtlasBody3D?.open(); return; }   // 3D Analysis Buddy
     if (view === 'schedule') { setNav('schedule'); $('view-schedule').hidden = false; window.AtlasSchedule?.open(pid); return; }   // Scheduling Buddy
+    if (view === 'viz') { setNav('viz'); $('view-viz').hidden = false; window.AtlasViz?.open(pid); return; }   // Athlete Visualization Buddy
     if (view === 'health') { setNav('health'); $('view-health').hidden = false; return; }   // Health Flo (placeholder for now)
     if (view === 'architecture') { setNav('architecture'); $('view-architecture').hidden = false; showArch(pid || st.arch || 'overview'); return; }
     if (view === 'imaging') { location.hash = '#brain'; return; }   // the Imaging tab was removed; its 3D brain lives in the EEG workspace (owner 2026-12-13)
