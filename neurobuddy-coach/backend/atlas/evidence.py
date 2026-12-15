@@ -119,7 +119,7 @@ flagged against the athlete's usual). Each item has two lines, like the coach ch
 1. **Measure**: the statistical finding: value, unit and date, the lab range, the guideline band and its source where
    given, the athlete's usual (average and range) and how far it sits from it where given, and the values across the
    reports in order.
-   _In plain English:_ what it may mean for this athlete, in everyday words with no statistics words: what it may be
+   **In plain English:** what it may mean for this athlete, in everyday words with no statistics words: what it may be
    related to, the main alternative explanation, and "worth showing to a doctor" for anything outside the lab range or
    in a guideline band marked act. Use the measure's plain sentence and reading in the package as the basis.
 If nothing is outside the lab range or the athlete's usual, write one item that says so and name the key measures.

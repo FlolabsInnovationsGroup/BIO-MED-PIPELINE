@@ -347,7 +347,8 @@ def _ai_marker(m: dict, reading: str = '') -> dict:
            'plain': m['plain'],                                   # the page's own sentence (no AI)
            'reading': _strip_check(reading),                      # Health Flo's automatic plain-English reading (AI), if written
            'latest': {'date': L['date'], 'value': L['censored'] or L['value'], 'role': L['role']},
-           'lab_range': {'low': L['lab_low'], 'high': L['lab_high'], 'check': lab_text(L['lab_flag'])},
+           'lab_range': {'low': L['lab_low'], 'high': L['lab_high'], 'check': lab_text(L['lab_flag']),
+                         'source': L.get('ref_source') or ''},   # e.g. the athlete reference interval used when no lab range was printed
            'values_in_order': [[s['date'], s['censored'] or s['value'], s['role']] for s in m['series']]}
     if m['band']:
         out['guideline'] = {'band': m['band'].get('label'), 'level': m['band'].get('level'), 'source': m['band'].get('source'),
