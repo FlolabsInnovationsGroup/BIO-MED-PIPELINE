@@ -24,22 +24,24 @@ from datetime import date
 
 from .adapter_base import AdapterInputError
 
-PARSER_VERSION = 'atlas-labpdf/1.1.0'
+PARSER_VERSION = 'atlas-labpdf/1.2.0'   # 1.2: Health Flo markers and count/eGFR units
 MAX_BYTES = 10 * 1024 * 1024
 UREA_TO_BUN = 2.144   # urea (mg/dL) / 2.144 = urea nitrogen (mg/dL): 60.06 g/mol urea, 2 x 14.007 g/mol nitrogen
 
 MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 NUM = r'\d+(?:[.,]\d+)*'
 VALUE_RE = re.compile(rf'^(?P<cmp>[<>]=?|≤|≥)?\s*(?P<num>{NUM})\s*(?P<flag>HH|LL|H|L|A|\*|High|Low|HIGH|LOW|Abnormal)?'
-                      r'(?:\s+(?P<unit>(?:%|[^\s\d][^\s]*/[^\s]+|[^\s\d][^\s]*)))?$')
+                      r'(?:\s+(?P<unit>(?:%|10[\^*Ee]\d+/\S+|[^\s\d][^\s]*/[^\s]+|[^\s\d][^\s]*)))?$')
 RANGE_RE = re.compile(rf'^\(?\s*(?P<lo>{NUM})\s*(?:-|–|to)\s*(?P<hi>{NUM})\s*\)?(?:\s+(?P<unit>\S+))?$')
 LIMIT_RE = re.compile(rf'^\(?\s*(?P<cmp><=?|>=?|≤|≥|less than|greater than|up to)\s*(?P<v>{NUM})\s*\)?(?:\s+(?P<unit>\S+))?$', re.I)
 FLAG_RE = re.compile(r'^(HH|LL|H|L|A|\*|High|Low|HIGH|LOW|Abnormal|Critical)$')
-UNIT_RE = re.compile(r'^(%|[A-Za-zµμ][A-Za-z0-9µμ^*]*/[A-Za-z0-9µμ^*]+|fL|pg|ratio|index)$')
+UNIT_RE = re.compile(r'^(%|[A-Za-zµμ][A-Za-z0-9µμ^*]*/[A-Za-z0-9µμ^*]+|fL|pg|ratio|index'
+                     r'|10[\^*Ee]\d+/[A-Za-zµμ]+'                    # counts: 10^9/L, 10*3/uL (Health Flo, 2026-12-15)
+                     r'|mL/min/1\.73\s?m(?:2|\^2|²))$', re.I)         # eGFR
 DATE_TOKEN = re.compile(r'\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b')
 SKIP_NAME = re.compile(r'^(page|patient|name|dob|date|collected|received|reported|specimen|account|physician|ordering|'
                        r'phone|fax|address|test|analyte|component|result|units?|reference|flag|lab|comment|note|age|sex|'
-                       r'gender|fasting|id|mrn|synthetic|final|status)\b', re.I)
+                       r'gender|fasting|id|mrn|synthetic|final|status)\b(?! hormone)', re.I)
 
 
 class LabPdfError(AdapterInputError):
@@ -57,6 +59,12 @@ def match_marker(name: str) -> tuple[str | None, dict]:
     """(catalogue key or None, extras). Extras: assay ('high-sensitivity'), molecule ('urea'), note."""
     n = _norm(name)
     words = set(n.split())
+    # Health Flo markers (2026-12-15): the whole name must be one of the catalogue's names, so "BUN/Creatinine Ratio"
+    # or "Albumin, urine" never become creatinine or serum albumin. The 8 original markers keep their rules below.
+    from . import biomarkers
+    k = biomarkers._ALIAS.get(biomarkers.norm_name(name))
+    if k in biomarkers._hc.NEW:
+        return k, {}
     if 'testosterone' in words:
         if words & {'free', 'bioavailable', 'bioavail', 'shbg', 'weakly', 'calculated'}:
             return None, {'note': 'Free or bioavailable testosterone is a different measure from total testosterone.'}
@@ -257,6 +265,7 @@ def _row(cells: list[str]) -> dict | None:
 
 def parse_pages(pages: list[str]) -> dict:
     draw, received, sex, fasting, clock, results, unread, notes = None, None, '', '', '', [], [], []
+    age = None
     for pno, text in enumerate(pages, 1):
         for lno, line in enumerate(text.splitlines(), 1):
             s = line.strip()
@@ -279,6 +288,9 @@ def parse_pages(pages: list[str]) -> dict:
             sm = re.search(r'\b(?:sex|gender)\s*[:/]?\s*(male|female|m|f)\b', low)
             if sm and not sex:
                 sex = 'male' if sm.group(1).startswith('m') else 'female'
+            am = re.search(r'\bage\s*[:]?\s*(\d{1,3})\s*(?:y|yr|yrs|years)?\b', low)
+            if am and not age and 18 <= int(am.group(1)) <= 110:
+                age = int(am.group(1))     # Health Flo: the CKD-EPI eGFR needs the age printed on the report
             fm = re.search(r'\bfasting\s*[:]?\s*(yes|no|y|n)\b', low)
             if fm and not fasting:
                 fasting = 'yes' if fm.group(1).startswith('y') else 'no'
@@ -321,7 +333,7 @@ def parse_pages(pages: list[str]) -> dict:
         notes.append(draw['issue'])
     if not results:
         notes.append('No result lines were recognised in this PDF.')
-    return {'draw_date': draw, 'sex': sex, 'fasting': fasting, 'collection_time': clock, 'results': results,
+    return {'draw_date': draw, 'sex': sex, 'age': age, 'fasting': fasting, 'collection_time': clock, 'results': results,
             'unread': unread, 'notes': notes}
 
 

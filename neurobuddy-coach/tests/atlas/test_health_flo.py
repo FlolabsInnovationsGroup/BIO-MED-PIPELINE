@@ -1,0 +1,144 @@
+"""Health Flo (owner 2026-12-15 21:06Z: build the full list; every value is analysed by the P01 biomarkers pipeline).
+Known answers for the marker catalogue, unit conversions, guideline bands, calculated values and the lab PDF reader."""
+from datetime import date
+
+import pytest
+
+from backend.atlas import biomarkers as b, health_catalogue as hc, labpdf, synthetic_health as sh
+from backend.atlas.connectors import fhir
+
+CSV_HEAD = 'date,marker,value,unit,method,reference_low,reference_high,lab,fasting\n'
+
+
+def _parse(rows: str, meta: str = '# sex: male\n# age: 40\n'):
+    return b.parse(meta + CSV_HEAD + rows)[1]
+
+
+# ------------------------------------------------------------------ catalogue
+def test_catalogue_has_the_full_list_with_text_system_and_tier():
+    assert len(b.CATALOGUE) == 63                       # 8 original + 55 Health Flo
+    systems = {s for s, _, _ in hc.SYSTEMS}
+    for k, c in b.CATALOGUE.items():
+        assert c['system'] in systems and c['tier'] in hc.TIER_TEXT, k
+        assert len(c['about']) > 30 and 'diagnos' not in c['about'].lower().replace('never a diagnosis', ''), k
+        for band in c.get('bands') or []:
+            assert band[3] in ('ok', 'watch', 'act') and c.get('band_source'), k
+
+
+def test_loinc_codes_are_unique_and_every_lab_marker_reaches_the_health_record_connector():
+    seen = {}
+    for k, c in b.CATALOGUE.items():
+        for code in c.get('loinc') or ():
+            assert code not in seen, (code, k, seen.get(code))
+            seen[code] = k
+    for k, c in hc.NEW.items():
+        if c.get('kind') != 'typed':
+            assert all(fhir.LOINC[code][0] == k for code in c['loinc']), k
+    assert fhir.LOINC['4548-4'][0] == 'hba1c' and fhir.LOINC['1558-6'][0] == 'glucose_fasting'
+    assert '8480-6' not in fhir.LOINC                    # blood pressure is a vital sign, not a lab Observation
+
+
+@pytest.mark.parametrize('marker,unit,key,factor', [
+    ('LDL-C', 'mmol/L', 'ldl', 38.67), ('Glucose, Fasting', 'mmol/L', 'glucose_fasting', 18.016),
+    ('Creatinine', 'umol/L', 'creatinine', 1 / 88.42), ('Triglycerides', 'mmol/L', 'triglycerides', 88.57),
+    ('WBC', 'x10E3/uL', 'white_cells', 1.0), ('Platelets', '10*9/L', 'platelets', 1.0), ('RBC', 'Million/uL', 'red_cells', 1.0),
+    ('Free T4', 'pmol/L', 'free_t4', 1 / 12.87), ('Vitamin B12', 'pmol/L', 'b12', 1.355), ('Folate', 'nmol/L', 'folate', 1 / 2.266),
+    ('Estradiol', 'pmol/L', 'oestradiol', 1 / 3.671), ('TSH', 'm[IU]/L', 'tsh', 1.0), ('ALT', 'ukat/L', 'alt', 60.0),
+    ('Albumin/Creatinine Ratio', 'mg/mmol', 'urine_acr', 8.84), ('Calcium', 'mmol/L', 'calcium', 4.008),
+    ('Apo B', 'g/L', 'apob', 100.0), ('Bilirubin, Total', 'umol/L', 'bilirubin', 1 / 17.1)])
+def test_published_unit_factors(marker, unit, key, factor):
+    std = b.standardise(marker, unit)
+    assert std[0] == key and std[3] == pytest.approx(factor)
+
+
+def test_hba1c_ifcc_uses_the_ngsp_master_equation():
+    rows = _parse('2026-12-01,HbA1c,48,mmol/mol,,,,,\n')
+    assert rows[0]['value'] == pytest.approx(0.09148 * 48 + 2.152) == pytest.approx(6.54304)
+    assert b.band_for('hba1c', rows[0]['value'])['level'] == 'act'
+
+
+def test_lp_a_in_mg_dl_is_never_converted_to_nmol_l():
+    assert b.standardise('Lipoprotein (a)', 'mg/dL') is None       # depends on particle size: kept as given
+
+
+# ------------------------------------------------------------------ guideline bands (first match wins)
+@pytest.mark.parametrize('key,value,level,label_part', [
+    ('hba1c', 5.69, 'ok', 'Below'), ('hba1c', 5.7, 'watch', 'prediabetes'), ('hba1c', 6.5, 'act', 'diabetes range'),
+    ('glucose_fasting', 99.9, 'ok', 'Below'), ('glucose_fasting', 100, 'watch', 'prediabetes'), ('glucose_fasting', 126, 'act', 'diabetes'),
+    ('ldl', 99.9, 'ok', 'Optimal'), ('ldl', 189.9, 'act', 'High'), ('ldl', 190, 'act', 'Very high'),
+    ('hdl', 39.9, 'watch', 'Low'), ('hdl', 60, 'ok', 'High'), ('triglycerides', 150, 'watch', 'Borderline'),
+    ('lpa', 124.9, 'ok', 'Below'), ('lpa', 125, 'watch', 'Higher'), ('lpa', 250, 'act', 'twice'),
+    ('egfr', 90, 'ok', 'G1'), ('egfr', 89.9, 'ok', 'G2'), ('egfr', 59.9, 'watch', 'G3a'), ('egfr', 14.9, 'act', 'G5'),
+    ('urine_acr', 29.9, 'ok', 'A1'), ('urine_acr', 300, 'watch', 'A2'), ('urine_acr', 300.1, 'act', 'A3'),
+    ('bp_systolic', 119, 'ok', 'Normal'), ('bp_systolic', 120, 'watch', 'Elevated'), ('bp_systolic', 140, 'act', 'Stage 2'),
+    ('bp_diastolic', 80, 'watch', 'Stage 1'), ('25_oh_vitamin_d', 29.9, 'act', 'deficiency'), ('25_oh_vitamin_d', 125, 'ok', 'Adequate')])
+def test_guideline_bands_known_answers(key, value, level, label_part):
+    band = b.band_for(key, value)
+    assert band['level'] == level and label_part in band['label'] and band['source']
+
+
+def test_hs_crp_heart_risk_bands_only_apply_to_the_high_sensitivity_test():
+    assert b.band_for('c_reactive_protein', 2.0, 'high-sensitivity')['label'].startswith('Average')
+    assert b.band_for('c_reactive_protein', 3.1, 'high sensitivity')['level'] == 'watch'
+    assert b.band_for('c_reactive_protein', 2.0, 'unspecified') is None
+    assert b.band_for('ferritin', 20) is None                       # no guideline bands: the lab range only
+
+
+# ------------------------------------------------------------------ calculated values
+def test_ckd_epi_2021_known_answers():
+    # hand-worked from the NKF equations: 142 x (1.0/0.9)^-1.2 x 0.9938^40 = 97.58
+    assert b.egfr_cr_2021(1.0, 40, 'male') == pytest.approx(97.575, abs=0.01)
+    assert b.egfr_cr_2021(0.8, 30, 'female') == pytest.approx(101.59, abs=0.01)
+    # below kappa the alpha exponent applies: 142 x (0.6/0.7)^-0.241 x 0.9938^25 x 1.012 = 132.13
+    assert b.egfr_cr_2021(0.6, 25, 'female') == pytest.approx(142 * (0.6 / 0.7) ** -0.241 * 0.9938 ** 25 * 1.012)
+    assert b.egfr_cr_cys_2021(1.0, 0.9, 40, 'male') == pytest.approx(
+        135 * (1 / 0.9) ** -0.544 * (0.9 / 0.8) ** -0.778 * 0.9961 ** 40, rel=1e-9)
+    assert b.egfr_cr_2021(1.0, 17, 'male') is None and b.egfr_cr_2021(1.0, 40, 'not given') is None
+
+
+def test_derived_values_only_when_the_lab_did_not_report_them():
+    rows = _parse('2026-12-01,Cholesterol Total,180,mg/dL,,,,,\n2026-12-01,HDL Cholesterol,55,mg/dL,,,,,\n'
+                  '2026-12-01,Iron,100,ug/dL,,,,,\n2026-12-01,TIBC,400,ug/dL,,,,,\n2026-12-01,Creatinine,1.0,mg/dL,,,,,\n')
+    got = {r['key']: r for r in rows if r.get('derived')}
+    assert got['non_hdl']['value'] == 125 and got['transferrin_saturation']['value'] == 25
+    assert got['egfr']['value'] == pytest.approx(97.575, abs=0.01) and 'CKD-EPI 2021' in got['egfr']['method']
+    lab_egfr = _parse('2026-12-01,Creatinine,1.0,mg/dL,,,,,\n2026-12-01,eGFR,>60,mL/min/1.73m2,,,,,\n')
+    assert not any(r.get('derived') for r in lab_egfr)                  # the lab's own eGFR wins (even censored)
+    assert not any(r.get('derived') for r in _parse('2026-12-01,Creatinine,1.0,mg/dL,,,,,\n', meta='# sex: male\n'))
+
+
+def test_fasting_glucose_needs_a_fasting_sample():
+    fasting, random_ = _parse('2026-12-01,Glucose,95,mg/dL,,,,,yes\n'), _parse('2026-12-01,Glucose,95,mg/dL,,,,,\n')
+    assert fasting[0]['key'] == 'glucose_fasting' and random_[0]['key'] == 'glucose'
+    assert b.band_for('glucose', 130) is None
+
+
+# ------------------------------------------------------------------ lab PDF reader
+def test_names_that_must_not_be_confused():
+    assert labpdf.match_marker('BUN/Creatinine Ratio')[0] is None
+    assert labpdf.match_marker('Albumin, Urine')[0] is None and labpdf.match_marker('Albumin')[0] == 'albumin'
+    assert labpdf.match_marker('Creatinine, Urine')[0] is None and labpdf.match_marker('Creatinine')[0] == 'creatinine'
+    assert labpdf.match_marker('Sex Hormone Binding Globulin')[0] == 'shbg'
+    assert labpdf.match_marker('Hemoglobin A1c')[0] == 'hba1c' and labpdf.match_marker('Hemoglobin')[0] == 'haemoglobin'
+    assert labpdf.match_marker('Free Testosterone')[0] is None
+
+
+def test_full_synthetic_panel_pdf_reads_back_every_value():
+    vals = sh.draw_values('male', 7)
+    pdf = sh.health_pdf(date(2026, 9, 8), 'male', vals, age=27)
+    assert pdf.count(b'/Type /Page ') >= 2                             # the panel runs over more than one page
+    meta, rows = b.parse(b.pdf_to_csv(pdf, 'panel.pdf'))
+    assert meta['age'] == '27' and meta['synthetic'] == 'true'
+    read = {r['key']: r for r in rows if not r.get('derived')}
+    assert set(read) == set(vals)                                      # all 50 results, nothing guessed
+    for k, v in vals.items():
+        f = b.CATALOGUE[k]['factors'][b._unit_key(sh.PANEL[k][1])]
+        assert read[k]['value'] == pytest.approx(b.convert(f, v)), k
+    assert {r['key'] for r in rows if r.get('derived')} == {'non_hdl', 'transferrin_saturation', 'egfr'}
+
+
+def test_urea_in_mass_units_is_never_relabelled_as_urea_nitrogen():
+    pdf = labpdf.write_text_pdf([[(40, 800, 8, 'SYNTHETIC LAB REPORT'), (40, 740, 9, 'Date Collected: 12/01/2026 07:30'),
+                                  (40, 700, 9, 'Urea'), (260, 700, 9, '40'), (370, 700, 9, 'mg/dL'), (450, 700, 9, '15-45')]])
+    rows = b.parse(b.pdf_to_csv(pdf, 'u.pdf'))[1]
+    assert rows[0]['marker'] == 'Urea' and not rows[0]['standardised']
