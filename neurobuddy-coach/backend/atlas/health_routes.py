@@ -147,7 +147,7 @@ def install(router, ns):
             for r in db.execute('SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,)):
                 m = out['markers'].get(r['metric_id'])
                 if m and r['input_hash'] == health.explain_hash(health.explain_input(m, sex)):
-                    m['ai_explanation'] = r['text']
+                    m['ai_explanation'] = checked(r['text'], health.explain_input(m, sex))
         from .. import ai_analysis
         todo = [mid for mid, m in out['markers'].items() if not m.get('ai_explanation')]
         state = auto(athlete_id, todo) if todo else (AUTO.get(athlete_id) or {'status': 'none'})
@@ -157,6 +157,14 @@ def install(router, ns):
 
     def _sex(out):
         return ((out.get('profile') or {}).get('data') or {}).get('sex', '')
+
+    def checked(text, data):
+        """The reading with the numbers check applied as the check is NOW (a stored reading keeps no stale warning)."""
+        text = re.sub(r'\n\n_Check: these numbers are not in the results.*?\._\s*$', '', text or '', flags=re.S).rstrip()
+        warnings = health.explain_numbers_ok(text, data)
+        if warnings:
+            text += ('\n\n_Check: these numbers are not in the results and may be the AI\'s own: ' + ', '.join(warnings[:6]) + '._')
+        return text
 
     def explain_one(athlete_id, metric_id, out=None):
         """The AI's plain-English explanation of one result (owner 21:06Z: "the AI part is just a plain english explanation
@@ -173,7 +181,7 @@ def install(router, ns):
             row = db.execute('SELECT text, model, warnings FROM atlas_health_explain WHERE athlete_id=? AND metric_id=? AND input_hash=?',
                              (athlete_id, metric_id, h)).fetchone()
         if row:
-            return {'metric_id': metric_id, 'explanation': row['text'], 'model': row['model'],
+            return {'metric_id': metric_id, 'explanation': checked(row['text'], data), 'model': row['model'],
                     'warnings': json.loads(row['warnings'] or '[]'), 'cached': True}
         system, messages = health.explain_messages(data)
         try:
@@ -184,8 +192,7 @@ def install(router, ns):
             raise HTTPException(getattr(exc, 'status_code', 502), str(exc)) from exc
         text = str(ans['data'].get('explanation') or '').replace('\u2014', ', ').strip()[:3000]
         warnings = health.explain_numbers_ok(text, data)
-        if warnings:
-            text += ('\n\n_Check: these numbers are not in the results and may be the AI\'s own: ' + ', '.join(warnings[:6]) + '._')
+        text = checked(text, data)
         with ns.database() as db:          # an older reading of this measure (results changed) is replaced
             db.execute('DELETE FROM atlas_health_explain WHERE athlete_id=? AND metric_id=? AND input_hash<>?', (athlete_id, metric_id, h))
             db.execute('INSERT OR REPLACE INTO atlas_health_explain VALUES(?,?,?,?,?,?,?)',
@@ -261,7 +268,7 @@ def install(router, ns):
             out = portal(db, athlete_id)
             sex = _sex(out)
             current = {mid: health.explain_hash(health.explain_input(m, sex)) for mid, m in out['markers'].items()}
-            rows = {r['metric_id']: r['text'] for r in db.execute(
+            rows = {r['metric_id']: checked(r['text'], health.explain_input(out['markers'][r['metric_id']], sex)) for r in db.execute(
                 'SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))
                 if current.get(r['metric_id']) == r['input_hash']}        # only readings of the results as they are now
         return {'auto': AUTO.get(athlete_id) or {'status': 'none'}, 'explanations': rows}
