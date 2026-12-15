@@ -93,14 +93,26 @@ def marker_view(mid: str, points: list[dict], comp: dict | None) -> dict:
     return m
 
 
+def _due_words(due: list) -> str:
+    n_due, n_never = (sum(1 for d in due if d['status'] == k) for k in ('due', 'never'))
+    if not n_due and not n_never:
+        return 'Every test on the list is up to date.'
+    parts = []
+    if n_due:
+        parts.append(f'{n_due} test{" is" if n_due == 1 else "s are"} due again')
+    if n_never:
+        parts.append(f'{n_never} on the list {"has" if n_never == 1 else "have"} never been done')
+    return ' and '.join(parts) + '.'
+
+
 def attention(m: dict) -> str:
-    """act (outside the lab range or an 'act' band) | watch (a 'watch' band, or unusual for the athlete) | ok | none."""
+    """act (outside the lab range or an 'act' band) | watch (a 'watch' band, or flagged against the athlete's usual) | ok | none."""
     lf = m['latest']['lab_flag']
     b = (m.get('band') or {}).get('level')
     if lf in ('below_lab_range', 'above_lab_range') or b == 'act':
         return 'act'
-    if b == 'watch' or (m['personal'] or {}).get('status') in ('outside', 'near'):
-        return 'watch'
+    if b == 'watch' or (m['personal'] or {}).get('status') == 'outside':   # flag = the pipeline's ±3 SD (owner rule);
+        return 'watch'                                                    # 'close to the edge' stays in the sentence only
     if lf == 'within_lab_range' or b == 'ok' or m['personal']:
         return 'ok'
     return 'none'
@@ -176,13 +188,16 @@ def build(shelves: list[dict], comparisons: dict[str, dict], profile: dict | Non
         meta = sh.get('meta') or {}
         synthetic = str(meta.get('synthetic', '')).lower() == 'true'
         src = _source(meta, sh.get('form', ''))
-        reports.append({'shelf_id': sh.get('id'), 'label': sh['label'], 'role': sh['role'], 'date': sh.get('date'),
+        row_dates = sorted({r.get('date') for r in sh.get('rows') or [] if r.get('date')})
+        reports.append({'shelf_id': sh.get('id'), 'label': sh['label'], 'role': sh['role'],
+                        'date': sh.get('date') or (row_dates[-1] if row_dates else None),   # the draw date printed on the report
                         'source': src, 'results': len(sh.get('rows') or []), 'error': sh.get('error') or '',
                         'not_used': [x.strip() for x in str(meta.get('not_used') or '').split(' | ') if x.strip()],
                         'calculated': sum(1 for r in sh.get('rows') or [] if r.get('derived')), 'synthetic': synthetic})
         for r in sh.get('rows') or []:
             points.setdefault(r['metric_id'], []).append({**r, 'role': sh['role'], 'label': sh['label'], 'source': src,
                                                           'synthetic': synthetic, 'date': r.get('date') or sh.get('date')})
+    reports.sort(key=lambda r: (r['date'] or '', r['role'] == 'testing'))
     markers = {}
     for mid, pts in points.items():
         pts.sort(key=lambda p: (p.get('date') or '', p['role'] == 'testing'))
@@ -193,6 +208,8 @@ def build(shelves: list[dict], comparisons: dict[str, dict], profile: dict | Non
                     key=lambda m: (LEVEL_ORDER.get(m['attention'], 3) if m['attention'] != 'none' else 3, m['tier'] != 'core', m['name']))
         listed = [k for k, c in biomarkers.CATALOGUE.items() if c.get('system') == sid and c.get('tier') != 'optional']
         have = {m['key'] for m in ms if m['key']}
+        if have & {'glucose', 'glucose_fasting'}:        # one glucose result covers the line on the list
+            have |= {'glucose', 'glucose_fasting'}
         counts = {'markers': len(ms), 'outside_lab': sum(1 for m in ms if m['latest']['lab_flag'] in ('below_lab_range', 'above_lab_range')),
                   'unusual': sum(1 for m in ms if (m['personal'] or {}).get('status') == 'outside'),
                   'attention': sum(1 for m in ms if m['attention'] == 'act'),
@@ -212,8 +229,7 @@ def build(shelves: list[dict], comparisons: dict[str, dict], profile: dict | Non
                + (f'{n_act} need a doctor\'s look (outside the lab range or in a guideline band for attention). ' if n_act else
                   'None is outside the lab range. ')
                + (f'{n_watch} more are worth watching. ' if n_watch else '')
-               + (f'{sum(1 for d in due if d["status"] == "due")} tests are due and '
-                  f'{sum(1 for d in due if d["status"] == "never")} on the list have never been done.')) if markers else \
+               + _due_words(due)) if markers else \
         'No health results yet. Upload a lab report PDF, connect a health record, or send the athlete form.'
     return {'schema': 'atlas-health/1', 'systems': systems, 'markers': markers, 'reports': reports, 'due': due,
             'dates': dates, 'summary': summary, 'profile': profile or {}, 'documents': documents,

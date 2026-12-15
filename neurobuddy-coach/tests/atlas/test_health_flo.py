@@ -1,6 +1,7 @@
 """Health Flo (owner 2026-12-15 21:06Z: build the full list; every value is analysed by the P01 biomarkers pipeline).
 Known answers for the marker catalogue, unit conversions, guideline bands, calculated values and the lab PDF reader."""
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -191,3 +192,15 @@ def test_health_profile_and_documents(cli):
                     files={'upload': ('x.exe', b'MZ', 'application/octet-stream')}).status_code == 422
     assert cli.delete(f'/api/v3/health/documents/{up.json()["id"]}').status_code == 204
     assert cli.post(f'/api/v3/health/athletes/{ath["id"]}/explain', json={'metric_id': 'bio.none.x.y'}).status_code == 404
+
+
+def test_front_end_has_the_health_flo_portal():
+    root = Path(__file__).resolve().parents[2]
+    page = (root / 'Index.html').read_text()
+    assert 'id="view-health"' in page and 'id="hf-tree"' in page and 'id="hf-main"' in page
+    assert 'v2/health.js' in page and 'v2/health.css' in page and 'health-soon' not in page
+    js = (root / 'v2' / 'health.js').read_text()
+    assert '/v3/health/athletes/' in js and 'Not a medical diagnosis' in js and '/explain' in js
+    assert "window.AtlasHealth" in js
+    app = (root / 'v2' / 'atlas.js').read_text()
+    assert 'window.AtlasHealth?.open(pid)' in app

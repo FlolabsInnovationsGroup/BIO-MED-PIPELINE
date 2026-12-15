@@ -109,7 +109,7 @@
     if (view === 'body') { setNav('body'); $('view-body').hidden = false; window.AtlasBody3D?.open(); return; }   // 3D Analysis Buddy
     if (view === 'schedule') { setNav('schedule'); $('view-schedule').hidden = false; window.AtlasSchedule?.open(pid); return; }   // Scheduling Buddy
     if (view === 'viz') { setNav('viz'); $('view-viz').hidden = false; window.AtlasViz?.open(pid); return; }   // Athlete Visualization Buddy
-    if (view === 'health') { setNav('health'); $('view-health').hidden = false; return; }   // Health Flo (placeholder for now)
+    if (view === 'health') { setNav('health'); $('view-health').hidden = false; window.AtlasHealth?.open(pid); return; }   // Health Flo (v2/health.js)
     if (view === 'architecture') { setNav('architecture'); $('view-architecture').hidden = false; showArch(pid || st.arch || 'overview'); return; }
     if (view === 'imaging') { location.hash = '#brain'; return; }   // the Imaging tab was removed; its 3D brain lives in the EEG workspace (owner 2026-12-13)
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);

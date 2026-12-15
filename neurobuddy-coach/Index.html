@@ -20,6 +20,8 @@
   <script defer src="v2/schedule.js"></script>
   <link rel="stylesheet" href="v2/viz.css">
   <script defer src="v2/viz.js"></script>
+  <link rel="stylesheet" href="v2/health.css">
+  <script defer src="v2/health.js"></script>
   <script type="module" src="v2/body3d.js"></script>
 </head>
 <body>
@@ -42,7 +44,7 @@
           <button type="button" class="entry-option" data-buddy="ai"><strong>Advanced Analysis Buddy</strong><small>Claude's analysis of every athlete across all pipelines, the per-athlete coach chat and the AI modes.</small></button>
           <button type="button" class="entry-option" data-buddy="body"><strong>3D Analysis Buddy</strong><small>The 3D body with its folders, organs and explanation windows.</small></button>
           <button type="button" class="entry-option" data-buddy="schedule"><strong>Scheduling Buddy</strong><small>Each athlete's training calendar, written from the AI report. Edit it yourself or with the AI chat.</small></button>
-          <button type="button" class="entry-option" data-buddy="health"><strong>Health Flo</strong><small>Coming next.</small></button>
+          <button type="button" class="entry-option" data-buddy="health"><strong>Health Flo</strong><small>The health portal: blood markers and body measures by body system, over time, with a plain-English reading.</small></button>
           <button type="button" class="entry-option" data-buddy="viz"><strong>Athlete Visualization Buddy</strong><small>Every pipeline for one athlete over time: which way they are heading, with a plain reading of the numbers.</small></button>
         </div>
         <div class="actions"><button type="button" class="secondary-button" data-entry="back">Back</button></div>
@@ -394,10 +396,13 @@
       </section>
 
       <!-- Health Flo (renamed by the owner 2026-12-15 07:30Z): "we will get to that, just make the tab for it". -->
-      <section id="view-health" class="view atlas-view" hidden>
+      <section id="view-health" class="view atlas-view vz-view hf-view" hidden>
         <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / HEALTH FLO</div><h1>Health Flo</h1>
-          <p>Health Flo has its own place now. Its tools come next.</p></div></header>
-        <div class="panel health-soon"><span aria-hidden="true">♥</span><h2>Coming next</h2><p>This space is ready for Health Flo.</p></div>
+          <p>The athlete's health portal: every blood marker and body measure, by body system, over time. Each result is checked two ways, against the lab's range and against the athlete's own usual from the biomarkers pipeline. Not a medical diagnosis.</p></div></header>
+        <div class="vz-shell">
+          <aside class="vz-left" aria-label="Teams and athletes"><div class="eyebrow">TEAMS AND ATHLETES</div><div class="tree vz-tree" id="hf-tree"></div></aside>
+          <div class="vz-main" id="hf-main"></div>
+        </div>
       </section>
 
       <section id="view-architecture" class="view atlas-view" hidden>
