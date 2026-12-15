@@ -1890,7 +1890,8 @@ def install(app, base):
                 reports.append({**r, 'evidence': rows, **report_graphs_and_progression(db, r, rows, shelves)})
             mine = [e for e in excluded if any(e['report_id'] == x['report_id'] for x in all_reports(db, athlete_id=aid, include_references=False))]
             try:                                                   # Health Flo (owner 2026-12-15 21:06Z)
-                hsec = health.ai_section(health_ns.portal(db, aid))
+                hout = health_ns.portal(db, aid)
+                hsec = health.ai_section(hout, health_ns.readings(db, aid, hout))
             except Exception as e:                                 # never let the health part stop the analysis
                 log.warning('Health Flo section skipped for %s: %s', aid, e)
                 hsec = None

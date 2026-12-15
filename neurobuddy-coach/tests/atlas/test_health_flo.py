@@ -231,11 +231,14 @@ def test_advanced_analysis_gets_a_health_flo_section(cli):              # owner 
     for sub in evidence.HEALTH_SUBHEADINGS:
         assert f'### {sub}' in p
     assert 'may be related to' in p and 'pipeline_id "HF"' in coach_chat.PROMPT and 'AND Health Flo' in coach_chat.PROMPT
+    assert 'Health Flo (always' in p and 'own spot' in p and '"Health Flo with"' in coach_chat.PROMPT   # owner 22:54Z
+    assert all('plain' in m and 'reading' in m for m in h['attention'])
     # the report shows the AI's health reading and the deterministic table under it
     md = (f'## P01 Physiological\nok\n## {evidence.HEALTH_HEADING}\n### What was tested\n- 4 reports.\n'
           f'## {evidence.COMBINED_HEADING}\n### Timeline\n- ok\n')
     page = evidence.render_ai_report('r1', pkg, {'analysis_markdown': md, 'model': 'test'}, [])
-    assert 'id="health-flo"' in page and 'Health measures that need attention' in page and 'Ferritin' in page
+    assert 'id="health-flo"' in page and 'Elevations and abnormalities, in plain English' in page and 'Ferritin' in page
+    assert '<b>In plain English:</b>' in page and 'lower than usual' in page                 # the measure's plain sentence
     assert page.index('id="health-flo"') < page.index('id="integrated"') and 'The AI text has no Health Flo section' not in page
     assert '(AI)</h3>' not in page                                           # not repeated as an extra section
     # an athlete without health results: one line

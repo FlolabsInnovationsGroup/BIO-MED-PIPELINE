@@ -16,13 +16,13 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/9'   # 9: Health Flo section (owner 2026-12-15 21:06Z)
+PROMPT_VERSION = 'atlas-ai-prompt/10'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
 HEALTH_HEADING = 'Health Flo: health markers'
-HEALTH_SUBHEADINGS = ['What was tested', 'Outside the lab range or a guideline band', 'Changes from the athlete\'s usual',
-                      'What it may mean', 'What to raise with a doctor or re-test']
+HEALTH_SUBHEADINGS = ['What was tested', 'Elevations and abnormalities', 'What it may mean',
+                      'What to raise with a doctor or re-test']
 PIPELINE_SUBHEADINGS = ['What was measured', 'Graphs explained', 'Statistics explained',
                         'Progression from baseline to test', 'What it may mean']
 INTEGRATED_SUBHEADINGS = ['Timeline', 'Where the pipelines agree', 'Where they disagree',
@@ -113,17 +113,19 @@ these level-3 subheadings, in this order:
 ### What was tested
 One or two bullets: how many measures, the lab report dates (baseline and test) and their sources, which body systems were
 covered and which were not tested (systems[].not_tested, never_tested).
-### Outside the lab range or a guideline band
-One bullet per measure with attention "act": the value and date, the lab range, the guideline band and its source where
-given. Say "worth showing to a doctor". If none, say so in one line.
-### Changes from the athlete's usual
-One bullet per measure whose athlete_usual status is "outside" (flagged against the athlete's own mean ±3 SD from the P01
-biomarkers pipeline), with the values in order across the reports, even when the value is inside the lab range.
+### Elevations and abnormalities
+A numbered list, one item per measure in health.attention (outside the lab range or a guideline band first, then those
+flagged against the athlete's usual). Each item has two lines, like the coach chat:
+1. **Measure**: the statistical finding: value, unit and date, the lab range, the guideline band and its source where
+   given, the athlete's usual (average and range) and how far it sits from it where given, and the values across the
+   reports in order.
+   _In plain English:_ what it may mean for this athlete, in everyday words with no statistics words: what it may be
+   related to, the main alternative explanation, and "worth showing to a doctor" for anything outside the lab range or
+   in a guideline band marked act. Use the measure's plain sentence and reading in the package as the basis.
+If nothing is outside the lab range or the athlete's usual, write one item that says so and name the key measures.
 ### What it may mean
-Two to five bullets in plain English: what each finding may be related to (training load, recent hard sessions, under-
-fuelling and low energy availability, iron status, illness, hydration, time of day, fasting state, the lab's method),
-the main alternative explanation, and how the measures of different body systems fit together (for example a high CK with
-a high AST on the same date). Use "may be related to"; never diagnose.
+Two to four bullets: how the abnormal measures of different body systems fit together (for example a high CK with a high
+AST on the same date) and what they may mean for health and training. Use "may be related to"; never diagnose.
 ### What to raise with a doctor or re-test
 A short numbered list: each item names the measure, why, and when to re-test (and the "due_again" and "never_tested"
 lists where they matter).
@@ -143,11 +145,13 @@ explanations, and what measurement would tell them apart.
 ### Where they disagree
 Findings that point different ways (for example a personal best while recovery markers are poor) and what may explain it.
 If none, say so in one line.
-Health Flo findings take part in every integrated subheading like a pipeline (for example low ferritin with falling
-performance, high CK and AST with a hard training block, falling free T3 with low energy intake).
+Health Flo has its own spot in the integrated analysis (owner 2026-12-15 22:54Z): its findings take part in every
+integrated subheading like a pipeline (for example low ferritin with falling performance, high CK and AST with a hard
+training block, falling free T3 with low energy intake), and "What it means for the athlete now" always has a
+"Health Flo" group that says what the health findings mean together with the other pipelines.
 ### What it means for the athlete now
 Short bullets grouped under these labels, using only areas the evidence covers: Injury resistance, Recovery, Progression,
-Strength, Endurance, Health, Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
+Strength, Endurance, Health Flo (always, when the package has health results), Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
 ### What to check or re-test next
 A short, prioritised numbered list, each item tied to the finding it checks and the pipeline that re-tests it.
 
@@ -562,16 +566,27 @@ def _health_html(h: dict | None, text: str | None, placed: bool) -> str:
     elif placed:
         out.append('<p class="note">The AI text has no Health Flo section.</p>')
     words = {'act': "Worth a doctor's look", 'watch': 'Worth watching'}
-    rows = []
-    for m in h.get('attention') or []:
+    items = []
+    for i, m in enumerate(h.get('attention') or [], start=1):
         lab, usual, band = m.get('lab_range') or {}, m.get('athlete_usual') or {}, m.get('guideline') or {}
-        rows.append([esc(m['measure']), f'{render.num(m["latest"]["value"]) if not isinstance(m["latest"]["value"], str) else esc(m["latest"]["value"])} {esc(m["unit"])}',
-                     esc(m['latest']['date'] or ''), f'{render.range_text(lab.get("low"), lab.get("high"))} ({esc(lab.get("check", ""))})',
-                     (f'{render.num(usual.get("mean"))} ({render.range_text(usual.get("low"), usual.get("high"))}), z {render.num(usual.get("z"))}'
-                      if usual else 'not yet'), esc(band.get('band') or '-'), esc(words.get(m['attention'], ''))])
-    if rows:
-        out.append('<h3>Health measures that need attention</h3>' + render.table(
-            ['Measure', 'Latest', 'Date', 'Lab range', "Athlete's usual (P01, ±3 SD)", 'Guideline band', 'Attention'], rows))
+        v = m['latest']['value']
+        stat = [f'{esc(v) if isinstance(v, str) else render.num(v)} {esc(m["unit"])} on {esc(m["latest"]["date"] or "no date")}',
+                f'lab range {render.range_text(lab.get("low"), lab.get("high"))} ({esc(lab.get("check", ""))})']
+        if usual:
+            stat.append(f'athlete\'s usual {render.num(usual.get("mean"))} ({render.range_text(usual.get("low"), usual.get("high"))}), '
+                        f'z {render.num(usual.get("z"))}')
+        if band:
+            stat.append(f'guideline: {esc(band.get("band") or "")} ({esc(band.get("source") or "")})')
+        series = ', '.join(f'{esc(d or "?")}: {esc(x) if isinstance(x, str) else render.num(x)}' for d, x, _r in m.get('values_in_order') or [])
+        reading = m.get('reading') or ''
+        items.append(f'<li class="card"><p><b>{esc(m["measure"])}</b> <span class="tag {"up" if m["attention"] == "act" else ""}">'
+                     f'{esc(words.get(m["attention"], ""))}</span></p><p>{"; ".join(stat)}.</p>'
+                     f'<p class="note">Reports in order: {series}</p>'
+                     f'<p><b>In plain English:</b> {esc(m.get("plain") or "")}</p>'
+                     + (f'<details open><summary>What this result could mean (Health Flo reading, AI)</summary>{markdown_html(reading)}</details>'
+                        if reading else '') + '</li>')
+    if items:
+        out.append('<h3>Elevations and abnormalities, in plain English</h3><ol class="health-items">' + ''.join(items) + '</ol>')
     else:
         out.append('<p>Every health measure is inside the lab range and usual for this athlete.</p>')
     if h.get('usual'):

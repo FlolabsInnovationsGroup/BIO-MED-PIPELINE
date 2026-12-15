@@ -14,7 +14,7 @@ import json
 
 from . import evidence, research
 
-CHAT_VERSION = 'atlas-coach-chat/8'   # 8: Health Flo entry + health in Putting it all together
+CHAT_VERSION = 'atlas-coach-chat/9'   # 8: Health Flo entry; 9: Health Flo's own spot in Putting it all together (22:54Z)
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
 START = 'Start the briefing.'
@@ -98,11 +98,15 @@ Every answer is one JSON object:
   pipelines with pipeline_id "HF" and name "Health Flo": one finding per health measure in health.attention (outside the
   lab range or a guideline band first, then flagged against the athlete's usual), statistic with the value, date, lab
   range, guideline band and the athlete's usual where given; meaning in plain English with "may be related to" and, for
-  anything outside the lab range, that it is worth showing to the team doctor. If health.attention is empty, one entry
+  anything outside the lab range, that it is worth showing to the team doctor. Use each measure's plain sentence and
+  Health Flo reading in the package as the basis for the meaning. If health.attention is empty, one entry
   whose statistic starts "Nothing outside the lab range or the athlete's usual:".
 - together ("Putting it all together"): ONLY in the briefing, [] later. Three to six entries in the same format, each
   linking findings across pipelines AND Health Flo (weather and conditions, competition, performance, biomechanics,
-  recovery, check-in, nutrition, injury screening, EEG and health markers). statistic: the linked statistical findings with their pipelines and dates.
+  recovery, check-in, nutrition, injury screening, EEG and health markers). When the package has health results, at
+  least one entry is Health Flo's own spot (owner 2026-12-15 22:54Z): its statistic starts "Health Flo with" and names the
+  pipelines it is read with (for example "Health Flo with P04 and P05:"), and its meaning says in plain English what the
+  health findings mean together with the rest. statistic: the linked statistical findings with their pipelines and dates.
   meaning: what they mean together in plain English. Line up the dates first; only link findings measured close enough in
   time, and say when they are not.
 - options: exactly five, one per category in this order: training_protocol (the ideal training plan from these

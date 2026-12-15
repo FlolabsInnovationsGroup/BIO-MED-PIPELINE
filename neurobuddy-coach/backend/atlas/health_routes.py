@@ -413,6 +413,17 @@ def install(router, ns):
         for t in ('atlas_health_docs', 'atlas_health_profiles', 'atlas_health_explain', 'atlas_health_report_explain'):
             db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', athlete_ids)
 
+    def readings(db, athlete_id, out):
+        """metric_id -> the stored plain-English reading that matches the results as they are now."""
+        sex = _sex(out)
+        got = {}
+        for r in db.execute('SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,)):
+            m = out['markers'].get(r['metric_id'])
+            if m and r['input_hash'] == health.explain_hash(health.explain_input(m, sex)):
+                got[r['metric_id']] = r['text']
+        return got
+
+    ns.readings = readings
     ns.purge = purge
     ns.portal = portal
     ns.profile_of = profile_of

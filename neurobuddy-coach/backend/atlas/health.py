@@ -341,9 +341,11 @@ def explain_numbers_ok(text: str, data: dict) -> list[str]:
 AI_SECTION = 'atlas-health-ai/1'
 
 
-def _ai_marker(m: dict) -> dict:
+def _ai_marker(m: dict, reading: str = '') -> dict:
     L, p = m['latest'], m['personal'] or {}
     out = {'measure': m['name'], 'system': m['system'], 'unit': m['unit'], 'tier': m['tier'], 'attention': m['attention'],
+           'plain': m['plain'],                                   # the page's own sentence (no AI)
+           'reading': _strip_check(reading),                      # Health Flo's automatic plain-English reading (AI), if written
            'latest': {'date': L['date'], 'value': L['censored'] or L['value'], 'role': L['role']},
            'lab_range': {'low': L['lab_low'], 'high': L['lab_high'], 'check': lab_text(L['lab_flag'])},
            'values_in_order': [[s['date'], s['censored'] or s['value'], s['role']] for s in m['series']]}
@@ -358,8 +360,15 @@ def _ai_marker(m: dict) -> dict:
     return out
 
 
-def ai_section(portal: dict) -> dict | None:
-    """The Health Flo part of the AI evidence package, or None when the athlete has no health results."""
+def _strip_check(text: str) -> str:
+    import re
+    return re.sub(r'\n\n_Check: these numbers are not in the results.*?\._\s*$', '', text or '', flags=re.S).strip()
+
+
+def ai_section(portal: dict, readings: dict | None = None) -> dict | None:
+    """The Health Flo part of the AI evidence package, or None when the athlete has no health results. readings:
+    metric_id -> the automatic plain-English reading of that measure (owner 22:04Z), when written."""
+    readings = readings or {}
     ms = list(portal.get('markers', {}).values())
     if not ms:
         return None
@@ -375,7 +384,7 @@ def ai_section(portal: dict) -> dict | None:
                         for r in portal.get('reports', [])],
             'counts': {'measures': len(ms), 'worth_a_doctors_look': sum(1 for m in ms if m['attention'] == 'act'),
                        'worth_watching': sum(1 for m in ms if m['attention'] == 'watch'), 'usual': len(usual)},
-            'attention': [_ai_marker(m) for m in flagged],
+            'attention': [_ai_marker(m, readings.get(m['id'], '')) for m in flagged],
             'usual': [{'measure': m['name'], 'system': m['system'], 'value': m['latest']['censored'] or m['latest']['value'],
                        'unit': m['unit'], 'date': m['latest']['date']} for m in usual],
             'systems': [{'name': s['name'], 'status': s['status'], 'not_tested': s['counts']['missing']}
