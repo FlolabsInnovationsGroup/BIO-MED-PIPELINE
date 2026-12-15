@@ -258,7 +258,7 @@ def system_plain(name: str, ms: list[dict], counts: dict) -> str:
 
 
 # ------------------------------------------------------------------ the AI's plain-English explanation of one result
-EXPLAIN_VERSION = 'atlas-health-explain/1'
+EXPLAIN_VERSION = 'atlas-health-explain/2'   # 2: numbers rounded to 3 significant figures, general timing advice allowed
 EXPLAIN_SCHEMA = {'type': 'object', 'properties': {'explanation': {'type': 'string'}}, 'required': ['explanation'],
                   'additionalProperties': False}
 EXPLAIN_PROMPT = """You explain ONE health result of ONE athlete to a coach and the athlete, in plain English, inside Health Flo
@@ -274,16 +274,27 @@ Write 80 to 150 words, plain English, short paragraphs or 2 to 4 bullets:
 - what would help: a repeat test, a timing tip for the next draw, or a question to ask a doctor.
 Rules: "may be related to" wording only, never a diagnosis and never "you have". No statistics words (no z, SD, standard
 deviation, percentile). Use only the numbers given, written as given; never calculate new ones. If the result is outside
-the lab range or in a guideline band marked act, say plainly that it is worth discussing with a doctor. If the data are
+the lab range or in a guideline band marked act, say plainly that it is worth discussing with a doctor. General timing
+advice for the next test (hours, days or weeks) is allowed and is not a result. Refer to the athlete as "the athlete" or
+"they". If the data are
 SYNTHETIC, say once that they are test data and explain what the pattern would mean if it were real. No em dashes."""
+
+
+def _r3(v):
+    """3 significant figures, as the page shows them (the AI copies what it is given)."""
+    v = _f(v)
+    if v is None or v == 0:
+        return v
+    r = float(f'{v:.3g}')
+    return int(r) if r == int(r) and abs(r) >= 100 else r
 
 
 def explain_input(m: dict, sex: str = '') -> dict:
     return {'marker': m['name'], 'unit': m['unit'], 'what_it_measures': m['about'], 'athlete_sex': sex or 'not given',
-            'results': [{'date': p['date'], 'value': p['censored'] or p['value'], 'role': p['role'],
-                         'lab_range': [p['lab_low'], p['lab_high']], 'lab_range_check': lab_text(p['lab_flag']),
+            'results': [{'date': p['date'], 'value': p['censored'] or _r3(p['value']), 'role': p['role'],
+                         'lab_range': [_r3(p['lab_low']), _r3(p['lab_high'])], 'lab_range_check': lab_text(p['lab_flag']),
                          'calculated': p['derived'] or None} for p in m['series']],
-            'athletes_usual_range': ({'average': m['personal']['mean'], 'range': [m['personal']['low'], m['personal']['high']],
+            'athletes_usual_range': ({'average': _r3(m['personal']['mean']), 'range': [_r3(m['personal']['low']), _r3(m['personal']['high'])],
                                       'baseline_results': m['personal']['n'], 'reading': viz.size_words(m['personal']['z'])}
                                      if m['personal'] else 'not yet (needs 2 baselines and a test)'),
             'guideline_band': ({**m['band'], 'note': m['band_note']} if m['band'] else None),
@@ -319,7 +330,9 @@ def explain_numbers_ok(text: str, data: dict) -> list[str]:
             for x in v:
                 walk(x)
     walk(data)
-    return evidence.unmatched_against(text, known)
+    import re
+    timing = re.compile(r'\b\d+(?:\.\d+)?(?:\s*(?:to|-|–|or)\s*\d+(?:\.\d+)?)?\s*(?:hours?|h|days?|weeks?|months?)\b', re.I)
+    return evidence.unmatched_against(timing.sub('', text), known)   # "repeat in 4 to 8 weeks" is advice, not a result
 
 
 # ---- Advanced Analysis Buddy (owner 2026-12-15 21:06Z): "The thorough AI analysis of health flo and its inclusion with
