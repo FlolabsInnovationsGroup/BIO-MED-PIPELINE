@@ -20,18 +20,29 @@ from typing import Any, Callable, Sequence
 from . import __version__
 from .interactive_views import heatmap_html, sleep_replay
 
-MIN_BASELINE_RECORDINGS = 3
+# Owner rule (2026-12-05): at least 2 baselines, no upper limit. Applied to oddball and sleep first (2026-12-11) and to
+# every task family on 2026-12-13 (statistics review: motor and unspecified still asked for 3).
+MIN_BASELINE_RECORDINGS = 2
 ODDBALL_MIN_BASELINE_RECORDINGS = 2
-ABNORMAL_Z = 3.0  # Strictly MORE than 3 SD; exactly 3 is Within range.
+TWO_BASELINE_FAMILIES = ('oddball', 'sleep')
+# Owner decision 2026-12-11: flag at 3 SD OR MORE (|z| >= 3), the same edge as the Atlas baseline (P01, P03-P11).
+ABNORMAL_Z = 3.0
+# Sleep band powers are compared on ln(value), as P05 Sleep study does (band power is right-skewed); the reference
+# value and range are given back in uV² (geometric mean, exp(mean ± k·SD)).
+LOG_METRIC_MARKERS = ('.stage_bandpower_uv2.',)
+
+
+def metric_transform(path: str) -> str | None:
+    return 'log' if any(m in path for m in LOG_METRIC_MARKERS) else None
 
 
 def baseline_minimum(task_family: str | None) -> int:
     """How many baseline recordings a longitudinal comparison requires.
 
-    Oddball sample SD is defined with two baselines. Sleep, motor, unspecified,
-    and every other family stay at three. This does not invent a baseline.
+    Every task family needs two baselines (sample SD defined; owner rule 2026-12-05,
+    applied to all families 2026-12-13). This does not invent a baseline.
     """
-    if str(task_family or '').strip().lower() == 'oddball':
+    if str(task_family or '').strip().lower() in TWO_BASELINE_FAMILIES:
         return ODDBALL_MIN_BASELINE_RECORDINGS
     return MIN_BASELINE_RECORDINGS
 
@@ -52,13 +63,18 @@ def _required_baseline_count(baseline_reports: Sequence[dict], test_report: dict
     return max(minimum_baselines, required)
 
 
+def recording_date(report: dict) -> str | None:
+    d = str((report.get('recording') or {}).get('recording_date') or '')[:10]
+    return d if len(d) == 10 and d >= '1990-01-01' else None
+
+
 def deviation_flag(z: float | None, threshold: float = ABNORMAL_Z) -> str | None:
-    """Elevated or low only when the test is more than `threshold` SD from the baseline mean."""
+    """Elevated or low when the test is `threshold` SD or more from the baseline mean (owner, 2026-12-11)."""
     if not _number(z):
         return None
-    if z > threshold:
+    if z >= threshold:
         return 'elevated'
-    if z < -threshold:
+    if z <= -threshold:
         return 'low'
     return None
 
@@ -179,6 +195,9 @@ def _protocol_issues(base: dict, test: dict) -> list[str]:
 
 def metric_unit(path: str) -> str:
     name = path.rsplit('.', 1)[-1].lower()
+    if '.stage_bandpower_uv2.' in path: return 'µV²'
+    if name == 'stage_shifts_per_h': return 'per h'
+    if name in ('spindle_density_n2', 'sw_density_n3'): return 'per min'
     if name.endswith(('_relative', '_ratio', '_fraction', '_rate')):
         return 'ratio'
     if 'latency_ms' in name or name.endswith('_ms'): return 'ms'
@@ -206,6 +225,11 @@ def build_comparison(baseline_reports: Sequence[dict], test_report: dict,
     """
     if not math.isfinite(z_threshold) or z_threshold <= 0:
         raise ComparisonError('The z-score threshold must be a positive finite number.')
+    # A baseline is an EARLIER recording (statistics review 2026-12-13, same rule as the Atlas runner): one whose
+    # header date is after the test's is left out. Undated or anonymised files (EDF 1985 placeholder) are kept.
+    test_day = recording_date(test_report)
+    later = [r for r in baseline_reports if test_day and recording_date(r) and recording_date(r) > test_day]
+    baseline_reports = [r for r in baseline_reports if r not in later]
     all_reports = list(baseline_reports) + [test_report]
     for n, report in enumerate(all_reports):
         if report.get('processing_status') != 'COMPLETE':
@@ -222,7 +246,8 @@ def build_comparison(baseline_reports: Sequence[dict], test_report: dict,
         raise ComparisonError('Incompatible EEG recordings: ' + '; '.join(sorted(set(issues))))
     required = _required_baseline_count(baseline_reports, test_report, minimum_baselines)
     if len(baseline_reports) < required:
-        raise ComparisonError(f'At least {required} distinct baseline recordings are required.')
+        raise ComparisonError(f'At least {required} distinct baseline recordings are required'
+                              + (f' ({len(later)} recorded after the test were left out).' if later else '.'))
 
     baseline_maps=[scalar_metrics(r) for r in baseline_reports]
     testing_map=scalar_metrics(test_report)
@@ -233,12 +258,16 @@ def build_comparison(baseline_reports: Sequence[dict], test_report: dict,
     longitudinal=[];comparison=[]
     for key in union_keys:
         values=[m[key] for m in baseline_maps if key in m]
-        valid_baseline=len(values)==len(baseline_maps)
-        mean=statistics.mean(values) if valid_baseline else None
-        sd=statistics.stdev(values) if valid_baseline and len(values)>=2 else None
+        transform=metric_transform(key)
+        valid_baseline=len(values)==len(baseline_maps) and (transform!='log' or all(v>0 for v in values))
+        fwd=(lambda v:math.log(v)) if transform=='log' else (lambda v:v)
+        inv=math.exp if transform=='log' else (lambda v:v)
+        tmean=statistics.mean(fwd(v) for v in values) if valid_baseline else None
+        sd=statistics.stdev([fwd(v) for v in values]) if valid_baseline and len(values)>=2 else None
+        mean=inv(tmean) if tmean is not None else None
         unit=metric_unit(key)
-        cv=(100*sd/abs(mean) if sd is not None and mean is not None and mean!=0 else None)
-        baseline_row={'metric':key, 'unit':unit, 'n':len(values),
+        cv=(100*sd/abs(mean) if transform is None and sd is not None and mean is not None and mean!=0 else None)
+        baseline_row={'metric':key, 'unit':unit, 'n':len(values),'transform':transform,
                       'mean':mean, 'sd':sd, 'cv_percent':cv,
                       'baseline_values':values if valid_baseline else None,
                       'status':'COMPLETE' if valid_baseline else 'MISSING_BASELINE_METRIC'}
@@ -254,18 +283,21 @@ def build_comparison(baseline_reports: Sequence[dict], test_report: dict,
             status='Not comparable';reason='Fewer than 2 baseline values, sample SD is undefined'
         elif sd == 0:
             status='Not comparable';reason='Zero baseline SD, z-score undefined even if test equals baseline mean'
+        elif transform=='log' and x<=0:
+            status='Not comparable';reason='Non-positive value cannot be log-transformed'
         else:
-            z=(x-mean)/sd
+            z=(fwd(x)-tmean)/sd
             flag=deviation_flag(z, z_threshold)
             status='Abnormal' if flag else 'Within range'
-            reason=('Test outside ±3 sample SD of baseline' if status=='Abnormal' else
+            reason=('Test at or beyond ±3 sample SD of baseline' if status=='Abnormal' else
                     'Test within ±3 sample SD of baseline') if z_threshold == 3 else (
-                    f'Test outside ±{z_threshold:g} SD' if status=='Abnormal' else f'Test within ±{z_threshold:g} SD')
+                    f'Test at or beyond ±{z_threshold:g} SD' if status=='Abnormal' else f'Test within ±{z_threshold:g} SD')
+            if transform=='log': reason+=' (on the log scale)'
         comparison.append({'metric':key,'unit':unit,'baseline_n':len(values),
                            'baseline_mean':mean,'baseline_sd':sd, 'cv_percent':cv,
-                           'test_value':x,'z_score':z,'flag':flag,
-                           'lower_bound':mean-z_threshold*sd if sd is not None else None,
-                           'upper_bound':mean+z_threshold*sd if sd is not None else None,
+                           'test_value':x,'z_score':z,'flag':flag,'transform':transform,
+                           'lower_bound':inv(tmean-z_threshold*sd) if sd is not None else None,
+                           'upper_bound':inv(tmean+z_threshold*sd) if sd is not None else None,
                            'status':status,'reason':reason})
     now=datetime.now(timezone.utc).isoformat()
     meta={'schema_version':'1.0.0','created_utc':now,'pipeline_version':test_report.get('pipeline_version'),
@@ -275,13 +307,15 @@ def build_comparison(baseline_reports: Sequence[dict], test_report: dict,
           'test_report_id':test_report['report_id'],
           'baseline_recording_count':len(baseline_reports),
           'method':'arithmetic mean and sample SD (ddof=1) across per-recording scalar metrics',
+          'excluded_after_test':[{'report_id':r.get('report_id'),'recording_date':recording_date(r),
+                                  'reason':f'recorded after the test ({test_day}); a baseline must come before the test'} for r in later],
           'provenance':{'baseline_signal_sha256':digests[:-1],'test_signal_sha256':digests[-1]},
           'cautions':['The sample SD from these baseline sessions is unstable; these flags are within-athlete statistical deviations, not clinical abnormalities.',
                       'Only identically named channel/condition metrics are compared.',
                       'Different experimental protocols, electrode references, artifacts and recording times may affect interpretation. Reference and montage compatibility cannot be fully verified from current report metadata.']}
     longitudinal_result={**meta,'report_type':'longitudinal_baseline', 'metrics':longitudinal}
     compare_result={**meta,'report_type':'test_vs_longitudinal_baseline',
-                    'z_threshold':z_threshold,'abnormal_rule':'abs(z) > threshold',
+                    'z_threshold':z_threshold,'abnormal_rule':'abs(z) >= threshold',
                     'metrics':comparison,'summary':{
                        'total':len(comparison),'within_range':sum(r['status']=='Within range' for r in comparison),
                        'abnormal':sum(r['status']=='Abnormal' for r in comparison),
@@ -324,7 +358,7 @@ def _table(rows: list[dict], keys: list[str]) -> str:
 
 _COMPARATIVE_CSS = '''
 :root{font:14px/1.5 system-ui,-apple-system,sans-serif;color:#e8f2f7;background:#081c2a}
-body{margin:0;min-height:100vh;background:#081c2a url("/v2/assets/cyber-neuron.png") center/cover no-repeat fixed}
+body{margin:0;min-height:100vh;background:#081c2a url("/v2/assets/atlas-hand-logo.png") center/min(70vmin,640px) no-repeat fixed}
 body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:rgba(8,28,42,.66)}
 main{position:relative;z-index:1;max-width:1350px;margin:auto;padding:30px 20px}h1{font-size:28px}h2{font-size:19px}
 details{background:rgba(16,44,62,.9);border:1px solid #24465a;border-radius:12px;padding:18px;margin:18px 0}
@@ -364,7 +398,7 @@ def publish_comparison_pages(output: Path, results, test_report: dict, comp: dic
     (basedir/'longitudinal.html').write_text(_html_doc('Neuro-buddy Longitudinal Baseline',
         longitudinal_note+comp_table),encoding='utf-8')
     (output/'comparative_analysis.html').write_text(_html_doc('Neuro-buddy Comparative Analysis',
-        f'<p class="muted">Flagged Elevated or Low only when |z| &gt; {z_threshold:g}. Exactly {z_threshold:g} SD stays within range. Numerical table remains authoritative.</p>{heatmap_html(comp)}{comp_table}'),encoding='utf-8')
+        f'<p class="muted">Flagged Elevated or Low when |z| &ge; {z_threshold:g} (exactly {z_threshold:g} SD is flagged). Numerical table remains authoritative.</p>{heatmap_html(comp)}{comp_table}'),encoding='utf-8')
     baseline_links=''.join(f'<p>Baseline {i}: <a href="{html.escape(str((p/"report.html").relative_to(output)),quote=True)}">Open full EEG report</a> · <a href="{html.escape(str((p/"report.json").relative_to(output)),quote=True)}">JSON</a></p>'
                            for i,(_,p) in enumerate(results,1))
     baseline_replays=''.join(sleep_replay(r, f'nb-baseline-sleep-{i}') for i,(r,_) in enumerate(results,1))
@@ -377,7 +411,7 @@ def publish_comparison_pages(output: Path, results, test_report: dict, comp: dic
 <details open><summary>TEST EEG</summary><p><a href="test/report.html">Open complete single-EEG report with statistics, graphs and Brain Activity Player</a> · <a href="test/report.json">JSON</a></p>
 <p>Test file: {html.escape(str(test_report.get('recording',{}).get('file','unknown')))}</p>
 <p>Task: {html.escape(str(comp['task_family']))} · Single-EEG status: {html.escape(str(test_report.get('processing_status')))}</p>{test_replay}</details>
-<details open><summary>COMPARATIVE ANALYSIS</summary><p class="muted">Baseline mean, sample SD, test value, and Z-score. Status is Abnormal or Within range. Elevated or Low only when the test is more than {z_threshold:g} SD above or below the baseline mean. Exactly {z_threshold:g} SD stays within range. SD=0 and fewer than 2 baselines are not comparable.</p>
+<details open><summary>COMPARATIVE ANALYSIS</summary><p class="muted">Baseline mean, sample SD, test value, and Z-score. Status is Abnormal or Within range. Elevated or Low when the test is {z_threshold:g} SD or more above or below the baseline mean. Sleep band powers are compared on the log scale. SD=0 and fewer than 2 baselines are not comparable.</p>
 <p><a href="comparative_analysis.json">Comparison JSON</a> · <a href="comparative_analysis.csv">CSV</a></p>{heatmap_html(comp,'nb-athlete-heatmap')}{comp_table}</details>
 <p class="muted small">Longitudinal SD estimated from {len(results)} sessions; a handful of sessions leaves that estimate unstable. Match task protocol, montage, sampling frequency, and preprocessing.</p>''')
     (output/'athlete_report.html').write_text(page,encoding='utf-8')

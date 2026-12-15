@@ -1,4 +1,4 @@
-"""Oddball longitudinal jobs accept two baselines. Other families still need three."""
+"""Every task family accepts two baselines (owner rule 2026-12-05, all families since 2026-12-13); one is refused."""
 import importlib.util
 import io
 import json
@@ -37,14 +37,33 @@ def test_two_oddball_baselines_keep_the_sample_sd_z_score():
     assert sd > 0
 
 
-def test_two_baselines_still_refused_for_other_families():
-    families = (('SLEEP', 'scored_sleep'), ('MOTOR', 'imagery'), ('GENERAL', None))
+def test_two_baselines_accepted_and_one_refused_for_other_families():
+    families = (('MOTOR', 'imagery'), ('GENERAL', None))
     for family, subtype in families:
         baselines = [fake_report(1, 10, fam=family, subtype=subtype),
                      fake_report(2, 14, fam=family, subtype=subtype)]
         test = fake_report(3, 18, fam=family, subtype=subtype)
-        with pytest.raises(ComparisonError, match='At least 3 distinct baseline'):
-            build_comparison(baselines, test)
+        _, comp = build_comparison(baselines, test)
+        assert all(r['baseline_n'] == 2 for r in comp['metrics'] if r['status'] != 'Not comparable')
+        with pytest.raises(ComparisonError, match='At least 2 distinct baseline'):
+            build_comparison(baselines[:1], test)
+
+
+def test_baseline_recorded_after_the_test_is_left_out():
+    def dated(r, d):
+        r['recording']['recording_date'] = d
+        return r
+    family = ('MOTOR', 'imagery')
+    b = [dated(fake_report(i, v, fam=family[0], subtype=family[1]), d)
+         for i, v, d in ((1, 10, '2026-11-01'), (2, 14, '2026-11-08'), (4, 40, '2026-12-20'))]
+    test = dated(fake_report(3, 18, fam=family[0], subtype=family[1]), '2026-12-01')
+    _, comp = build_comparison(b, test)
+    assert [e['recording_date'] for e in comp['excluded_after_test']] == ['2026-12-20']
+    row = next(r for r in comp['metrics'] if r['metric'] == 'shared.channel.C3.alpha_power')
+    assert row['baseline_n'] == 2 and row['baseline_mean'] == 12
+    # an anonymised EDF date (1985) is unknown, so that baseline is kept
+    b[2]['recording']['recording_date'] = '1985-01-01'
+    assert build_comparison(b, test)[1]['excluded_after_test'] == []
 
 
 def test_mixed_family_is_not_accepted_as_oddball():
@@ -74,7 +93,7 @@ def _await_job(client, job_id, timeout=20):
     raise AssertionError('Job did not finish')
 
 
-def test_oddball_job_with_two_baselines_is_accepted_and_other_jobs_are_refused(tmp_path, monkeypatch):
+def test_two_baseline_job_is_accepted_and_one_baseline_job_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv('NEUROBUDDY_DATA_DIR', str(tmp_path / 'storage'))
     sys.modules.pop('backend.app', None)
     backend = __import__('backend.app', fromlist=['app'])
@@ -105,7 +124,7 @@ def test_oddball_job_with_two_baselines_is_accepted_and_other_jobs_are_refused(t
     accepted = client.post('/api/v2/shelf-jobs', json={'mode': 'athlete', 'target_id': athlete['id'], 'task_type': 'oddball'})
     assert accepted.status_code == 202, accepted.text
 
-    for task in ('sleep', 'motor', 'unspecified'):
+    for task in ('motor', 'unspecified'):          # every family accepts 2 since 2026-12-13; 1 is refused
         team = client.post('/api/v2/shelf-teams', json={'name': task}).json()
         person = client.post(
             f"/api/v2/shelf-teams/{team['id']}/athletes?task_type={task}",
@@ -114,11 +133,10 @@ def test_oddball_job_with_two_baselines_is_accepted_and_other_jobs_are_refused(t
         own = next(a for t in client.get('/api/v2/shelf-library').json()['teams'] if t['id'] == team['id'] for a in t['athletes'])
         slots = own['shelves']
         _upload(client, slots[0]['id'], 'run-1.fif')
-        _upload(client, slots[1]['id'], 'run-2.fif')
         _upload(client, slots[3]['id'], 'test.fif')
         response = client.post('/api/v2/shelf-jobs', json={'mode': 'athlete', 'target_id': person['id'], 'task_type': task})
         assert response.status_code == 422, response.text
-        assert '3' in response.json()['detail']
+        assert '2' in response.json()['detail']
         assert task in response.json()['detail']
 
     finished = _await_job(client, accepted.json()['id'])

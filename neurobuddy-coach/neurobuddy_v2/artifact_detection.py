@@ -7,7 +7,6 @@ identical boundaries. No claim of calibrated probabilities or artifact causes.
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from collections import defaultdict
 import math
 import numpy as np
 from scipy import signal

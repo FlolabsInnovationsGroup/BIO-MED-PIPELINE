@@ -1,0 +1,6 @@
+# TEMPLATE: Atlas skin conductance template (P06 EDA). Header and documentation only: add your samples below the header.
+# fs_hz: 4
+# test_date: YYYY-MM-DD
+# condition: seated rest, 5 min
+# Column: eda_us = skin conductance in microsiemens. An Empatica E4 EDA.csv can be uploaded as exported instead.
+eda_us

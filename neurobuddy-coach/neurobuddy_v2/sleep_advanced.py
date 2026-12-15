@@ -74,7 +74,7 @@ def _eeg_candidates(raw):
     """Select EEG, not an EOG/ECG/EMG channel mislabeled as EEG."""
     names = []
     for ch, typ in zip(raw.ch_names, raw.get_channel_types()):
-        if typ != 'eeg' or re.search(r'(?i)EOG|EMG|ECG|EKG|CHIN|AIR|RESP|FLOW|OXY', ch):
+        if typ != 'eeg' or re.search(r'(?i)EOG|EMG|ECG|EKG|CHIN|AIR|RESP|FLOW|OXY|TEMP|EVENT|MARK|SAO2|SPO2|PLETH|POS|LIGHT', ch):
             continue
         names.append(ch)
     def rank(name):

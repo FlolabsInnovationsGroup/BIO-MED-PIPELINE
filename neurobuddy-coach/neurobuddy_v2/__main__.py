@@ -19,14 +19,14 @@ def main():
     parser.add_argument('--mains-frequency',type=int,choices=(50,60),default=60,
                         help='Set recorded power-grid frequency explicitly, default 60 Hz.')
     comparison=parser.add_argument_group('Athlete comparative mode')
-    comparison.add_argument('--baseline',nargs='+',type=Path,help='At least three distinct baseline EEG .set files')
+    comparison.add_argument('--baseline',nargs='+',type=Path,help='At least two distinct baseline EEG .set files')
     comparison.add_argument('--test',type=Path,help='Testing EEG .set file')
     comparison.add_argument('--compare-manifest',type=Path,help='Frontend Team/Athlete JSON manifest')
     comparison.add_argument('--team-manifest',type=Path,help='Frontend batch manifest containing multiple athlete comparisons')
     comparison.add_argument('--team',type=str,help='Team ID for comparative mode')
     comparison.add_argument('--athlete',type=str,help='Athlete ID for comparative mode')
     comparison.add_argument('--z-threshold',type=float,default=3.0,
-                            help='Abnormal when absolute z-score is strictly above this value (default 3.0)')
+                            help='Abnormal when absolute z-score is at or above this value (default 3.0)')
     args=parser.parse_args()
     if args.chunk_seconds<12 or args.player_frames<2 or (args.large_threshold_mb is not None and args.large_threshold_mb<0):
         parser.error('chunk-seconds >=12, player-frames >=2, large-threshold-mb >=0 required')

@@ -4,33 +4,441 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1020">
-  <title>Neurobuddy | Coach EEG Atlas Shelf Workspace v0.3.1</title>
-  <link rel="icon" href="v2/assets/cyber-neuron.png" type="image/png">
+  <title>Human Performance Intelligence</title>
+  <link rel="icon" href="v2/assets/atlas-hand-logo.png" type="image/png">
   <link rel="stylesheet" href="v2/styles.css">
+  <link rel="stylesheet" href="v2/atlas.css">
+  <link rel="stylesheet" href="v2/brain3d.css">
   <script defer src="v2/shelf-ui.js"></script>
-  <script defer src="v2/app.js"></script>
+  <script src="v2/coach-gate.js"></script>
+<script defer src="v2/app.js"></script>
+  <script defer src="v2/atlas.js"></script>
+  <script defer src="v2/brain3d.js"></script>
+  <script type="module" src="v2/anatomy3d.js"></script>
+  <link rel="stylesheet" href="v2/body3d.css">
+  <link rel="stylesheet" href="v2/schedule.css">
+  <script defer src="v2/schedule.js"></script>
+  <script type="module" src="v2/body3d.js"></script>
 </head>
 <body>
+  <!-- Entry (owner 2026-12-09): coach dashboard or athlete Atlas. No login (owner decision): a choice, not an account. -->
+  <div id="entry" class="entry" role="dialog" aria-modal="true" aria-labelledby="entry-title" hidden>
+    <div class="entry-card">
+      <div class="entry-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="56" height="56"><div><div class="eyebrow">FLOLABS</div><h1 id="entry-title">Human Performance Intelligence</h1></div></div>
+      <div id="entry-choose">
+        <p>How are you using Human Performance Intelligence?</p>
+        <div class="entry-options">
+          <button type="button" class="entry-option" data-entry="coach"><strong>Enter as coach</strong><small>Then choose a buddy: Bio-Med Buddy, 3D Analysis Buddy, Scheduling Buddy or Health Flo.</small></button>
+          <button type="button" class="entry-option" data-entry="athlete"><strong>Enter as athlete</strong><small>Join your team with the team ID from your coach, then send your files from your own Atlas.</small></button>
+        </div>
+      </div>
+      <!-- Owner 2026-12-15 07:30Z: "Enter as coach" leads to the buddies as big buttons like Enter as coach / athlete, not tabs at the top. -->
+      <div id="entry-buddies" hidden>
+        <p>Which buddy do you want to open?</p>
+        <div class="entry-options entry-buddy-options">
+          <button type="button" class="entry-option" data-buddy="biomed"><strong>Bio-Med Buddy</strong><small>Input, Reports, AI Analysis and Architecture: every pipeline for your teams and athletes.</small></button>
+          <button type="button" class="entry-option" data-buddy="body"><strong>3D Analysis Buddy</strong><small>The 3D body with its folders, organs and explanation windows.</small></button>
+          <button type="button" class="entry-option" data-buddy="schedule"><strong>Scheduling Buddy</strong><small>Each athlete's training calendar, written from the AI report. Edit it yourself or with the AI chat.</small></button>
+          <button type="button" class="entry-option" data-buddy="health"><strong>Health Flo</strong><small>Coming next.</small></button>
+        </div>
+        <div class="actions"><button type="button" class="secondary-button" data-entry="back">Back</button></div>
+      </div>
+      <div id="entry-athlete" hidden>
+        <div id="entry-mine"></div>
+        <form id="entry-join" class="entry-join" autocomplete="off">
+          <h2>Join a team</h2>
+          <p>Type the team ID your coach gave you and your name. You are added to the team and get your own Atlas, with your coach's instructions in it.</p>
+          <label class="field">Team ID<input id="entry-code" name="code" required maxlength="20" placeholder="ABCD-2345" autocapitalize="characters" spellcheck="false"></label>
+          <label class="field">Your name<input id="entry-name" name="name" required maxlength="80" placeholder="First and last name"></label>
+          <label class="field">Your email (optional, so your coach can write to you)<input id="entry-email" name="email" type="email" maxlength="254" placeholder="you@example.com"></label>
+          <p id="entry-status" class="helper" role="status" aria-live="polite"></p>
+          <div class="actions"><button type="submit" class="primary-button">Join the team</button><button type="button" class="secondary-button" data-entry="back">Back</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
   <div class="app">
     <aside class="sidebar" aria-label="Application navigation">
-      <div class="brand"><figure class="nb-neuron" aria-label="Biomechanical neuron illustration"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/cyber-neuron.png" alt="A detailed neuron fused with chrome robotic armor, glowing red conduits, myelinated axon, and dendritic branches" width="1448" height="1086"><span class="nb-neuron__signal" aria-hidden="true"></span><span class="nb-neuron__gloss" aria-hidden="true"></span></div></figure><div><strong>Neuro-buddy</strong><small>COACH EEG ATLAS · 0.7.1</small></div></div>
+      <div class="brand"><figure class="nb-neuron" aria-label="Bio-Med Buddy logo"><div class="nb-neuron__stage"><img class="nb-neuron__image" src="v2/assets/atlas-hand-logo.png" alt="Cyan hand logo" width="512" height="512"></div></figure><div><strong>Bio-Med Buddy</strong><small>PIPELINES · REPORTS · AI</small></div></div>
       <div class="nav-label">WORKSPACE</div>
       <nav class="nav" aria-label="Main">
-        <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Dataset Library</button>
-        <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
-        <button type="button" data-tab="advanced" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/cyber-neuron.png" alt=""></span> Advanced Analysis</button>
+        <button type="button" data-view="intake" class="nav-button active"><span aria-hidden="true">✚</span> Input</button>
+        <button type="button" data-view="reports" class="nav-button"><span aria-hidden="true">▤</span> Reports <span id="atlas-pending" class="nav-count" hidden>0</span></button>
+        <button type="button" data-view="ai" class="nav-button"><span aria-hidden="true">✦</span> AI Analysis</button>
+        <button type="button" data-view="architecture" class="nav-button"><span aria-hidden="true">◇</span> Architecture</button>
       </nav>
-      <div class="sidebar-player">
-        <div class="nav-label">WALKTHROUGH</div>
-        <video id="walkthrough-player" controls preload="metadata" playsinline src="v2/videos/all-tests.mp4"></video>
-        <small id="walkthrough-label">Oddball, motor imagery, then sleep</small>
-      </div>
+      <button type="button" class="secondary-button small-btn entry-switch" data-entry="switch" title="Choose coach or athlete again">Coach view · switch</button>
       <div class="sidebar-bottom"><div class="online-dot" id="online-dot"></div><div><strong id="server-status">Checking server</strong><small>Local research workspace</small></div></div>
     </aside>
 
     <main class="main">
+      <!-- Header (owner 2026-12-15 07:30Z): no buddy tabs up here. The buddies are big buttons on the entry card
+           (#entry-buddies); "All buddies" opens that card again. -->
+      <div class="buddy-bar">
+        <div class="buddy-brand"><img src="v2/assets/atlas-hand-logo.png" alt="" width="30" height="30"><div><strong>Human Performance Intelligence</strong><small id="buddy-current">BIO-MED BUDDY</small></div></div>
+        <button type="button" class="secondary-button small-btn buddy-all" data-entry="buddies" title="Choose another buddy">All buddies</button>
+        <button type="button" class="secondary-button small-btn buddy-switch" data-entry="switch" title="Choose coach or athlete again">Coach · switch</button>
+      </div>
       <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
-      <section id="view-library" class="view">
+      <div id="eeg-subnav" class="atlas-crumbbar" hidden>
+        <nav class="atlas-crumbs" aria-label="Breadcrumb"><a href="#atlas">Bio-Med Buddy</a><span aria-hidden="true">/</span><a href="#pipeline/P02">P02 Neural &amp; cognitive</a><span aria-hidden="true">/</span><strong>EEG (Neuro-Buddy)</strong></nav>
+        <div class="atlas-subtabs" role="group" aria-label="EEG workspace">
+          <button type="button" data-tab="library" class="nav-button active"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Dataset Library</button>
+          <button type="button" data-tab="analysis" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Analysis <span id="job-count" class="nav-count">0</span></button>
+          <button type="button" data-tab="advanced" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> Advanced Analysis</button>
+          <button type="button" data-tab="brain" class="nav-button"><span class="nb-tab-icon" aria-hidden="true"><img src="v2/assets/atlas-hand-logo.png" alt=""></span> 3D Brain</button>
+        </div>
+      </div>
+
+      <section id="view-atlas" class="view atlas-view">
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY</div><h1>Bio-Med Buddy</h1><p>Eleven pipelines share one directory of teams and athletes, one report index and one AI analysis. Open a pipeline to import data and process it. Neuro-Buddy EEG is pipeline P02.</p></div><div class="intake-cta"><a class="primary-button" href="#intake">✚ Guided intake: fill every pipeline in one chat</a><span class="header-chip"><span class="online-dot"></span><span id="atlas-summary">Loading pipelines</span></span></div></header>
+        <div class="atlas-legend" aria-label="Sub-pipeline status legend"><span class="atlas-module atlas-implemented">Real data and calculations</span><span class="atlas-module atlas-fixture">Calculations ready, synthetic fixture data only</span><span class="atlas-module atlas-reference">Reference to another pipeline (not recalculated)</span><span class="atlas-module atlas-planned">Planned</span></div>
+        <div id="atlas-grid" class="atlas-grid" aria-live="polite"><div class="empty">Loading pipelines…</div></div>
+      </section>
+
+      <section id="view-intake" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). When files arrive, press Connector and Import: every pipeline runs, then the AI report. New files later (a new test round) are imported the same way, from the athlete's or the team's conversation. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
+        <div class="intake-layout">
+          <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
+          <section class="panel intake-chat" aria-label="Guided intake conversation">
+            <div class="intake-scroll" id="intake-scroll"><div class="intake-log" id="intake-log" aria-live="polite"></div><div class="intake-ask" id="intake-ask"></div></div>
+            <form class="intake-form" id="intake-form" autocomplete="off" hidden><input id="intake-input" maxlength="300" aria-label="Your answer"><button type="submit" class="primary-button" id="intake-send">Send</button></form>
+            <div class="intake-actions" id="intake-actions"></div>
+            <div class="intake-panel" id="intake-panel"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-pipeline" class="view atlas-view" hidden>
+        <div class="atlas-crumbbar"><nav class="atlas-crumbs" aria-label="Breadcrumb" id="pipeline-crumbs"></nav></div>
+        <header class="page-header"><div><div class="eyebrow" id="pipeline-eyebrow">PIPELINE</div><h1 id="pipeline-title">Pipeline</h1><p id="pipeline-scope"></p></div>
+          <label class="field atlas-inline-field">Process this part<select id="module-select"></select></label></header>
+        <div id="pipeline-sources" class="atlas-sources" aria-label="Data sources for this sub-pipeline"></div>
+        <section id="pipeline-reports" class="panel rw-panel" aria-label="Reports from this pipeline" hidden></section>
+        <div id="pipeline-planned" class="panel" hidden></div>
+        <div id="pipeline-workspace" class="workspace-grid">
+          <section class="panel library-panel" aria-labelledby="atlas-dir-title">
+            <div class="panel-title"><div><div class="eyebrow">SHARED DIRECTORY · EVERY PART OF THIS PIPELINE</div><h2 id="atlas-dir-title">Teams &amp; Athletes</h2></div>
+              <div class="library-panel-actions"><button type="button" id="atlas-add-team" class="primary-button small-btn">+ Team</button><input id="atlas-search" class="search-field" type="search" placeholder="Search teams, athletes, shelves" aria-label="Search directory"></div></div>
+            <div id="atlas-tree" class="tree" aria-live="polite"></div>
+          </section>
+          <section class="panel processing-panel" aria-labelledby="atlas-proc-title">
+            <div class="eyebrow">PROCESSING WORKSPACE</div>
+            <h2 id="atlas-proc-title">Processing</h2>
+            <label class="field">Processing mode<select id="atlas-mode"><option value="single">Process Single Dataset</option><option value="athlete">Test Athlete (testing vs own baseline)</option><option value="team">Test Team (each athlete independently)</option></select></label>
+            <div id="atlas-settings" class="atlas-settings"></div>
+            <div id="atlas-drop" class="drop-zone" tabindex="0" role="group" aria-label="Processing selection. Use Select on a shelf, athlete or team as a keyboard alternative."><span class="atlas-drop-icon" aria-hidden="true">⇩</span><strong id="atlas-drop-title">Drop a shelf, athlete or team here</strong><p id="atlas-drop-details">Or use Select in the directory. Compatibility is checked by the server before Run is enabled.</p></div>
+            <div id="atlas-validation" class="atlas-validation" aria-live="polite"></div>
+            <button type="button" class="primary-button wide" id="atlas-run" disabled>Run pipeline</button>
+            <div id="atlas-progress" class="atlas-progress" aria-live="polite"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-reports" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / REPORTS</div><h1>Reports</h1><p>Every completed HTML report, filed automatically under its team, athlete, pipeline and sub-pipeline.</p></div>
+          <div class="atlas-filters"><label class="field">Pipeline<select id="report-filter-pipeline"><option value="">All pipelines</option></select></label><label class="field">Type<select id="report-filter-role"><option value="">All</option><option value="comparison">Comparison</option><option value="descriptive">Single / descriptive</option><option value="ai">AI analysis</option></select></label><label class="field atlas-check"><input type="checkbox" id="report-filter-history"> Show earlier revisions</label></div></header>
+        <div id="atlas-jobs" class="atlas-jobs" hidden></div>
+        <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">REPORT DIRECTORY</div><h2>Team → Athlete → Pipeline</h2><div id="reports-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
+          <section class="panel report-panel"><div id="report-preview" class="report"><div class="empty">Select a report to preview the original HTML.</div></div></section></div>
+      </section>
+
+      <!-- Statistics chatbot beside the Reports tab (owner 2026-12-12 23:07Z). The Reports tab itself is unchanged. -->
+      <button type="button" class="rc-tab" id="rc-tab" hidden aria-expanded="false" aria-controls="rc-side">📊 Statistics chat<span id="rc-tab-version"></span></button>
+      <aside class="rc-side" id="rc-side" hidden aria-labelledby="rc-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="rc-chat-title">Statistics chat</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="rc-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="rc-close" aria-label="Close the statistics chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (Atlas version)<select id="rc-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="rc-new">+ New conversation</button>
+          </div>
+          <div class="rc-bar"><label class="rc-field">Team or athlete<select id="rc-athlete"><option value="">Choose an athlete</option></select></label>
+            <button type="button" class="danger-button small-btn" id="rc-delete" hidden>Delete conversation</button></div>
+          <p class="rc-now" id="rc-now"></p>
+          <!-- Plain steering (owner 2026-12-13): the coach builds their own statistics engine, aspect by aspect -->
+          <details class="rc-build" id="rc-build"><summary>Build your statistics <small id="rc-build-count"></small></summary>
+            <div class="rc-aspects"><span class="q-head">STEER BY ASPECT OF PERFORMANCE</span><div id="rc-aspects" class="rc-chips"></div>
+              <div id="rc-aspect-actions" class="rc-aspect-actions" hidden></div></div>
+            <div id="rc-toggles"></div>
+          </details>
+          <div class="ai-chat-log" id="rc-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="rc-options"></div>
+          <form class="ai-chat-form" id="rc-form">
+            <label class="sr-only" for="rc-input">Message</label>
+            <textarea id="rc-input" rows="2" maxlength="2000" placeholder="Ask in your own words, for example: show me fatigue more clearly"></textarea>
+            <button type="submit" class="primary-button" id="rc-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="rc-questions"></div>
+        </section>
+      </aside>
+
+      <!-- AI modes beside the AI Analysis tab (owner 2026-12-13 05:54Z): same look and logic as the statistics chat.
+           Each conversation is one mode of the coach chat; Original is the chat as built. -->
+      <button type="button" class="rc-tab" id="am-tab" hidden aria-expanded="false" aria-controls="am-side">🧭 AI modes<span id="am-tab-mode"></span></button>
+      <aside class="rc-side" id="am-side" hidden aria-labelledby="am-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="am-chat-title">AI modes</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="am-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="am-close" aria-label="Close the AI modes chat">✕</button></div></div>
+          <div class="rc-bar">
+            <label class="rc-field">Conversation (mode of the coach chat)<select id="am-convo"></select></label>
+            <button type="button" class="primary-button small-btn" id="am-new">+ New conversation</button>
+            <button type="button" class="danger-button small-btn" id="am-delete" hidden>Delete</button>
+          </div>
+          <p class="rc-now" id="am-now"></p>
+          <details class="rc-build" id="am-build"><summary>Build your mode <small id="am-build-count"></small></summary><div id="am-toggles"></div>
+            <label class="rc-field">In your own words (style and emphasis, up to 300 characters)<textarea id="am-wish" rows="2" maxlength="300"></textarea></label>
+            <button type="button" class="secondary-button small-btn" id="am-wish-save">Save these words</button></details>
+          <div class="ai-chat-log" id="am-log" aria-live="polite"></div>
+          <div class="ai-chat-options" id="am-options"></div>
+          <form class="ai-chat-form" id="am-form">
+            <label class="sr-only" for="am-input">Message</label>
+            <textarea id="am-input" rows="2" maxlength="2000" placeholder="Say how the AI should explain, for example: the chemistry in depth, focus on causes"></textarea>
+            <button type="submit" class="primary-button" id="am-send">Send</button>
+          </form>
+          <div class="ai-chat-questions" id="am-questions"></div>
+        </section>
+      </aside>
+      <!-- Guide chat on the Input tab (owner 2026-12-13 05:54Z): UI = navigation guide with screenshots; Modes = layout
+           modes (each conversation one validated layout; Original is the site as built). -->
+      <button type="button" class="rc-tab" id="ug-tab" hidden aria-expanded="false" aria-controls="ug-side">🗺 Guide<span id="ug-tab-mode"></span></button>
+      <div class="pick-overlay" id="pick-overlay" hidden role="dialog" aria-modal="true" aria-label="Select an area of the Atlas">
+        <div class="pick-bar">
+          <strong>Select an area</strong>
+          <button type="button" class="secondary-button small-btn" id="pick-select" aria-pressed="true">⬚ Select area</button>
+          <button type="button" class="secondary-button small-btn" id="pick-browse" aria-pressed="false">↖ Browse the site</button>
+          <span class="helper" id="pick-hint"></span>
+          <button type="button" class="secondary-button small-btn" id="pick-cancel">Cancel (Esc)</button>
+        </div>
+        <div class="pick-stage">
+          <iframe id="pick-frame" title="The Atlas, for selecting an area" src="about:blank"></iframe>
+          <div class="pick-capture" id="pick-capture"><div class="pick-box" id="pick-box" hidden></div></div>
+          <div class="pick-confirm" id="pick-confirm" hidden><span>Selected: <strong id="pick-label"></strong></span>
+            <button type="button" class="primary-button small-btn" id="pick-use">Change this area</button>
+            <button type="button" class="secondary-button small-btn" id="pick-again">Select again</button></div>
+        </div>
+      </div>
+      <aside class="rc-side" id="ug-side" hidden aria-labelledby="ug-chat-title">
+        <section class="ai-chat">
+          <div class="ai-chat-head"><h3 id="ug-chat-title">Guide</h3>
+            <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ug-full" aria-pressed="false" title="Use the whole window (Esc to leave)">⤢ Full window</button>
+            <button type="button" class="secondary-button small-btn" id="ug-close" aria-label="Close the Guide chat">✕</button></div></div>
+          <div class="ug-switch" role="tablist" aria-label="Guide or layout modes">
+            <button type="button" role="tab" id="ug-btn-ui" aria-selected="true" aria-controls="ug-pane-ui">UI</button>
+            <button type="button" role="tab" id="ug-btn-modes" aria-selected="false" aria-controls="ug-pane-modes">Modes</button>
+          </div>
+          <div class="ug-pane" id="ug-pane-ui" role="tabpanel" aria-labelledby="ug-btn-ui">
+            <p class="rc-now">Ask how to find or do anything on the site. Each answer shows the places with a screenshot and a "Show me" button. <button type="button" class="link-button" id="ug-clear">Clear the conversation</button></p>
+            <div class="ai-chat-log" id="ug-log" aria-live="polite"></div>
+            <div class="ai-chat-options" id="ug-options"></div>
+            <form class="ai-chat-form" id="ug-form">
+              <label class="sr-only" for="ug-input">Question</label>
+              <textarea id="ug-input" rows="2" maxlength="2000" placeholder="Ask, for example: where do I see an athlete's reports?"></textarea>
+              <button type="submit" class="primary-button" id="ug-send">Send</button>
+            </form>
+            <div class="ai-chat-questions" id="ug-questions"></div>
+          </div>
+          <div class="ug-pane" id="ug-pane-modes" role="tabpanel" aria-labelledby="ug-btn-modes" hidden>
+            <div class="rc-bar">
+              <label class="rc-field">Conversation (layout of the site)<select id="um-convo"></select></label>
+              <button type="button" class="primary-button small-btn" id="um-new">+ New conversation</button>
+              <button type="button" class="danger-button small-btn" id="um-delete" hidden>Delete</button>
+            </div>
+            <p class="rc-now" id="um-now"></p>
+            <div class="um-areas" id="um-areas"></div>
+            <details class="rc-build" id="um-build"><summary>Build your layout <small id="um-build-count"></small></summary><div id="um-toggles"></div></details>
+            <div class="ai-chat-log" id="um-log" aria-live="polite"></div>
+            <div class="ai-chat-options" id="um-options"></div>
+            <form class="ai-chat-form" id="um-form">
+              <label class="sr-only" for="um-input">Message</label>
+              <textarea id="um-input" rows="2" maxlength="2000" placeholder="Describe the site you want, for example: a light theme, the report preview on top, bigger cards"></textarea>
+              <button type="submit" class="primary-button" id="um-send">Send</button>
+            </form>
+            <div class="ai-chat-questions" id="um-questions"></div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 3D Body (owner 2026-12-14): every pipeline's statistics on one reference body, layer by layer, session by session. -->
+      <section id="view-body" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / 3D ANALYSIS BUDDY</div><h1>3D Analysis Buddy</h1>
+          <p>Each team has a folder, and each athlete in it has their own copy of the body. Every pipeline's results are drawn on the tissues and organs they measure, read through one statistical layer at a time; the athlete's EEG plays through the recording on the brain. Click any structure to see what the recordings show there.</p></div></header>
+        <p class="img-notice" id="bd-notice"></p>
+        <div id="bd-empty" class="panel" hidden></div>
+        <div class="bd-shell" id="bd-main">
+          <section class="panel bd-folders"><div class="eyebrow">TEAMS AND ATHLETES</div><p class="helper">Click an athlete to open their own 3D body in a window.</p><div class="tree bd-tree" id="bd-tree"></div></section>
+        </div>
+        <dialog class="bd-window" id="bd-window" aria-labelledby="bd-who">
+          <section class="panel bd-panel">
+            <div class="bd-head"><h2 id="bd-who">3D body</h2><span class="helper" id="bd-who-team"></span><button type="button" class="secondary-button small-btn bd-close" id="bd-close" aria-label="Close the 3D body window">✕ Close</button></div>
+            <div class="bd-pipes" id="bd-pipes" aria-label="Pipelines shown on the body"></div>
+            <div class="bd-toolbar">
+              <div class="bd-layers" role="tablist" aria-label="Statistical layer">
+                <button type="button" class="secondary-button small-btn active" data-layer="z" role="tab" title="Latest z against the athlete's own baselines">Personal range (z)</button>
+                <button type="button" class="secondary-button small-btn" data-layer="flags" role="tab" title="Only results at or beyond the pipeline's ±3 SD flag">Flags only</button>
+                <button type="button" class="secondary-button small-btn" data-layer="change" role="tab" title="Change since the previous test session, in baseline SDs">Change since last</button>
+                <button type="button" class="secondary-button small-btn" data-layer="trend" role="tab" title="Direction across all test sessions (Kendall's tau)">Trend</button>
+                <button type="button" class="secondary-button small-btn" data-layer="asym" role="tab" title="Left against right side of the same measure">Left / right</button>
+                <button type="button" class="secondary-button small-btn" data-layer="coverage" role="tab" title="Baselines behind each tissue, and data quality">Coverage &amp; quality</button>
+                <button type="button" class="secondary-button small-btn" data-layer="organs" role="tab" title="Each blood marker drawn on the organs that make, store, clear or control it (may be related to, not a diagnosis)">Organs from blood markers</button>
+              </div>
+              <div class="bd-peel" role="group" aria-label="Strip off layers"><span class="eyebrow">STRIP OFF</span><button type="button" class="secondary-button small-btn" data-peel="full">Full body</button><button type="button" class="secondary-button small-btn" data-peel="skin">Skin off</button><button type="button" class="secondary-button small-btn" data-peel="muscles">Muscles off</button><button type="button" class="secondary-button small-btn" data-peel="organs">Organs only</button></div>
+              <div class="bd-toggles"><label title="Tissues without a result are drawn see-through so the ones with results stay visible"><input type="checkbox" id="bd-see"> See-through</label><label><input type="checkbox" id="bd-links" checked> Cross-pipeline links</label><label><input type="checkbox" id="bd-pins" checked> Labels</label>
+                <button type="button" class="secondary-button small-btn" id="bd-reset" title="Starting view, nothing selected">Reset view</button></div>
+            </div>
+            <details class="bd-sysbox"><summary>Body systems shown <small class="small-count" id="bd-syscount"></small></summary><div class="bd-systems" id="bd-systems" aria-label="Body systems shown"></div></details>
+            <div class="bd-time"><button type="button" class="secondary-button small-btn" id="bd-play" aria-label="Play the sessions">▶ Play</button>
+              <input type="range" id="bd-slider" min="0" max="0" value="0" aria-label="Test session date"><strong id="bd-date">–</strong><span class="helper" id="bd-date-note"></span></div>
+            <div class="bd-eeg" id="bd-eeg" hidden></div>
+            <div class="bd-grid">
+              <div class="bd-stage" id="bd-stage"><p class="helper" id="bd-msg">Loading the 3D body…</p><svg class="bd-overlay" id="bd-overlay" aria-hidden="true"></svg></div>
+              <aside class="bd-side">
+                <div class="bd-legend" id="bd-legend"></div>
+                <div id="bd-region" class="bd-region"><h3 id="bd-title">Click a tissue or organ</h3><p class="helper">Drag to rotate, scroll to zoom.</p></div>
+                <div class="bd-lit"><div class="eyebrow">WHAT STANDS OUT ON THIS DATE</div><ol id="bd-lit"></ol></div>
+                <div class="bd-links-list"><div class="eyebrow">FLAGGED TOGETHER (MAY BE RELATED TO)</div><ul id="bd-linklist"></ul></div>
+              </aside>
+            </div>
+            <section class="bd-story" id="bd-story" aria-live="polite"></section>
+            <p class="helper bd-attrib" id="bd-attrib"></p>
+          </section>
+        </dialog>
+      </section>
+
+      <!-- Scheduling Buddy (owner 2026-12-15 06:13Z): the teams and athletes of the Bio-Med Buddy, each athlete with an editable
+           calendar. Claude writes the recommended schedule from the athlete's AI report; the side chat changes it on request. -->
+      <section id="view-schedule" class="view atlas-view sch-view" hidden>
+        <header class="page-header sch-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / SCHEDULING BUDDY</div><h1>Scheduling Buddy</h1>
+          <p>Each athlete's recommended schedule is written by Claude from their latest AI report in the Bio-Med Buddy, then it is yours: drag sessions to move them, drag their bottom edge to change the length, click to edit, or click an empty time to add one. The chat on the right changes the schedule for you with a steering prompt or your own words. Schedules are kept in each team's folder, one per athlete.</p></div>
+          <span class="not-connected" id="sch-ai">AI backend: checking…</span></header>
+        <div class="sch-shell">
+          <aside class="sch-left" aria-label="Calendar navigation and athletes">
+            <button type="button" class="primary-button sch-create" id="sch-create">＋ Create</button>
+            <div class="sch-mini" id="sch-mini" aria-label="Month"></div>
+            <div class="eyebrow sch-left-head">TEAMS AND ATHLETES</div>
+            <p class="helper sch-left-help">Tick to show on the calendar. Click a name to open that athlete's schedule and chat.</p>
+            <div class="sch-tree" id="sch-tree"></div>
+            <div class="eyebrow sch-left-head">SESSION TYPES</div>
+            <div class="sch-legend" id="sch-legend"></div>
+          </aside>
+          <section class="sch-main" aria-label="Calendar">
+            <div class="sch-toolbar">
+              <button type="button" class="secondary-button small-btn" id="sch-today">Today</button>
+              <button type="button" class="icon-button sch-nav" id="sch-prev" aria-label="Previous">‹</button>
+              <button type="button" class="icon-button sch-nav" id="sch-next" aria-label="Next">›</button>
+              <h2 id="sch-range">–</h2>
+              <div class="sch-views" role="group" aria-label="Calendar view">
+                <button type="button" class="secondary-button small-btn" data-sch-view="day">Day</button>
+                <button type="button" class="secondary-button small-btn active" data-sch-view="week">Week</button>
+                <button type="button" class="secondary-button small-btn" data-sch-view="month">Month</button>
+                <button type="button" class="secondary-button small-btn" data-sch-view="agenda">Schedule</button>
+              </div>
+              <button type="button" class="secondary-button small-btn" id="sch-undo" title="Undo the last change to this athlete's schedule" disabled>↶ Undo</button>
+            </div>
+            <div class="sch-status" id="sch-status" aria-live="polite"></div>
+            <div class="sch-cal" id="sch-cal"></div>
+          </section>
+          <aside class="sch-chat ai-chat" aria-labelledby="sch-chat-title">
+            <div class="ai-chat-head"><h3 id="sch-chat-title">Schedule chat</h3>
+              <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="sch-chat-clear">Clear chat</button></div></div>
+            <p class="rc-now" id="sch-chat-who">Click an athlete on the left.</p>
+            <div class="ai-chat-log" id="sch-chat-log" aria-live="polite"></div>
+            <div class="sch-steer"><span class="q-head">STEERING PROMPTS</span><div class="ai-chat-options" id="sch-steer"></div></div>
+            <form class="ai-chat-form" id="sch-chat-form">
+              <label class="sr-only" for="sch-chat-input">Message</label>
+              <textarea id="sch-chat-input" rows="2" maxlength="2000" placeholder="Ask for any change, for example: move Thursday's intervals to Friday and add mobility after"></textarea>
+              <button type="submit" class="primary-button" id="sch-chat-send">Send</button>
+            </form>
+            <p class="helper">Coaching guidance to adapt, not medical advice. Athlete numbers come from the evidence only.</p>
+          </aside>
+        </div>
+        <dialog class="coach-dialog sch-dialog" id="sch-event" aria-labelledby="sch-ev-title">
+          <form id="sch-ev-form" method="dialog">
+            <div class="dialog-title"><h2 id="sch-ev-title">Session</h2><button type="button" class="icon-button" id="sch-ev-x" aria-label="Close">×</button></div>
+            <label class="field" id="sch-ev-who-wrap">Athlete<select id="sch-ev-who" required></select></label>
+            <label class="field">Title<input id="sch-ev-name" maxlength="80" required placeholder="For example: Lower-body strength"></label>
+            <div class="sch-ev-row">
+              <label class="field">Date<input type="date" id="sch-ev-date" required></label>
+              <label class="field">Start<input type="time" id="sch-ev-start" step="300" required></label>
+              <label class="field">End<input type="time" id="sch-ev-end" step="300" required></label>
+            </div>
+            <div class="sch-ev-row">
+              <label class="field">Type<select id="sch-ev-cat"></select></label>
+              <label class="field">Intensity<input id="sch-ev-int" maxlength="120" placeholder="Zone 2, RPE 7, 80% 1RM…"></label>
+            </div>
+            <label class="field">Details (dose and content)<textarea id="sch-ev-details" rows="3" maxlength="800"></textarea></label>
+            <label class="field">Why (finding or area it serves)<textarea id="sch-ev-why" rows="2" maxlength="600"></textarea></label>
+            <p class="helper" id="sch-ev-source"></p>
+            <div class="dialog-actions"><button type="button" class="danger-button" id="sch-ev-delete">Delete</button><span class="sch-grow"></span>
+              <button type="button" class="secondary-button" id="sch-ev-cancel">Cancel</button><button type="submit" class="primary-button" id="sch-ev-save">Save</button></div>
+          </form>
+        </dialog>
+      </section>
+
+      <!-- Health Flo (renamed by the owner 2026-12-15 07:30Z): "we will get to that, just make the tab for it". -->
+      <section id="view-health" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / HEALTH FLO</div><h1>Health Flo</h1>
+          <p>Health Flo has its own place now. Its tools come next.</p></div></header>
+        <div class="panel health-soon"><span aria-hidden="true">♥</span><h2>Coming next</h2><p>This space is ready for Health Flo.</p></div>
+      </section>
+
+      <section id="view-architecture" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / ARCHITECTURE</div><h1>Architecture</h1><p>How the Atlas is built. Click any box for the technical term, what it does in the Atlas and why it matters.</p></div><div class="arch-switch"><button type="button" class="secondary-button active" data-arch="overview" aria-pressed="true">Overview</button><button type="button" class="secondary-button" data-arch="wheel" aria-pressed="false">Pipeline math wheel</button><button type="button" class="secondary-button" data-arch="security" aria-pressed="false">Security tree</button><a class="secondary-button" id="arch-newtab" href="architecture/overview?theme=dark" target="_blank" rel="noopener">Open full screen <span aria-hidden="true">↗</span></a></div></header>
+        <iframe id="arch-frame" class="arch-frame" title="Atlas architecture" sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" loading="lazy"></iframe>
+      </section>
+
+      <section id="view-ai" class="view atlas-view" hidden>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / BIO-MED BUDDY / AI ANALYSIS</div><h1>AI Analysis</h1><p>Every team and athlete with reports is analysed automatically. For each athlete, Atlas gathers the latest report of every pipeline (P01 to P11) into an evidence package built deterministically from the reports. Claude then writes one reading per pipeline, case by case, and a combined analysis that reads the pipelines in context with one another. The AI explains the numbers and cannot change them.</p></div><span class="not-connected" id="atlas-ai-status">AI backend: checking…</span></header>
+        <!-- Manual picker + processing area hidden (owner 2026-12-14 21:31Z): every athlete with reports runs automatically. Kept in the DOM so the page script still loads. -->
+        <div class="workspace-grid" id="ai-manual" hidden><section class="panel"><div class="eyebrow">AVAILABLE REPORTS</div><h2>Teams &amp; Athletes</h2><div id="ai-tree" class="tree"><div class="empty">No reports yet.</div></div></section>
+          <section class="panel"><div class="eyebrow">AI REPORT PROCESSING</div><h2>Evidence selection</h2>
+            <label class="field">Date range<select id="ai-range"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
+            <div id="ai-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop reports, an athlete or a team here"><span class="atlas-drop-icon" aria-hidden="true">✦</span><strong>Drop an athlete, team or reports here</strong><p>Athlete and team use the latest report of each sub-pipeline. Teams are analyzed athlete by athlete, never pooled.</p></div>
+            <div id="ai-selection" class="atlas-chips"></div>
+            <div class="actions"><button type="button" class="secondary-button" id="ai-preview" disabled>Preview evidence JSON</button><button type="button" class="secondary-button" id="ai-download" disabled>Download evidence package</button><button type="button" class="secondary-button" id="ai-clear" disabled>Clear</button></div>
+            <div id="ai-summary" class="atlas-validation"></div>
+            <button class="primary-button wide" type="button" id="ai-process" disabled>Process with AI</button>
+            <div id="ai-progress" class="atlas-progress" aria-live="polite"></div>
+            <pre class="json-preview" id="ai-json" hidden tabindex="0"></pre>
+          </section></div>
+        <section class="panel" id="ai-reports-panel" aria-labelledby="ai-reports-title">
+          <h2 id="ai-reports-title">AI analysis reports and coach chat</h2>
+          <p class="helper">Click an athlete to open their AI reports (newest first) and coach chat in a window. The chat reads the same evidence as the report; "Open AI report" shows the report beside it. Where the AI explains what an abnormal value may mean, it cites checked research studies with links.</p>
+          <!-- Owner 2026-12-14 19:37Z: team > athlete folders; clicking an athlete opens that athlete's coach chat in a window. -->
+          <section class="ai-chat-folders" id="ai-chat-folders-wrap" aria-labelledby="ai-chat-folders-title">
+            <div class="eyebrow">COACH CHATS</div><h3 id="ai-chat-folders-title">Teams &amp; athletes</h3>
+            <p class="helper">Every athlete is analysed automatically: when an athlete has no AI report, or new pipeline reports since the last one, Claude writes one (one athlete at a time). Click an athlete to open their AI report and coach chat in its own window.</p>
+            <div id="ai-chat-folders" class="ai-cf-tree"></div>
+          </section>
+          <p class="helper" id="ai-chat-elsewhere" hidden>The coach chat is open in the athlete window.</p>
+          <div id="ai-reports-list" class="actions"></div>
+          <div class="ai-workspace" id="ai-workspace" hidden>
+            <aside class="ai-report-drawer" id="ai-report-drawer" aria-label="AI report">
+              <button type="button" class="ai-drawer-toggle" id="ai-drawer-toggle" aria-expanded="false" aria-controls="ai-report-frame">📄 Open AI report</button>
+              <iframe id="ai-report-frame" title="AI analysis report" sandbox="allow-scripts allow-popups" hidden></iframe>
+            </aside>
+            <section class="ai-chat" aria-labelledby="ai-chat-title">
+              <div class="ai-chat-head"><h3 id="ai-chat-title">Coach chat <small class="am-chip" id="ai-chat-mode"></small></h3>
+                <div class="ai-chat-tools"><button type="button" class="secondary-button small-btn" id="ai-chat-full" aria-pressed="false" title="Show the chat and the AI report over the whole window (Esc to leave)">⤢ Full window</button>
+                <button type="button" class="secondary-button small-btn" id="ai-chat-reset">New conversation</button></div></div>
+              <div class="ai-chat-log" id="ai-chat-log" aria-live="polite"></div>
+              <div class="ai-chat-options" id="ai-chat-options"></div>
+              <form class="ai-chat-form" id="ai-chat-form">
+                <label class="sr-only" for="ai-chat-input">Message</label>
+                <textarea id="ai-chat-input" rows="2" maxlength="2000" placeholder="Ask about this athlete's findings…"></textarea>
+                <button type="submit" class="primary-button" id="ai-chat-send">Send</button>
+              </form>
+              <div class="ai-chat-questions" id="ai-chat-questions"></div>
+              <p class="helper">Ideas for the coach to consider, not medical advice. Athlete numbers come from the evidence only.</p>
+            </section>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-library" class="view" hidden>
         <header class="page-header">
           <div>
             <div class="eyebrow">WORKSPACE / DATASET LIBRARY</div>
@@ -39,6 +447,7 @@
           </div>
           <div class="header-chip"><span class="online-dot"></span><span id="published-label">No dataset published</span></div>
         </header>
+        <section id="eeg-reports-library" class="panel rw-panel" aria-label="EEG reports" hidden></section>
         <div class="workflow-toolbar" aria-label="EEG shelf intake settings">
   <div class="workflow-intro"><span class="tiny-symbol">◫</span><div><strong>EEG Shelf Setup</strong><small>Configure the next shelf, or select an existing shelf to update it</small></div></div>
   <label class="field">TEST TYPE
@@ -53,10 +462,10 @@
           <section id="library-reception-panel" class="panel library-panel" aria-labelledby="library-title">
             <div class="panel-title">
               <div><div class="eyebrow">CENTRAL REPOSITORY</div><h2 id="library-title">Teams &amp; Athletes</h2></div>
-              <div class="library-panel-actions"><button type="button" id="add-team" class="primary-button small-btn">+ New Team</button><button id="clear-library-preview" class="secondary-button small-btn" type="button" hidden>Clear preview</button><input id="library-search" class="search-field" type="search" placeholder="Search teams, athletes, EEG files" aria-label="Search dataset library"></div>
+              <div class="library-panel-actions"><button type="button" id="add-team" class="primary-button small-btn">+ New Team</button><input id="library-search" class="search-field" type="search" placeholder="Search teams, athletes, EEG files" aria-label="Search dataset library"></div>
             </div>
             <div id="library-tree" class="tree" aria-live="polite">
-              <div class="library-receiver"><span class="receiver-icon">▱</span><strong>Your EEG repository starts here</strong><p>Create a Team, add an Athlete, and populate Baseline or Testing EEG shelves.</p><small>Oddball needs 2 baseline shelves + 1 testing shelf. Sleep, motor, and unspecified stay at 3 + 1.</small></div>
+              <div class="library-receiver"><span class="receiver-icon">▱</span><strong>Your EEG repository starts here</strong><p>Create a Team, add an Athlete, and populate Baseline or Testing EEG shelves.</p><small>Oddball and sleep need 2 baseline shelves + 1 testing shelf. Motor and unspecified stay at 3 + 1.</small></div>
             </div>
           </section>
           <section class="panel processing-panel" aria-labelledby="processing-title">
@@ -65,10 +474,10 @@
             <p>Select or drag a recording, athlete or team from the library to analyze. Files stay organized in shelves.</p>
             <label class="field">Processing mode<select id="processing-mode"><option value="single">Process Single EEG</option><option value="athlete">Test Athlete (oddball 2 baselines, otherwise 3)</option><option value="team">Test Team (eligible athletes)</option></select></label>
             <label class="field" title="Electrical power-line frequency where the EEG was recorded. Used for the line-noise (hum) check in every module, including large recordings.">Mains (power-line) frequency<select id="mains-frequency"><option value="60" selected>60 Hz (for example US, Canada)</option><option value="50">50 Hz (for example Europe, India)</option></select></label>
-            <div id="processing-drop" class="drop-zone" tabindex="0" role="group" aria-label="EEG processing selection. Use Select on any actual library row as a keyboard alternative."><span class="drop-icon"><img src="v2/assets/cyber-neuron.png" alt=""></span><strong id="drop-title">Drop a recording shelf here</strong><p id="drop-details">Or use Select on a recording in the library.</p></div>
+            <div id="processing-drop" class="drop-zone" tabindex="0" role="group" aria-label="EEG processing selection. Use Select on any actual library row as a keyboard alternative."><span class="drop-icon"><img src="v2/assets/atlas-hand-logo.png" alt=""></span><strong id="drop-title">Drop a recording shelf here</strong><p id="drop-details">Or use Select on a recording in the library.</p></div>
             <div id="selected-target" class="selected-target" hidden></div>
             <button type="button" class="primary-button wide" id="run-processing" disabled>Run EEG Pipeline</button>
-            <div class="helper">Oddball comparison needs 2 compatible baseline shelves and 1 testing shelf of the oddball test type. Sleep, motor, and unspecified stay at 3 baselines and 1 testing recording of that same test type. Team processing evaluates eligible athletes independently. The experimental artifact detector never alters original data.</div>
+            <div class="helper">Every comparison needs at least 2 compatible baseline shelves and 1 testing shelf of the same test type. Team processing evaluates eligible athletes independently. The experimental artifact detector never alters original data.</div>
             <details class="helper frequency-help" id="frequency-help"><summary>Frequency settings explained</summary><ul>
               <li title="Upper edge capped at 0.9 × Nyquist (half the sampling rate)."><strong>Band-pass filter: 1.0 to 45.0 Hz.</strong> The upper edge is capped at 0.9 × Nyquist (half the sampling rate).</li>
               <li title="The spectrum chart can show past the 45 Hz filter edge."><strong>Spectrum chart axis: 0 up to 50 Hz</strong> (or half the sampling rate, if lower). Activity between 45 and 50 Hz on the chart is not filtered clean signal.</li>
@@ -81,15 +490,51 @@
 
       <section id="view-analysis" class="view" hidden>
         <header class="page-header"><div><div class="eyebrow">WORKSPACE / ANALYSIS</div><h1>Scientific Analysis</h1><p>Results from Neurobuddy v0.7.1, including general, oddball, motor and sleep routes plus longitudinal comparisons.</p></div><button class="secondary-button" id="refresh-jobs">Refresh results</button></header>
+        <section id="eeg-reports-analysis" class="panel rw-panel" aria-label="EEG reports" hidden></section>
         <div class="workspace-grid analysis-grid"><section class="panel"><div class="eyebrow">PIPELINE RUNS</div><h2>Reports & Jobs</h2><div id="job-list" class="run-list"><div class="empty">No analysis jobs yet.</div></div></section><section class="panel report-panel"><div id="report-content" class="report"><div class="empty">Select a completed analysis to open its original interactive HTML report.</div></div></section></div>
       </section>
 
       <section id="view-advanced" class="view" hidden>
         <header class="page-header"><div><div class="eyebrow">WORKSPACE / ADVANCED ANALYSIS</div><h1>Advanced Athlete Analysis</h1><p>Versioned scientific results, athlete report packages, JSON exports, and AI interpretation of generated HTML reports.</p></div><span class="not-connected" id="ai-status-chip">AI backend: checking…</span></header>
-        <div class="workspace-grid"><section class="panel"><div class="eyebrow">ANALYSIS PACKAGES</div><h2>Teams & Athletes</h2><p class="panel-intro">Drag a Team into the processing area to send the latest longitudinal report of every athlete in it, or drag one athlete's longitudinal report. A longitudinal report compares the testing session with that athlete's baselines. The same selection can be exported as a JSON package. Delete athlete removes that athlete and their EEG shelves. Delete team removes that team, its athletes, and their shelves. Analysis reports stay.</p><div id="advanced-tree" class="tree"><div class="empty">Run EEG analyses to create packages.</div></div></section><section class="panel"><div class="eyebrow">AI PROCESSING</div><h2>Report Analysis</h2><div id="advanced-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop a team or a longitudinal report here"><span class="drop-icon"><img src="v2/assets/cyber-neuron.png" alt=""></span><strong>Drop a team or a longitudinal report here</strong><p>A team sends every athlete's longitudinal report. You can also drag one athlete's longitudinal report.</p></div><div id="advanced-selection" class="helper"></div><div class="actions"><button type="button" class="secondary-button" id="preview-package" disabled>Preview JSON</button><button type="button" class="secondary-button" id="download-package" disabled>Download package</button></div><button class="primary-button wide" type="button" id="process-ai" disabled title="Drop a team or a longitudinal report first">Process with AI</button><p class="helper" id="ai-help">The HTML report is sent to the AI analysis API, which looks for EEG patterns associated with overtraining, stress, fatigue and sleep loss. Results are exploratory, not a diagnosis.</p><pre class="json-preview" id="package-json" hidden tabindex="0"></pre></section></div><section class="panel ai-result-panel" id="ai-result-panel" hidden><div class="panel-title"><div><div class="eyebrow">AI INTERPRETATION · EXPLORATORY</div><h2 id="ai-result-title">AI report analysis</h2><p id="ai-result-meta"></p></div><div class="actions"><button type="button" class="primary-button small-btn" id="download-ai-html">Download HTML report</button><button type="button" class="secondary-button small-btn" id="download-ai-result">Download (.md)</button></div></div><div class="ai-result" id="ai-result" tabindex="0"></div><p class="helper">Generated by an AI model from the report above. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</p></section>
+        <div class="workspace-grid"><section class="panel"><div class="eyebrow">ANALYSIS PACKAGES</div><h2>Teams & Athletes</h2><p class="panel-intro">Drag a Team into the processing area to send the latest longitudinal report of every athlete in it, or drag one athlete's longitudinal report. A longitudinal report compares the testing session with that athlete's baselines. The same selection can be exported as a JSON package. Delete athlete removes that athlete and their EEG shelves. Delete team removes that team, its athletes, and their shelves. Analysis reports stay.</p><div id="advanced-tree" class="tree"><div class="empty">Run EEG analyses to create packages.</div></div></section><section class="panel"><div class="eyebrow">AI PROCESSING</div><h2>Report Analysis</h2><div id="advanced-drop" class="drop-zone" tabindex="0" role="group" aria-label="Drop a team or a longitudinal report here"><span class="drop-icon"><img src="v2/assets/atlas-hand-logo.png" alt=""></span><strong>Drop a team or a longitudinal report here</strong><p>A team sends every athlete's longitudinal report. You can also drag one athlete's longitudinal report.</p></div><div id="advanced-selection" class="helper"></div><div class="actions"><button type="button" class="secondary-button" id="preview-package" disabled>Preview JSON</button><button type="button" class="secondary-button" id="download-package" disabled>Download package</button></div><button class="primary-button wide" type="button" id="process-ai" disabled title="Drop a team or a longitudinal report first">Process with AI</button><p class="helper" id="ai-help">The HTML report is sent to the AI analysis API, which looks for EEG patterns associated with overtraining, stress, fatigue and sleep loss. Results are exploratory, not a diagnosis.</p><pre class="json-preview" id="package-json" hidden tabindex="0"></pre></section></div><section class="panel ai-result-panel" id="ai-result-panel" hidden><div class="panel-title"><div><div class="eyebrow">AI INTERPRETATION · EXPLORATORY</div><h2 id="ai-result-title">AI report analysis</h2><p id="ai-result-meta"></p></div><div class="actions"><button type="button" class="primary-button small-btn" id="download-ai-html">Download HTML report</button><button type="button" class="secondary-button small-btn" id="download-ai-result">Download (.md)</button></div></div><div class="ai-result" id="ai-result" tabindex="0"></div><p class="helper">Generated by an AI model from the report above. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</p></section>
       </section>
+
+      <!-- 3D brain (owner 2026-12-13): moved from the removed Imaging tab into the Neuro-Buddy EEG workspace. -->
+      <section id="view-brain" class="view" hidden>
+        <header class="page-header"><div><div class="eyebrow">WORKSPACE / 3D BRAIN</div><h1>3D Brain</h1><p>One brain per EEG test the athlete has: sleep under Sleep, oddball, motor imagery and unspecified under Wakefulness. Each lights up from the latest EEG comparison against the athlete's own baselines, as a whole or window by window over the recording.</p></div>
+          <div class="img-pick"><label class="field">Team<select id="img-team"></select></label><label class="field">Athlete<select id="img-athlete"></select></label></div></header>
+        <p class="img-notice" id="img-notice"></p>
+        <div id="img-empty" class="panel" hidden></div>
+        <section class="panel img-3d-panel" aria-labelledby="img-3d-title"><div class="eyebrow">3D BRAIN · REFERENCE MODEL · RESEARCH USE ONLY</div>
+            <div class="img-3d-head"><h2 id="img-3d-title">Brain in 3D</h2>
+              <div class="img-3d-tabs" role="tablist" aria-label="Brain state"><button type="button" class="secondary-button small-btn active" data-3d="sleep" role="tab">Sleep</button><button type="button" class="secondary-button small-btn" data-3d="wake" role="tab">Wakefulness</button></div>
+              <label class="img-3d-see"><input type="checkbox" id="img-3d-see"> See through the cortex</label></div>
+            <div class="img-legend" id="img-3d-legend"><span><i style="background:#ff4a3b"></i>Outside personal range, above</span><span><i style="background:#2140f0"></i>Outside personal range, below</span><span><i style="background:#2f8f80"></i>Within personal range</span><span><i style="background:#d2a24c"></i>No baseline yet</span><span><i style="background:#c9a9a4"></i>No data (anatomy colour)</span></div>
+            <p class="img-3d-note" id="img-3d-note"></p>
+            <div class="img-3d-brains" id="img-3d-brains"><p class="helper" id="img-3d-msg">Loading the 3D brain…</p></div>
+            <p class="helper" id="img-3d-attrib">Drag to rotate, scroll to zoom, click a part to see what lit it up.</p></section>
+      </section>
+
     </main>
   </div>
+
+  <!-- Report window (owner 2026-12-13): a pipeline's longitudinal report with its baseline and testing file reports,
+       one report loaded at a time so long reports scroll smoothly. -->
+  <dialog id="report-window" class="rw-dialog" aria-labelledby="rw-title">
+    <div class="rw-head"><div class="rw-titles"><div class="eyebrow" id="rw-eyebrow">REPORTS</div><h2 id="rw-title">Reports</h2><p class="helper" id="rw-meta"></p></div>
+      <div class="rw-actions"><button type="button" class="secondary-button small-btn" id="rw-prev" title="Previous report (left arrow)">‹ Previous</button><button type="button" class="secondary-button small-btn" id="rw-next" title="Next report (right arrow)">Next ›</button>
+        <a class="secondary-button small-btn" id="rw-newtab" href="#" target="_blank" rel="noopener">Open in a new tab <span aria-hidden="true">↗</span></a><button type="button" class="icon-button" id="rw-close" aria-label="Close the report window">×</button></div></div>
+    <div class="rw-body"><nav class="rw-nav" id="rw-nav" aria-label="Reports in this run"></nav>
+      <div class="rw-stage"><p class="rw-loading" id="rw-loading">Loading the report…</p><iframe id="rw-frame" title="Report" sandbox="allow-scripts allow-popups"></iframe><div class="rw-brain" id="rw-brain" hidden></div></div></div>
+  </dialog>
+
+  <!-- Athlete coach chat window (owner 2026-12-14 19:37Z). The AI Analysis chat, report drawer and training protocol move in
+       here while it is open, so it is the same chat with every tool, filtered to one athlete. -->
+  <dialog id="ai-chat-window" class="rw-dialog acw-dialog" aria-labelledby="acw-title">
+    <div class="rw-head"><div class="rw-titles"><div class="eyebrow" id="acw-eyebrow">COACH CHAT</div><h2 id="acw-title">Athlete</h2><p class="helper" id="acw-meta"></p></div>
+      <div class="rw-actions"><button type="button" class="icon-button" id="acw-close" aria-label="Close the coach chat window">×</button></div></div>
+    <div class="acw-body" id="acw-body"></div>
+  </dialog>
 
   <dialog id="name-dialog" class="coach-dialog" aria-labelledby="name-dialog-title">
     <form id="name-form"><div class="dialog-title"><h2 id="name-dialog-title">Create Team</h2><button type="button" class="icon-button" id="name-cancel" aria-label="Close">×</button></div>
@@ -125,6 +570,56 @@
         <div id="import-progress" class="import-progress" hidden></div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="atlas-name-dialog" class="coach-dialog" aria-labelledby="atlas-name-title">
+    <form id="atlas-name-form" method="dialog"><div class="dialog-title"><h2 id="atlas-name-title">Create</h2></div>
+      <label class="field">Name<input id="atlas-name-value" type="text" maxlength="120" required autocomplete="off"></label>
+      <p class="helper">Teams and athletes are shared by every pipeline. Two athletes may have the same name; they stay separate.</p>
+      <div class="dialog-actions"><button type="button" id="atlas-name-cancel" class="secondary-button">Cancel</button><button class="primary-button" type="submit">Create</button></div>
+    </form>
+  </dialog>
+  <dialog id="atlas-entry-dialog" class="coach-dialog import-dialog" aria-labelledby="atlas-entry-title">
+    <form id="atlas-entry-form" method="dialog" novalidate><div class="dialog-title"><div><div class="eyebrow" id="atlas-entry-context">ENTER SESSION</div><h2 id="atlas-entry-title">Enter session</h2></div><button type="button" class="icon-button" id="atlas-entry-close" aria-label="Close">×</button></div>
+      <div id="atlas-entry-body"></div>
+      <p id="atlas-entry-status" class="import-status" role="status"></p>
+      <div class="dialog-actions"><button type="button" id="atlas-entry-cancel" class="secondary-button">Cancel</button><button class="primary-button" type="submit" id="atlas-entry-save">Save session</button></div>
+    </form>
+  </dialog>
+  <dialog id="atlas-connect-dialog" class="coach-dialog import-dialog atlas-connect-dialog" aria-labelledby="atlas-connect-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="atlas-connect-context">CONNECTED APPS</div><h2 id="atlas-connect-title">From a connected app</h2></div><button type="button" class="icon-button" id="atlas-connect-close" aria-label="Close">×</button></div>
+    <div id="atlas-connect-body"></div>
+    <p id="atlas-connect-status" class="import-status" role="status"></p>
+  </dialog>
+  <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>
+    <iframe id="pc-frame" title="Pipeline check window" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="email-dialog" class="coach-dialog email-dialog" aria-labelledby="em-title">
+    <div class="dialog-title"><div><div class="eyebrow">TEAM EMAIL</div><h2 id="em-title">Email athletes</h2></div><button type="button" class="icon-button" id="em-close" aria-label="Close">×</button></div>
+    <p class="helper">Pick who gets it and press Gmail, Outlook or Email app: the email opens in your own mailbox, ready to send. Athletes who have not joined yet: paste their addresses below. Addresses are saved for next time.</p>
+    <div class="em-bar"><label><input type="checkbox" id="em-all"> All with an email address</label><span id="em-count" class="helper"></span></div>
+    <div id="em-list" class="em-list"></div>
+    <div class="em-paste"><label class="field">Add athletes' email addresses (paste a list: commas, spaces or one per line)<textarea id="em-paste" rows="2" placeholder="ann@example.com, bo@example.com"></textarea></label><button type="button" class="secondary-button" id="em-add">Add</button></div>
+    <label class="field">Email<select id="em-kind"><option value="invite">Join the team: team ID and what Human Performance Intelligence does</option><option value="reminder">Reminder: send your files</option><option value="custom">Your own text</option></select></label>
+    <label class="field">Subject<input id="em-subject" maxlength="300"></label>
+    <label class="field">Message<textarea id="em-body" rows="9"></textarea></label>
+    <p id="em-status" class="helper" role="status" aria-live="polite"></p>
+    <div class="actions em-send"><button type="button" class="primary-button" data-em="gmail">Gmail</button><button type="button" class="primary-button" data-em="outlook">Outlook</button><button type="button" class="secondary-button" data-em="app">Email app</button><button type="button" class="secondary-button" data-em="copy">Copy addresses</button></div>
+  </dialog>
+  <dialog id="atlas-view-dialog" class="coach-dialog pipeline-check-dialog atlas-view-dialog" aria-labelledby="av-title">
+    <div class="dialog-title"><div><div class="eyebrow">CONNECTOR · READ ONLY</div><h2 id="av-title">Athlete's Atlas</h2></div><button type="button" class="icon-button" id="av-close" aria-label="Close">×</button></div>
+    <div class="av-bar"><span id="av-count" class="helper"></span><button type="button" class="primary-button" id="av-import">Import everything</button></div>
+    <iframe id="av-frame" title="The athlete's Atlas, as the athlete sees it" src="about:blank"></iframe>
+  </dialog>
+  <dialog id="athlete-folder-dialog" class="coach-dialog import-dialog athlete-folder-dialog" aria-labelledby="af-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="af-context">THE ATHLETE'S FOLDER</div><h2 id="af-title">Athlete folder</h2></div><button type="button" class="icon-button" id="af-close" aria-label="Close">×</button></div>
+    <div id="af-body"></div>
+    <p id="af-status" class="import-status" role="status"></p>
+  </dialog>
+  <dialog id="atlas-import-dialog" class="coach-dialog import-dialog" aria-labelledby="atlas-import-title">
+    <div class="dialog-title"><div><div class="eyebrow" id="atlas-import-context">IMPORT</div><h2 id="atlas-import-title">Import into shelf</h2></div><button type="button" class="icon-button" id="atlas-import-close" aria-label="Close">×</button></div>
+    <div id="atlas-import-body"></div>
   </dialog>
 </body>
 </html>

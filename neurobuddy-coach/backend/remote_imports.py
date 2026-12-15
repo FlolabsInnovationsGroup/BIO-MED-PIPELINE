@@ -20,10 +20,10 @@ from pydantic import BaseModel, Field
 
 from backend.bids_resolver import (
     TASKS, bids_entities, build_manifest, entities_compatible, is_signal_name,
-    public_manifest, referenced_fdt, brainvision_refs, sidecar_role, split_relative,
+    public_manifest, referenced_fdt, sidecar_role, split_relative,
 )
 from backend.motor_labels import motor_subtype_from_events
-from backend.openneuro_connector import OpenNeuroProvider, parse_accession, validate_snapshot_tag
+from backend.openneuro_connector import OpenNeuroProvider, validate_snapshot_tag
 
 EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='openneuro-import')
 CANCELS: dict[str, threading.Event] = {}
@@ -32,7 +32,6 @@ TEXT_SUFFIXES = ('.vhdr', '.tsv', '.csv', '.json', '.txt', '.vmrk', '.md')
 PREVIEW_NAMES = {'readme', 'changes', 'license', 'citation'}
 PREVIEW_BYTES = 1_500_000
 PREVIEW_CHARS = 48_000
-IMPORT_FILE_CAP = 24
 
 
 class ResolveBody(BaseModel):

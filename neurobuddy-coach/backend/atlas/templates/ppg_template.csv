@@ -1,0 +1,6 @@
+# TEMPLATE: Atlas pulse waveform template (P01 PPG). Header and documentation only: add your samples below the header.
+# fs_hz: 64
+# test_date: YYYY-MM-DD
+# site: wrist
+# Column: ppg = raw optical pulse waveform (any unit). An Empatica E4 BVP.csv can be uploaded as exported instead.
+ppg

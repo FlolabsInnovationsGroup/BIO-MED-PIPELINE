@@ -18,7 +18,7 @@ import threading
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -82,11 +82,65 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+# Security plan item 13: with ATLAS_DB_ENCRYPTION=1 the whole database file is encrypted with SQLCipher (AES-256,
+# HMAC-SHA512 per page). Its key is derived from the Atlas data key, which must not sit on the volume in the clear
+# (ATLAS_MASTER_KEY or ATLAS_CONNECTOR_KEY set), otherwise encrypting would protect nothing and the app refuses to start.
+_DB_DRIVER = sqlite3
+_DB_PRAGMA = None
+_DB_LOCK = threading.Lock()
+
+
+def _db_setup():
+    global _DB_DRIVER, _DB_PRAGMA
+    if os.environ.get('ATLAS_DB_ENCRYPTION', '').strip() != '1' or _DB_PRAGMA:
+        return
+    from .atlas.connectors import vault
+    import sqlcipher3.dbapi2 as sqlcipher
+    vault.init(STORAGE / 'atlas')
+    if not vault.key_off_volume():
+        raise RuntimeError('ATLAS_DB_ENCRYPTION=1 needs ATLAS_MASTER_KEY (or ATLAS_CONNECTOR_KEY) set: the database key '
+                           'must not be stored on the same volume as the database.')
+    pragma = "PRAGMA key = \"x'" + vault.derive('atlas-db/1').hex() + "'\""
+    if DB_PATH.exists() and DB_PATH.read_bytes()[:16] == b'SQLite format 3\x00':
+        # One-time move of the existing plain database into an encrypted copy, checked before the plain file goes.
+        plain = sqlite3.connect(DB_PATH)
+        plain.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        tables = plain.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+        plain.close()
+        tmp = DB_PATH.with_name(DB_PATH.name + '.encrypting')
+        tmp.unlink(missing_ok=True)
+        src = sqlcipher.connect(DB_PATH)
+        src.execute(f"ATTACH DATABASE '{tmp}' AS enc KEY \"x'{vault.derive('atlas-db/1').hex()}'\"")
+        src.execute("SELECT sqlcipher_export('enc')")
+        src.execute('DETACH DATABASE enc')
+        src.close()
+        chk = sqlcipher.connect(tmp)
+        chk.execute(pragma)
+        if chk.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0] != tables:
+            chk.close()
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError('Encrypting the database did not copy every table; the plain database was left as it was.')
+        chk.close()
+        for extra in ('-wal', '-shm'):
+            DB_PATH.with_name(DB_PATH.name + extra).unlink(missing_ok=True)
+        os.replace(tmp, DB_PATH)
+    _DB_DRIVER, _DB_PRAGMA = sqlcipher, pragma
+
+
 def connect():
-    db = sqlite3.connect(DB_PATH, timeout=30)
-    db.row_factory = sqlite3.Row
+    if _DB_PRAGMA is None and os.environ.get('ATLAS_DB_ENCRYPTION', '').strip() == '1':
+        with _DB_LOCK:
+            _db_setup()
+    db = _DB_DRIVER.connect(DB_PATH, timeout=30)
+    if _DB_PRAGMA:
+        db.execute(_DB_PRAGMA)
+    db.row_factory = _DB_DRIVER.Row
     db.execute('PRAGMA foreign_keys=ON')
     return db
+
+
+def db_encrypted() -> bool:
+    return bool(_DB_PRAGMA)
 
 
 @contextmanager
@@ -125,8 +179,20 @@ with database() as db:
       WHERE status IN ('queued','running');
     ''')
 
-app = FastAPI(title='Neurobuddy Coach Baseline', version='0.2.1')
+# No public route map (security plan item 1): /docs, /redoc and /openapi.json are off.
+app = FastAPI(title='Neurobuddy Coach Baseline', version='0.2.1', docs_url=None, redoc_url=None, openapi_url=None)
 app.mount('/v2', StaticFiles(directory=str(ROOT / 'v2')), name='v2')
+
+
+@app.middleware('http')
+async def revalidate_app_files(request, call_next):
+    # The page and its scripts must be checked again on every load (the ETag keeps it cheap): without this, browsers
+    # kept running an older atlas.js for a while after a deploy (owner 2026-12-09).
+    response = await call_next(request)
+    path = request.url.path
+    if path in ('/', '/Index.html', '/index.html') or (path.startswith('/v2/') and path.endswith(('.js', '.css', '.html'))):
+        response.headers['Cache-Control'] = 'no-cache'
+    return response
 
 
 class Named(BaseModel):
@@ -447,12 +513,22 @@ def get_job(job_id:str):
     return job_data(row,include_result=True)
 
 
+create_shelf_job = None   # set by shelves.install: the shelf runner's job creator
+
+
 @app.post('/api/v2/jobs/{job_id}/retry',status_code=202)
 def retry_job(job_id:str):
     with database() as db:
         job=must_get(db,'jobs',job_id)
     if job['status'] not in ('failed','interrupted'):
         raise HTTPException(409,'Only failed or interrupted jobs can be retried.')
+    if job.get('request') or job['mode'] == 'team':
+        # A job from the shelf runner (Dataset Library drag, incl. Test Team): run it again there with its own
+        # settings. Team jobs made before settings were saved fall back to the shelf runner's defaults.
+        from .shelves import BatchRequest
+        saved = json.loads(job['request']) if job.get('request') else {
+            'mode': job['mode'], 'target_id': job['target_id'], 'test_recording_id': job['test_recording_id']}
+        return create_shelf_job(BatchRequest(**saved))
     return create_job(JobRequest(mode=job['mode'],target_id=job['target_id'],
                                  test_recording_id=job['test_recording_id']))
 
@@ -670,3 +746,16 @@ def ai_saved_subject(type: str = Query(..., pattern='^(athlete|team)$'), id: str
 # Central Dataset Library is itself the repository. No separate EEG Collection app.
 from . import shelves as _shelves
 _shelves.install(app, __import__(__name__, fromlist=['*']))
+
+# Pipeline Atlas (/api/v3): Neuro-Buddy EEG is pipeline P02; the shared directory is the teams/athletes tables above.
+from .atlas import api as _atlas_api
+_atlas_api.install(app, __import__(__name__, fromlist=['*']))
+
+# Architecture tab: the Archify diagrams of the Atlas, with their own strict CSP (owner 2026-12-13).
+from .atlas import architecture as _architecture
+_architecture.install(app)
+
+# Security headers, rate limits and the optional coach-device gate (security plan items 1, 6, 7). Installed last, so its
+# middleware runs first on every request.
+from .atlas import security as _security
+_security.install(app, __import__(__name__, fromlist=['*']))

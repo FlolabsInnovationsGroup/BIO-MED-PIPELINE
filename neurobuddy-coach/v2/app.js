@@ -6,13 +6,7 @@
   const $ = id => document.getElementById(id);
   const BASE = '/api';
   const html = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  const fmt = v => v===null||v===undefined?'Not available':typeof v==='number'?Number(v).toPrecision(5).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''):String(v);
-  const state = {tab:'library',library:{teams:[]},preview:null,jobs:[],advanced:{teams:[]},target:null,selectedJob:null,advancedSelection:null,busy:false,aiReport:null,aiStatus:null,aiBusy:false,aiResult:null};
-  const LIBRARY_TRANSFER_MIME = 'application/x-neurobuddy-library+json';
-  const LIBRARY_TRANSFER_SCHEMA = 'neurobuddy.library-transfer/1';
-  const signalExt = ['.set','.edf','.bdf','.vhdr','.fif','.fif.gz'];
-  const isSignal = n => signalExt.some(ext => (n||'').toLowerCase().endsWith(ext));
-  const fmtSize = bytes => bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
+  const state = {tab:'library',library:{teams:[]},jobs:[],advanced:{teams:[]},target:null,selectedJob:null,advancedSelection:null,busy:false,aiReport:null,aiStatus:null,aiBusy:false,aiResult:null};
   const badge = (value) => `<span class="status ${['completed','ready','COMPLETE','Within range'].includes(value)?'ready':['failed','Abnormal'].includes(value)?'fail':''}">${html(value||'unknown').replaceAll('_',' ')}</span>`;
   const artifactUrl = (id,path) => `/api/v2/artifacts/${encodeURIComponent(id)}/${path.split('/').map(encodeURIComponent).join('/')}`;
   async function api(path,options={}){
@@ -32,93 +26,16 @@
   function notify(message,type='normal') {const el=$('global-banner');el.textContent=message;el.className='banner'+(type==='error'?' error':type==='success'?' success':'');el.hidden=false;}
   async function safe(fn){try{await fn();}catch(e){notify(e.message,'error');console.error(e);}}
   function navigate(tab){
-    if(!['library','analysis','advanced'].includes(tab))return;
+    if(!['library','analysis','advanced','brain'].includes(tab))return;
     state.tab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===tab);
-    for(const id of ['library','analysis','advanced'])$('view-'+id).hidden=tab!==id;
+    for(const id of ['library','analysis','advanced','brain'])$('view-'+id).hidden=tab!==id;
+    window.Atlas?.showEEG(tab); // EEG workspace = Pipeline Atlas P02; hides the other Atlas views
     history.replaceState(null,'','#'+tab);
     if(tab==='library')safe(loadLibrary);
     if(tab==='analysis')safe(loadJobs);
     if(tab==='advanced')safe(loadAdvanced);
-  }
-  const receiverMarkup = () => `<div class="library-receiver" role="region" aria-label="Repository hierarchy drop reception area">
-      <span class="receiver-icon" aria-hidden="true">⇩</span>
-      <strong>Drop a Repository hierarchy here</strong>
-      <p>Team <span aria-hidden="true">→</span> Athlete <span aria-hidden="true">→</span> Baseline / Testing EEG</p>
-      <div class="receiver-folder-path" aria-hidden="true"><span>▱ Team</span><span>♙ Athlete</span><span>◫ Baseline</span><span>◫ Testing</span></div>
-      <small>Receiver ready · Repository not connected yet</small>
-    </div>`;
-  function renderLibrary(){ window.NeurobuddyShelf.render(); renderTarget(); }
-  // Future Repository contract. Metadata is intentionally preview-only here; never
-  // mark a recording ready or execute an EEG analysis without server-side source data.
-  function parseLibraryTransfer(input){
-    const payload=typeof input==='string'?JSON.parse(input):input;
-    if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.schema_version!==LIBRARY_TRANSFER_SCHEMA)
-      throw new Error('Unsupported Repository object. Expected '+LIBRARY_TRANSFER_SCHEMA+'.');
-    if(!Array.isArray(payload.teams)||!payload.teams.length||payload.teams.length>100)
-      throw new Error('Transfer must contain 1–100 teams.');
-    let athleteCount=0,recordingCount=0;
-    const cleanName=(value,kind)=>{
-      if(typeof value!=='string'||!value.trim()||value.length>220)throw new Error('Invalid '+kind+' name.');
-      return value.trim();
-    };
-    const teams=payload.teams.map((team,ti)=>{
-      const name=cleanName(team?.name,'team');
-      if(!Array.isArray(team.athletes)||team.athletes.length>500)throw new Error('Invalid athletes list in '+name+'.');
-      return {id:'preview-team-'+ti,name,athletes:team.athletes.map((athlete,ai)=>{
-        athleteCount++;
-        if(athleteCount>1000)throw new Error('Hierarchy exceeds the athlete preview limit.');
-        const aName=cleanName(athlete?.name,'athlete');
-        const recordings=[];
-        for(const classification of ['baseline','testing']){
-          const shelves=athlete[classification]??[];
-          if(!Array.isArray(shelves))throw new Error('Invalid '+classification+' shelves for '+aName+'.');
-          for(const shelf of shelves){
-            recordingCount++;
-            if(recordingCount>3000)throw new Error('Hierarchy exceeds the EEG shelf preview limit.');
-            const source_name=cleanName(shelf?.name??shelf?.source_name,'EEG shelf');
-            if(shelf.files!==undefined&&!Array.isArray(shelf.files))throw new Error('Invalid EEG file list.');
-            const files=(shelf.files??[]).slice(0,25).map(file=>({
-              name:cleanName(typeof file==='string'?file:file?.name,'file'),
-              size_bytes:typeof file==='object'&&Number.isSafeInteger(file?.size_bytes)&&file.size_bytes>=0?file.size_bytes:0
-            }));
-            recordings.push({id:'preview-rec-'+recordingCount,classification,source_name,files,task:{status:'preview'}});
-          }
-        }
-        return {id:'preview-athlete-'+ti+'-'+ai,name:aName,recordings};
-      })};
-    });
-    return {teams};
-  }
-  function receiveLibraryTransfer(input){
-    const preview=parseLibraryTransfer(input);
-    state.preview=preview;state.target=null;
-    renderLibrary();
-    notify(`Received ${preview.teams.length} team(s) as a folder-layout preview. EEG files are not imported until the Repository is connected.`,'success');
-    return {accepted:true,preview_only:true,team_count:preview.teams.length};
-  }
-  function installLibraryReceiver(){
-    const panel=$('library-reception-panel');
-    panel.addEventListener('dragover',e=>{
-      if(!e.dataTransfer||![...e.dataTransfer.types].includes(LIBRARY_TRANSFER_MIME))return;
-      e.preventDefault();e.dataTransfer.dropEffect='copy';panel.classList.add('library-drag-over');
-    });
-    panel.addEventListener('dragleave',e=>{if(!panel.contains(e.relatedTarget))panel.classList.remove('library-drag-over');});
-    panel.addEventListener('drop',e=>{
-      panel.classList.remove('library-drag-over');
-      if(!e.dataTransfer||![...e.dataTransfer.types].includes(LIBRARY_TRANSFER_MIME))return;
-      e.preventDefault();
-      try{
-        const data=e.dataTransfer.getData(LIBRARY_TRANSFER_MIME);
-        if(data.length>2_000_000)throw new Error('Repository object is too large for a folder-layout preview.');
-        receiveLibraryTransfer(data);
-      }catch(err){notify('Repository hierarchy rejected: '+err.message,'error');}
-    });
-    // Entry point for a future same-page Repository integration. No Repository code is shipped.
-    window.NeurobuddyLibraryReceiver=Object.freeze({mimeType:LIBRARY_TRANSFER_MIME,schemaVersion:LIBRARY_TRANSFER_SCHEMA,receive:receiveLibraryTransfer});
-    window.addEventListener('neurobuddy:library-transfer',e=>{
-      try{receiveLibraryTransfer(e.detail);}catch(err){notify('Repository hierarchy rejected: '+err.message,'error');}
-    });
-    $('clear-library-preview').addEventListener('click',()=>{state.preview=null;renderLibrary();notify('Layout preview cleared. The local dataset was not changed.');});
+    if(tab==='brain')safe(()=>window.AtlasBrain3D?.load()); // 3D brain (v2/brain3d.js), moved here from the removed Imaging tab
+    if(tab==='library'||tab==='analysis')safe(()=>window.Atlas?.eegReports?.()); // report window panel (v2/atlas.js)
   }
   async function loadLibrary(){await window.NeurobuddyShelf.refresh();}
   function findAthlete(id){for(const t of state.library.teams){const a=t.athletes.find(x=>x.id===id);if(a)return {team:t,athlete:a};}return null;}
@@ -132,7 +49,7 @@
   function renderTarget(){
     const mode=$('processing-mode').value,target=state.target;
     $('drop-title').textContent=mode==='single'?'Drop an EEG shelf here':mode==='athlete'?'Drop an Athlete here':'Drop a Team here';
-    $('drop-details').textContent=mode==='single'?'Drag an uploaded EEG recording from the left.':mode==='athlete'?'Oddball uses 2 compatible baselines plus 1 testing EEG. Sleep, motor, and unspecified stay at 3 baselines plus 1 testing EEG.':'Batch compare eligible athletes, preserving separate baselines.';
+    $('drop-details').textContent=mode==='single'?'Drag an uploaded EEG recording from the left.':mode==='athlete'?'Every test type uses at least 2 compatible baselines plus 1 testing EEG.':'Batch compare eligible athletes, preserving separate baselines.';
     const selected=$('selected-target');selected.hidden=!target||target.mode!==mode;
     if(!selected.hidden){selected.innerHTML=`<strong>${html(target.name)}</strong> ${badge(mode==='single'?'Single EEG':mode==='athlete'?'Athlete longitudinal':'Team batch')} <button class="secondary-button small-btn" id="clear-target" type="button">Clear</button>`;}
     const shelf=mode==='single'&&target?window.NeurobuddyShelf.findShelf(target.id)?.shelf:null;
@@ -183,6 +100,7 @@
     $('job-count').textContent=state.jobs.filter(j=>j.status==='completed').length;
     $('job-list').innerHTML=state.jobs.map(j=>`<div class="job-entry"><div class="job-entry-head"><button type="button" data-job="${html(j.id)}" class="run-item ${state.selectedJob===j.id?'active':''}"><strong>${j.mode==='single'?'Single EEG':j.mode==='team'?'Team batch':'Athlete comparison'} · ${html(new Date(j.created_at).toLocaleString())}</strong>${badge(j.status)}<small>Job ${html(j.id.slice(0,8))}</small>${j.error?`<small class="error-text">${html(j.error)}</small>`:''}</button><button type="button" class="danger-icon" data-delete-report="${html(j.id)}" title="${j.mode==='team'?'Delete this team analysis':'Delete this report'}">${j.mode==='team'?'Delete team analysis':'Delete'}</button></div>${j.status==='completed'&&j.mode!=='team'?`<div class="job-report-link">${reportLink(j.id,j.mode==='single'?'report.html':'athlete_report.html','Open HTML report')}</div>`:j.status==='completed'?'<p class="helper job-report-link">Select to view athlete reports</p>':''}</div>`).join('')||'<div class="empty">No jobs yet. Process an EEG in Dataset Library.</div>';
     if(state.selectedJob&&state.jobs.some(j=>j.id===state.selectedJob))await loadReport(state.selectedJob);
+    window.Atlas?.eegReports?.();
   }
   async function loadReport(id){
     const job=await api('/v2/jobs/'+encodeURIComponent(id));state.selectedJob=id;
@@ -323,21 +241,6 @@
   }
   document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.tab)));
   window.NeurobuddyShelf.install({api,safe,notify,state,linkTarget,renderTarget});
-  function showWalkthrough(){
-    const player=$('walkthrough-player');
-    const label=$('walkthrough-label');
-    if(!player)return;
-    const next=['v2/videos/all-tests.mp4','Oddball, motor imagery, then sleep'];
-    const playing=!player.paused&&!player.ended;
-    const file=next[0].slice(next[0].lastIndexOf('/')+1);
-    if(!player.currentSrc.endsWith(file)){
-      player.src=next[0];
-      if(playing)player.play().catch(()=>{});
-    }
-    if(label)label.textContent=next[1];
-  }
-  $('test-type').addEventListener('change',showWalkthrough);
-  showWalkthrough();
   $('processing-mode').addEventListener('change',()=>{state.target=null;renderTarget();});
   $('selected-target').addEventListener('click',e=>{if(e.target.id==='clear-target'){state.target=null;renderTarget();}});
   attachDrop($('processing-drop'),'application/x-neurobuddy-source',item=>linkTarget(item.type,item.id,item.name));
@@ -487,7 +390,7 @@ footer{margin-top:40px;color:#6b7386;font-size:12px;border-top:1px solid #dfe2ea
     const when=r.created_at?new Date(r.created_at).toLocaleString():'';
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Neuro-Buddy AI analysis · ${esc(r.source?.label||'report')}</title><style>${AI_REPORT_CSS}</style></head><body><main>
 <header class="top"><div class="eyebrow">Neuro-Buddy · AI interpretation · exploratory</div><h1>AI analysis · ${esc(r.source?.label||'EEG report')}</h1><div class="meta">${esc(when)} · Model ${esc(r.model||'')}</div></header>
-<div class="disclaimer">${esc(r.disclaimer||'Exploratory AI interpretation. Not a diagnosis or a readiness decision.')} Each value is compared with this athlete's own baseline: "Out of range" means more than 3 standard deviations from the baseline mean.</div>
+<div class="disclaimer">${esc(r.disclaimer||'Exploratory AI interpretation. Not a diagnosis or a readiness decision.')} Each value is compared with this athlete's own baseline: "Out of range" means 3 or more standard deviations from the baseline mean.</div>
 ${body.innerHTML}
 <footer>Generated by Neuro-Buddy Coach from the pipeline's own statistics. It can be wrong, it is not a medical or sleep diagnosis, and it is not a training-readiness decision. Review it with a qualified professional.</footer></main></body></html>`;
   }
@@ -575,8 +478,9 @@ ${body.innerHTML}
   });
   $('preview-package').addEventListener('click',()=>{if(state.advancedSelection){$('package-json').textContent=JSON.stringify(state.advancedSelection,null,2);$('package-json').hidden=false;}});
   $('download-package').addEventListener('click',()=>{if(state.advancedSelection)downloadJSON(state.advancedSelection,`neurobuddy-${state.advancedSelection.type}-analysis.json`);});
-  window.addEventListener('hashchange',()=>navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library'));
+  const eegHash=()=>['library','analysis','advanced','brain'].includes(location.hash.slice(1))?location.hash.slice(1):null; // other hashes belong to the Atlas (v2/atlas.js)
+  window.addEventListener('hashchange',()=>{if(eegHash())navigate(eegHash());});
   setInterval(()=>safe(async()=>{try{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';}catch{$('online-dot').classList.add('off');$('server-status').textContent='Server disconnected';}}),15000);
   setInterval(()=>{if(state.tab==='analysis'&&state.jobs.some(j=>['queued','running'].includes(j.status)))safe(loadJobs);},2500);
-  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();navigate(['library','analysis','advanced'].includes(location.hash.slice(1))?location.hash.slice(1):'library');});
+  safe(async()=>{await api('/v2/health');$('online-dot').classList.remove('off');$('server-status').textContent='Local server connected';await loadLibrary();await loadJobs();if(eegHash())navigate(eegHash());});
 })();

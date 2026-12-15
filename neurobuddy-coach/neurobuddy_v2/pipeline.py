@@ -3,11 +3,10 @@ from __future__ import annotations
 from datetime import datetime,timezone
 from pathlib import Path
 import tempfile
-import hashlib
 import mne
 
 from . import __version__
-from .intake import discover,load_eeg,sha256,RecordingBundle,safe_extract_zip
+from .intake import discover,load_eeg,sha256,safe_extract_zip
 from .events import load_events
 from .routing import decide
 from .analysis import shared,general,oddball,motor,sleep
@@ -58,6 +57,10 @@ def process(source: Path | str, output: Path | str, *, player_frames: int = 1500
                 record.update({'duration_s':round(raw.n_times/raw.info['sfreq'],4),
                                'sample_rate_hz':float(raw.info['sfreq']),
                                'n_channels':len(raw.ch_names),'eeg_channels':sum(t=='eeg' for t in raw.get_channel_types())})
+                # recording date from the file header (UTC date), used so a baseline dated after the test is left out
+                md=raw.info.get('meas_date')
+                if md is not None and getattr(md,'year',0)>=1990:
+                    record['recording_date']=md.date().isoformat()
                 ev,ew=load_events(b,raw);warnings+=ew
                 decision=decide(b,ev,ew);dec=decision.as_dict();status=decision.status
                 if status=='READY':

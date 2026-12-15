@@ -18,7 +18,6 @@ from fastapi import HTTPException
 from backend.bids_resolver import safe_component, split_relative
 
 OPENNEURO_API = 'https://openneuro.org/crn/graphql'
-ACCESSION = re.compile(r'^ds\d{6,8}$')
 USER_AGENT = 'NeurobuddyCoach/0.3.1'
 MAX_REDIRECTS = 4
 

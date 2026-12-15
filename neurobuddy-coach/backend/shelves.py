@@ -6,7 +6,6 @@ in the UI represents event/annotation sidecars, not a fictitious .object format.
 from __future__ import annotations
 import json
 import math
-import os
 import re
 import shutil
 from pathlib import Path
@@ -22,7 +21,6 @@ from neurobuddy_v2.comparative import baseline_minimum
 TASKS = ('oddball','motor','sleep','unspecified')
 TYPES = ('baseline','testing')
 SIGNALS = ('.set','.edf','.bdf','.vhdr','.fif','.fif.gz')
-SIDECARS = ('.fdt','.eeg','.vmrk','.tsv','.csv','.json','.txt')
 MAX_FILES = 24
 OPENNEURO_API = 'https://openneuro.org/crn/graphql'
 
@@ -71,6 +69,9 @@ def install(app, base):
         if 'dataset_ref' not in cols:
             db.execute("ALTER TABLE recordings ADD COLUMN dataset_ref TEXT")
         db.execute('CREATE INDEX IF NOT EXISTS ix_athlete_shelves ON recordings(athlete_id,classification,task_type)')
+        # The shelf runner's settings (task, 50/60 Hz mains, artifact mode), so Retry repeats the same run.
+        if 'request' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
+            db.execute('ALTER TABLE jobs ADD COLUMN request TEXT')
 
     def ensure_task(task):
         if task not in TASKS: raise HTTPException(422,'Test Type must be Oddball, Motor-imagery, Sleep, or Unspecified.')
@@ -348,7 +349,7 @@ def install(app, base):
                 with ThreadPoolExecutor(max_workers=max(1,min(len(athletes),8)),thread_name_prefix='neurobuddy-team') as pool:
                     members=list(pool.map(member,athletes))
                 if not any(m['status']=='completed' for m in members):
-                    raise ValueError('No athletes have enough compatible uploaded baseline EEGs and 1 testing EEG for this task. Oddball needs 2 baselines; sleep, motor, and unspecified need 3.')
+                    raise ValueError('No athletes have enough compatible uploaded baseline EEGs and 1 testing EEG for this task. Oddball and sleep need 2 baselines; motor and unspecified need 3.')
                 result={'mode':'team','team_id':req['target_id'],'members':members,'task_type':req.get('task_type'),'entrypoint':None}
             with LOCK,dbconn() as db:
                 db.execute("UPDATE jobs SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",
@@ -376,10 +377,12 @@ def install(app, base):
             else:
                 base.must_get(db,'teams',req.target_id);tid=req.target_id;aid=None
             key=str(uuid4())
-            db.execute('INSERT INTO jobs(id,mode,target_id,test_recording_id,created_at,updated_at,status,error,result,result_dir,team_id,athlete_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                (key,req.mode,req.target_id,req.test_recording_id,base.now(),base.now(),'queued',None,None,key,tid,aid))
+            db.execute('INSERT INTO jobs(id,mode,target_id,test_recording_id,created_at,updated_at,status,error,result,result_dir,team_id,athlete_id,request) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (key,req.mode,req.target_id,req.test_recording_id,base.now(),base.now(),'queued',None,None,key,tid,aid,json.dumps(req.model_dump())))
         base.WORKERS.submit(run_job,key,req.model_dump())
         return {'id':key,'status':'queued','mode':req.mode}
+
+    base.create_shelf_job = create_job   # used by the EEG Retry button (backend/app.py retry_job)
 
     def longitudinal_reports(job_id,member_athlete_id=None):
         # AI Processing offers only longitudinal reports (testing compared with the baselines).

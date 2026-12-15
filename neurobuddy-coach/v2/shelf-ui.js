@@ -60,7 +60,7 @@ window.NeurobuddyShelf=(()=>{
       const baselineTasks=[...new Set(baseline.map(s=>s.task_type))];
       const baselineMinimum=baselineTasks.length===1&&baselineTasks[0]==='oddball'?2:3;
       inn.push(`<details class="folder athlete-folder" open><summary><span>♙ ${esc(a.name)}</span><span class="small-count">${shelves.length} EEG shelves</span></summary>
-       <div class="folder-inner"><div class="athlete-actions"><button class="secondary-button small-btn" type="button" draggable="true" data-select-type="athlete" data-select-id="${esc(a.id)}" data-select-name="${esc(a.name)}">↗ Drag Athlete</button><button class="secondary-button small-btn" type="button" data-add-shelf="${esc(a.id)}">+ EEG Shelf</button><button class="secondary-button small-btn" type="button" data-import-athlete="${esc(a.id)}">+ Import EEG File</button><button class="danger-icon" type="button" data-delete-athlete="${esc(a.id)}" title="Delete athlete">×</button></div>
+       <div class="folder-inner"><div class="athlete-actions"><button class="secondary-button small-btn" type="button" draggable="true" data-select-type="athlete" data-select-id="${esc(a.id)}" data-select-name="${esc(a.name)}">↗ Drag Athlete</button><button class="secondary-button small-btn" type="button" data-add-shelf="${esc(a.id)}">+ EEG Shelf</button><button class="secondary-button small-btn" type="button" data-import-athlete="${esc(a.id)}">+ Import EEG File</button><button class="secondary-button small-btn" type="button" data-atlas-apps="${esc(a.id)}" title="Open an EEG app (EmotivPRO, OpenBCI...) and bring its exported file">From an app or file</button><button class="danger-icon" type="button" data-delete-athlete="${esc(a.id)}" title="Delete athlete">×</button></div>
         <div class="group-heading">BASELINE EEG · ${baseline.filter(s=>s.ready).length} / ${baselineMinimum} minimum uploaded</div>${baseline.map((s,i)=>renderShelf(s,i)).join('')||'<div class="empty-group">No baseline shelves</div>'}
         <div class="group-heading">TESTING EEG · ${testing.filter(s=>s.ready).length} uploaded</div>${testing.map((s,i)=>renderShelf(s,i)).join('')||'<div class="empty-group">No testing shelves</div>'}
         <button class="add-recording-end" type="button" data-import-athlete="${esc(a.id)}">＋ Import an EEG File <span>Downloads or Connector</span></button>
@@ -365,14 +365,6 @@ window.NeurobuddyShelf=(()=>{
   render();
   host.notify(`Saved only ${baseName(path)} onto the shelf.`,'success');
  }
- function renderManifest(manifest){
-  const files=(manifest.files||[]).filter(f=>f.selected||f.category==='required'||f.category==='unrelated').slice(0,18);
-  const rows=files.map(f=>`<li class="${esc(f.category)}"><span>${f.selected?'•':'○'} ${esc(f.category)}</span><strong>${esc(f.filename)}</strong><small>${esc(f.reason||'')}</small></li>`).join('');
-  const review=manifest.status==='needs_review'?`<div class="review-actions"><button type="button" class="primary-button" id="import-anyway">Import for shared EEG analysis</button>${['oddball','motor','sleep'].includes(manifest.task_detected)?`<button type="button" class="secondary-button" id="import-adopt">Use detected ${esc(manifest.task_detected)} and import</button>`:''}</div>`:'';
-  const blocked=manifest.status==='blocked'?'<p class="import-status error">Import is blocked until the missing required file is available. Nothing was saved to the shelf.</p>':'';
-  $('import-progress').hidden=false;
-  $('import-progress').innerHTML=`<h3>Dependency check · ${esc(manifest.status)}</h3><p>${esc(manifest.summary||'')}</p><ul class="dependency-list">${rows}</ul>${(manifest.warnings||[]).map(w=>`<p class="helper">${esc(w)}</p>`).join('')}${(manifest.conflicts||[]).map(w=>`<p class="import-status error">${esc(w)}</p>`).join('')}${review}${blocked}`;
- }
  async function startImport(path,extra){
   const created=await backend('/v2/openneuro/import-recording',json('POST',importBody(path,extra)));
   state.explorer.jobId=created.id;
@@ -474,8 +466,6 @@ window.NeurobuddyShelf=(()=>{
     const id=state.explorer.jobId;
     if(e.target.id==='cancel-import'&&id){await backend(`/v2/import-jobs/${encodeURIComponent(id)}/cancel`,{method:'POST'});await pollJob();return;}
     if(e.target.id==='retry-import'&&id){await backend(`/v2/import-jobs/${encodeURIComponent(id)}/retry`,{method:'POST'});if(state.explorer.poll)clearInterval(state.explorer.poll);state.explorer.poll=setInterval(()=>host.safe(pollJob),700);await pollJob();return;}
-    if(e.target.id==='import-anyway'&&state.explorer.selected)return startImport(state.explorer.selected.path,{acknowledge_review:true});
-    if(e.target.id==='import-adopt'&&state.explorer.selected)return startImport(state.explorer.selected.path,{acknowledge_review:true,adopt_detected_task:true});
   }));
   $('library-tree').addEventListener('dragstart',e=>{const b=e.target.closest('[data-select-type]');if(!b)return;e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-neurobuddy-source',JSON.stringify({type:b.dataset.selectType,id:b.dataset.selectId,name:b.dataset.selectName}));});
   updateRequirements();

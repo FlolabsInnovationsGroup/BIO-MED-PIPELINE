@@ -2,7 +2,6 @@
 from __future__ import annotations
 import numpy as np
 from scipy import signal
-import mne
 
 BANDS = {'delta':(.5,4),'theta':(4,8),'alpha':(8,13),'beta':(13,30)}
 

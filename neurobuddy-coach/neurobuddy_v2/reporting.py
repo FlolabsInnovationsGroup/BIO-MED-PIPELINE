@@ -1,8 +1,6 @@
 """Schema-checked JSON, self-contained HTML, derived player payload and portable ZIP."""
 from __future__ import annotations
-from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 import base64
 import hashlib
 import html

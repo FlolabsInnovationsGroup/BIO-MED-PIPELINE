@@ -1,0 +1,7 @@
+# TEMPLATE: Atlas surface EMG template (P03 Muscle activity). Header and documentation only: add your samples below the header.
+# fs_hz: 1000
+# test_date: YYYY-MM-DD
+# muscle: vastus lateralis
+# task: 4 bodyweight squats
+# Columns: emg_left_mv and / or emg_right_mv (raw, not rectified; use _uv for microvolts), or one emg_mv column.
+emg_left_mv,emg_right_mv

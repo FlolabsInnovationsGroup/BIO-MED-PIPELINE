@@ -1,5 +1,8 @@
-#!/usr/bin/env python3
-"""Neuro-buddy combined EEG + IONM analysis (research/engineering use only).
+"""Neuro-buddy combined EEG + IONM analysis functions (research/engineering use only).
+
+Shared building blocks used by analysis.py, large_recordings.py, reporting.py and the Atlas
+(injury, sleep_study). The original standalone command-line runner was removed in the
+2026-12-11 cleanup; the app runs everything through neurobuddy_v2.pipeline.
 
 Source components:
 * Original EEG pipeline: per-channel signal statistics, periodogram-derived
@@ -15,14 +18,9 @@ clinical intraoperative diagnoses. Rule-based classifications are unvalidated.
 """
 from __future__ import annotations
 
-import argparse
-import html
-import json
 import math
-import platform
-import subprocess
-from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib
@@ -67,64 +65,6 @@ BANDS = {"delta": (0.5, 4.0), "theta": (4.0, 8.0),
 MARKER_MAP = {str(i + 10): str(i) for i in range(1, 7)}
 
 
-def choose_file_macos() -> Path:
-    if platform.system() != "Darwin":
-        raise ValueError("Provide an input file: python neurobuddy_combined_pipeline.py /path/to/recording.set")
-    script = ('tell application "Finder"\n'
-              'activate\n'
-              'set selectedFile to choose file with prompt "Select EEG / IONM recording"\n'
-              'return POSIX path of selectedFile\n'
-              'end tell')
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError("No EEG recording selected")
-    return Path(r.stdout.strip())
-
-
-def load_recording(path: Path) -> mne.io.BaseRaw:
-    p = str(path).lower()
-    if p.endswith(".set"):
-        reader = mne.io.read_raw_eeglab
-    elif p.endswith(".edf"):
-        reader = mne.io.read_raw_edf
-    elif p.endswith(".bdf"):
-        reader = mne.io.read_raw_bdf
-    elif p.endswith(".vhdr"):
-        reader = mne.io.read_raw_brainvision
-    elif p.endswith((".fif", ".fif.gz")):
-        reader = mne.io.read_raw_fif
-    else:
-        raise ValueError(f"Unsupported format: {path.suffix}. Supported: .set, .edf, .bdf, .vhdr, .fif[.gz]")
-    # Companion .fdt, .eeg, .vmrk and similar files must be in the expected location.
-    return reader(str(path), preload=True, verbose="ERROR")
-
-
-def channel_roles(raw: mne.io.BaseRaw) -> dict[str, str]:
-    roles = {}
-    for name, kind in zip(raw.ch_names, raw.get_channel_types()):
-        u = name.upper()
-        if "EOG" in u or u in {"HEOG", "VEOG"}:
-            role = "EOG"
-        elif "ECG" in u or "EKG" in u:
-            role = "ECG"
-        elif kind == "eeg":
-            role = "EEG"
-        else:
-            role = kind.upper()
-        roles[name] = role
-    return roles
-
-
-def metadata(raw: mne.io.BaseRaw) -> dict:
-    return {"n_channels": len(raw.ch_names), "n_samples": int(raw.n_times),
-            "sampling_frequency_hz": float(raw.info["sfreq"]),
-            "duration_seconds": float(raw.n_times / raw.info["sfreq"]),
-            "channel_names": list(raw.ch_names),
-            "channel_types": dict(zip(raw.ch_names, raw.get_channel_types())),
-            "annotation_count": len(raw.annotations),
-            "signal_unit": "V (EEG amplitudes, as returned by MNE)"}
-
-
 def prepare_filtered(raw: mne.io.BaseRaw, eeg_channels: list[str], cfg: Settings):
     sfreq = float(raw.info["sfreq"])
     nyquist = sfreq / 2
@@ -167,8 +107,91 @@ def band_power(f: np.ndarray, psd: np.ndarray, low: float, high: float) -> float
     return float(np.sum(psd[mask]) * df)
 
 
+SEG_S, SEG_REJECT_X = 4.0, 5.0
+
+
+def clean_welch(x: np.ndarray, sfreq: float):
+    """Welch PSD from 4 s Hann segments (50 % overlap), each linearly detrended. Segments whose peak-to-peak is more
+    than 5x the median segment's are artefacts (movement, electrode pops) and are left out (research review
+    2026-12-11: one full-record periodogram of raw EEG let drift and artefacts dominate the bands).
+    -> (f, psd, segments used, segments rejected)."""
+    n = max(8, min(int(SEG_S * sfreq), len(x)))
+    step = max(1, n // 2)
+    starts = list(range(0, len(x) - n + 1, step)) or [0]
+    segs = [signal.detrend(x[i:i + n], type="linear") for i in starts]
+    ptp = np.array([np.ptp(sg) for sg in segs])
+    keep = [sg for sg, p in zip(segs, ptp) if len(segs) < 3 or p <= SEG_REJECT_X * float(np.median(ptp))]
+    win = signal.get_window("hann", n)
+    scale = 1.0 / (sfreq * float(np.sum(win ** 2)))
+    f = np.fft.rfftfreq(n, 1.0 / sfreq)
+    psd = np.mean([np.abs(np.fft.rfft(sg * win)) ** 2 for sg in keep], axis=0) * scale
+    if n % 2 == 0:
+        psd[1:-1] *= 2
+    else:
+        psd[1:] *= 2
+    return f, psd, len(keep), len(segs) - len(keep)
+
+
+def alpha_peak(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Individual alpha peak: a true local maximum of the PSD inside 7-14 Hz (not a band edge), refined by a
+    parabola through the peak bin and its neighbours. None when the spectrum has no alpha peak, instead of
+    reporting the edge of the band (research review 2026-12-11)."""
+    idx = np.where((f >= lo) & (f <= hi))[0]
+    if len(idx) < 3:
+        return None
+    best = None
+    for i in idx:
+        if 0 < i < len(psd) - 1 and psd[i] > psd[i - 1] and psd[i] >= psd[i + 1]:
+            if best is None or psd[i] > psd[best]:
+                best = i
+    if best is None:
+        return None
+    a, b, c = np.log(psd[best - 1:best + 2] + 1e-300)
+    den = a - 2 * b + c
+    shift = 0.5 * (a - c) / den if den != 0 else 0.0
+    return float(f[best] + max(-0.5, min(0.5, shift)) * (f[1] - f[0]))
+
+
+def alpha_cog(f: np.ndarray, psd: np.ndarray, lo: float = 7.0, hi: float = 14.0):
+    """Alpha centre of gravity (Klimesch, Brain Res Rev 1999;29:169-195): sum(f x P) / sum(P) over 7-14 Hz, after the
+    aperiodic 1/f line is removed so the slope does not pull it toward 7 Hz. It does not need one clear peak, so it is steadier than
+    the peak when the spectrum has a flat or split alpha peak. None when nothing remains above the 1/f line."""
+    ap = aperiodic_fit(f, psd)
+    idx = (f >= lo) & (f <= hi)
+    if not np.any(idx):
+        return None
+    p = psd[idx]
+    floor = 0.0
+    if ap is not None:
+        line = 10 ** (ap["offset"] - ap["exponent"] * np.log10(f[idx]))
+        p = np.clip(p - line, 0, None)
+        floor = 0.01 * float(np.sum(line))      # less than 1 % above the 1/f line = no alpha activity
+    tot = float(np.sum(p))
+    return float(np.sum(f[idx] * p) / tot) if tot > floor and tot > 0 else None
+
+
+APERIODIC_RANGE = (3.0, 30.0)
+APERIODIC_SKIP = (7.0, 14.0)
+
+
+def aperiodic_fit(f: np.ndarray, psd: np.ndarray, lo: float = APERIODIC_RANGE[0], hi: float = APERIODIC_RANGE[1]):
+    """1/f (aperiodic) part of the spectrum: least-squares line of log10 power on log10 frequency over 3-30 Hz with the
+    alpha range (7-14 Hz) left out. exponent = -slope (higher = steeper), offset = intercept. A simple fit in the spirit
+    of Donoghue et al. 2020 (specparam) without its peak modelling, so a strong beta peak can bias it a little.
+    -> {'exponent', 'offset', 'r2'} or None."""
+    hi = min(hi, float(f[-1]) - 1.0) if len(f) else hi
+    idx = (f >= lo) & (f <= hi) & ~((f >= APERIODIC_SKIP[0]) & (f <= APERIODIC_SKIP[1])) & (psd > 0)
+    if np.count_nonzero(idx) < 6:
+        return None
+    x, y = np.log10(f[idx]), np.log10(psd[idx])
+    b, a = np.polyfit(x, y, 1)
+    res = y - (a + b * x)
+    ss = float(np.sum((y - y.mean()) ** 2))
+    return {"exponent": float(-b), "offset": float(a), "r2": float(1 - np.sum(res ** 2) / ss) if ss > 0 else None}
+
+
 def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
-    """All original EEG statistical and spectral metric families, on RAW EEG."""
+    """All original EEG statistical metric families on RAW EEG; spectral metrics on the cleaned Welch PSD."""
     finite = np.isfinite(x)
     finite_fraction = float(np.mean(finite))
     if not np.all(finite):
@@ -184,7 +207,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     median = float(np.median(x))
     rms = float(np.sqrt(np.mean(x*x)))
     crossings = int(np.count_nonzero(np.diff(np.signbit(x))))
-    f, psd = signal.periodogram(x, fs=sfreq, detrend="constant", scaling="density")
+    f, psd, n_seg, n_rej = clean_welch(x, sfreq)
     full_power = float(np.sum(psd) * (f[1] - f[0])) if len(f) > 1 else 0.0
     band = {name: band_power(f, psd, lo, hi) for name, (lo, hi) in BANDS.items()}
     valid_band = [v for v in band.values() if np.isfinite(v)]
@@ -205,8 +228,7 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
     entropy_total = np.sum(entropy_psd)
     p = entropy_psd / entropy_total if entropy_total > 0 else np.zeros_like(entropy_psd)
     p_nonzero = p[p > 0]
-    alpha_mask = (f >= 8) & (f < 13)
-    peak_alpha = float(f[alpha_mask][np.argmax(psd[alpha_mask])]) if np.any(alpha_mask) else None
+    peak_alpha = alpha_peak(f, psd)
     spectral_edge = None
     if np.sum(psd) > 0:
         idx = np.searchsorted(np.cumsum(psd), 0.95 * np.sum(psd))
@@ -228,6 +250,9 @@ def eeg_statistics(x: np.ndarray, sfreq: float) -> dict:
         "spectral_entropy": float(-np.sum(p_nonzero * np.log2(p_nonzero))),
         "spectral_edge": spectral_edge,
         "total_band_power": total_band,
+        "spectral_segments_used": n_seg, "spectral_segments_rejected": n_rej,
+        "alpha_centre_of_gravity": alpha_cog(f, psd),
+        "aperiodic_exponent": (aperiodic_fit(f, psd) or {}).get("exponent"),
     }
     for name, v in band.items():
         res[name + "_power"] = v
@@ -383,17 +408,6 @@ def outlier_audit(filtered: mne.io.BaseRaw, eeg_channels: list[str], quality: di
                    "rms_ratio_to_median_channel": ratio,
                    "outlier": bool(reasons), "review_reasons": reasons}
     return out
-
-
-def annotation_audit(raw: mne.io.BaseRaw) -> dict:
-    labels = [str(a) for a in raw.annotations.description]
-    onsets = np.asarray(raw.annotations.onset, dtype=float)
-    intervals = np.diff(np.sort(onsets))
-    return {"total_annotations": len(labels), "unique_descriptions": sorted(set(labels)),
-            "counts": dict(Counter(labels)),
-            "first_annotation_time": float(np.min(onsets)) if len(onsets) else None,
-            "last_annotation_time": float(np.max(onsets)) if len(onsets) else None,
-            "median_annotation_interval": float(np.median(intervals)) if len(intervals) else None}
 
 
 def extract_events(raw: mne.io.BaseRaw, cfg: Settings):
@@ -744,169 +758,3 @@ def save_graphs(out_dir: Path, raw: mne.io.BaseRaw,
     return result
 
 
-def h(value):
-    return html.escape(str(value), quote=True)
-
-
-def fmt(v):
-    if v is None:
-        return "N/A"
-    if isinstance(v, float):
-        return f"{v:.5g}"
-    return str(v)
-
-
-def html_table(rows: list[dict], fields: list[str] | None = None) -> str:
-    if not rows:
-        return "<p>No applicable results.</p>"
-    fields = fields or list(rows[0])
-    head = "".join(f"<th>{h(k.replace('_',' '))}</th>" for k in fields)
-    body = "".join("<tr>"+"".join(f"<td>{h(fmt(r.get(k)))}</td>" for k in fields)+"</tr>" for r in rows)
-    return f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
-
-
-def save_html(out_dir: Path, source: Path, report: dict, figures: dict[str, str]):
-    metric_rows = [{"channel": ch, **values} for ch, values in report["eeg_statistics_raw"].items()]
-    quality_rows = [{"channel": ch, **{k:v for k,v in q.items() if not isinstance(v, (list, dict))}}
-                    for ch, q in report["ionm_quality_filtered"].items()]
-    artifact_rows = [{"channel": ch,
-                      "artifact_flags": ", ".join(a.get("artifact_flags", [])),
-                      "transient_count": a.get("transient_count"),
-                      "stimulation_threshold_count": a.get("stimulation_threshold_count"),
-                      "line_noise_prominence_ratio": a.get("line_noise", {}).get("prominence_ratio")}
-                     for ch,a in report["ionm_artifacts"].items()]
-    evidence_rows = report["evidence_screening"]
-    figure_html = "".join(f'<section><h2>{h(title)}</h2><img src="{h(file)}" alt="{h(title)}"></section>'
-                          for title,file in figures.items())
-    stats = report["event_statistics"]
-    source_title = h(source.name)
-    css = """
-    :root{color-scheme:light}body{font:15px/1.55 -apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif;
-    background:#f4f6f9;color:#1e293b;margin:0}main{max-width:1400px;margin:auto;padding:24px}
-    h1{font-size:29px}h2{font-size:20px;margin:0 0 12px}section{background:white;padding:22px;border-radius:12px;
-    margin:18px 0;box-shadow:0 1px 4px #00000010}.table-scroll{overflow:auto;max-height:650px}
-    table{border-collapse:collapse;font-size:12px;white-space:nowrap;width:max-content;min-width:100%}
-    th,td{padding:8px 10px;text-align:left;border:1px solid #e4e7ee}th{background:#eaf0f5;position:sticky;top:0}
-    img{width:100%;max-width:1200px;display:block}small,.muted{color:#64748b}
-    code{padding:2px 5px;background:#f1f5f9;border-radius:3px}
-    """
-    summary = report["metadata"]
-    document = f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Neuro-buddy Combined EEG + IONM Report</title>
-    <style>{css}</style></head><body><main><h1>Neuro-buddy: EEG + IONM report</h1>
-    <p class="muted">Research / engineering screening only. Not a clinical IONM diagnosis.</p>
-    <section><h2>Dataset</h2><p><b>File:</b> {source_title}</p>
-    <p><b>Channels:</b> {summary['n_channels']} total; {len(report['eeg_statistics_raw'])} EEG &nbsp;
-    <b>Sampling:</b> {summary['sampling_frequency_hz']:.3f} Hz &nbsp;
-    <b>Duration:</b> {summary['duration_seconds']:.2f} seconds</p>
-    <p><b>EEG statistics:</b> unfiltered recording (including 0.5–1 Hz delta).
-    <b>IONM quality & event statistics:</b> band-pass filtered EEG.</p>
-    <p><b>Events:</b> {h(report['event_source'])}. <b>Accepted epochs:</b> {report['epochs']['accepted_epochs']}.</p>
-    <p><b>Amplitude units:</b> original values in volts (V) in JSON/tables; waveform graphs use µV.</p></section>
-    <section><h2>Original EEG statistical + spectral metrics</h2>
-    <p class="muted">Periodogram PSD integrated over each band; frequencies in Hz, powers in V².</p>
-    {html_table(metric_rows)}</section>
-    <section><h2>IONM channel quality on filtered EEG</h2>
-    <p class="muted">SNR is a difference-based proxy and the grade is heuristic, not validated.</p>
-    {html_table(quality_rows)}</section>
-    <section><h2>Artifact detection</h2>
-    <p class="muted">Artifact detection is not artifact removal. Mains noise is assessed on original (unfiltered) EEG.</p>
-    {html_table(artifact_rows)}</section>
-    <section><h2>Event trial statistics</h2>{html_table(report['event_trial_statistics'])}</section>
-    <section><h2>Kruskal-Wallis / Bonferroni</h2>{html_table(stats)}</section>
-    <section><h2>Evidence screening</h2>{html_table(evidence_rows)}</section>
-    {figure_html}
-    <section><p>Complete machine-readable details: <code>combined_evidence_report.json</code>.</p>
-    <small>Interpretation warning: amplitude excursions, event codes, and heuristic confidence cannot alone establish physiological cause.</small></section>
-    </main></body></html>'''
-    (out_dir/"combined_eeg_ionm_report.html").write_text(document, encoding="utf-8")
-
-
-def run_pipeline(source: Path, output_dir: Path | None = None,
-                 cfg: Settings | None = None):
-    cfg = cfg or Settings()
-    source = Path(source).expanduser().resolve()
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    out_dir = (Path(output_dir).expanduser().resolve() if output_dir is not None else
-               source.parent / (source.stem + "_NEUROBUDDY_COMBINED_REPORT"))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[1/9] Loading {source.name}")
-    raw = load_recording(source)
-    roles = channel_roles(raw)
-    eeg_channels = [ch for ch in raw.ch_names if roles[ch] == "EEG"]
-    if not eeg_channels:
-        raise ValueError("No channels identified as EEG. Check original channel types and names.")
-    print(f"[2/9] Keeping {len(eeg_channels)} EEG channels; filtering separate copy")
-    filtered, actual_lowpass = prepare_filtered(raw, eeg_channels, cfg)
-    print("[3/9] Calculating original EEG metrics on raw signals")
-    eeg_stats = {ch: eeg_statistics(raw.get_data(picks=[ch])[0], raw.info["sfreq"])
-                 for ch in eeg_channels}
-    print("[4/9] IONM channel-quality, outlier and artifact audits")
-    quality = quality_audit(filtered, eeg_channels, cfg)
-    outliers = outlier_audit(filtered, eeg_channels, quality, cfg)
-    artifacts = artifact_audit(raw, filtered, eeg_channels, cfg)
-    print("[5/9] Reading event annotations and building epochs")
-    annotations = annotation_audit(raw)
-    event_array, event_ids, pairs, event_source = extract_events(raw, cfg)
-    epochs, epoch_counts = make_epochs(filtered, raw, event_array, event_ids, cfg, quality, artifacts)
-    print(f"[6/9] Calculating event statistics ({epoch_counts['accepted_epochs']} accepted epochs)")
-    records = event_response_records(epochs, quality, cfg)
-    trials = trial_statistics(records)
-    comparisons = statistical_comparisons(records, cfg)
-    evidence = evidence_summary(quality, artifacts, records, cfg)
-    print("[7/9] Generating plots")
-    figures = save_graphs(out_dir, raw, filtered, eeg_channels, eeg_stats, quality,
-                          records, comparisons, cfg)
-    print("[8/9] Writing JSON + HTML reports")
-    report = {
-        "pipeline": "Neuro-buddy Combined EEG + IONM v1.0",
-        "analysis_type": "Research/engineering only; not validated for clinical use",
-        "source_recording": str(source),
-        "parameters": {**asdict(cfg), "effective_low_pass_hz": actual_lowpass},
-        "metadata": metadata(raw), "channel_roles": roles,
-        "eeg_statistics_raw": eeg_stats,
-        "ionm_quality_filtered": quality, "ionm_outliers_filtered": outliers,
-        "ionm_artifacts": artifacts,
-        "annotations": annotations, "validated_marker_event_pairs": pairs,
-        "event_source": event_source, "event_classes": event_ids,
-        "epochs": epoch_counts, "event_response_records": records,
-        "event_trial_statistics": trials, "event_statistics": comparisons,
-        "evidence_screening": evidence, "figures": figures,
-        "warnings": [
-            "SNR is an uncalibrated difference-power proxy, not physical SNR.",
-            "Filtering does not itself remove ocular, muscle, or motion artifacts.",
-            "Artifact-based epoch rejection is heuristic and may reject real responses.",
-            "Evidence classes are screening labels, not diagnoses or calibrated probabilities.",
-            "Markers 11-16 paired with 1-6 have no inferred biological meaning.",
-            "Frequency-band results require sufficient sampling rate and recording duration.",
-            "Spectral statistics are from original recording; quality/event metrics from filtered EEG.",
-        ]}
-    json_path = out_dir/"combined_evidence_report.json"
-    json_path.write_text(json.dumps(safe_json(report), indent=2, allow_nan=False), encoding="utf-8")
-    save_html(out_dir, source, report, figures)
-    print(f"[9/9] Complete: {out_dir}")
-    return report, out_dir
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Neuro-buddy: combined EEG and IONM analysis")
-    parser.add_argument("file", nargs="?", help="EEG recording (.set/.edf/.bdf/.vhdr/.fif); macOS Finder if omitted")
-    parser.add_argument("--output", type=Path, help="Output folder")
-    parser.add_argument("--mains", type=float, choices=[50.0, 60.0], default=60.0,
-                        help="Electrical mains frequency (50 or 60 Hz; default 60)")
-    parser.add_argument("--events", choices=["auto", "paired", "annotations"], default="auto",
-                        help="Auto mapped marker pairs, or discrete annotations")
-    parser.add_argument("--keep-flagged-epochs", action="store_true",
-                        help="Do not discard event epochs flagged as transient-contaminated")
-    args = parser.parse_args()
-    source = Path(args.file) if args.file else choose_file_macos()
-    cfg = Settings(mains_frequency_hz=args.mains, event_mode=args.events,
-                   reject_flagged_epochs=not args.keep_flagged_epochs)
-    _, output = run_pipeline(source, args.output, cfg)
-    print("HTML report:", output / "combined_eeg_ionm_report.html")
-    print("JSON report:", output / "combined_evidence_report.json")
-
-
-if __name__ == "__main__":
-    main()

@@ -1,0 +1,112 @@
+/* 3D Body tab (owner 2026-12-14). Shares .img-notice and .img-table with the 3D brain (brain3d.css) and the folder
+   styles of the Atlas tree (styles.css). Stage colours follow Biomedical Buddy's dark theme (#061224). */
+.bd-panel{padding-bottom:10px}
+.bd-toolbar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.bd-layers{display:flex;flex-wrap:wrap;gap:6px}
+.bd-layers .secondary-button.active,.bd-layers .secondary-button.active:hover{background:var(--accent,#5b8cff);color:#0b1020;border-color:transparent}
+.bd-toggles{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--muted)}
+.bd-toggles label{display:flex;gap:5px;align-items:center}
+.bd-time{display:flex;align-items:center;gap:12px;margin:4px 0 12px;flex-wrap:wrap}
+.bd-time input[type=range]{flex:1 1 260px;accent-color:var(--teal,#2f8f80)}
+.bd-time strong{font-variant-numeric:tabular-nums;min-width:96px}
+.bd-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:16px;align-items:start}
+.bd-stage{position:relative;height:min(82vh,820px);min-height:560px;border:1px solid var(--outline);border-radius:12px;
+  background:#061224;overflow:hidden}
+.bd-stage canvas{display:block}
+.bd-stage>.helper{position:absolute;inset:auto 0 50% 0;text-align:center}
+.bd-overlay{position:absolute;inset:0;pointer-events:none}
+.bd-ov-link{stroke:#ffd166;stroke-width:1.6;stroke-dasharray:5 4;opacity:.9}
+.bd-ov-dot{fill:#ffd166}
+.bd-ov-pin{stroke:#e8ecf5;stroke-width:1;opacity:.6;fill:none}
+.bd-ov-strong{font-weight:600}
+.bd-ov-text{fill:#e8ecf5;font-size:11px;paint-order:stroke;stroke:#0b1020;stroke-width:3px}
+.bd-side{display:flex;flex-direction:column;gap:14px;max-height:min(78vh,760px);overflow:auto;padding-right:4px}
+.bd-legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11px;color:var(--muted)}
+.bd-legend .eyebrow,.bd-legend p{flex-basis:100%;margin:0}
+.bd-legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.bd-region h3{margin:0 0 6px}
+.bd-region .img-table td{min-width:70px}
+.bd-why{font-size:11px;margin:8px 0 0}
+.bd-asym{font-size:12px;margin:0 0 8px}
+.bd-lit ol,.bd-links-list ul{margin:6px 0 0;padding-left:18px;font-size:12px}
+.bd-lit li,.bd-links-list li{margin-bottom:6px}
+.bd-lit small,.bd-links-list small{display:block;color:var(--muted);font-size:11px}
+.bd-link{all:unset;cursor:pointer;display:block}
+.bd-link:hover strong,.bd-link:focus-visible strong{text-decoration:underline}
+.bd-spark{display:block;margin-top:4px}
+.bd-sp-band{fill:rgba(47,143,128,.22)}
+.bd-sp-line{fill:none;stroke:#9fb0d0;stroke-width:1.3}
+.bd-sp-outside{fill:#e5322b}.bd-sp-within{fill:#2f8f80}.bd-sp-descriptive{fill:#d2a24c}
+.bd-attrib{margin-top:8px;font-size:11px}
+@media (max-width:980px){.bd-grid{grid-template-columns:1fr}.bd-side{max-height:none}}
+.bd-shell{display:block}
+.bd-folders{padding:16px}
+.bd-tree{margin-top:10px}
+.bd-tree .team-folder>.folder-inner{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;align-items:start}
+.bd-athlete.bd-current{border-color:var(--teal,#2fbfa8)!important;box-shadow:inset 3px 0 0 var(--teal,#2fbfa8)}
+.bd-open{width:100%;text-align:left}
+.bd-asum .helper{margin:6px 0}
+.bd-flaglist{margin:4px 0 0;padding-left:16px;font-size:12px}
+.bd-flaglist small{color:var(--muted)}
+.bd-head{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}.bd-head h2{margin:0}
+.bd-close{margin-left:auto}
+/* the athlete's 3D body opens in a window over the tab (owner 2026-12-14 03:53Z) */
+.bd-window{width:min(1500px,97vw);max-width:97vw;height:96vh;max-height:96vh;padding:0;border:1px solid #234a6b;border-radius:14px;background:var(--bg,#06101f);color:inherit;overflow:auto}
+.bd-window::backdrop{background:rgba(2,8,18,.72)}
+.bd-window>.bd-panel{margin:0;min-height:100%;border:0;border-radius:0}
+.bd-window .bd-stage{height:max(480px,calc(96vh - 330px));min-height:480px}
+.bd-pipes{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:0 0 10px;font-size:12px}
+.bd-pipes .eyebrow{margin-right:4px}
+.bd-pipe{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border:1px solid #234a6b;border-radius:999px;background:#0b1c33;cursor:pointer}
+.bd-pipe input{margin:0;accent-color:#2ee6d6}
+.bd-pipe.off{opacity:.55}
+.bd-pipe small{color:var(--muted)}
+.bd-systems{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:11px;color:var(--muted);margin:0 0 10px}
+.bd-presets{display:flex;gap:6px;margin-right:6px}
+.bd-chip{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.bd-chip i,.bd-sys i{display:inline-block;width:10px;height:10px;border-radius:50%}
+.bd-eeg{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 12px;padding:9px 12px;border:1px solid #234a6b;border-radius:10px;background:#0b1c33;font-size:12px}
+.bd-eeg .eyebrow{color:#5ee7ff}
+.bd-eeg label{display:flex;gap:6px;align-items:center}.bd-eeg select{padding:5px 8px;font-size:12px}
+#bd-eeg-ctl{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;flex:1 1 400px}
+#bd-eeg-slider{flex:1 1 200px;accent-color:#2ee6d6}
+.bd-hover{position:absolute;z-index:3;pointer-events:none;max-width:260px;padding:5px 8px;border-radius:7px;background:#0b1c33ee;border:1px solid #2ee6d6;color:#e8f6ff;font-size:11px}
+.bd-sys{font-size:12px;margin:0 0 4px;display:flex;align-items:center;gap:6px}
+.bd-expl{margin:4px 0 10px}
+.bd-none{font-size:12px;color:#f0cd85}
+.bd-eegrows{margin:6px 0 10px}
+.bd-sysbox{margin:0 0 10px;font-size:12px}.bd-sysbox>summary{cursor:pointer;color:var(--muted);margin-bottom:8px}
+#bd-eeg-label{margin:0}
+
+.bd-peel{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bd-peel .eyebrow{margin-right:2px}
+.bd-peel .secondary-button.active,.bd-peel .secondary-button.active:hover,.bd-peel .secondary-button.active:focus{background:#5ee7ff;color:#061224;border-color:#5ee7ff}
+.bd-organrows{margin:6px 0 10px}
+.bd-ai{margin:8px 0 12px;padding:10px 12px;border:1px solid rgba(94,234,212,.35);border-radius:10px;background:rgba(94,234,212,.06)}
+.bd-ai h4{margin:8px 0 2px;font-size:.82rem;letter-spacing:.02em;opacity:.85}
+.bd-ai p,.bd-ai li{font-size:.88rem;line-height:1.45;margin:2px 0}
+.bd-ai ul{margin:2px 0 4px 18px;padding:0}
+.bd-ai-head{font-weight:600;font-size:.95rem!important}
+.bd-ai-plain{opacity:.9}
+.bd-ai-err{color:#fbbf24}
+.bd-ai-foot{margin-top:8px!important;font-size:.76rem!important;opacity:.75}
+.bd-ai-spin{display:inline-block;width:10px;height:10px;margin-right:6px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:bd-spin .8s linear infinite;vertical-align:-1px}
+@keyframes bd-spin{to{transform:rotate(360deg)}}
+.bd-story{margin-top:14px;padding:12px 14px;border:1px solid rgba(94,234,212,.22);border-radius:12px;background:rgba(8,22,44,.55)}
+.bd-st-head{display:flex;gap:12px;justify-content:space-between;align-items:flex-start}
+.bd-st-head .helper{margin:4px 0 8px;max-width:900px}
+.bd-st-brain{margin:6px 0 10px;padding:8px 10px;border-left:3px solid #5ee7ff;background:rgba(94,231,255,.07);font-size:.88rem}
+.bd-st-list{list-style:none;margin:8px 0 0;padding:0}
+.bd-st-list>li{padding:8px 10px;border-left:2px solid rgba(148,163,184,.35);margin-left:6px}
+.bd-st-list>li>p{margin:2px 0 4px;font-size:.86rem;opacity:.85}
+.bd-st-list>li.bd-st-now{border-left:3px solid #2ee6d6;background:rgba(46,230,214,.06)}
+.bd-st-list>li.bd-st-later{opacity:.75}
+.bd-st-date{background:none;border:0;color:inherit;padding:0;cursor:pointer;font:inherit}
+.bd-st-tag{font-size:.72rem;color:#2ee6d6;margin-left:6px}
+.bd-st-part{margin:6px 0}
+.bd-st-part ul{margin:2px 0 0 18px;padding:0}
+.bd-st-part li{font-size:.86rem;line-height:1.45}
+.bd-st-part li small{opacity:.6;margin-left:4px}
+.bd-st-new_flag::marker,.bd-st-still_flag::marker{color:#f87171}
+.bd-st-back::marker{color:#34d399}
+.bd-st-jump::marker,.bd-st-trend::marker{color:#fbbf24}

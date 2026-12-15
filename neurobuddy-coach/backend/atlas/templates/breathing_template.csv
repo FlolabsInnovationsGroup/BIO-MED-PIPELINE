@@ -1,0 +1,6 @@
+# TEMPLATE: Atlas respiration belt template (P01 Breathing). Header and documentation only: add your samples below the header.
+# fs_hz: 25
+# test_date: YYYY-MM-DD
+# sensor: chest belt
+# Column: resp = belt signal (any unit; inhalation upwards).
+resp

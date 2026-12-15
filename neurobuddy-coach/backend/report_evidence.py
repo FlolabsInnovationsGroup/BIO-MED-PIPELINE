@@ -76,7 +76,8 @@ METRIC_EFFECTS = {
     },
     'peak_alpha_frequency': {
         'label': 'Peak alpha frequency',
-        'up': 'A faster alpha peak may be related to better cognitive readiness.',
+        'up': ('A faster alpha peak is mainly a between-person marker (Klimesch 1999); a change within one athlete is '
+               'not a measure of cognitive readiness.'),
         'down': 'A slower alpha peak may be related to fatigue, sleepiness or lower cognitive performance.',
         'consistent_with': {'fatigue': 'down', 'sleep': 'down', 'recovery': 'down', 'attention': 'down'},
         'refs': ['Klimesch1999'],

@@ -397,7 +397,7 @@ def test_anthropic_provider_status_and_request(monkeypatch):
     assert result['analysis_markdown'] == ANALYSIS and result['model'] == 'claude-opus-5-5'
     req = sent['request']
     assert sent['client']['api_key'] == 'sk-test'
-    assert req['model'] == 'claude-opus-5-5' and req['system'] == ai_analysis.SYSTEM_PROMPT
+    assert req['model'] == 'claude-opus-5-5' and req['system'] == ai_analysis.guarded(ai_analysis.SYSTEM_PROMPT)
     content = req['messages'][0]['content']
     assert 'do not send' not in content[0]['text'] and '"html"' not in content[0]['text']
     assert 'p300_difference_peak_uv' in content[0]['text']
