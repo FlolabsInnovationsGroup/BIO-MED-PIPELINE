@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.atlas import biomarkers as b, health_catalogue as hc, labpdf, synthetic_health as sh
+from backend.atlas import biomarkers as b, health as hs, health_catalogue as hc, labpdf, synthetic_health as sh
 from backend.atlas.connectors import fhir
 
 CSV_HEAD = 'date,marker,value,unit,method,reference_low,reference_high,lab,fasting\n'
@@ -274,3 +274,9 @@ def test_every_measure_gets_its_plain_english_reading_automatically(cli, monkeyp
     assert again['ai_auto']['status'] == 'completed' and len(calls) == n       # cached: no new calls
     js = (Path(__file__).resolve().parents[2] / 'v2' / 'health.js').read_text()
     assert '/explain-status' in js and 'Claude is writing' in js
+
+
+def test_reading_check_allows_retest_timing_but_not_new_results():
+    assert hs.explain_numbers_ok('Repeat after a 48-hour rest, a 24 h urine, or in 4 to 8 weeks. It was 44.', {'v': 44}) == []
+    assert hs.explain_numbers_ok('It was 99.', {'v': 44}) == ['99']
+    assert hs._r3(20.803847577293368) == 20.8 and hs._r3(103.9) == 104 and hs._r3(2.94) == 2.94

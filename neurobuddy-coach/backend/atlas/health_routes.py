@@ -186,7 +186,8 @@ def install(router, ns):
         warnings = health.explain_numbers_ok(text, data)
         if warnings:
             text += ('\n\n_Check: these numbers are not in the results and may be the AI\'s own: ' + ', '.join(warnings[:6]) + '._')
-        with ns.database() as db:
+        with ns.database() as db:          # an older reading of this measure (results changed) is replaced
+            db.execute('DELETE FROM atlas_health_explain WHERE athlete_id=? AND metric_id=? AND input_hash<>?', (athlete_id, metric_id, h))
             db.execute('INSERT OR REPLACE INTO atlas_health_explain VALUES(?,?,?,?,?,?,?)',
                        (athlete_id, metric_id, h, text, ans.get('model'), json.dumps(warnings), now()))
         return {'metric_id': metric_id, 'explanation': text, 'model': ans.get('model'), 'warnings': warnings, 'cached': False}
@@ -257,11 +258,13 @@ def install(router, ns):
     def health_explain_status(athlete_id: str):
         with ns.database() as db:
             ns.must(db, 'athletes', athlete_id, 'Athlete')
+            out = portal(db, athlete_id)
+            sex = _sex(out)
+            current = {mid: health.explain_hash(health.explain_input(m, sex)) for mid, m in out['markers'].items()}
             rows = {r['metric_id']: r['text'] for r in db.execute(
-                'SELECT metric_id, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))}
-            todo = set(missing_explanations(db, athlete_id))
-        return {'auto': AUTO.get(athlete_id) or {'status': 'none'},
-                'explanations': {k: v for k, v in rows.items() if k not in todo}}
+                'SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))
+                if current.get(r['metric_id']) == r['input_hash']}        # only readings of the results as they are now
+        return {'auto': AUTO.get(athlete_id) or {'status': 'none'}, 'explanations': rows}
 
     @router.get('/health/athletes/{athlete_id}/profile')
     def health_profile(athlete_id: str):

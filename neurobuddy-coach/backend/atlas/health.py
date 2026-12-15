@@ -331,7 +331,7 @@ def explain_numbers_ok(text: str, data: dict) -> list[str]:
                 walk(x)
     walk(data)
     import re
-    timing = re.compile(r'\b\d+(?:\.\d+)?(?:\s*(?:to|-|–|or)\s*\d+(?:\.\d+)?)?\s*(?:hours?|h|days?|weeks?|months?)\b', re.I)
+    timing = re.compile(r'\b\d+(?:\.\d+)?(?:\s*(?:to|-|–|or)\s*\d+(?:\.\d+)?)?(?:\s*|-)(?:hours?|h|days?|weeks?|months?)\b', re.I)
     return evidence.unmatched_against(timing.sub('', text), known)   # "repeat in 4 to 8 weeks" is advice, not a result
 
 
