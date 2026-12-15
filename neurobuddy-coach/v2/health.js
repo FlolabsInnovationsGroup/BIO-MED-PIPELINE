@@ -247,7 +247,7 @@
       ${bandScale(m)}
       <div class="vz-plain small"><span class="eyebrow">WHAT THIS SHOWS</span><p>${esc(m.plain)}</p></div>
       <div class="hf-about"><span class="eyebrow">WHAT THIS TEST MEASURES</span><p>${esc(m.about)}</p></div>
-      <div class="hf-ai" data-hf-ai-box="${esc(m.id)}">${aiBtn}<div class="hf-ai-text" ${m.ai_explanation ? '' : 'hidden'}>${m.ai_explanation ? md(m.ai_explanation) : ''}</div></div>
+      <div class="hf-ai" data-hf-ai-box="${esc(m.id)}">${aiBtn}<div class="hf-ai-text" hidden>${m.ai_explanation ? aiBox(m.ai_explanation) : ''}</div></div>
       <details class="vz-nums"><summary>The numbers</summary>${numbers(m)}</details></article>`;
   }
   function numbers(m) {
@@ -389,6 +389,7 @@
       safe(async () => { await api('/v3/health/athletes/' + encodeURIComponent(H.sel) + '/documents', {method: 'POST', body: fd}); await load(); });
     }
   });
+  const aiBox = t => `<span class="eyebrow">WHAT THIS RESULT COULD MEAN (AI, plain English)</span>${md(t)}<p class="helper">Written by Claude from the numbers above only. Not a diagnosis.</p>`;
   async function explain(mid, btn) {
     const box = document.querySelector(`[data-hf-ai-box="${CSS.escape(mid)}"] .hf-ai-text`);
     const m = H.data.markers[mid];
@@ -397,7 +398,7 @@
     try {
       const r = await api('/v3/health/athletes/' + encodeURIComponent(H.sel) + '/explain', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({metric_id: mid})});
       m.ai_explanation = r.explanation;
-      box.innerHTML = `<span class="eyebrow">WHAT THIS RESULT COULD MEAN (AI, plain English)</span>${md(r.explanation)}<p class="helper">Written by Claude from the numbers above only. Not a diagnosis.</p>`;
+      box.innerHTML = aiBox(r.explanation);
       box.hidden = false; btn.textContent = 'Hide the AI explanation';
     } catch (err) {
       box.innerHTML = `<p class="error-text">${esc(err.message)}</p>`; box.hidden = false; btn.textContent = 'Explain this result (AI)';
