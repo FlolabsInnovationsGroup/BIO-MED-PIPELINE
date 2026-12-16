@@ -16,11 +16,12 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/12'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+PROMPT_VERSION = 'atlas-ai-prompt/13'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
                                         # 11: actions now and in the future below what it means (owner 23:20Z)
                                         # 12: HPI spec v2 (owner 2026-12-16): actions move to the coach-first top part
                                         #     (report_plan.py), same-sample, finding types, nutrition and safety limits
-RENDER_VERSION = 'hpi.p10-render/2'     # coach overview, priority findings, opportunities, timeline, actions on top
+                                        # 13: no Follow-up and traceability section; References at the end (owner 02:52Z)
+RENDER_VERSION = 'hpi.p10-render/3'     # coach overview, priority findings, opportunities, timeline, actions on top
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
@@ -184,7 +185,6 @@ Write Markdown with exactly these level-2 headings, in this order:
 """ + '\n'.join(f'## {h}' for h in _pipeline_headings()) + f"""
 ## {HEALTH_HEADING}
 ## {COMBINED_HEADING}
-## Follow-up and traceability
 Under a pipeline without reports, write one line: "No reports in scope." and no subheadings.
 """
 
@@ -620,6 +620,61 @@ def _health_html(h: dict | None, text: str | None, placed: bool) -> str:
     return ''.join(out)
 
 
+def references_html(package: dict, markdown: str, *, plan: dict | None = None, coach: dict | None = None) -> str:
+    """Every source the analysis used, as references (owner 2026-12-16 02:52Z): the studies cited anywhere in the
+    report, the lab ranges and guidelines behind the health checks, the method of the personal comparison, the general
+    guidance named in actions, and every pipeline report and lab report the analysis read."""
+    from . import report_coach
+    keys = [k for k in research.used_keys(markdown) if k in research.REFERENCES]
+    for k in report_coach.coach_keys(coach):
+        if k not in keys:
+            keys.append(k)
+    out = ['<h2 id="references">References</h2>',
+           '<p class="note">Every source this analysis used. Studies come from the checked research library (each DOI '
+           f'verified against Crossref, {esc(research.LIBRARY_VERSION)}).</p>', '<h3>Research cited</h3>']
+    if keys:
+        items = []
+        for k in keys:
+            r = research.REFERENCES[k]
+            links = f'<a href="{esc(research.url(k))}" target="_blank" rel="noopener">doi:{esc(r["doi"])}</a>'
+            if r.get('pmid'):
+                links += f' · <a href="https://pubmed.ncbi.nlm.nih.gov/{esc(r["pmid"])}/" target="_blank" rel="noopener">PubMed {esc(r["pmid"])}</a>'
+            items.append(f'<li id="ref-{esc(k)}">{esc(research.full_cite(k))} {links}</li>')
+        out.append('<ol>' + ''.join(items) + '</ol>')
+    else:
+        out.append('<p class="note">No study was cited.</p>')
+    h = package.get('health') or {}
+    clin = []
+    for it in (h.get('attention') or []):
+        src = (it.get('lab_range') or {}).get('source')
+        if src:
+            clin.append(f'{it["measure"]} lab range: {src}')
+        g = it.get('guideline') or {}
+        if g.get('source'):
+            clin.append(f'{it["measure"]} guideline band ({g.get("band") or ""}): {g["source"]}')
+    if h:
+        clin.append('Lab reference ranges: as printed on each lab report, unless named above.')
+    clin.append('Personal comparison: the athlete\'s own earlier sessions (atlas-baseline/2: at least 2 earlier sessions, '
+                'mean ±3 SD flag, sample SD, the test never in its own reference).')
+    for a in (coach or {}).get('actions') or []:
+        g = (a.get('general_guidance') or '').strip()
+        if g and f'General guidance: {g}' not in clin:
+            clin.append(f'General guidance: {g}')
+    out.append('<h3>Ranges, guidelines and methods</h3><ol>' + ''.join(f'<li>{esc(c)}</li>' for c in dict.fromkeys(clin)) + '</ol>')
+    rows = []
+    for sec in package['sections']:
+        for r in sec['reports']:
+            rows.append(f'<li>{esc(sec["pipeline_id"])} {esc(sec.get("name") or "")}: <a href="/api/v3/reports/{esc(r["report_id"])}/html" '
+                        f'target="_blank" rel="noopener">{esc(r.get("title") or r["report_id"])}</a>'
+                        f'{", measured " + esc(r["measurement_date"]) if r.get("measurement_date") else ""}'
+                        f'{", source " + esc(r["source"]) if r.get("source") else ""}</li>')
+    for r in h.get('reports') or []:
+        rows.append(f'<li>Health Flo lab report {esc(r.get("date") or "undated")} ({esc(r.get("role") or "")}, '
+                    f'{esc(r.get("source") or "")}, {esc(r.get("results"))} results)</li>')
+    out.append('<h3>Data sources</h3>' + (f'<ol>{"".join(rows)}</ol>' if rows else '<p class="note">None.</p>'))
+    return ''.join(out)
+
+
 def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str], *, plan: dict | None = None,
                      coach: dict | None = None, validation: dict | None = None, coach_meta: dict | None = None) -> str:
     """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability.
@@ -636,7 +691,7 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
                  '<a href="#priority">Priority findings</a> · <a href="#opportunities">Opportunities</a> · '
                  '<a href="#timeline">Timeline</a> · <a href="#actions">Actions</a> · <a href="#chapters">Pipeline chapters</a> · '
                  '<a href="#health-flo">Health Flo</a> · <a href="#integrated">Integrated analysis</a> · '
-                 '<a href="#traceability">Traceability</a></p>',
+                 '<a href="#references">References</a></p>',
                  report_coach.render_top(plan, coach, validation or {'status': 'needs_review', 'checks': {}, 'warnings': []}),
                  '<h2 id="chapters" style="margin-top:40px">Detailed pipeline chapters</h2><p class="note">The full '
                  'evidence under the coach view: one chapter per pipeline with its graphs, statistics and progression from '
@@ -707,21 +762,8 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         body.append('<h2>AI interpretation</h2>')
         body.append(markdown_html(ai.get('analysis_markdown') or '')
                     + research.list_html(research.used_keys(ai.get('analysis_markdown') or '')))
-    body.append('<h2 id="traceability">Follow-up and traceability</h2>')
-    if placed and parts.get('follow-up and traceability'):
-        body.append(markdown_html(parts['follow-up and traceability']))
-    body.append(render.kv([('Model', ai.get('model') or 'unknown'), ('Prompt version', PROMPT_VERSION),
-                           ('Evidence package hash', package['evidence_hash']),
-                           ('Input reports', ', '.join(package['reports'])),
-                           ('Numbers in AI text not found in evidence', ', '.join(warnings) if warnings else 'none'),
-                           ('Research cited (checked library)', f'{len(research.used_keys(ai.get("analysis_markdown") or ""))} studies · '
-                            + research.LIBRARY_VERSION),
-                           ('Citations not in the checked library (removed)', ', '.join(cite_warn) if cite_warn else 'none'),
-                           ('Truncated', 'yes' if ai.get('truncated') else 'no')]))
-    if plan is not None:
-        from . import report_coach
-        body.append(report_coach.render_traceability(plan, validation or {'status': 'needs_review', 'checks': {}, 'warnings': []},
-                                                     coach_meta or {}))
+    # Owner 2026-12-16 02:52Z: no Follow-up and traceability section; every source used is listed as a reference.
+    body.append(references_html(package, ai.get('analysis_markdown') or '', plan=plan, coach=coach))
     if warnings:
         body.append('<p class="tag up">Check: the AI text contains numbers that do not match the evidence. Trust the tables above.</p>')
     if cite_warn:

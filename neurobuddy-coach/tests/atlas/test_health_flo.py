@@ -266,7 +266,8 @@ def test_every_measure_gets_its_plain_english_reading_automatically(cli, monkeyp
     n, cells = len(out['markers']), out['report_cells']
     assert cells == sum(len({p['date'] for k in sy['markers'] for p in out['markers'][k]['series']}) for sy in out['systems'])
     assert out['ai_auto']['status'] == 'running' and out['ai_auto']['total'] == n + cells
-    for _ in range(200):
+    deadline = time.time() + 60           # 10 s was too short when the whole suite loads the CPU (seen 2026-12-16)
+    while time.time() < deadline:
         st = cli.get(base + '/explain-status').json()
         if st['auto']['status'] != 'running':
             break

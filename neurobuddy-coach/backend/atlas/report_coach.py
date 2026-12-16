@@ -4,6 +4,8 @@ opportunities, integrated timeline and patterns, now / later / monitor actions, 
 traceability. Layer A is never model text: it is rendered from the plan's finding objects."""
 from __future__ import annotations
 
+import re
+
 from . import research
 from .render import esc, num, table
 from .report_plan import ACTION_TYPES, CLASS_WORDS, RELIABILITY_WORDS, STATUS_WORDS
@@ -24,6 +26,37 @@ CSS = """
 """
 
 PIPE_NAMES = {'HF': 'Health Flo'}
+_TEXT_FIELDS = ('plain_english', 'possible_explanation', 'opportunity', 'how', 'action', 'first_priority', 'time_basis')
+
+
+def t(text) -> str:
+    """Coach-part text: escaped, checked [ref:key] markers become linked citations, unknown markers are dropped."""
+    return research.link_markers_html(esc(research.strip_free_citations(text or '')))
+
+
+def coach_keys(coach: dict | None) -> list[str]:
+    """Every checked study the coach part cites (inline markers and research_ids), in order of first use."""
+    out = []
+    def add(k):
+        k = str(k).strip('[]').replace('ref:', '').strip().lower()
+        if k in research.REFERENCES and k not in out:
+            out.append(k)
+    def walk(o):
+        if isinstance(o, dict):
+            for key, v in o.items():
+                if key == 'research_ids':
+                    for k in v or []:
+                        add(k)
+                else:
+                    walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, str):
+            for k in research.used_keys(o):
+                add(k)
+    walk(coach or {})
+    return out
 
 
 def _v(x, unit=''):
@@ -53,6 +86,14 @@ def fact_html(f: dict) -> str:
         parts.append('<b>Results in order:</b> ' + esc('; '.join(f'{v[0]}: {num(v[1]) if isinstance(v[1], (int, float)) else v[1]}'
                                                                  for v in f['values_in_order'] if isinstance(v, (list, tuple)))))
     return '<div class="hpi-a">' + '<br>'.join(parts) + '</div>'
+
+
+def _cites(ids, text) -> str:
+    """research_ids not already cited inline in the text, shown as linked citations after it."""
+    have = set(research.used_keys(text or ''))
+    keys = [k for k in (str(i).strip('[]').replace('ref:', '').strip().lower() for i in ids or [])
+            if k in research.REFERENCES and k not in have]
+    return (' ' + research.link_markers_html(' '.join(f'[ref:{k}]' for k in keys))) if keys else ''
 
 
 def _rel(f):
@@ -138,11 +179,11 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
     ov = coach.get('overview') or {}
     if ov.get('plain_english'):
         out.append('<div class="hpi-h">Coach briefing</div><div class="hpi-brief">'
-                   + ''.join(f'<p>{esc(p)}</p>' for p in ov['plain_english'].split('\n') if p.strip()) + '</div>')
+                   + ''.join(f'<p>{t(p)}</p>' for p in ov['plain_english'].split('\n') if p.strip()) + '</div>')
         if ov.get('first_priority'):
-            out.append(f'<div class="hpi-first"><b>First priority this week:</b> {esc(ov["first_priority"])}</div>')
+            out.append(f'<div class="hpi-first"><b>First priority this week:</b> {t(ov["first_priority"])}</div>')
         if ov.get('main_uncertainty'):
-            out.append(f'<p class="note"><b>Main uncertainty:</b> {esc(ov["main_uncertainty"])}</p>')
+            out.append(f'<p class="note"><b>Main uncertainty:</b> {t(ov["main_uncertainty"])}</p>')
     else:
         out.append('<p class="note">No AI briefing (the AI answer was unavailable). The findings below are the measured facts.</p>')
     # 2. Priority findings
@@ -162,9 +203,9 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
         if p:
             alts = p.get('alternatives') or []
             out.append('<div class="hpi-b">'
-                       + f'<p><b>In plain English:</b> {esc(p.get("plain_english", ""))}</p>'
+                       + f'<p><b>In plain English:</b> {t(p.get("plain_english", ""))}{_cites(p.get("research_ids"), p.get("plain_english", ""))}</p>'
                        + (f'<p><b>Other explanations:</b> {esc("; ".join(alts))}</p>' if alts else '')
-                       + (f'<p><b>What to do:</b> {esc(p["action"])}</p>' if p.get('action') else '')
+                       + (f'<p><b>What to do:</b> {t(p["action"])}</p>' if p.get('action') else '')
                        + (f'<p><b>How we will know:</b> {esc(p["next_check"])}</p>' if p.get('next_check') else '')
                        + '</div>')
         elif f.get('plain'):
@@ -175,7 +216,7 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
     out.append('<h2 id="opportunities">Optimization opportunities</h2>')
     if opps:
         out.append(''.join(f'<div class="hpi-f"><h3>{esc(o.get("title", ""))}</h3>{_chips(o.get("finding_ids"), by_id)}'
-                           f'<div class="hpi-b"><p>{esc(o.get("opportunity", ""))}</p><p><b>How:</b> {esc(o.get("how", ""))}</p>'
+                           f'<div class="hpi-b"><p>{t(o.get("opportunity", ""))}</p><p><b>How:</b> {t(o.get("how", ""))}</p>'
                            f'<p><b>Track:</b> {esc(o.get("measure", ""))}</p></div></div>' for o in opps))
     else:
         out.append('<p class="note">None written.</p>')
@@ -196,7 +237,7 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
                        + (f'<div class="hpi-meta">Points the other way: {_chips(pt.get("conflicting_ids"), by_id)}</div>'
                           if pt.get('conflicting_ids') else '')
                        + f'<div class="hpi-b"><p><b>Timing:</b> {esc(pt.get("time_basis", ""))}</p>'
-                       f'<p><b>Possible explanation:</b> {esc(pt.get("possible_explanation", ""))}</p>'
+                       f'<p><b>Possible explanation:</b> {t(pt.get("possible_explanation", ""))}</p>'
                        + (f'<p><b>Other explanations:</b> {esc("; ".join(pt.get("alternatives") or []))}</p>' if pt.get('alternatives') else '')
                        + f'<p><b>What would tell them apart:</b> {esc(pt.get("what_would_discriminate", ""))}</p></div></div>')
     # 5. Actions
@@ -209,7 +250,7 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
             continue
         out.append(f'<div class="hpi-h">{esc(label)}</div>' + '<table class="hpi-act"><thead><tr><th>Who decides</th><th>Action</th>'
                    '<th>Based on</th><th>Track and re-check</th><th>Stop or refer if</th></tr></thead><tbody>' + ''.join(
-                       f'<tr><td>{esc(ACTION_TYPES.get(a.get("type"), a.get("type")))}</td><td>{esc(a.get("action", ""))}'
+                       f'<tr><td>{esc(ACTION_TYPES.get(a.get("type"), a.get("type")))}</td><td>{t(a.get("action", ""))}'
                        + (f'<br><span class="hpi-meta">General guidance: {esc(a["general_guidance"])}</span>' if a.get('general_guidance') else '')
                        + f'</td><td>{_chips(a.get("linked_findings"), by_id)}</td><td>{esc(a.get("monitor", ""))}<br>'
                        f'<span class="hpi-meta">{esc(a.get("reevaluation", ""))}</span></td><td>{esc(a.get("stop_or_escalate", ""))}</td></tr>'
@@ -233,27 +274,3 @@ def render_top(plan: dict, coach: dict | None, validation: dict) -> str:
                        esc(('same sample as ' + ', '.join(PIPE_NAMES.get(x, x) for x in f['relationships']['also_seen_in']))
                            if f['relationships'].get('also_seen_in') else '')] for f in fs]) + '</details>')
     return ''.join(out)
-
-
-def render_traceability(plan: dict, validation: dict, coach_meta: dict) -> str:
-    rows = []
-    for k, c in validation['checks'].items():
-        rows.append([esc(k.replace('_', ' ')), '<span class="hpi-pass">passed</span>' if c['passed']
-                     else '<span class="hpi-fail">failed</span>', esc('; '.join(c['problems'])[:600])])
-    rel = {}
-    for f in plan['priority'] + plan['others']:
-        r = f['interpretability']['baseline_reliability']
-        rel[r] = rel.get(r, 0) + 1
-    return ('<h3>Publish checks</h3>' + table(['Check', 'Result', 'Problems'], rows)
-            + ('<p class="note">Notes: ' + esc('; '.join(validation['warnings'])) + '</p>' if validation['warnings'] else '')
-            + '<h3>Coverage and reliability</h3>' + table(['Pipeline', 'State', 'Reports', 'Dates', 'Flagged', 'Not measured modules'], [[
-                esc(c['pipeline_id'] + ' ' + c['name']), esc(c['state']), esc(c['reports']),
-                esc(f'{c["oldest"]} to {c["newest"]}' if c['newest'] else 'undated'), esc(c['flagged']),
-                esc(', '.join(f'{m["name"]} ({m["state"]})' for m in c['modules'] if m['state'] != 'measured'))] for c in plan['coverage']])
-            + '<p class="note">Baseline reliability of the flagged findings: '
-            + esc(', '.join(f'{k} {v}' for k, v in sorted(rel.items()))) + '. Preliminary = two earlier sessions.</p>'
-            + table(['Field', 'Value'], [[esc(k), esc(v)] for k, v in [
-                ('Report plan', plan['schema']), ('Coach report schema', coach_meta.get('schema')),
-                ('Coach report model', coach_meta.get('model') or 'none'), ('Attempts', coach_meta.get('attempts')),
-                ('Publish status', validation['status']),
-                ('Same-sample groups across pipelines', plan['counts']['shared_origin_groups'])]]))

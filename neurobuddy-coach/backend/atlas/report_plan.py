@@ -406,7 +406,11 @@ Rules (the publish gate checks them; a failing report is shown as a draft that n
    points. first_priority: the one thing to do first this week. main_uncertainty: the biggest reason to be cautious.
    When synthetic is true, say once that these are SYNTHETIC test data and explain what the pattern would mean if real;
    no definitive real-athlete recommendation.
-8. limitations: three to six short items (baseline reliability, coverage gaps, data quality, same-sample overlaps).
+8. Research: back each meaning with a study where one fits. Write its cite_as marker (for example [ref:plews2013])
+   right after the sentence in plain_english, possible_explanation, opportunity or action, and list the same keys in
+   research_ids. Only keys from research_library; never write author names, years or titles yourself. Say what the study
+   found in athletes in general, not proof about this athlete.
+9. limitations: three to six short items (baseline reliability, coverage gaps, data quality, same-sample overlaps).
 Plain English throughout: no z, SD or "baseline mean" words outside the numbers themselves. No em dashes. Never write
 finding IDs inside the prose; they belong only in the id fields."""
 
@@ -505,6 +509,12 @@ def validate(plan: dict, coach: dict | None) -> dict:
                 checks['reference_binding'].append(f'{f["title"]}: research {r} is not in the checked library.')
         if f['class'] == 'lab_attention' and p.get('interpretation_status') != 'health_review':
             checks['safety'].append(f'{f["title"]} is outside the lab range but not marked as a health review.')
+    for k in research.used_keys(json.dumps(coach, ensure_ascii=False)):
+        if k not in known_keys:
+            checks['reference_binding'].append(f'Citation [ref:{k}] is not in the checked research library.')
+    for w in research.citation_warnings(json.dumps(coach, ensure_ascii=False)):
+        if w.startswith('unchecked'):
+            checks['reference_binding'].append(f'Citation written without a checked marker: {w}')
     pool = [v for f in by_id.values() for v in fact_numbers(f)]
     for pat in coach.get('integrated_patterns') or []:
         ids = ids_ok((pat.get('finding_ids') or []) + (pat.get('agreeing_ids') or []) + (pat.get('conflicting_ids') or []),

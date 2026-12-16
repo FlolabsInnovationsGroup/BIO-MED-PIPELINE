@@ -134,7 +134,8 @@ def test_report_shows_the_coach_part_first_with_server_facts_and_the_chapters_af
                                      plan=plan, coach=coach, validation=v, coach_meta={'schema': rp.COACH_VERSION, 'attempts': 1})
     i = html.index
     assert i('id="overview"') < i('id="priority"') < i('id="opportunities"') < i('id="timeline"') < i('id="actions"') \
-        < i('id="all-findings"') < i('id="chapters"') < i('P01 Physiological</h2>') < i('id="traceability"')
+        < i('id="all-findings"') < i('id="chapters"') < i('P01 Physiological</h2>') < i('id="references"')
+    assert 'traceability' not in html.lower()
     assert 'Checked.' in html and 'SYNTHETIC test data' in html and 'Needs attention' in html
     assert '<b>Lab range:</b> 47 to 513 U/L' in html                         # Layer A printed by the server
     assert 'Same sample also shown in P01' in html and 'preliminary baseline' in html
@@ -156,4 +157,27 @@ def test_coach_prompt_carries_the_spec_limits():
         assert words in p
     assert set(rp.COACH_SCHEMA['required']) == {'overview', 'priority_findings', 'optimization_opportunities',
                                                 'integrated_patterns', 'actions', 'limitations'}
-    assert 'Same sample, one observation' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/12'
+    assert 'Same sample, one observation' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/13'
+    assert 'Follow-up and traceability' not in evidence.PROMPT and '[ref:plews2013]' in p
+
+
+def test_references_list_every_source_used():
+    pkg = package()
+    plan = rp.build(pkg)
+    coach = good_coach(plan)
+    coach['priority_findings'][0]['plain_english'] += ' Hard exercise raises it for days [ref:brancaccio2007].'
+    coach['priority_findings'][1]['research_ids'] = ['[ref:plews2013]']
+    assert rp.validate(plan, coach)['status'] == 'checked'
+    html = evidence.render_ai_report('rid', pkg, {'analysis_markdown': '## P01 Physiological\nHRV [ref:buchheit2014].', 'model': 'm'},
+                                     [], plan=plan, coach=coach, validation=rp.validate(plan, coach), coach_meta={})
+    refs = html.split('<h2 id="references">References</h2>')[1]
+    for k in ('buchheit2014', 'brancaccio2007', 'plews2013'):
+        assert f'id="ref-{k}"' in refs                          # chapters, inline coach markers and research_ids
+    assert 'Creatine kinase lab range: lab' in refs and 'atlas-baseline/2' in refs
+    assert 'General guidance: General sleep guidance, not computed for this athlete.' in refs
+    assert refs.count('/api/v3/reports/rep-') == 4               # every pipeline report the analysis read
+    assert 'research-cite' in html.split('id="opportunities"')[0]  # citations are linked inside the coach part
+    bad = copy.deepcopy(coach)
+    bad['priority_findings'][0]['plain_english'] += ' [ref:smith2099] (Jones et al., 2019).'
+    v = rp.validate(plan, bad)
+    assert v['status'] == 'needs_review' and len(v['checks']['reference_binding']['problems']) == 2

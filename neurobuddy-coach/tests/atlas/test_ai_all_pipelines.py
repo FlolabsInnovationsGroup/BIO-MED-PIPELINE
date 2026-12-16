@@ -7,7 +7,7 @@ def test_prompt_asks_for_every_pipeline_and_a_combined_analysis():
     for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11'):
         assert f'## {pid} {registry.pipeline(pid)["name"]}' in p
     assert '## Integrated analysis: all pipelines together' in p and 'P03-P09' not in p
-    assert p.index('## P11') < p.index('## Integrated') < p.index('## Follow-up')
+    assert p.index('## P11') < p.index('## Integrated') and '## Follow-up' not in p   # owner 2026-12-16: section removed
     assert 'WHEN each finding was measured' in p
 
 
@@ -28,7 +28,8 @@ def test_ai_sections_are_placed_under_their_pipeline():
     html = evidence.render_ai_report('rid', package, {'analysis_markdown': md, 'model': 'm'}, [])
     assert html.index('P01 Physiological') < html.index('P01 text.') < html.index('P05 Recovery') < html.index('P05 text.')
     assert html.index('P05 text.') < html.index('Integrated analysis: all pipelines together') < html.index('Combined text.')
-    assert html.index('Combined text.') < html.index('Follow-up and traceability') < html.index('Follow text.')
+    assert html.index('Combined text.') < html.index('id="references"') and 'Follow-up and traceability' not in html
+    assert 'Follow text.' not in html                     # an old Follow-up section from the AI is not shown any more
     # unstructured AI text is still shown whole
     html2 = evidence.render_ai_report('rid', package, {'analysis_markdown': 'just text', 'model': 'm'}, [])
     assert 'AI interpretation' in html2 and 'just text' in html2
@@ -56,7 +57,7 @@ def test_prompt_asks_each_pipeline_to_explain_graphs_statistics_and_progression(
     assert p.index('### What it may mean') < p.index('### Timeline') < p.index('### What to check or re-test next')
     for area in ('Injury resistance', 'Recovery', 'Progression', 'Strength', 'Endurance', 'Health', 'Well-being', 'Optimisation'):
         assert area in p
-    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/12'
+    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/13'
 
 
 def test_graphs_are_read_from_the_report_html():
@@ -127,7 +128,7 @@ def test_report_puts_explanation_then_progression_under_each_pipeline_and_integr
         < i('Progression from baseline files to test') < i('Elevated and reduced') < i('P02 Neural')
     assert '<svg' in html[i('Progression from baseline files to test'):i('P02 Neural')]     # the trend chart is re-drawn
     assert '2026-10-01: 58' in html and 'Baseline file (deleted): 61.5' in html
-    assert i('P11 Competition') < i('id="integrated"') < i('One date.') < i('Follow-up and traceability</h2>') < i('Re-test HRV.')
+    assert i('P11 Competition') < i('id="integrated"') < i('One date.') < i('id="references"') and 'Re-test HRV.' not in html
 
 
 def test_coach_chat_is_plain_english_and_drops_statistics_leftovers():
