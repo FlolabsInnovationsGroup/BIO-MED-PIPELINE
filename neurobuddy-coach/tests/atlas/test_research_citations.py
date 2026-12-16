@@ -69,7 +69,7 @@ def test_package_offers_checked_studies_per_section_and_for_the_integrated_analy
     assert p05['research'][0]['key'] == 'fullagar2015'
     lib = [e['key'] for e in pkg['research_library']]
     assert lib[:3] == ['plews2013', 'buchheit2014', 'shaffer2017'] and 'fullagar2015' in lib
-    assert 'research' in evidence.PROMPT and 'never cite' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/11'
+    assert 'research' in evidence.PROMPT and 'never cite' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/12'
 
 
 def test_report_turns_markers_into_linked_references_and_drops_invented_ones():
@@ -79,7 +79,7 @@ def test_report_turns_markers_into_linked_references_and_drops_invented_ones():
           '## Integrated analysis: all pipelines together\n### Where the pipelines agree\n- Short sleep with low HRV [ref:fullagar2015].\n')
     html = evidence.render_ai_report('rid', pkg, {'analysis_markdown': md, 'model': 'm'}, [])
     assert 'href="https://doi.org/10.1007/s40279-013-0071-8"' in html and '(Plews et al.' in html and 'Buchheit, 2014)' in html
-    assert 'smith2099' not in html.split('Citations not in the checked library')[0] and 'Jones et al., 2019' not in html.split('<h2>Follow-up')[0]
+    assert 'smith2099' not in html.split('Citations not in the checked library')[0] and 'Jones et al., 2019' not in html.split('<h2 id="traceability">Follow-up')[0]
     assert '[ref:' not in html
     assert html.count('Research cited</h4>') == 2           # one list under P01, one under the integrated analysis
     assert 'Training adaptation and heart rate variability in elite endurance athletes' in html

@@ -201,7 +201,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert run.status_code == 202, run.text
     done = wait(cli, f'/api/v3/ai/jobs/{run.json()["id"]}')
     child = done['result']['children'][0]
-    assert done['status'] == 'completed' and child['numeric_warnings'] == ['999.9']
+    assert done['status'] == 'completed' and child['numeric_warnings'] == ['999.9'], child
     assert child['citation_warnings'] == ['unknown reference "bogus1"']
     assert 'evidence_package' in seen['payload'] and 'html' not in str(seen['payload'].keys())
     ai_report = cli.get(f'/api/v3/reports/{child["report_id"]}').json()

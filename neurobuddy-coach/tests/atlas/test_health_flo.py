@@ -320,9 +320,9 @@ def test_nutrition_steer_and_actions_now_and_later():
     assert list(coach_chat.CATEGORIES)[2] == 'nutrition' and coach_chat.CATEGORIES['nutrition'] == 'Optimizing nutrition'
     assert 'exactly six' in coach_chat.PROMPT and 'PRACTICAL steps based on the' in coach_chat.PROMPT
     assert 'actions' in coach_chat.SCHEMA['required']
-    i = evidence.INTEGRATED_SUBHEADINGS.index
-    assert i('What it means for the athlete now') + 1 == i('Actions now and in the future') < i('What to check or re-test next')
-    assert '**Do now (today and this week)**' in evidence.PROMPT and '**In the future (coming weeks and months)**' in evidence.PROMPT
+    # 2026-12-16 (HPI spec v2): the report's now / later / monitor actions moved to the coach-first top (report_plan.py)
+    assert 'Actions now and in the future' not in evidence.INTEGRATED_SUBHEADINGS
+    assert 'horizon now' in __import__('backend.atlas.report_plan', fromlist=['x']).COACH_PROMPT
     data = {'pipelines': [], 'together': [], 'reply': 'x', 'coach_questions': [],
             'options': [{'category': c, 'label': c, 'prompt': 'p'} for c in reversed(list(coach_chat.CATEGORIES))],
             'actions': {'now': [{'action': 'Add a carbohydrate snack after sessions.', 'based_on': 'Health Flo ferritin 13 ng/mL on 2026-11-16'},

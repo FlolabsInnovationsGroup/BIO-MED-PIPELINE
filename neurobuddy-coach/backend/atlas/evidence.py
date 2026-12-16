@@ -16,8 +16,11 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/11'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+PROMPT_VERSION = 'atlas-ai-prompt/12'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
                                         # 11: actions now and in the future below what it means (owner 23:20Z)
+                                        # 12: HPI spec v2 (owner 2026-12-16): actions move to the coach-first top part
+                                        #     (report_plan.py), same-sample, finding types, nutrition and safety limits
+RENDER_VERSION = 'hpi.p10-render/2'     # coach overview, priority findings, opportunities, timeline, actions on top
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
@@ -27,7 +30,7 @@ HEALTH_SUBHEADINGS = ['What was tested', 'Elevations and abnormalities', 'What i
 PIPELINE_SUBHEADINGS = ['What was measured', 'Graphs explained', 'Statistics explained',
                         'Progression from baseline to test', 'What it may mean']
 INTEGRATED_SUBHEADINGS = ['Timeline', 'Where the pipelines agree', 'Where they disagree',
-                          'What it means for the athlete now', 'Actions now and in the future', 'What to check or re-test next']
+                          'What it means for the athlete now', 'What to check or re-test next']
 
 
 def _pipeline_headings() -> list[str]:
@@ -153,17 +156,28 @@ training block, falling free T3 with low energy intake), and "What it means for 
 ### What it means for the athlete now
 Short bullets grouped under these labels, using only areas the evidence covers: Injury resistance, Recovery, Progression,
 Strength, Endurance, Health Flo (always, when the package has health results), Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
-### Actions now and in the future
-Owner 2026-12-15 23:20Z: what should be done, based on these readings, to optimise athletic performance. Two bold
-labels, each with a numbered list of three to six actions, most important first:
-**Do now (today and this week)** and **In the future (coming weeks and months)**. Each action is one concrete sentence
-(training, recovery, sleep, nutrition with example foods and amounts, health follow-up) with its dose, amount or timing;
-future actions say when (for example "in 8 to 12 weeks"). End each action with "Based on:" and the readings behind it
-(pipeline or Health Flo, metric, value and date). General sports-nutrition or sleep figures are allowed when labelled as
-general guidance. Anything about a lab or clinical result (for example iron or vitamin D supplements) says to agree it
-with the team doctor first.
 ### What to check or re-test next
 A short, prioritised numbered list, each item tied to the finding it checks and the pipeline that re-tests it.
+
+Coach report v2 (owner 2026-12-16, HPI AI Report Implementation Specification v2). The server prints a coach-first part
+above your text (overview, priority findings, opportunities, timeline, now/later/monitor actions), so your Markdown is the
+DETAILED part under it: do not write an action plan, keep "What to check or re-test next" short.
+- Five kinds of finding, never mixed: a personal deviation (outside the athlete's own range; not automatically bad), a
+  lab or medical attention item (outside a lab range or guideline band; a qualified professional reviews it, a usual-looking
+  history never makes it normal), a performance limitation or opportunity, descriptive or insufficient (no defensible
+  reference: no high/low label), and quality or rights excluded (say why, draw no conclusion).
+- Baseline reliability: two earlier sessions = preliminary (say so when you interpret it); a very large z with few
+  sessions may mean an unusually narrow spread.
+- Same sample, one observation: a P01 biomarker shown in Health Flo, VO2 shown in P04, HRV shown in P05, EMG shown in
+  P09, or one video read by P03 and P11 is ONE measurement with several views. Say it is the same sample and never
+  count it as independent confirmation.
+- Planned modules (for example P02 reaction time, P04 workload) have no data: never write as if they were measured.
+  EEG changes do not on their own show fatigue, focus or stress.
+- Nutrition: discuss carbohydrate timing, protein spread, energy adequacy and hydration only from logged diet and context;
+  food logs are uncertain, so never conclude low energy availability or REDs from them alone. Never give iron, vitamin D,
+  other supplement, medication or hormone doses; refer lab-driven changes to the team doctor or a sports dietitian. A
+  general figure (g/kg, hours of sleep) must be labelled general guidance, not computed for this athlete.
+- No diagnosis, no injury probability, no return-to-play or concussion clearance.
 
 Write Markdown with exactly these level-2 headings, in this order:
 ## Athlete and evidence scope
@@ -606,17 +620,34 @@ def _health_html(h: dict | None, text: str | None, placed: bool) -> str:
     return ''.join(out)
 
 
-def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str]) -> str:
-    """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability."""
+def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str], *, plan: dict | None = None,
+                     coach: dict | None = None, validation: dict | None = None, coach_meta: dict | None = None) -> str:
+    """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability.
+    With a plan (HPI coach report v2, owner 2026-12-16) the coach-first part goes on top and the chapters follow."""
     a, t = package['athlete'], package['team']
     cite_warn = research.citation_warnings(ai.get('analysis_markdown') or '')
-    body = ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>',
-            f'<h1>{esc(a["name"])}: AI analysis of every pipeline</h1>',
+    body = []
+    if plan is not None:
+        from . import report_coach
+        body += ['<div class="eyebrow">Human Performance Intelligence · Advanced Analysis Buddy · coach report</div>',
+                 f'<h1>{esc(a["name"])}: coach report</h1>',
+                 f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated '
+                 f'{esc(package["generated_at"])} · exploratory, not a diagnosis · <a href="#overview">Overview</a> · '
+                 '<a href="#priority">Priority findings</a> · <a href="#opportunities">Opportunities</a> · '
+                 '<a href="#timeline">Timeline</a> · <a href="#actions">Actions</a> · <a href="#chapters">Pipeline chapters</a> · '
+                 '<a href="#health-flo">Health Flo</a> · <a href="#integrated">Integrated analysis</a> · '
+                 '<a href="#traceability">Traceability</a></p>',
+                 report_coach.render_top(plan, coach, validation or {'status': 'needs_review', 'checks': {}, 'warnings': []}),
+                 '<h2 id="chapters" style="margin-top:40px">Detailed pipeline chapters</h2><p class="note">The full '
+                 'evidence under the coach view: one chapter per pipeline with its graphs, statistics and progression from '
+                 'the baseline files to the test, then Health Flo and the integrated analysis.</p>']
+    body += ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>' if plan is None else '',
+            f'<h1>{esc(a["name"])}: AI analysis of every pipeline</h1>' if plan is None else '',
             '<p class="note">One section per pipeline: what was measured, its graphs and statistics explained, and how each '
             'metric moved from the baseline files to the test. The tables and charts under each explanation are the '
             'deterministic numbers it is based on. The integrated analysis at the bottom reads all pipelines together.</p>',
-            f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated {esc(package["generated_at"])} · '
-            f'exploratory, not a diagnosis</p>',
+            (f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated {esc(package["generated_at"])} · '
+             f'exploratory, not a diagnosis</p>') if plan is None else '',
             '<h2>Athlete and evidence scope</h2>',
             render.kv([('Team', t['name']), ('Athlete', a['name']), ('Athlete ID', a['id']),
                        ('Reports included', len(package['reports'])), ('Excluded', len(package['excluded'])),
@@ -648,7 +679,10 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         prog = sec.get('progression') or []
         if prog:
             body.append('<h3>Progression from baseline files to test</h3>' + _progression_charts(prog) + _progression_table(prog))
-        if sec['deviations']:
+        if sec['deviations'] and len(sec['deviations']) > 25:   # spec v2: no flood of channel tables on the first screen
+            body.append(f'<h3>Elevated and reduced vs personal baseline</h3><details><summary>{len(sec["deviations"])} rows '
+                        f'(open the table)</summary>{_rows_table(sec["deviations"])}</details>')
+        elif sec['deviations']:
             body.append('<h3>Elevated and reduced vs personal baseline</h3>' + _rows_table(sec['deviations']))
         else:
             body.append('<p>No metric outside the personal range.</p>')
@@ -673,7 +707,7 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         body.append('<h2>AI interpretation</h2>')
         body.append(markdown_html(ai.get('analysis_markdown') or '')
                     + research.list_html(research.used_keys(ai.get('analysis_markdown') or '')))
-    body.append('<h2>Follow-up and traceability</h2>')
+    body.append('<h2 id="traceability">Follow-up and traceability</h2>')
     if placed and parts.get('follow-up and traceability'):
         body.append(markdown_html(parts['follow-up and traceability']))
     body.append(render.kv([('Model', ai.get('model') or 'unknown'), ('Prompt version', PROMPT_VERSION),
@@ -684,6 +718,10 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
                             + research.LIBRARY_VERSION),
                            ('Citations not in the checked library (removed)', ', '.join(cite_warn) if cite_warn else 'none'),
                            ('Truncated', 'yes' if ai.get('truncated') else 'no')]))
+    if plan is not None:
+        from . import report_coach
+        body.append(report_coach.render_traceability(plan, validation or {'status': 'needs_review', 'checks': {}, 'warnings': []},
+                                                     coach_meta or {}))
     if warnings:
         body.append('<p class="tag up">Check: the AI text contains numbers that do not match the evidence. Trust the tables above.</p>')
     if cite_warn:

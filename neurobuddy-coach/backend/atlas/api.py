@@ -22,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, research, steering, versions
+from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, report_plan, research, steering, versions
 from . import ai_modes, modes_common, ui_modes
 from . import viz
 from . import health
@@ -207,7 +207,8 @@ def install(app, base):
     workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-jobs')
     importers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='atlas-imports')
     ai_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai')
-    app.state.atlas_executors = (workers, importers, ai_workers)
+    coach_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='atlas-ai-coach')   # own pool: _ai_one waits on it
+    app.state.atlas_executors = (workers, importers, ai_workers, coach_workers)
 
     with LOCK, database() as db:
         db.executescript('''
@@ -1909,11 +1910,19 @@ def install(app, base):
     def _ai_one(run_id, package):
         try:
             payload = evidence.ai_request(package, ai_analysis.settings()['model'])
+            # HPI coach report v2 (owner 2026-12-16): the server plans the findings first; Claude explains them in a JSON
+            # schema next to the detailed Markdown chapters (both calls at once); validate() is the publish gate.
+            plan = report_plan.build(package)
+            coach_job = coach_workers.submit(_coach_part, plan) if ai_analysis.settings()['provider'] == 'anthropic' else None
             ai = ai_analysis.call_api(payload)
+            coach, coach_meta = coach_job.result() if coach_job else (None, {'schema': report_plan.COACH_VERSION, 'attempts': 0,
+                                                                            'error': 'needs the anthropic provider'})
+            validation = report_plan.validate(plan, coach)
             warnings = evidence.unmatched_numbers(ai['analysis_markdown'], package)
             cite_warnings = research.citation_warnings(ai['analysis_markdown'])   # owner 2026-12-12: checked studies only
             report_id = str(uuid4())
-            html = evidence.render_ai_report(report_id, package, ai, warnings)
+            html = evidence.render_ai_report(report_id, package, ai, warnings, plan=plan, coach=coach, validation=validation,
+                                             coach_meta=coach_meta)
             folder = report_dir(report_id)
             tmp = REPORTS / f'.{report_id}.part'
             tmp.mkdir()
@@ -1923,6 +1932,8 @@ def install(app, base):
                                                            'pipeline_id': 'P10', 'module_id': 'ai_analysis', 'role': 'ai',
                                                            'package': package, 'ai': ai, 'numeric_warnings': warnings,
                                                            'citation_warnings': cite_warnings,
+                                                           'plan': plan, 'coach_report': coach, 'coach_meta': coach_meta,
+                                                           'validation': validation, 'render_version': evidence.RENDER_VERSION,
                                                            'evidence': []}, indent=1, default=str), encoding='utf-8')
             tmp.replace(folder)
             a, t = package['athlete'], package['team']
@@ -1932,7 +1943,8 @@ def install(app, base):
                 db.execute('UPDATE atlas_reports SET active=0 WHERE subject_key=?', (key,))
                 db.execute(f'INSERT INTO atlas_reports({REPORT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            (report_id, run_id, t['id'], a['id'], 'P10', 'ai_analysis', f'AI analysis: {a["name"]}', 'ai', key,
-                            prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION, 'warnings' if warnings or cite_warnings else 'checked',
+                            prev + 1, 1, None, base.now(), evidence.PROMPT_VERSION,
+                            'needs_review' if validation['status'] != 'checked' else 'warnings' if warnings or cite_warnings else 'checked',
                             ai.get('model'), json.dumps({'reports': package['reports'], 'evidence_hash': package['evidence_hash']}), 'ai'))
             return {'athlete_id': a['id'], 'athlete_name': a['name'], 'status': 'completed', 'report_id': report_id,
                     'numeric_warnings': warnings, 'citation_warnings': cite_warnings, 'model': ai.get('model')}
@@ -1940,6 +1952,28 @@ def install(app, base):
             msg = str(exc) if isinstance(exc, (ai_analysis.AIRequestFailed, ai_analysis.AINotConfigured)) else f'{type(exc).__name__}: {exc}'
             return {'athlete_id': package['athlete']['id'], 'athlete_name': package['athlete']['name'],
                     'status': 'failed', 'error': msg[:500]}
+
+    def _coach_part(plan):
+        """Claude's structured coach part; one retry with the failed checks (spec v2 section 12). (data, meta)."""
+        meta = {'schema': report_plan.COACH_VERSION, 'attempts': 0, 'model': None, 'first_problems': []}
+        data, probs = None, None
+        for attempt in (1, 2):
+            meta['attempts'] = attempt
+            try:
+                system, messages = report_plan.coach_messages(plan, probs)
+                res = ai_analysis.call_anthropic_json(system, messages, report_plan.COACH_SCHEMA, max_tokens=32000)
+            except Exception as exc:   # the detailed report still publishes; the top shows the facts and a draft banner
+                log.warning('coach report part failed: %s', exc)
+                meta['error'] = str(exc)[:300]
+                return data, meta
+            data, meta['model'] = res['data'], res.get('model')
+            v = report_plan.validate(plan, data)
+            if v['status'] == 'checked':
+                return data, meta
+            probs = report_plan.problems(v)
+            if attempt == 1:
+                meta['first_problems'] = probs[:20]
+        return data, meta
 
     def _run_ai(run_id, packages):
         with LOCK, database() as db:

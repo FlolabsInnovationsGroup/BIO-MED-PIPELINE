@@ -14,7 +14,7 @@ import json
 
 from . import evidence, research
 
-CHAT_VERSION = 'atlas-coach-chat/10'  # 8: Health Flo entry; 9: Health Flo's own spot in Putting it all together (22:54Z);
+CHAT_VERSION = 'atlas-coach-chat/11'  # 11: no supplement doses (HPI spec v2, 2026-12-16); 8: Health Flo entry; 9: Health Flo's own spot in Putting it all together (22:54Z);
                                       # 10: nutrition steer option + act now / later actions (owner 23:20Z)
 MAX_MESSAGE_CHARS = 2000
 MAX_TURNS = 40          # user + assistant messages kept after the briefing; older ones are dropped from the request
@@ -150,7 +150,9 @@ Nutrition (owner 2026-12-15 23:20Z): when the coach asks about nutrition, answer
 readings: each step names the reading it answers (P07 intake or body mass, Health Flo marker, recovery or performance
 result, with value and date) and gives what to eat or drink, how much (general sports-nutrition guidance figures are
 allowed, labelled as general guidance), and when (meal timing around sessions, sleep, travel). Give example foods and a
-sample day when useful. Supplements, especially iron, only after the team doctor has seen the blood result. Say what to
+sample day when useful. Never give supplement, medication or hormone doses (iron, vitamin D or other): those are for the
+team doctor or a sports dietitian after they have seen the blood result. Food logs are uncertain: never conclude low energy
+availability or REDs from them alone. Say what to
 re-test and when to see whether it worked.
 
 Research (owner 2026-12-12): when you explain what an abnormal finding may mean (the briefing's meaning fields,
