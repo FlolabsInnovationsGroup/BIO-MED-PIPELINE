@@ -262,6 +262,12 @@ def build(package: dict) -> dict:
     pid_set = {f['finding_id'] for f in pri}
     others = [f for f in every if f['finding_id'] not in pid_set]
     cov = coverage(package)
+    for c in cov:   # undated reports (P02 EEG) still carry dated rows: use them for the data age
+        if not c['newest']:
+            ds = sorted(d for d in (str(f['observation']['date'] or '')[:10] for f in every if f['pipeline_id'] == c['pipeline_id'])
+                        if _day(d))
+            if ds:
+                c['oldest'], c['newest'] = ds[0], ds[-1]
     dated = [d for c in cov for d in [c['newest']] if d]
     gen = _day(package.get('generated_at'))
     newest = max(dated) if dated else None
@@ -446,7 +452,7 @@ def _unmatched(text: str, known: list[float]) -> list[str]:
         except ValueError:
             continue
         decimals = len(raw.split('.')[1]) if '.' in raw else 0
-        if decimals == 0 and 0 <= x <= 12:
+        if decimals == 0 and (0 <= x <= 12 or 1990 <= x <= 2100):   # counts and bare years ("in 2025")
             continue
         tol = 0.5 * 10 ** (-decimals) + 1e-9
         if not any(abs(abs(x) - abs(k)) <= max(tol, abs(k) * 1e-6) for k in known):
