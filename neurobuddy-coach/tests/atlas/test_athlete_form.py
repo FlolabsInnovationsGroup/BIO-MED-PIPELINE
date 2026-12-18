@@ -185,3 +185,49 @@ def test_parts_an_app_fills_stay_on_the_form_with_a_marker(cli, monkeypatch):  #
     assert '.fit' in acc[:400] and '.mp4' not in acc[:400]
     r = cli.post(f'{drop}/P05/sleep', data={'back': 'form'}, files={'upload': ('SYNTHETIC.gpx', b'<gpx></gpx>', 'application/gpx+xml')})
     assert f'href="{drop}/form"' in r.text
+
+
+# ---------------------------------------------------------------- Health Flo part (owner 2026-12-15)
+def test_health_flo_part_on_the_form(ath):
+    from backend.atlas import biomarkers
+    from backend.atlas.connectors import athlete_form as af
+    c, aid, path = ath
+    html = c.get(path + '/form').text
+    assert 'id="f-health"' in html and 'Health Flo: my health' in html and 'not a medical diagnosis' in html
+    assert f'{path}/health/labs/send' in html and f'{path}/health/measures/send' in html and '<script' not in html
+    # lab report PDF: filed on the P01 biomarkers shelf as the athlete says (baseline / test)
+    pdf = (FX / 'biomarkers' / 'health_panel_baseline_1_SYNTHETIC.pdf').read_bytes()
+    r = c.post(f'{path}/health/labs/send', data={'date': day(9), 'role': 'baseline'},
+               files={'upload': ('labs_SYNTHETIC.pdf', pdf, 'application/pdf')})
+    assert r.status_code == 201 and 'Lab report' in r.text, r.text
+    # typed measures become a P01 biomarkers CSV the pipeline reads with the Health Flo names
+    bad = c.post(f'{path}/health/measures/send', data={'date': day(2), 'role': 'baseline', 'bp_sys': '118'})
+    assert bad.status_code == 422 and 'both numbers' in bad.text
+    bad = c.post(f'{path}/health/measures/send', data={'date': day(2), 'role': 'baseline', 'bp_sys': '70', 'bp_dia': '80'})
+    assert bad.status_code == 422 and 'higher than the bottom' in bad.text
+    r = c.post(f'{path}/health/measures/send', data={'date': day(2), 'role': 'baseline', 'bp_sys': '118', 'bp_dia': '76',
+                                                'spo2': '98', 'waist': '81.5'})
+    assert r.status_code == 201, r.text
+    ts = trials(c, aid, 'P01/biomarkers')
+    assert len(ts) == 2 and {t['role'] for t in ts} == {'baseline'}
+    f = next(x for t in ts for x in t['files'] if x['filename'].endswith('.csv'))
+    text = c.get(f'/api/v3/connectors/athletes/{aid}/inbox/{f["id"]}/file').text
+    _, rows = biomarkers.parse(text)
+    assert {x['key']: x['value'] for x in rows} == {'bp_systolic': 118, 'bp_diastolic': 76, 'spo2': 98, 'waist': 81.5}
+    assert all(x['date'] == day(2) for x in rows)
+    # medical history goes straight to the Health Flo profile, marked as from the athlete
+    r = c.post(f'{path}/health/history/send', data={'birth_year': '1999', 'supplements': 'Iron (SYNTHETIC)', 'family_heart': 'no'})
+    assert r.status_code == 201
+    prof = c.get(f'/api/v3/health/athletes/{aid}/profile').json()
+    assert prof['data']['supplements'] == 'Iron (SYNTHETIC)' and prof['source'] == 'athlete'
+    assert 'Iron (SYNTHETIC)' in c.get(path + '/form').text                 # shown again for changes
+    # documents: stored, never read
+    r = c.post(f'{path}/health/documents/send', data={'kind': 'ecg', 'doc_date': day(5)},
+               files={'upload': ('ecg_SYNTHETIC.pdf', b'%PDF-1.4 SYNTHETIC', 'application/pdf')})
+    assert r.status_code == 201
+    docs = c.get(f'/api/v3/health/athletes/{aid}').json()['documents']
+    assert len(docs) == 1 and docs[0]['source'] == 'athlete' and docs[0]['kind'] == 'ecg'
+    assert c.post(f'{path}/health/documents/send', data={'kind': 'ecg'},
+                  files={'upload': ('x.exe', b'MZ', 'application/octet-stream')}).status_code == 422
+    assert c.post(f'{path}/health/other/send', data={}).status_code == 404
+    assert af.HEALTH_WHATS == ('labs', 'measures', 'history', 'documents')

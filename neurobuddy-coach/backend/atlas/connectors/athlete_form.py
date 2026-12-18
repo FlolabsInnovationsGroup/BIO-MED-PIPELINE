@@ -440,24 +440,25 @@ def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error=''
             f'<button type="submit">Send {escape(s["name"])}</button></form>{export_upload(token, s)}</section>')
 
 
-STYLE = """.aform label{display:block;margin:8px 0;font-weight:600}.aform input,.aform select{display:block;width:100%;max-width:420px;
+STYLE = """.aform label{display:block;margin:8px 0;font-weight:600}.aform input,.aform select,.aform textarea{display:block;width:100%;max-width:420px;
 margin-top:4px;padding:8px;border:1px solid #c9d1da;border-radius:8px;font:inherit}.aform fieldset{border:1px solid #dde3ea;border-radius:10px}
 .food{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}.food input[name^=food]{flex:2;min-width:160px}.food input[name^=grams]{flex:1;max-width:110px}
 .aform button{margin-top:10px}.fed{background:#e8f6ec;color:#0f5a26;border-radius:8px;padding:8px 10px}
 .orfile{margin-top:12px;border-top:1px dashed #c9d1da;padding-top:8px}.toc a{display:inline-block;margin:2px 6px 2px 0}"""
 
 
-def page(name: str, token: str, secs: list[dict], nexts: dict, trials: dict | None = None, batches: list | None = None) -> str:
+def page(name: str, token: str, secs: list[dict], nexts: dict, trials: dict | None = None, batches: list | None = None,
+         health: str = '') -> str:
     from .drop_page import _page, _first, folders
     first = _first(name)
-    toc = ''.join(f'<a href="#f-{escape(s["key"].replace("/", "-"))}">{escape(s["pipeline_id"])} {escape(s["name"])}</a>' for s in secs)
+    toc = ('<a href="#f-health">Health Flo</a>' if health else '') + ''.join(f'<a href="#f-{escape(s["key"].replace("/", "-"))}">{escape(s["pipeline_id"])} {escape(s["name"])}</a>' for s in secs)
     body = ''.join(section_html(token, s, nexts[s['key']], sent=folders((trials or {}).get(s['key'], []), batches))
                    for s in secs) or '<p>Your coach has not asked for anything to fill in.</p>'
     return _page('My form', f"""<h1>My form</h1>
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Fill in each part your coach asked for, one at a time, whenever you
 have done it, and say whether it is a baseline or a test. Each Send goes straight into that part's folder in your Atlas, as many
 baselines and tests as your coach asks for. A part your connected app already sends is marked with a green tick;
-there you only add what the app missed.</p><p class="small toc">{toc}</p>{body}
+there you only add what the app missed.</p><p class="small toc">{toc}</p>{body}{health}
 <p><a href="/drop/{escape(token)}">Back to my folder</a></p>""").replace('</style>', STYLE + '</style>', 1)
 
 
@@ -474,3 +475,95 @@ def saved(token: str, s: dict, nxt: dict, date: str, label: str, role: str = '')
 {escape(s['name'])}</b>: {escape(label)}, as {escape(which)}, dated {escape(date)}.</li></ul>
 <p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until your coach imports it.</p>
 <p><a href="/drop/{escape(token)}/form#f-{escape(s['key'].replace('/', '-'))}">Back to my form</a> · <a href="/drop/{escape(token)}">My folder</a></p></div>""")
+
+
+# ------------------------------------------------------------------ Health Flo part (owner 2026-12-15 20:49Z)
+# "include the connector to input this type of data in the athlete form". Always on the form, whatever the plan:
+#   labs      the lab report PDF (or CSV), filed on the P01 biomarkers shelf like the P01 part
+#   measures  blood pressure, resting SpO2 and waist, typed, written as a P01 biomarkers CSV (the same pipeline reads
+#             them: owner 21:06Z "the values and metrics that health flo deals with should be analyzed with the
+#             biomarkers pipeline")
+#   history   the medical history (Health Flo profile), saved straight away, no import
+#   documents ECG, bone density (DXA) and doctor's letters, stored as sent; Health Flo never reads them
+HEALTH_WHATS = ('labs', 'measures', 'history', 'documents')
+MEASURES = (('bp_sys', 'Blood pressure, top number (mmHg)?', 70, 250, 'Blood pressure, systolic', 'mmHg'),
+            ('bp_dia', 'Blood pressure, bottom number (mmHg)?', 40, 150, 'Blood pressure, diastolic', 'mmHg'),
+            ('spo2', 'Resting oxygen saturation, SpO2 (%)?', 70, 100, 'Resting oxygen saturation (SpO2)', '%'),
+            ('waist', 'Waist at the navel (cm)?', 40, 200, 'Waist circumference', 'cm'))
+
+
+def health_part() -> dict:
+    p = athlete_folder.part('P01', 'biomarkers') or {'pipeline_id': 'P01', 'module_id': 'biomarkers', 'mode': 'file',
+                                                     'accept': '.pdf,.csv', 'what': 'Blood test report (PDF from the lab)'}
+    return {**p, 'key': 'P01/biomarkers', 'name': 'Health Flo', 'typed': False}
+
+
+def measures_csv(form, today: dt.date) -> tuple[str, bytes, str, str]:
+    """The typed health measures as a P01 biomarkers CSV: (file name, bytes, date, label)."""
+    day = _day(form, today)
+    vals = {}
+    for fid, label, lo, hi, _marker, _unit in MEASURES:
+        v = _num(form, fid, label.rstrip('?'), lo, hi, False)
+        if v is not None:
+            vals[fid] = v
+    if not vals:
+        raise FormError('Fill in at least one measure.')
+    if ('bp_sys' in vals) != ('bp_dia' in vals):
+        raise FormError('Blood pressure needs both numbers, the top and the bottom one.')
+    if 'bp_sys' in vals and vals['bp_sys'] <= vals['bp_dia']:
+        raise FormError('The top blood-pressure number must be higher than the bottom one.')
+    lines = ['# Typed by the athlete on their form (Health Flo).', 'date,marker,value,unit,method,reference_low,reference_high,lab,fasting']
+    for fid, _label, _lo, _hi, marker, unit in MEASURES:
+        if fid in vals:
+            lines.append(f'{day},"{marker}",{vals[fid]:g},{unit},,,,Athlete form,')
+    label = 'Health measures ' + ', '.join(m[4].split(',')[0].split(' (')[0].lower() for m in MEASURES if m[0] in vals)
+    return f'health_measures_{day.replace("-", "")}.csv', ('\n'.join(lines) + '\n').encode(), day, label[:120]
+
+
+def health_html(token: str, profile_fields: dict, doc_kinds: dict, profile: dict | None = None, fed: list | None = None,
+                error: str = '', which: str = '', sent: str = '') -> str:
+    """The Health Flo card on the athlete's form: four small forms, each sent on its own."""
+    P = (profile or {}).get('data') or {}
+    act = lambda what: f'/drop/{escape(token)}/health/{what}/send'
+    def err(w):
+        return f'<p class="no">{escape(error)}</p>' if error and which == w else ''
+    role = ('<label>Is this a baseline or a test?<select name="role" required><option value="baseline">Baseline (my normal state)</option>'
+            '<option value="testing">Test</option></select></label>')
+    meas = ''.join(_field(fid, label, 'num', (lo, hi, 'any'), {}, {}) for fid, label, lo, hi, _m, _u in MEASURES)
+    choice = {'sex': ['male', 'female', 'not given'], 'family_heart': ['yes', 'no', 'not sure'],
+              'cycle_regular': ['yes', 'no', 'not sure', 'does not apply'], 'cycle_missed_3m': ['yes', 'no', 'not sure', 'does not apply']}
+    hist = []
+    for k, (label, n) in profile_fields.items():
+        v = escape(str(P.get(k) or ''))
+        if k in choice:
+            o = '<option value="">–</option>' + ''.join(f'<option{" selected" if P.get(k) == c else ""}>{c}</option>' for c in choice[k])
+            hist.append(f'<label>{escape(label)}<select name="{k}">{o}</select></label>')
+        elif k == 'last_period':
+            hist.append(f'<label>{escape(label)}<input type="date" name="{k}" value="{v}"></label>')
+        elif n > 100:
+            hist.append(f'<label>{escape(label)}<textarea name="{k}" rows="2" maxlength="{n}">{v}</textarea></label>')
+        else:
+            hist.append(f'<label>{escape(label)}<input type="text" name="{k}" maxlength="{n}" value="{v}"></label>')
+    kinds = ''.join(f'<option value="{escape(k)}">{escape(v)}</option>' for k, v in doc_kinds.items())
+    return (f'<section class="card" id="f-health"><h2>Health Flo: my health</h2>'
+            '<p class="small">Your health results, kept with your Atlas so your coach and your doctor can see how they change over time. '
+            'Health Flo is not a medical diagnosis: talk to a doctor about any result outside the lab\'s range.</p>'
+            + fed_note(fed or []) + sent
+            + f'<h3>Lab report</h3>{err("labs")}<p class="small">The PDF (or CSV) from the lab. Best: fasted, in the morning, no hard training the day before.</p>'
+            f'<form method="post" enctype="multipart/form-data" action="{act("labs")}" class="aform">{role}'
+            '<label>Date of the blood test<input type="date" name="date" required></label>'
+            '<label>The lab report<input type="file" name="upload" accept=".pdf,.csv" required></label><button type="submit">Send the lab report</button></form>'
+            f'<h3>Blood pressure, oxygen and waist</h3>{err("measures")}<p class="small">Sit quietly for 5 minutes before blood pressure. '
+            'One reading is never a diagnosis; send a few on different days.</p>'
+            f'<form method="post" enctype="multipart/form-data" action="{act("measures")}" class="aform">{role}'
+            f'<label>Date measured<input type="date" name="date" required></label>{meas}<button type="submit">Send the measures</button></form>'
+            f'<h3>Medical history</h3>{err("history")}<p class="small">Only what is useful for your doctor or coach. Leave anything blank. '
+            'Saved straight away; send again to change it.</p>'
+            f'<form method="post" enctype="multipart/form-data" action="{act("history")}" class="aform">{"".join(hist)}'
+            '<button type="submit">Save my medical history</button></form>'
+            f'<h3>ECG, bone density and doctor\'s letters</h3>{err("documents")}<p class="small">Stored as the doctor wrote them. '
+            'Health Flo does not read or interpret ECGs or scans.</p>'
+            f'<form method="post" enctype="multipart/form-data" action="{act("documents")}" class="aform">'
+            f'<label>Kind<select name="kind" required>{kinds}</select></label><label>Date on the document?<input type="date" name="doc_date"></label>'
+            '<label>The file (PDF, PNG, JPG or TXT)<input type="file" name="upload" accept=".pdf,.png,.jpg,.jpeg,.txt" required></label>'
+            '<button type="submit">Send the document</button></form></section>')

@@ -1,5 +1,6 @@
-/* Bio-Med Buddy (formerly Pipeline Atlas) front end, inside Human Performance Intelligence (owner 2026-12-15): after Enter as coach,
-   big buttons choose between Bio-Med Buddy (Input, Reports, AI Analysis, Architecture), 3D Analysis Buddy, Scheduling Buddy and Health Flo.
+/* Team Input and Bio-Med Center (formerly Pipeline Atlas) front end, inside Human Performance Intelligence (owner 2026-12-15): after Enter as coach,
+   big buttons choose between Team Input and Bio-Med Center (Input, Reports, Architecture), Advanced Analysis Buddy (the former AI Analysis tab,
+   owner 2026-12-15 20:35Z), 3D Analysis Buddy, Scheduling Buddy, Health Flo and Athlete Visualization Buddy.
    The Neuro-Buddy EEG workspace (app.js + shelf-ui.js) is pipeline P02 and keeps its own views.
    Drag objects carry only stable IDs and type descriptors, never file bytes or tokens. */
 (() => {
@@ -7,7 +8,7 @@
   const $ = id => document.getElementById(id);
   const MIME = 'application/x-api-workspace-object';
   const EEG_TABS = ['library', 'analysis', 'advanced', 'brain'];   // brain = 3D brain (v2/brain3d.js), owner 2026-12-13
-  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health'];   // body = 3D Analysis Buddy (v2/body3d.js); schedule = Scheduling Buddy (v2/schedule.js); health = Health Flo (owner 2026-12-15)
+  const ATLAS_VIEWS = ['atlas', 'pipeline', 'intake', 'reports', 'ai', 'architecture', 'body', 'schedule', 'health', 'viz'];   // body = 3D Analysis Buddy (v2/body3d.js); schedule = Scheduling Buddy (v2/schedule.js); health = Health Flo (owner 2026-12-15)
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = v => v === null || v === undefined || Number.isNaN(v) ? '–' : (typeof v === 'number' ? Number(v.toPrecision(4)).toString() : String(v));
   const STORE = 'atlas.last';
@@ -53,9 +54,9 @@
     $('ug-tab').hidden = $('ug-side').hidden = true;                                              // Guide: Input only
   }
   function setNav(view) { document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); }
-  // Buddies (owner 2026-12-15 06:13Z, buttons on the entry card since 07:30Z). Bio-Med Buddy keeps the side menu; the other buddies use the whole width.
-  const SOLO = {body: 'body', schedule: 'schedule', health: 'health'};
-  const BUDDY_NAME = {biomed: 'Bio-Med Buddy', body: '3D Analysis Buddy', schedule: 'Scheduling Buddy', health: 'Health Flo'};
+  // Buddies (owner 2026-12-15 06:13Z, buttons on the entry card since 07:30Z). Team Input and Bio-Med Center keeps the side menu; the other buddies use the whole width.
+  const SOLO = {ai: 'ai', body: 'body', schedule: 'schedule', health: 'health', viz: 'viz'};   // ai = Advanced Analysis Buddy (owner 2026-12-15 20:35Z)
+  const BUDDY_NAME = {biomed: 'Team Input and Bio-Med Center', ai: 'Advanced Analysis Buddy', body: '3D Analysis Buddy', schedule: 'Scheduling Buddy', health: 'Health Flo', viz: 'Athlete Visualization Buddy'};
   function setBuddy(name) {
     document.body.classList.toggle('buddy-solo', name !== 'biomed');
     document.body.dataset.buddy = name;
@@ -107,7 +108,8 @@
     if (view === 'ai') { setNav('ai'); $('view-ai').hidden = false; $('am-tab').hidden = false; setAMOpen(st.amOpen); safe(loadAI); return; }
     if (view === 'body') { setNav('body'); $('view-body').hidden = false; window.AtlasBody3D?.open(); return; }   // 3D Analysis Buddy
     if (view === 'schedule') { setNav('schedule'); $('view-schedule').hidden = false; window.AtlasSchedule?.open(pid); return; }   // Scheduling Buddy
-    if (view === 'health') { setNav('health'); $('view-health').hidden = false; return; }   // Health Flo (placeholder for now)
+    if (view === 'viz') { setNav('viz'); $('view-viz').hidden = false; window.AtlasViz?.open(pid); return; }   // Athlete Visualization Buddy
+    if (view === 'health') { setNav('health'); $('view-health').hidden = false; window.AtlasHealth?.open(pid); return; }   // Health Flo (v2/health.js)
     if (view === 'architecture') { setNav('architecture'); $('view-architecture').hidden = false; showArch(pid || st.arch || 'overview'); return; }
     if (view === 'imaging') { location.hash = '#brain'; return; }   // the Imaging tab was removed; its 3D brain lives in the EEG workspace (owner 2026-12-13)
     setNav('atlas'); $('view-atlas').hidden = false; safe(loadAtlas);
@@ -151,7 +153,7 @@
     if (!st.pipelines.length) await loadPipelines();
     p = st.pipelines.find(x => x.id === p.id); m = p.modules.find(x => x.id === m.id);
     st.pipeline = p; st.module = m; remember({pipeline: p.id, module: m.id});
-    $('pipeline-crumbs').innerHTML = `<a href="#atlas">Bio-Med Buddy</a><span aria-hidden="true">/</span><a href="#pipeline/${p.id}">${esc(p.id)} ${esc(p.name)}</a><span aria-hidden="true">/</span><strong>${esc(m.name)}</strong>`;
+    $('pipeline-crumbs').innerHTML = `<a href="#atlas">Team Input and Bio-Med Center</a><span aria-hidden="true">/</span><a href="#pipeline/${p.id}">${esc(p.id)} ${esc(p.name)}</a><span aria-hidden="true">/</span><strong>${esc(m.name)}</strong>`;
     $('pipeline-eyebrow').textContent = `PIPELINE ATLAS / ${p.id} ${p.name.toUpperCase()}`;
     $('pipeline-title').textContent = `${p.name} · ${m.name}`;
     $('pipeline-scope').textContent = p.scope;
@@ -167,7 +169,7 @@
     if (!usable) {
       const all = (await api(`/v3/providers?pipeline_id=${p.id}&module_id=${m.id}`)).providers;
       $('pipeline-planned').innerHTML = m.id === 'ai_analysis'
-        ? `<h2>${esc(m.name)}</h2><p>P10 uses reports, not raw data. Open <a href="#ai">AI Analysis</a> to select reports and build the evidence package.</p>`
+        ? `<h2>${esc(m.name)}</h2><p>P10 uses reports, not raw data. Open the <a href="#ai">Advanced Analysis Buddy</a> to select reports and build the evidence package.</p>`
         : `<div class="eyebrow">${esc(m.status.toUpperCase())}</div><h2>${esc(m.name)} is not built yet</h2><p>This sub-pipeline is listed so the atlas is complete. It has no parser or calculations yet, so nothing can be imported or processed here. No placeholder results are shown.</p>`
           + (all.length ? '<h3>Planned sources and their requirements</h3><ul>' + all.map(x => `<li><strong>${esc(x.name)}</strong>: ${esc(x.requirements || x.note || x.status)}</li>`).join('') + '</ul>' : '');
       return;
@@ -2401,11 +2403,16 @@
       const f = p.findings || [];
       const body = f.length ? chatFindings(f, n) : `<p class="abn">${esc(p.abnormal || '')}</p><p>${esc(p.interpretation || '')}</p>`;
       n += f.length;
-      return `<div class="ai-pipe"><strong>${esc(p.pipeline_id)} ${esc(p.name)}</strong>${body}</div>`;
+      const title = p.pipeline_id === 'HF' ? 'Health Flo (health markers)' : `${p.pipeline_id} ${p.name}`;   // Health Flo: owner 2026-12-15
+      return `<div class="ai-pipe${p.pipeline_id === 'HF' ? ' ai-pipe-health' : ''}"><strong>${esc(title)}</strong>${body}</div>`;
     }).join('');
     const tog = t.together?.length ? `<div class="ai-combined"><strong>Putting it all together</strong>${chatFindings(t.together, 1)}</div>`
       : t.combined ? `<div class="ai-combined"><strong>Putting it all together</strong><p>${esc(t.combined)}</p></div>` : '';
-    return pipes + tog;
+    // Owner 2026-12-15 23:20Z: below Putting it all together, what to do right away and later, based on the readings.
+    const actList = (items, head) => items?.length ? `<p class="ai-act-head">${esc(head)}</p><ol class="ai-findings">${items.map(a => `<li><p class="ai-stat">${esc(a.action)}</p>${a.based_on ? `<p class="ai-meaning"><span>Based on:</span> ${esc(a.based_on)}</p>` : ''}</li>`).join('')}</ol>` : '';
+    const acts = t.actions && (t.actions.now?.length || t.actions.later?.length)
+      ? `<div class="ai-combined ai-actions"><strong>What to do to optimise performance</strong>${actList(t.actions.now, 'Do now (today and this week)')}${actList(t.actions.later, 'In the future (coming weeks and months)')}</div>` : '';
+    return pipes + tog + acts;
   }
   function renderChat() {
     const c = st.chat, log = $('ai-chat-log');
@@ -3063,7 +3070,7 @@
     const r = await post(`/v3/ai/auto/${aid}`, {}).catch(e => ({status: 'error', error: e.message}));
     if (r.status === 'not_configured') { say('bot', 'The AI report is not made automatically: the AI is not set up on this server.'); return; }
     if (!['waiting', 'running'].includes(r.status)) { say('bot', `The AI report did not start. ${r.error || ''} You can press Make the AI report again on the athlete's summary.`.trim()); return; }
-    say('bot', `When every report of ${name} is ready, the AI report is made automatically from all of ${name}'s pipeline reports (usually a few minutes). It appears at the bottom of the AI Analysis tab.`);
+    say('bot', `When every report of ${name} is ready, the AI report is made automatically from all of ${name}'s pipeline reports (usually a few minutes). It appears in the Advanced Analysis Buddy.`);
     watchAutoAI(aid, name);
   }
   const autoWatch = {};
@@ -3079,7 +3086,7 @@
       const a = await api(`/v3/ai/auto/${aid}`).catch(() => null);
       if (!a || ['waiting', 'running'].includes(a.status)) return;
       clearInterval(autoWatch[aid]); delete autoWatch[aid];
-      tell(a.status === 'completed' ? `AI report for ${name} ready. Open it at the bottom of the AI Analysis tab, next to the coach chat.`
+      tell(a.status === 'completed' ? `AI report for ${name} ready. Open it in the Advanced Analysis Buddy, next to the coach chat.`
         : a.status === 'nothing' ? `No AI report for ${name}: ${a.error}`
         : `The AI report for ${name} did not finish. ${a.error || ''} You can press Make the AI report again on the athlete's summary.`.trim());
     }), 10000);
@@ -3962,7 +3969,7 @@ Thanks,
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish, the AI report across all pipelines is made automatically.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
-      <div class="actions"><button type="button" class="secondary-button" data-intake-ai="1" title="The AI report is made by itself after an import; this makes a new one now" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Make the AI report again</button><a class="secondary-button" href="#ai">Open AI Analysis</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      <div class="actions"><button type="button" class="secondary-button" data-intake-ai="1" title="The AI report is made by itself after an import; this makes a new one now" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Make the AI report again</button><a class="secondary-button" href="#ai">Open the Advanced Analysis Buddy</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
       ${busy ? '<p class="helper">The analysis is running by itself; the AI report follows automatically when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
     renderRail();
   }
@@ -3975,8 +3982,8 @@ Thanks,
       const j = await api('/v3/ai/jobs/' + r.id);
       if (['queued', 'running'].includes(j.status)) continue;
       const kid = (j.result?.children || [])[0];
-      say('bot', kid?.report_id ? 'AI report ready. Open it at the bottom of the AI Analysis tab, next to the coach chat.' : `AI report ${j.status}. ${j.error || kid?.error || ''}`.trim());
-      $('intake-ai-status').innerHTML = kid?.report_id ? '<a class="primary-button" href="#ai">Open AI Analysis</a>' : '';
+      say('bot', kid?.report_id ? 'AI report ready. Open it in the Advanced Analysis Buddy, next to the coach chat.' : `AI report ${j.status}. ${j.error || kid?.error || ''}`.trim());
+      $('intake-ai-status').innerHTML = kid?.report_id ? '<a class="primary-button" href="#ai">Open the Advanced Analysis Buddy</a>' : '';
       break;
     }
   }

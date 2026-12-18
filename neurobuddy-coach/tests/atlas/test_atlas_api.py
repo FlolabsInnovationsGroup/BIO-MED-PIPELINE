@@ -201,7 +201,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     assert run.status_code == 202, run.text
     done = wait(cli, f'/api/v3/ai/jobs/{run.json()["id"]}')
     child = done['result']['children'][0]
-    assert done['status'] == 'completed' and child['numeric_warnings'] == ['999.9']
+    assert done['status'] == 'completed' and child['numeric_warnings'] == ['999.9'], child
     assert child['citation_warnings'] == ['unknown reference "bogus1"']
     assert 'evidence_package' in seen['payload'] and 'html' not in str(seen['payload'].keys())
     ai_report = cli.get(f'/api/v3/reports/{child["report_id"]}').json()
@@ -222,7 +222,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
         assert 'EVIDENCE PACKAGE' in system[1]['text'] and system[1]['cache_control'] == {'type': 'ephemeral'}
         first = len(messages) == 1
         opts = [{'category': c, 'label': c, 'prompt': f'Ask about {c}'} for c in
-                ['niche_techniques', 'training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'training_protocol']]
+                ['niche_techniques', 'training_protocol', 'daily_routine', 'nutrition', 'weather_conditions', 'stress_recovery', 'training_protocol']]
         return {'model': 'test-model', 'data': {
             'pipelines': [{'pipeline_id': 'P01', 'name': 'Physiological', 'abnormal': f'RMSSD {rmssd["value"]:.1f} ms, also 777.7.',
                            'interpretation': 'May relate to recovery.'}],
@@ -234,7 +234,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     c = wait(cli, f'/api/v3/ai/chat/{rid}', done=('idle', 'failed'))
     assert c['status'] == 'idle' and len(c['turns']) == 2 and asked[0] == [{'role': 'user', 'content': 'Start the briefing.'}]
     b = c['turns'][1]
-    assert [o['category'] for o in b['options']] == ['training_protocol', 'daily_routine', 'weather_conditions', 'stress_recovery', 'niche_techniques']
+    assert [o['category'] for o in b['options']] == ['training_protocol', 'daily_routine', 'nutrition', 'weather_conditions', 'stress_recovery', 'niche_techniques']
     assert b['coach_questions'] == ['Q1?', 'Q2?'] and b['numeric_warnings'] == ['777.7']
     assert '<strong>SYNTHETIC</strong>' in b['reply_html'] and b['combined'] == 'Only P01 has data.'
     assert cli.post(f'/api/v3/ai/chat/{rid}', json={}).status_code == 422          # follow-up needs text

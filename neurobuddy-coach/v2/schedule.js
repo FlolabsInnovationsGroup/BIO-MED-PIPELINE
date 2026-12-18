@@ -1,5 +1,5 @@
 /* Scheduling Buddy (owner 2026-12-15 06:13Z).
-   The Bio-Med Buddy's teams and athletes, each athlete with one editable calendar. Claude writes the recommended schedule
+   The Team Input and Bio-Med Center's teams and athletes, each athlete with one editable calendar. Claude writes the recommended schedule
    from the athlete's newest AI report (automatically, the first time the athlete is opened); the coach then drags, resizes,
    edits, adds or deletes sessions, or asks the side chat (steering prompts or their own words) to change it.
    Several athletes can be shown together; the selected athlete is the one the chat and "Create" act on.
@@ -122,7 +122,7 @@
           <input type="checkbox" data-sch-show="${esc(a.id)}" aria-label="Show ${esc(a.name)} on the calendar" ${S.visible.has(a.id) ? 'checked' : ''}>
           <button type="button" data-sch-pick="${esc(a.id)}"><strong>♙ ${esc(a.name)}</strong><small>${esc(athleteInfo(a))}</small></button></div>`).join('')}</div></details>`;
     }).join('');
-    $('sch-tree').innerHTML = html || '<p class="helper">No teams yet. Add a team and athletes in the Bio-Med Buddy (Input).</p>';
+    $('sch-tree').innerHTML = html || '<p class="helper">No teams yet. Add a team and athletes in the Team Input and Bio-Med Center (Input).</p>';
     for (const box of $('sch-tree').querySelectorAll('[data-sch-team]')) {
       const aths = athletes().filter(a => a.team_id === box.dataset.schTeam), on = aths.filter(a => S.visible.has(a.id)).length;
       box.indeterminate = on > 0 && on < aths.length;
@@ -161,7 +161,7 @@
       if (f.events.length) bits.push(`<strong>${esc(f.title || a.name + "'s schedule")}</strong><span>${f.events.length} session(s)${f.report_id ? ' · from the AI report of ' + esc((f.newest_ai_report && f.newest_ai_report.id === f.report_id ? f.newest_ai_report.created_at : f.updated_at || '').slice(0, 10)) : ''}</span>`);
       if (f.newer_ai_report) bits.push(`<span class="warning-text">A newer AI report is ready for ${esc(a.name)}.</span><button type="button" class="primary-button small-btn" data-sch-gen="1">Rewrite from the new AI report</button><small class="helper">The current schedule stays one Undo away.</small>`);
       else if (!f.events.length && f.newest_ai_report) bits.push(S.ai?.configured ? `<span>No schedule yet.</span><button type="button" class="primary-button small-btn" data-sch-gen="1">Write the recommended schedule</button>` : '<span>Configure the AI backend to write the schedule, or add sessions by hand.</span>');
-      else if (!f.events.length) bits.push(`<span>No AI report for ${esc(a.name)} yet: the Bio-Med Buddy writes one automatically once their pipeline reports are in. Add sessions by hand now, or</span>${S.ai?.configured ? '<button type="button" class="secondary-button small-btn" data-sch-gen="1">write a general schedule (not from their data)</button>' : ''}`);
+      else if (!f.events.length) bits.push(`<span>No AI report for ${esc(a.name)} yet: the Advanced Analysis Buddy writes one automatically once their pipeline reports are in. Add sessions by hand now, or</span>${S.ai?.configured ? '<button type="button" class="secondary-button small-btn" data-sch-gen="1">write a general schedule (not from their data)</button>' : ''}`);
       else if (f.newest_ai_report && S.ai?.configured) bits.push('<button type="button" class="secondary-button small-btn" data-sch-gen="1" title="Claude writes the whole schedule again from the newest AI report">Rewrite from the AI report</button>');
     }
     setStatus(bits.join(' '));

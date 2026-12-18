@@ -139,6 +139,8 @@
 .ai-pipe strong{font-size:12px;color:#c9c5ff}
 .ai-pipe .abn{margin:3px 0;color:var(--text)}
 .ai-combined{border-left:3px solid var(--teal);padding:6px 0 6px 10px;margin-top:10px}
+.ai-actions{border-left-color:var(--amber,#e0a030)}
+.ai-act-head{font-weight:600;margin:8px 0 2px}
 .ai-findings{margin:6px 0 2px;padding-left:22px}
 .ai-findings li{margin:0 0 9px}
 .ai-findings li::marker{color:#c9c5ff;font-weight:700}

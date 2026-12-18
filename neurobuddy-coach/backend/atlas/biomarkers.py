@@ -32,7 +32,7 @@ from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC
 from .baseline import MIN_BASELINE_SESSIONS, MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-biomarkers/1.3.0'
+ENGINE_VERSION = 'atlas-biomarkers/1.4.0'   # 1.4: Health Flo marker list (owner 2026-12-15)
 MIN_RESULTS = MIN_BASELINE_SESSIONS
 
 
@@ -77,35 +77,80 @@ CATALOGUE = {
                            'ranges': {'any': (None, 5.0)},
                            'source': f'{MAYO}, CRP (https://www.mayocliniclabs.com/test-catalog/overview/9731): <5.0 mg/L, all ages'},
     # added 2026-12-05 for P05 recovery blood markers (ranges checked in the Mayo catalogue that day). 'p05_only':
-    # P01 lab CSVs keep these markers as given (unchanged behaviour; the cortisol range is the a.m. one).
+    # P01 lab CSVs keep cortisol as given (its range is the a.m. one). Testosterone and BUN are standardised in P01 since
+    # 2026-12-15 (Health Flo: every health value is analysed by this pipeline, owner 21:06Z).
     'cortisol': {'p05_only': True, 'name': 'Cortisol (morning)', 'aliases': ('cortisol', 'serum cortisol', 'cortisol am', 'morning cortisol'),
                  'unit': 'ug/dL', 'factors': {'ug/dl': 1.0, 'nmol/l': 1 / 27.59},
                  'ranges': {'any': (7, 25)},
                  'source': f'{MAYO}, CORT (https://www.mayocliniclabs.com/test-catalog/overview/8545): adults a.m. 7-25 mcg/dL '
                            '(p.m. 2-14); 1 mcg/dL = 27.59 nmol/L'},
-    'testosterone': {'p05_only': True, 'name': 'Testosterone (total)', 'aliases': ('testosterone', 'total testosterone', 'testosterone total'),
+    'testosterone': {'name': 'Testosterone (total)', 'aliases': ('testosterone', 'total testosterone', 'testosterone total'),
                      'unit': 'ng/dL', 'factors': {'ng/dl': 1.0, 'nmol/l': 1 / 0.03467},
                      'ranges': {'male': (240, 950), 'female': (8, 60)},
                      'source': f'{MAYO}, TTFB (https://www.mayocliniclabs.com/test-catalog/overview/83686): 19 years and older, '
                                'males 240-950, females 8-60 ng/dL; 1 ng/dL = 0.03467 nmol/L'},
-    'urea_nitrogen': {'p05_only': True, 'name': 'Urea nitrogen (BUN)', 'aliases': ('bun', 'blood urea nitrogen', 'urea nitrogen'),
+    'urea_nitrogen': {'name': 'Urea nitrogen (BUN)', 'aliases': ('bun', 'blood urea nitrogen', 'urea nitrogen'),
                       'unit': 'mg/dL', 'factors': {'mg/dl': 1.0, 'mmol/l': 2.801},
                       'ranges': {'male': (8, 24), 'female': (6, 21)},
                       'source': f'{MAYO}, BUN (https://www.mayocliniclabs.com/test-catalog/overview/81793): 18 years and older, '
                                 'males 8-24, females 6-21 mg/dL; urea mmol/L x 2.801 = BUN mg/dL'},
 }
-_ALIAS = {a: k for k, c in CATALOGUE.items() if not c.get('p05_only') for a in c['aliases']}
+
+# Health Flo (owner 2026-12-15): the full marker list, with plain-English text, LOINC codes, systems and guideline bands.
+from . import health_catalogue as _hc  # noqa: E402
+
+CATALOGUE['c_reactive_protein']['aliases'] += ('hs crp', 'hscrp', 'hs-crp', 'high sensitivity crp', 'crp high sensitivity',
+                                               'c reactive protein high sensitivity', 'cardio crp')
+for _k, (_sys, _tier, _loinc, _due, _about) in _hc.EXISTING.items():
+    CATALOGUE[_k].update(system=_sys, tier=_tier, loinc=tuple(_loinc), due_days=_due, about=_about)
+for _k, _extra in _hc.EXTRA_BANDS.items():
+    CATALOGUE[_k].update(_extra)
+CATALOGUE.update(_hc.NEW)
+
+
+def norm_name(name: str) -> str:
+    """Marker names compared without case and punctuation: 'LDL-C', 'ldl c' and 'LDL C' are the same name."""
+    s = (name or '').lower().replace('\u00b5', 'u').replace('\u03bc', 'u')
+    return ' '.join(re.sub(r'[^a-z0-9%]+', ' ', s).split())
+
+
+_ALIAS = {norm_name(a): k for k, c in CATALOGUE.items() if not c.get('p05_only') for a in (*c['aliases'], c['name'])}
+_NAME_KEY = {c['name']: k for k, c in CATALOGUE.items()}
+
+
+def key_for_name(name: str) -> str | None:
+    """Catalogue key of a standard marker name (as written in the report rows), or of an alias."""
+    return _NAME_KEY.get(name) or _ALIAS.get(norm_name(name))
 
 
 def _unit_key(unit: str) -> str:
     u = (unit or '').strip().lower().replace('\u00b5', 'u').replace('\u03bc', 'u').replace('mcg', 'ug').replace(' ', '')
-    return u.replace('/dl', '/dl').replace('iu/l', 'iu/l')
+    u = u.replace('[', '').replace(']', '')            # UCUM: m[IU]/L -> miu/l
+    u = re.sub(r'^x(?=10)', '', u)                     # "x10E9/L" -> "10E9/L"
+    u = re.sub(r'^10[*e](?=\d)', '10^', u)             # 10*9/L, 10E9/L -> 10^9/L (counts)
+    return u
+
+
+def band_for(key: str, value, assay: str = '') -> dict | None:
+    """The guideline band (label, level ok/watch/act, source) of a standardised value, or None."""
+    return _hc.band_for(CATALOGUE[key], value, assay) if key in CATALOGUE else None
+
+
+def convert(factor, value):
+    """Apply a conversion: a factor, or a pair (a, b) for a*value + b (HbA1c mmol/mol -> %, NGSP master equation)."""
+    if value is None:
+        return None
+    if isinstance(factor, (tuple, list)):
+        return factor[0] * value + factor[1]
+    return value * factor
 
 
 def standard_range(key: str, sex: str, age=None):
     """(low, high, source) of the standard adult range, or None when it needs a sex that is not given."""
     c = CATALOGUE[key]
-    r = c['ranges']
+    r = c.get('ranges') or {}
+    if not r:
+        return None
     if 'any' in r:
         return (*r['any'], c['source'])
     if sex not in ('male', 'female'):
@@ -123,7 +168,7 @@ def standardise_key(key: str, unit: str):
 
 def standardise(marker: str, unit: str):
     """(catalogue key, standard name, standard unit, factor) or None for an unknown marker or unit."""
-    key = _ALIAS.get((marker or '').strip().lower())
+    key = _ALIAS.get(norm_name(marker))
     if key is None:
         return None
     f = CATALOGUE[key]['factors'].get(_unit_key(unit))
@@ -164,6 +209,8 @@ def parse(text: str) -> tuple[dict, list[dict]]:
             raise AdapterInputError(f'Row {n}: marker and unit are required (a value without a unit cannot be compared).')
         method = r.get('method') or 'unspecified'
         std = standardise(r['marker'], r['unit'])
+        if std and std[0] == 'glucose' and _yes(r.get('fasting')):    # Health Flo: the ADA fasting cut-points need a fasting sample
+            std = standardise_key('glucose_fasting', r['unit'])
         marker, unit, factor = (std[1], std[2], std[3]) if std else (r['marker'], r['unit'], 1.0)
         key = (r['date'] or 'undated', slug(marker), slug(unit), slug(method))
         if key in seen:
@@ -192,7 +239,7 @@ def parse(text: str) -> tuple[dict, list[dict]]:
         lo, hi = ref('reference_low'), ref('reference_high')
         if lo is not None and hi is not None and lo > hi:
             raise AdapterInputError(f'Row {n}: reference_low is above reference_high.')
-        conv = (lambda v: None if v is None else round(v * factor, 6))
+        conv = (lambda v: None if v is None else round(convert(factor, v), 6))
         ref_source = 'lab' if (lo is not None or hi is not None) else ''
         lo, hi = conv(lo), conv(hi)
         if not ref_source and std:
@@ -201,13 +248,82 @@ def parse(text: str) -> tuple[dict, list[dict]]:
                 lo, hi, ref_source = sr[0], sr[1], f'{CATALOGUE[std[0]].get("range_label", "Standard adult range")}: {sr[2]}'
         if censored and factor != 1.0:
             m2 = re.fullmatch(r'([<>])\s*([0-9.]+)', censored)
-            censored = f'{m2.group(1)}{float(m2.group(2)) * factor:.4g}'
+            censored = f'{m2.group(1)}{convert(factor, float(m2.group(2))):.4g}'
         out.append({'date': r['date'], 'marker': marker, 'unit': unit, 'method': method, 'value': conv(value),
                     'censored': censored, 'ref_low': lo, 'ref_high': hi, 'ref_source': ref_source, 'lab': r.get('lab') or '',
                     'fasting': r.get('fasting') or '', 'original': f'{r["value"]} {r["unit"]}',
-                    'standardised': bool(std), 'factor': factor,
+                    'standardised': bool(std), 'factor': factor, 'key': std[0] if std else None,
                     'metric_id': f'bio.{slug(marker)}.{slug(unit)}.{slug(method)}'})
-    return meta, out
+    return meta, out + derive(meta, out)
+
+
+def _yes(v) -> bool:
+    return str(v or '').strip().lower() in ('yes', 'y', 'true', '1', 'fasting', 'fasted')
+
+
+# ------------------------------------------------------------------ calculated values (Health Flo)
+# Written only when the lab did not report the value itself on that date, and labelled with the method.
+# CKD-EPI 2021 (race-free) equations, as published by the National Kidney Foundation (checked 2026-12-15):
+#   creatinine:            142 x min(Scr/k,1)^a x max(Scr/k,1)^-1.200 x 0.9938^age x 1.012 [female]
+#                          k = 0.7 (F) / 0.9 (M); a = -0.241 (F) / -0.302 (M)
+#   creatinine-cystatin C: 135 x min(Scr/k,1)^a x max(Scr/k,1)^-0.544 x min(Scys/0.8,1)^-0.323 x max(Scys/0.8,1)^-0.778
+#                          x 0.9961^age x 0.963 [female]; a = -0.219 (F) / -0.144 (M)
+def egfr_cr_2021(scr_mg_dl: float, age: float, sex: str) -> float | None:
+    if sex not in ('male', 'female') or not scr_mg_dl or scr_mg_dl <= 0 or age is None or age < 18:
+        return None
+    k, a = (0.7, -0.241) if sex == 'female' else (0.9, -0.302)
+    r = scr_mg_dl / k
+    v = 142 * min(r, 1) ** a * max(r, 1) ** -1.200 * 0.9938 ** age
+    return v * 1.012 if sex == 'female' else v
+
+
+def egfr_cr_cys_2021(scr_mg_dl: float, scys_mg_l: float, age: float, sex: str) -> float | None:
+    if sex not in ('male', 'female') or not scr_mg_dl or not scys_mg_l or scr_mg_dl <= 0 or scys_mg_l <= 0 \
+            or age is None or age < 18:
+        return None
+    k, a = (0.7, -0.219) if sex == 'female' else (0.9, -0.144)
+    r, c = scr_mg_dl / k, scys_mg_l / 0.8
+    v = 135 * min(r, 1) ** a * max(r, 1) ** -0.544 * min(c, 1) ** -0.323 * max(c, 1) ** -0.778 * 0.9961 ** age
+    return v * 0.963 if sex == 'female' else v
+
+
+def derive(meta: dict, rows: list[dict]) -> list[dict]:
+    """Non-HDL cholesterol, transferrin saturation and eGFR from same-day results, when the lab did not give them."""
+    out = []
+    sex = (meta.get('sex') or '').strip().lower()
+    age = _num_or_none(meta.get('age'))
+    by_date: dict = {}
+    for r in rows:
+        if r.get('key') and r['value'] is not None:
+            by_date.setdefault(r['date'], {}).setdefault(r['key'], r)
+    have_any = {(r['date'], r.get('key')) for r in rows}
+
+    def add(date, key, value, method, parts, note):
+        c = CATALOGUE[key]
+        out.append({'date': date, 'marker': c['name'], 'unit': c['unit'], 'method': method, 'value': round(value, 6),
+                    'censored': None, 'ref_low': None, 'ref_high': None, 'ref_source': '', 'lab': '', 'fasting': '',
+                    'original': 'calculated from ' + ', '.join(parts), 'standardised': True, 'factor': 1.0, 'key': key,
+                    'derived': note,
+                    'metric_id': f'bio.{slug(c["name"])}.{slug(c["unit"])}.{slug(method)}'})
+    for d, got in sorted(by_date.items(), key=lambda kv: kv[0] or ''):
+        if 'total_cholesterol' in got and 'hdl' in got and (d, 'non_hdl') not in have_any:
+            add(d, 'non_hdl', got['total_cholesterol']['value'] - got['hdl']['value'], 'calculated (total minus HDL)',
+                ['total cholesterol', 'HDL'], 'Total cholesterol minus HDL cholesterol, same sample.')
+        if 'serum_iron' in got and 'tibc' in got and got['tibc']['value'] > 0 and (d, 'transferrin_saturation') not in have_any:
+            add(d, 'transferrin_saturation', 100 * got['serum_iron']['value'] / got['tibc']['value'],
+                'calculated (iron / TIBC)', ['iron', 'TIBC'], 'Iron divided by TIBC x 100, same sample.')
+        if 'creatinine' in got and (d, 'egfr') not in have_any:
+            v = egfr_cr_2021(got['creatinine']['value'], age, sex)
+            if v is not None:
+                add(d, 'egfr', v, 'calculated (CKD-EPI 2021 creatinine)', ['creatinine', 'age', 'sex'],
+                    'CKD-EPI 2021 creatinine equation (race-free, NKF). Reads low in very muscular athletes.')
+            if 'cystatin_c' in got:
+                v2 = egfr_cr_cys_2021(got['creatinine']['value'], got['cystatin_c']['value'], age, sex)
+                if v2 is not None:
+                    add(d, 'egfr', v2, 'calculated (CKD-EPI 2021 creatinine-cystatin C)',
+                        ['creatinine', 'cystatin C', 'age', 'sex'],
+                        'CKD-EPI 2021 creatinine-cystatin C equation (NKF); KDIGO 2024 prefers it when muscle mass is unusual.')
+    return out
 
 
 def _num_or_none(v):
@@ -263,6 +379,11 @@ class BiomarkerAdapter(Adapter):
         {'id': 'panel_baseline', 'label': 'Synthetic lab panel, 3 earlier dates (2026-09 to 2026-11)',
          'files': ['biomarkers/lab_panel_baseline_fixture.csv']},
         {'id': 'panel_test', 'label': 'Synthetic lab panel, test date 2026-12-01', 'files': ['biomarkers/lab_panel_test_fixture.csv']},
+        # Health Flo (2026-12-15): the full health panel as SYNTHETIC lab report PDFs (backend/atlas/synthetic_health.py)
+        {'id': 'health_b1', 'label': 'SYNTHETIC health panel PDF, 2026-09-08', 'files': ['biomarkers/health_panel_baseline_1_SYNTHETIC.pdf']},
+        {'id': 'health_b2', 'label': 'SYNTHETIC health panel PDF, 2026-10-06', 'files': ['biomarkers/health_panel_baseline_2_SYNTHETIC.pdf']},
+        {'id': 'health_b3', 'label': 'SYNTHETIC health panel PDF, 2026-11-03', 'files': ['biomarkers/health_panel_baseline_3_SYNTHETIC.pdf']},
+        {'id': 'health_test', 'label': 'SYNTHETIC health panel PDF, test 2026-12-01', 'files': ['biomarkers/health_panel_test_SYNTHETIC.pdf']},
     ]
     limitations = [
         'Lab reference ranges are population ranges supplied by the lab. They are shown as context, not as a diagnosis, '
@@ -275,6 +396,10 @@ class BiomarkerAdapter(Adapter):
         'Only when the source is NHANES: it is a general-population survey: one undated blood draw per person and no clinical '
         'reference ranges, so it shows the format and methods, not an athlete trend.',
         'Biomarkers vary with time of day, fasting, hydration, recent exercise, illness and assay. Interpret with a qualified professional.',
+        'Calculated values (non-HDL cholesterol, transferrin saturation, CKD-EPI 2021 eGFR) are written only when the lab did '
+        'not report them, and eGFR only when the report gives age and sex. Creatinine-based eGFR can read low in very '
+        'muscular athletes; the creatinine-cystatin C equation is shown too when cystatin C was measured (KDIGO 2024).',
+        'Guideline bands (ADA, ATP III, ACC/AHA, KDIGO, AHA/CDC, NIH ODS) are context shown in Health Flo, never a diagnosis.',
     ]
     method_html = '<p class="note">' + esc(__doc__.split('Methods:')[1].strip()).replace('\n', '<br>') + '</p>'
 
@@ -385,6 +510,10 @@ class BiomarkerAdapter(Adapter):
                 + ''.join(f'<p class="note">{esc(x)}</p>' for x in sources))
 
 
+def unit_key_is_mass(unit: str) -> bool:
+    return _unit_key(unit) not in ('mmol/l',)
+
+
 def pdf_to_csv(data: bytes, file_name: str) -> str:
     """Lab report PDF -> the biomarker CSV, using only results the reader is sure of (owner 2026-12-05: upload only,
     nothing to fill in). Everything left out is listed in the '# not_used' meta line, shown in the report."""
@@ -401,6 +530,8 @@ def pdf_to_csv(data: bytes, file_name: str) -> str:
         # (run-all check 2026-12-14: lab labels with a bracketed abbreviation were kept as separate, unranged markers).
         cat = CATALOGUE.get(r.get('marker_key') or '')
         name = cat['name'] if cat and not cat.get('p05_only') else r['name']
+        if r.get('molecule') == 'urea' and unit_key_is_mass(r['unit']):
+            name = r['name']      # urea in mg/dL or g/L is not urea nitrogen: kept as given (mmol/L is the same for both)
         std = standardise(name, r['unit'])
         key = (slug(std[1] if std else name), slug(std[2] if std else r['unit']), slug(method))
         if key in seen:
@@ -416,6 +547,8 @@ def pdf_to_csv(data: bytes, file_name: str) -> str:
     meta = {'source': 'lab report PDF, read automatically', 'read_automatically': 'yes', 'lab_pdf': file_name,
             'source_pdf_sha256': parsed['sha256'], 'parser': parsed['parser'], 'sex': parsed.get('sex') or 'not given',
             'not_used': ' | '.join(left)}
+    if parsed.get('age'):
+        meta['age'] = parsed['age']
     if not when:
         meta['date_not_released'] = 'draw date not read for sure from the PDF'
     if parsed['synthetic']:

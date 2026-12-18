@@ -16,10 +16,18 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/8'
+PROMPT_VERSION = 'atlas-ai-prompt/13'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+                                        # 11: actions now and in the future below what it means (owner 23:20Z)
+                                        # 12: HPI spec v2 (owner 2026-12-16): actions move to the coach-first top part
+                                        #     (report_plan.py), same-sample, finding types, nutrition and safety limits
+                                        # 13: no Follow-up and traceability section; References at the end (owner 02:52Z)
+RENDER_VERSION = 'hpi.p10-render/3'     # coach overview, priority findings, opportunities, timeline, actions on top
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
 SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
+HEALTH_HEADING = 'Health Flo: health markers'
+HEALTH_SUBHEADINGS = ['What was tested', 'Elevations and abnormalities', 'What it may mean',
+                      'What to raise with a doctor or re-test']
 PIPELINE_SUBHEADINGS = ['What was measured', 'Graphs explained', 'Statistics explained',
                         'Progression from baseline to test', 'What it may mean']
 INTEGRATED_SUBHEADINGS = ['Timeline', 'Where the pipelines agree', 'Where they disagree',
@@ -102,7 +110,34 @@ Length: the coach reads the whole report, and the full tables are printed next t
 to about 250-500 words (P02 EEG at most about 600). Group rows that move together instead of repeating every row. You MUST
 reach and complete the integrated analysis and the follow-up sections; never spend the length on per-row detail.
 
-Integrated analysis (the most important part, at the bottom): read all pipelines together and say what the findings
+Health Flo section (owner 2026-12-15): the package's "health" object is the athlete's health portal, built from the
+same P01 biomarkers results (blood tests, blood pressure and other health measures). It is the HEALTH reading of those
+results; the P01 section keeps their training and recovery reading, and both are allowed to mention the same measure
+once each. If "health" is null, write one line under the heading: "No health results in scope." Otherwise use exactly
+these level-3 subheadings, in this order:
+### What was tested
+One or two bullets: how many measures, the lab report dates (baseline and test) and their sources, which body systems were
+covered and which were not tested (systems[].not_tested, never_tested).
+### Elevations and abnormalities
+A numbered list, one item per measure in health.attention (outside the lab range or a guideline band first, then those
+flagged against the athlete's usual). Each item has two lines, like the coach chat:
+1. **Measure**: the statistical finding: value, unit and date, the lab range, the guideline band and its source where
+   given, the athlete's usual (average and range) and how far it sits from it where given, and the values across the
+   reports in order.
+   **In plain English:** what it may mean for this athlete, in everyday words with no statistics words: what it may be
+   related to, the main alternative explanation, and "worth showing to a doctor" for anything outside the lab range or
+   in a guideline band marked act. Use the measure's plain sentence and reading in the package as the basis.
+If nothing is outside the lab range or the athlete's usual, write one item that says so and name the key measures.
+### What it may mean
+Two to four bullets: how the abnormal measures of different body systems fit together (for example a high CK with a high
+AST on the same date) and what they may mean for health and training. Use "may be related to"; never diagnose.
+### What to raise with a doctor or re-test
+A short numbered list: each item names the measure, why, and when to re-test (and the "due_again" and "never_tested"
+lists where they matter).
+Always one short line that Health Flo is not a medical diagnosis (once, not repeated). Health numbers follow the same
+numbers rule: only the values in the health object.
+
+Integrated analysis (the most important part, at the bottom): read all pipelines AND the Health Flo section together and say what the findings
 mean when placed side by side. Use exactly these level-3 subheadings, in this order:
 ### Timeline
 Line up WHEN each finding was measured (the date of each report or file). Only link findings whose dates are close
@@ -115,17 +150,41 @@ explanations, and what measurement would tell them apart.
 ### Where they disagree
 Findings that point different ways (for example a personal best while recovery markers are poor) and what may explain it.
 If none, say so in one line.
+Health Flo has its own spot in the integrated analysis (owner 2026-12-15 22:54Z): its findings take part in every
+integrated subheading like a pipeline (for example low ferritin with falling performance, high CK and AST with a hard
+training block, falling free T3 with low energy intake), and "What it means for the athlete now" always has a
+"Health Flo" group that says what the health findings mean together with the other pipelines.
 ### What it means for the athlete now
 Short bullets grouped under these labels, using only areas the evidence covers: Injury resistance, Recovery, Progression,
-Strength, Endurance, Health, Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
+Strength, Endurance, Health Flo (always, when the package has health results), Well-being, Optimisation. Each bullet names the pipelines and metrics behind it.
 ### What to check or re-test next
 A short, prioritised numbered list, each item tied to the finding it checks and the pipeline that re-tests it.
+
+Coach report v2 (owner 2026-12-16, HPI AI Report Implementation Specification v2). The server prints a coach-first part
+above your text (overview, priority findings, opportunities, timeline, now/later/monitor actions), so your Markdown is the
+DETAILED part under it: do not write an action plan, keep "What to check or re-test next" short.
+- Five kinds of finding, never mixed: a personal deviation (outside the athlete's own range; not automatically bad), a
+  lab or medical attention item (outside a lab range or guideline band; a qualified professional reviews it, a usual-looking
+  history never makes it normal), a performance limitation or opportunity, descriptive or insufficient (no defensible
+  reference: no high/low label), and quality or rights excluded (say why, draw no conclusion).
+- Baseline reliability: two earlier sessions = preliminary (say so when you interpret it); a very large z with few
+  sessions may mean an unusually narrow spread.
+- Same sample, one observation: a P01 biomarker shown in Health Flo, VO2 shown in P04, HRV shown in P05, EMG shown in
+  P09, or one video read by P03 and P11 is ONE measurement with several views. Say it is the same sample and never
+  count it as independent confirmation.
+- Planned modules (for example P02 reaction time, P04 workload) have no data: never write as if they were measured.
+  EEG changes do not on their own show fatigue, focus or stress.
+- Nutrition: discuss carbohydrate timing, protein spread, energy adequacy and hydration only from logged diet and context;
+  food logs are uncertain, so never conclude low energy availability or REDs from them alone. Never give iron, vitamin D,
+  other supplement, medication or hormone doses; refer lab-driven changes to the team doctor or a sports dietitian. A
+  general figure (g/kg, hours of sleep) must be labelled general guidance, not computed for this athlete.
+- No diagnosis, no injury probability, no return-to-play or concussion clearance.
 
 Write Markdown with exactly these level-2 headings, in this order:
 ## Athlete and evidence scope
 """ + '\n'.join(f'## {h}' for h in _pipeline_headings()) + f"""
+## {HEALTH_HEADING}
 ## {COMBINED_HEADING}
-## Follow-up and traceability
 Under a pipeline without reports, write one line: "No reports in scope." and no subheadings.
 """
 
@@ -232,7 +291,8 @@ def section_skeleton() -> dict:
                   'progression': []} for pid in SECTION_ORDER}
 
 
-def build_athlete_package(athlete: dict, team: dict, reports: list[dict], excluded: list[dict], *, scope: dict) -> dict:
+def build_athlete_package(athlete: dict, team: dict, reports: list[dict], excluded: list[dict], *, scope: dict,
+                          health: dict | None = None) -> dict:
     """reports: report records each with 'evidence' (list of rows). Deduplicates identical observations."""
     sections = section_skeleton()
     seen = set()
@@ -282,6 +342,7 @@ def build_athlete_package(athlete: dict, team: dict, reports: list[dict], exclud
                                               research.MAX_INTEGRATED),
         'research_note': ('Checked studies (DOIs verified against Crossref). Cite only these, with their cite_as marker. '
                           + research.LIBRARY_VERSION),
+        'health': health,   # Health Flo (backend/atlas/health.ai_section), None when there are no health results
     }
     package['evidence_hash'] = package_hash(package)
     return package
@@ -333,6 +394,9 @@ def _evidence_numbers(package: dict) -> list[float]:
             vals += [float(pr['test'][k]) for k in ('value', 'z') if _finite((pr.get('test') or {}).get(k)) is not None]
         vals.append(float(len(sec['reports'])))
     vals += [float(v) for v in package['counts'].values()]
+    if package.get('health'):
+        from . import health as _health
+        vals += _health.ai_numbers(package['health'])
     return vals
 
 
@@ -515,17 +579,130 @@ def _progression_charts(items: list[dict], limit: int = 4) -> str:
     return ''.join(out)
 
 
-def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str]) -> str:
-    """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability."""
+def _health_html(h: dict | None, text: str | None, placed: bool) -> str:
+    """Health Flo section of the AI report: the AI's health reading, then the deterministic table it is based on."""
+    out = [f'<h2 id="health-flo">{esc(HEALTH_HEADING)}</h2>']
+    if not h:
+        return ''.join(out) + '<p class="note">No health results in scope. Health Flo reads the P01 biomarkers lab reports.</p>'
+    out.append(f'<p class="note">{esc(h.get("summary", ""))} {esc(h.get("note", ""))}</p>')
+    if text:
+        out.append(f'<div class="card">{markdown_html(text)}{research.list_html(research.used_keys(text))}</div>')
+    elif placed:
+        out.append('<p class="note">The AI text has no Health Flo section.</p>')
+    words = {'act': "Worth a doctor's look", 'watch': 'Worth watching'}
+    items = []
+    for i, m in enumerate(h.get('attention') or [], start=1):
+        lab, usual, band = m.get('lab_range') or {}, m.get('athlete_usual') or {}, m.get('guideline') or {}
+        v = m['latest']['value']
+        stat = [f'{esc(v) if isinstance(v, str) else render.num(v)} {esc(m["unit"])} on {esc(m["latest"]["date"] or "no date")}',
+                f'lab range {render.range_text(lab.get("low"), lab.get("high"))} ({esc(lab.get("check", ""))})']
+        if usual:
+            stat.append(f'athlete\'s usual {render.num(usual.get("mean"))} ({render.range_text(usual.get("low"), usual.get("high"))}), '
+                        f'z {render.num(usual.get("z"))}')
+        if band:
+            stat.append(f'guideline: {esc(band.get("band") or "")} ({esc(band.get("source") or "")})')
+        series = ', '.join(f'{esc(d or "?")}: {esc(x) if isinstance(x, str) else render.num(x)}' for d, x, _r in m.get('values_in_order') or [])
+        reading = m.get('reading') or ''
+        items.append(f'<li class="card"><p><b>{esc(m["measure"])}</b> <span class="tag {"up" if m["attention"] == "act" else ""}">'
+                     f'{esc(words.get(m["attention"], ""))}</span></p><p>{"; ".join(stat)}.</p>'
+                     f'<p class="note">Reports in order: {series}</p>'
+                     f'<p><b>In plain English:</b> {esc(m.get("plain") or "")}</p>'
+                     + (f'<details open><summary>What this result could mean (Health Flo reading, AI)</summary>{markdown_html(reading)}</details>'
+                        if reading else '') + '</li>')
+    if items:
+        out.append('<h3>Elevations and abnormalities, in plain English</h3><ol class="health-items">' + ''.join(items) + '</ol>')
+    else:
+        out.append('<p>Every health measure is inside the lab range and usual for this athlete.</p>')
+    if h.get('usual'):
+        out.append(f'<details><summary>Usual results ({len(h["usual"])})</summary>' + render.table(
+            ['Measure', 'Latest', 'Date'], [[esc(u['measure']), f'{esc(u["value"]) if isinstance(u["value"], str) else render.num(u["value"])} {esc(u["unit"])}',
+                                            esc(u['date'] or '')] for u in h['usual']]) + '</details>')
+    return ''.join(out)
+
+
+def references_html(package: dict, markdown: str, *, plan: dict | None = None, coach: dict | None = None) -> str:
+    """Every source the analysis used, as references (owner 2026-12-16 02:52Z): the studies cited anywhere in the
+    report, the lab ranges and guidelines behind the health checks, the method of the personal comparison, the general
+    guidance named in actions, and every pipeline report and lab report the analysis read."""
+    from . import report_coach
+    keys = [k for k in research.used_keys(markdown) if k in research.REFERENCES]
+    for k in report_coach.coach_keys(coach):
+        if k not in keys:
+            keys.append(k)
+    out = ['<h2 id="references">References</h2>',
+           '<p class="note">Every source this analysis used. Studies come from the checked research library (each DOI '
+           f'verified against Crossref, {esc(research.LIBRARY_VERSION)}).</p>', '<h3>Research cited</h3>']
+    if keys:
+        items = []
+        for k in keys:
+            r = research.REFERENCES[k]
+            links = f'<a href="{esc(research.url(k))}" target="_blank" rel="noopener">doi:{esc(r["doi"])}</a>'
+            if r.get('pmid'):
+                links += f' · <a href="https://pubmed.ncbi.nlm.nih.gov/{esc(r["pmid"])}/" target="_blank" rel="noopener">PubMed {esc(r["pmid"])}</a>'
+            items.append(f'<li id="ref-{esc(k)}">{esc(research.full_cite(k))} {links}</li>')
+        out.append('<ol>' + ''.join(items) + '</ol>')
+    else:
+        out.append('<p class="note">No study was cited.</p>')
+    h = package.get('health') or {}
+    clin = []
+    for it in (h.get('attention') or []):
+        src = (it.get('lab_range') or {}).get('source')
+        if src:
+            clin.append(f'{it["measure"]} lab range: {src}')
+        g = it.get('guideline') or {}
+        if g.get('source'):
+            clin.append(f'{it["measure"]} guideline band ({g.get("band") or ""}): {g["source"]}')
+    if h:
+        clin.append('Lab reference ranges: as printed on each lab report, unless named above.')
+    clin.append('Personal comparison: the athlete\'s own earlier sessions (atlas-baseline/2: at least 2 earlier sessions, '
+                'mean ±3 SD flag, sample SD, the test never in its own reference).')
+    for a in (coach or {}).get('actions') or []:
+        g = (a.get('general_guidance') or '').strip()
+        if g and f'General guidance: {g}' not in clin:
+            clin.append(f'General guidance: {g}')
+    out.append('<h3>Ranges, guidelines and methods</h3><ol>' + ''.join(f'<li>{esc(c)}</li>' for c in dict.fromkeys(clin)) + '</ol>')
+    rows = []
+    for sec in package['sections']:
+        for r in sec['reports']:
+            rows.append(f'<li>{esc(sec["pipeline_id"])} {esc(sec.get("name") or "")}: <a href="/api/v3/reports/{esc(r["report_id"])}/html" '
+                        f'target="_blank" rel="noopener">{esc(r.get("title") or r["report_id"])}</a>'
+                        f'{", measured " + esc(r["measurement_date"]) if r.get("measurement_date") else ""}'
+                        f'{", source " + esc(r["source"]) if r.get("source") else ""}</li>')
+    for r in h.get('reports') or []:
+        rows.append(f'<li>Health Flo lab report {esc(r.get("date") or "undated")} ({esc(r.get("role") or "")}, '
+                    f'{esc(r.get("source") or "")}, {esc(r.get("results"))} results)</li>')
+    out.append('<h3>Data sources</h3>' + (f'<ol>{"".join(rows)}</ol>' if rows else '<p class="note">None.</p>'))
+    return ''.join(out)
+
+
+def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str], *, plan: dict | None = None,
+                     coach: dict | None = None, validation: dict | None = None, coach_meta: dict | None = None) -> str:
+    """P10 report: deterministic sections (every pipeline, every deviation) + the AI narrative + traceability.
+    With a plan (HPI coach report v2, owner 2026-12-16) the coach-first part goes on top and the chapters follow."""
     a, t = package['athlete'], package['team']
     cite_warn = research.citation_warnings(ai.get('analysis_markdown') or '')
-    body = ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>',
-            f'<h1>{esc(a["name"])}: AI analysis of every pipeline</h1>',
+    body = []
+    if plan is not None:
+        from . import report_coach
+        body += ['<div class="eyebrow">Human Performance Intelligence · Advanced Analysis Buddy · coach report</div>',
+                 f'<h1>{esc(a["name"])}: coach report</h1>',
+                 f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated '
+                 f'{esc(package["generated_at"])} · exploratory, not a diagnosis · <a href="#overview">Overview</a> · '
+                 '<a href="#priority">Priority findings</a> · <a href="#opportunities">Opportunities</a> · '
+                 '<a href="#timeline">Timeline</a> · <a href="#actions">Actions</a> · <a href="#chapters">Pipeline chapters</a> · '
+                 '<a href="#health-flo">Health Flo</a> · <a href="#integrated">Integrated analysis</a> · '
+                 '<a href="#references">References</a></p>',
+                 report_coach.render_top(plan, coach, validation or {'status': 'needs_review', 'checks': {}, 'warnings': []}),
+                 '<h2 id="chapters" style="margin-top:40px">Detailed pipeline chapters</h2><p class="note">The full '
+                 'evidence under the coach view: one chapter per pipeline with its graphs, statistics and progression from '
+                 'the baseline files to the test, then Health Flo and the integrated analysis.</p>']
+    body += ['<div class="eyebrow">Pipeline Atlas · AI Analysis · AI evidence analysis</div>' if plan is None else '',
+            f'<h1>{esc(a["name"])}: AI analysis of every pipeline</h1>' if plan is None else '',
             '<p class="note">One section per pipeline: what was measured, its graphs and statistics explained, and how each '
             'metric moved from the baseline files to the test. The tables and charts under each explanation are the '
             'deterministic numbers it is based on. The integrated analysis at the bottom reads all pipelines together.</p>',
-            f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated {esc(package["generated_at"])} · '
-            f'exploratory, not a diagnosis</p>',
+            (f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated {esc(package["generated_at"])} · '
+             f'exploratory, not a diagnosis</p>') if plan is None else '',
             '<h2>Athlete and evidence scope</h2>',
             render.kv([('Team', t['name']), ('Athlete', a['name']), ('Athlete ID', a['id']),
                        ('Reports included', len(package['reports'])), ('Excluded', len(package['excluded'])),
@@ -557,7 +734,10 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         prog = sec.get('progression') or []
         if prog:
             body.append('<h3>Progression from baseline files to test</h3>' + _progression_charts(prog) + _progression_table(prog))
-        if sec['deviations']:
+        if sec['deviations'] and len(sec['deviations']) > 25:   # spec v2: no flood of channel tables on the first screen
+            body.append(f'<h3>Elevated and reduced vs personal baseline</h3><details><summary>{len(sec["deviations"])} rows '
+                        f'(open the table)</summary>{_rows_table(sec["deviations"])}</details>')
+        elif sec['deviations']:
             body.append('<h3>Elevated and reduced vs personal baseline</h3>' + _rows_table(sec['deviations']))
         else:
             body.append('<p>No metric outside the personal range.</p>')
@@ -565,13 +745,15 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
             body.append('<h3>Descriptive (no baseline established)</h3>' + _rows_table(sec['descriptive']))
         if sec['within_range']:
             body.append(f'<details><summary>Within personal range ({len(sec["within_range"])})</summary>{_rows_table(sec["within_range"])}</details>')
+    body.append(_health_html(package.get('health'), parts.get(HEALTH_HEADING.lower()) if placed else None, placed))
     if placed:
         comb = parts.get(COMBINED_HEADING.lower())
         body.append(f'<h2 id="integrated">{esc(COMBINED_HEADING)}</h2>')
         body.append((markdown_html(comb) + research.list_html(research.used_keys(comb))) if comb
                     else '<p class="note">The AI text has no combined section.</p>')
         rest = {k: v for k, v in parts.items() if not k.startswith('P')
-                and k not in (COMBINED_HEADING.lower(), 'athlete and evidence scope', 'follow-up and traceability')}
+                and k not in (COMBINED_HEADING.lower(), HEALTH_HEADING.lower(), 'athlete and evidence scope',
+                              'follow-up and traceability')}
         for k, v in rest.items():
             body.append(f'<h3>{esc(k[:1].upper() + k[1:])} (AI)</h3>' + markdown_html(v))
         if pre:
@@ -580,17 +762,8 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
         body.append('<h2>AI interpretation</h2>')
         body.append(markdown_html(ai.get('analysis_markdown') or '')
                     + research.list_html(research.used_keys(ai.get('analysis_markdown') or '')))
-    body.append('<h2>Follow-up and traceability</h2>')
-    if placed and parts.get('follow-up and traceability'):
-        body.append(markdown_html(parts['follow-up and traceability']))
-    body.append(render.kv([('Model', ai.get('model') or 'unknown'), ('Prompt version', PROMPT_VERSION),
-                           ('Evidence package hash', package['evidence_hash']),
-                           ('Input reports', ', '.join(package['reports'])),
-                           ('Numbers in AI text not found in evidence', ', '.join(warnings) if warnings else 'none'),
-                           ('Research cited (checked library)', f'{len(research.used_keys(ai.get("analysis_markdown") or ""))} studies · '
-                            + research.LIBRARY_VERSION),
-                           ('Citations not in the checked library (removed)', ', '.join(cite_warn) if cite_warn else 'none'),
-                           ('Truncated', 'yes' if ai.get('truncated') else 'no')]))
+    # Owner 2026-12-16 02:52Z: no Follow-up and traceability section; every source used is listed as a reference.
+    body.append(references_html(package, ai.get('analysis_markdown') or '', plan=plan, coach=coach))
     if warnings:
         body.append('<p class="tag up">Check: the AI text contains numbers that do not match the evidence. Trust the tables above.</p>')
     if cite_warn:

@@ -27,7 +27,8 @@ def test_only_our_markers_and_final_results_are_read():
     g = groups()
     assert len(g) == 4                                                   # four draws; the preliminary ferritin is ignored
     keys = {r['key'] for rows in g.values() for r in rows}
-    assert keys == set(fhir.MARKERS)                                     # glucose (2345-7) is not one of ours
+    assert keys == set(list(fhir.MARKERS)[:8]) | {'glucose'}             # glucose (2345-7) is a Health Flo marker since 2026-12-15
+    assert keys <= set(fhir.MARKERS)
     assert all(r['value'] != 999 for rows in g.values() for r in rows)
     first = sorted(g)[0]
     assert {r['time'] for r in g[first]} == {'08:10'}                    # local time of the draw, as written by the lab

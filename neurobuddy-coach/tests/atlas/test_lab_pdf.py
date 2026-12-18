@@ -62,7 +62,8 @@ def test_marker_names_that_must_not_be_confused():
     assert labpdf.match_marker('CK-MB')[0] is None and labpdf.match_marker('Creatine Kinase, Total')[0] == 'creatine_kinase'
     assert labpdf.match_marker('1,25-Dihydroxyvitamin D')[0] is None
     assert labpdf.match_marker('Vitamin D, 25-Hydroxy')[0] == '25_oh_vitamin_d'
-    assert labpdf.match_marker('Hemoglobin A1c')[0] is None and labpdf.match_marker('Hemoglobin')[0] == 'haemoglobin'
+    assert labpdf.match_marker('Hemoglobin A1c')[0] == 'hba1c'   # Health Flo: its own marker, never haemoglobin
+    assert labpdf.match_marker('Hemoglobin')[0] == 'haemoglobin'
     assert labpdf.match_marker('BUN/Creatinine Ratio')[0] is None
     assert labpdf.match_marker('Cortisol, Urine Free')[0] is None
     assert labpdf.match_marker('hs-CRP') == ('c_reactive_protein', {'assay': 'high-sensitivity'})

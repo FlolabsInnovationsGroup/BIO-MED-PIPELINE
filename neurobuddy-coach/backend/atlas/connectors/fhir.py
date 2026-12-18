@@ -58,7 +58,16 @@ LOINC = {
 MARKERS = {'ferritin': 'Ferritin', 'haemoglobin': 'Haemoglobin', 'creatine_kinase': 'Creatine kinase',
            '25_oh_vitamin_d': '25-OH vitamin D', 'c_reactive_protein': 'CRP', 'cortisol': 'Cortisol (morning)',
            'testosterone': 'Testosterone (total)', 'urea_nitrogen': 'Urea nitrogen (BUN)'}
-P01_KEYS = tuple(MARKERS)   # all 8 (owner 2026-12-14: every blood marker through one connector); cortisol, testosterone
+# Health Flo (owner 2026-12-15): every lab marker of the Health Flo list, by the LOINC codes in its catalogue (each code
+# checked against the NLM LOINC service). Vital signs (blood pressure, SpO2, waist) are not laboratory Observations.
+from .. import health_catalogue as _hc  # noqa: E402
+for _k, _c in _hc.NEW.items():
+    if _c.get('kind') == 'typed':
+        continue
+    MARKERS.setdefault(_k, _c['name'])
+    for _code in _c['loinc']:
+        LOINC.setdefault(_code, (_k, ''))
+P01_KEYS = tuple(MARKERS)   # all 8 + Health Flo (owner 2026-12-14: every blood marker through one connector); cortisol, testosterone
 # and BUN are kept as given in P01, like a P01 lab PDF (biomarkers.CATALOGUE p05_only)
 # entry field per catalogue key, per shelf (recovery.BLOOD_MARKERS / injury.INJURY_MARKERS)
 P05_FIELDS = {'creatine_kinase': 'ck', 'c_reactive_protein': 'crp', 'urea_nitrogen': 'urea', 'cortisol': 'cortisol',
