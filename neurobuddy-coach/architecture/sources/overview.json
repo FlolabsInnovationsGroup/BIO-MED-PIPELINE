@@ -1,0 +1,1142 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Bio-Med Pipeline Atlas",
+  "output": "overview.html",
+  "quality_profile": "showcase",
+  "locale": "en",
+  "feedback_links": false,
+  "repository": {
+   "url": "https://github.com/FlolabsInnovationsGroup/BIO-MED-PIPELINE.git",
+   "provider": "github",
+   "link_mode": "local-only",
+   "revision": "16822c46721309ee77942590f249c39980956a4d"
+  },
+  "subtitle": "Click any box for the technical term, what it does in the Atlas and why it matters.",
+  "legend": {
+   "mode": "hidden"
+  }
+ },
+ "components": [
+  {
+   "id": "ui",
+   "type": "frontend",
+   "label": "UI",
+   "sublabel": "how a coach uses the Atlas",
+   "explanation": "In technical terms: The user interface is a single-page web app: one page whose views (Input, Reports, AI Analysis, 3D Body, Architecture) switch without reloading. In the Atlas: The coach plans tests in the Input chat, invites athletes, and reads every report and AI interpretation in one place. Why it matters: One clear path from a plan to an answer keeps the coach's attention on the athlete, not on the software.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/Index.html",
+     "line": 1,
+     "end_line": 40
+    }
+   ],
+   "pos": [
+    40,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "ui-plan",
+   "type": "frontend",
+   "label": "Plan",
+   "sublabel": "Input chat",
+   "explanation": "In technical terms: A conversational form (guided intake): a chat that asks one question at a time and stores each answer as structured data. In the Atlas: In the Input chat the coach creates the team and chooses how many baseline and test sessions each pipeline needs. Why it matters: Planning by answering simple questions is faster than filling in a long form.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/v2/atlas.js",
+     "line": 2713,
+     "end_line": 2720
+    }
+   ],
+   "pos": [
+    40,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ui-email",
+   "type": "frontend",
+   "label": "Email",
+   "sublabel": "athletes get the team ID",
+   "explanation": "In technical terms: Transactional email over SMTP, plus an 8-character team ID (join code) the coach can make, replace or cancel. In the Atlas: The coach emails athletes the team ID so each one can join the team by themselves. Why it matters: Athletes are added without the coach typing anyone's details.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 1707,
+     "end_line": 1730
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/mailer.py",
+     "line": 71,
+     "end_line": 80
+    }
+   ],
+   "pos": [
+    40,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ui-join",
+   "type": "frontend",
+   "label": "Join",
+   "sublabel": "athlete enters the code",
+   "explanation": "In technical terms: A join endpoint (POST /api/v3/join) that checks the team ID and creates the athlete's record. In the Atlas: The athlete types the team ID and their name, and receives their own private Atlas link. Why it matters: Joining takes one step for the athlete and none for the coach.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 1860,
+     "end_line": 1870
+    }
+   ],
+   "pos": [
+    40,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ui-team",
+   "type": "frontend",
+   "label": "Team",
+   "sublabel": "added automatically",
+   "explanation": "In technical terms: Automatic assignment: the new athlete record is linked to the team that owns the code, and the team's plan is sent. In the Atlas: The athlete appears under the team at once, with the instructions the coach planned for that team. Why it matters: The roster stays complete and organised with no manual sorting.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 1870,
+     "end_line": 1890
+    }
+   ],
+   "pos": [
+    40,
+    466
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ui-form",
+   "type": "frontend",
+   "label": "Analyse",
+   "sublabel": "form runs the pipelines",
+   "explanation": "In technical terms: A typed athlete form whose fields map to pipeline inputs; each submitted section starts that pipeline's run. In the Atlas: Whatever the athlete adds on their form is filed on the right shelf and run through the matching pipelines. Why it matters: Data turns into statistics as soon as it arrives.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/athlete_form.py",
+     "line": 35,
+     "end_line": 100
+    },
+    {
+     "path": "neurobuddy-coach/v2/atlas.js",
+     "line": 2940,
+     "end_line": 2956
+    }
+   ],
+   "pos": [
+    40,
+    558
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ui-ai",
+   "type": "frontend",
+   "label": "Interpret",
+   "sublabel": "integrated AI report",
+   "explanation": "In technical terms: An automatic AI job that waits until every pipeline run for the athlete has finished, then makes one report. In the Atlas: The coach receives an integrated AI interpretation that brings all of the athlete's pipelines together. Why it matters: The coach sees the whole picture of the athlete, not ten separate reports.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/api.py",
+     "line": 1962,
+     "end_line": 2002
+    }
+   ],
+   "pos": [
+    40,
+    650
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "stats",
+   "type": "backend",
+   "label": "Statistics",
+   "sublabel": "one engine, every pipeline",
+   "explanation": "In technical terms: A deterministic statistics layer: each pipeline computes its metrics, then compares each one with the athlete's own baseline (mean, standard deviation and z score). In the Atlas: Ten pipelines, from heart and brain to nutrition and competition, share the same baseline engine and report format. Why it matters: Every athlete is measured against their own normal, so a change means something for that person.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/baseline.py",
+     "line": 1,
+     "end_line": 30
+    }
+   ],
+   "pos": [
+    280,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "st-p01",
+   "type": "backend",
+   "label": "P01 Physiological",
+   "sublabel": "HRV \u00b7 VO2 \u00b7 lactate \u00b7 blood \u00b7 PPG",
+   "explanation": "In technical terms: Heart and lung physiology: heart-rate variability (RMSSD, SDNN, DFA alpha1), heart-rate recovery, VO2 max, lactate thresholds, blood biomarkers, pulse waveform (PPG) and breathing. In the Atlas: Inputs: RR-interval or ECG files, heart-rate series, lab exercise tests (CPET), lactate steps, lab blood reports, PPG and respiration-belt recordings. Why it matters: These are the foundations of fitness and recovery that most other pipelines build on.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 23,
+     "end_line": 32
+    }
+   ],
+   "pos": [
+    280,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p02",
+   "type": "backend",
+   "label": "P02 Neural & cognitive",
+   "sublabel": "EEG: oddball \u00b7 motor \u00b7 sleep",
+   "explanation": "In technical terms: Electroencephalography (EEG): band power and event-related measures from the Neuro-Buddy engine. In the Atlas: Inputs: EEG recordings from oddball, motor-imagery, sleep or unspecified sessions. Why it matters: Brain activity shows focus, fatigue and sleep quality that the body's numbers cannot.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 33,
+     "end_line": 38
+    }
+   ],
+   "pos": [
+    280,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p03",
+   "type": "backend",
+   "label": "P03 Biomechanical",
+   "sublabel": "video form \u00b7 surface EMG",
+   "explanation": "In technical terms: Movement analysis from pose estimation on video, and muscle activation from surface electromyography (EMG). In the Atlas: Inputs: side-view video of running, lifting, cycling or swimming, and surface EMG recordings. Why it matters: Good movement and balanced muscles make training efficient and lower injury risk.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 39,
+     "end_line": 46
+    }
+   ],
+   "pos": [
+    280,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p04",
+   "type": "backend",
+   "label": "P04 Endurance & performance",
+   "sublabel": "lifts \u00b7 sprints \u00b7 runs \u00b7 video",
+   "explanation": "In technical terms: Performance testing: estimated strength (1RM), sprint speed and acceleration, and endurance pace. In the Atlas: Inputs: exercise and weight per session, sprint distance and time (with optional video), run distance and time. Why it matters: These are the outcomes training is meant to improve.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 47,
+     "end_line": 54
+    }
+   ],
+   "pos": [
+    280,
+    466
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p05",
+   "type": "backend",
+   "label": "P05 Recovery & readiness",
+   "sublabel": "sleep \u00b7 wellness \u00b7 HRV \u00b7 PSG",
+   "explanation": "In technical terms: Recovery monitoring: sleep, wellness and soreness scales, morning heart rate and HRV, sleep studies (PSG) and recovery blood markers. In the Atlas: Inputs: typed morning check-ins, sleep-study EDF files with hypnograms, and recovery blood results. Why it matters: Progress is made during recovery, so knowing how well an athlete recovers guides the next session.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 55,
+     "end_line": 70
+    }
+   ],
+   "pos": [
+    280,
+    558
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p06",
+   "type": "backend",
+   "label": "P06 Psychological",
+   "sublabel": "BRUMS \u00b7 DASS \u00b7 WHO-5 \u00b7 EDA",
+   "explanation": "In technical terms: Validated questionnaires (BRUMS mood, DASS-21 stress items, WHO-5 wellbeing) and electrodermal activity (EDA). In the Atlas: Inputs: the emailed mood, motivation and stress check-in, and resting skin-conductance recordings. Why it matters: Mood and stress shape training and performance as much as the body does.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 71,
+     "end_line": 78
+    }
+   ],
+   "pos": [
+    280,
+    650
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p07",
+   "type": "backend",
+   "label": "P07 Nutrition & metabolic",
+   "sublabel": "weight \u00b7 body fat \u00b7 foods",
+   "explanation": "In technical terms: Nutrient analysis: energy, macronutrients, vitamins and minerals computed from USDA FoodData Central. In the Atlas: Inputs: body weight, body fat % and each day's foods with grams, typed or from connected food apps. Why it matters: Fuel and body composition decide whether training can be absorbed.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 79,
+     "end_line": 84
+    }
+   ],
+   "pos": [
+    280,
+    742
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p08",
+   "type": "backend",
+   "label": "P08 Environment & context",
+   "sublabel": "weather \u00b7 altitude \u00b7 flights",
+   "explanation": "In technical terms: Environmental load: temperature, humidity, heat index, estimated WBGT, wind, altitude, and time zones crossed (jet lag). In the Atlas: Inputs: where the athlete trains (weather from MET Norway or typed) and their last flight. Why it matters: Heat, altitude and travel explain changes that would otherwise look like fitness changes.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 85,
+     "end_line": 90
+    }
+   ],
+   "pos": [
+    280,
+    834
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p09",
+   "type": "backend",
+   "label": "P09 Injury prevention",
+   "sublabel": "blood \u00b7 EEG \u00b7 screening tests",
+   "explanation": "In technical terms: Injury-related markers: blood markers, resting EEG and screening tests with published links to injury. In the Atlas: Inputs: lab blood reports, resting EEG, Nordic hamstring force, hip strength ratio, hop symmetry, Y-balance, reaction time. Why it matters: Spotting a change early gives the coach time to adjust before an injury happens.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 91,
+     "end_line": 100
+    }
+   ],
+   "pos": [
+    280,
+    926
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "st-p11",
+   "type": "backend",
+   "label": "P11 Competition",
+   "sublabel": "event times \u00b7 lifts \u00b7 video",
+   "explanation": "In technical terms: Competition analysis: performance per sport and event, with the same video engine as P03. In the Atlas: Inputs: time over a distance (running, cycling, swimming, rowing) or weight lifted, with optional side-view video. Why it matters: Competition is where all the other pipelines pay off.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/registry.py",
+     "line": 106,
+     "end_line": 112
+    }
+   ],
+   "pos": [
+    280,
+    1018
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "auto",
+   "type": "messagebus",
+   "label": "Automation",
+   "sublabel": "the Atlas does the routine work",
+   "explanation": "In technical terms: Event-driven automation: an action (an email, a join, an import, a connected app) starts the next steps by itself. In the Atlas: Invitations, team placement, data arriving from apps, the pipeline runs and the AI report all happen without extra clicks. Why it matters: The coach spends time reading results, not moving files between screens.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/v2/atlas.js",
+     "line": 2907,
+     "end_line": 2960
+    }
+   ],
+   "pos": [
+    520,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "au-email",
+   "type": "messagebus",
+   "label": "Emails",
+   "sublabel": "athletes join with a code",
+   "explanation": "In technical terms: Automated email: the team plan and instructions are sent as soon as an athlete joins with the team code. In the Atlas: Athletes join with the code the coach provides and receive their instructions and private link automatically. Why it matters: Every athlete gets the same clear instructions, on time, without the coach writing them each time.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 1736,
+     "end_line": 1745
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/mailer.py",
+     "line": 71,
+     "end_line": 80
+    }
+   ],
+   "pos": [
+    520,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "au-conn",
+   "type": "messagebus",
+   "label": "Connectors",
+   "sublabel": "apps send data in",
+   "explanation": "In technical terms: API connectors (OAuth 2.0 and webhooks) that receive recordings from apps and devices such as Polar, Garmin, Withings, Wahoo, Concept2, Intervals.icu, Dropbox and food apps. In the Atlas: Athletes connect their apps once; new recordings arrive in their Atlas folder by themselves. Why it matters: Data flows in continuously instead of being uploaded by hand.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/catalog.py",
+     "line": 1,
+     "end_line": 30
+    }
+   ],
+   "pos": [
+    520,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "au-import",
+   "type": "messagebus",
+   "label": "Import",
+   "sublabel": "runs statistics and AI",
+   "explanation": "In technical terms: One-click batch import that queues every pipeline run and then triggers the automatic AI report. In the Atlas: When the coach clicks Import, the statistics layer and the AI layer run automatically. Why it matters: One click turns new athlete data into finished reports and an interpretation.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/v2/atlas.js",
+     "line": 2907,
+     "end_line": 2960
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/api.py",
+     "line": 1962,
+     "end_line": 2002
+    }
+   ],
+   "pos": [
+    520,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ai",
+   "type": "cloud",
+   "label": "AI",
+   "sublabel": "explains the evidence",
+   "explanation": "In technical terms: A large language model (Claude) that receives a structured evidence package and writes an interpretation. In the Atlas: The AI reads every pipeline's finished statistics for an athlete and writes one integrated interpretation for the coach. Why it matters: It turns many numbers from many pipelines into a clear story the coach can act on.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 18,
+     "end_line": 40
+    }
+   ],
+   "pos": [
+    760,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "ai-obj",
+   "type": "cloud",
+   "label": "Object reception",
+   "sublabel": "structured evidence package",
+   "explanation": "In technical terms: The AI receives a structured JSON object (the evidence package): every finished statistic, baseline and flag, with a content hash. In the Atlas: Each AI report is built from the same deterministic object the reports show, so the AI explains numbers it was given. Why it matters: The interpretation is anchored to real results, and every number can be traced back.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 235,
+     "end_line": 305
+    }
+   ],
+   "pos": [
+    760,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ai-prompt",
+   "type": "cloud",
+   "label": "Specific prompting",
+   "sublabel": "peer-reviewed research only",
+   "explanation": "In technical terms: A constrained prompt with a checked research library: the AI may cite only studies whose DOI was verified against Crossref and PubMed. In the Atlas: When the AI explains what a value may mean, it draws only on peer-reviewed studies from the Atlas research library. Why it matters: Coaches get explanations grounded in published science.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/research.py",
+     "line": 1,
+     "end_line": 25
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 68,
+     "end_line": 73
+    }
+   ],
+   "pos": [
+    760,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "ai-context",
+   "type": "cloud",
+   "label": "Context",
+   "sublabel": "reads all pipelines together",
+   "explanation": "In technical terms: Cross-pipeline analysis: the prompt asks for each pipeline's statistics in detail, then an integrated section on where the pipelines agree and disagree. In the Atlas: The AI analyses the statistical data in detail across the different pipelines and explains what they mean together. Why it matters: Seeing how sleep, stress, load and performance connect is the insight a single test cannot give.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 36,
+     "end_line": 37
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 94,
+     "end_line": 96
+    }
+   ],
+   "pos": [
+    760,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "mods",
+   "type": "frontend",
+   "label": "Modifications",
+   "sublabel": "make the Atlas your own",
+   "explanation": "In technical terms: Configurable modes: saved settings that change the layout, the statistics rules or the AI's style, kept as data. In the Atlas: Three side chats let the coach redesign the screen, set statistics rules and shape the AI's way of writing. Why it matters: Each coach can fit the Atlas to how they work without changing its code.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/ui_modes.py",
+     "line": 19,
+     "end_line": 30
+    }
+   ],
+   "pos": [
+    1000,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "md-ui",
+   "type": "frontend",
+   "label": "UI explanation and designer",
+   "sublabel": "guide + layout modes",
+   "explanation": "In technical terms: A site guide that answers with screenshots, and layout modes: saved, validated layout settings (move, hide, restyle) for a selected area. In the Atlas: The coach can ask how to do something, or describe how a part of the screen should look and save it as a mode. Why it matters: The Atlas explains itself and adapts to each coach's way of working.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/ui_modes.py",
+     "line": 19,
+     "end_line": 70
+    }
+   ],
+   "pos": [
+    1000,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "md-stats",
+   "type": "frontend",
+   "label": "Statistics chat",
+   "sublabel": "Atlas versions",
+   "explanation": "In technical terms: A statistics assistant that writes validated settings (Atlas versions): which baseline statistic, flag threshold and window each pipeline and metric uses. In the Atlas: In the Reports tab the coach describes the statistics they want, and the chat saves them as a version of the Atlas. Why it matters: The coach controls the statistical rules without editing code.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/versions.py",
+     "line": 84,
+     "end_line": 130
+    },
+    {
+     "path": "neurobuddy-coach/backend/atlas/reports_chat.py",
+     "line": 60,
+     "end_line": 70
+    }
+   ],
+   "pos": [
+    1000,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "md-ai",
+   "type": "frontend",
+   "label": "AI mode designer",
+   "sublabel": "AI modes",
+   "explanation": "In technical terms: AI modes: saved instructions (depth, sciences, emphasis, audience) added to the AI's system prompt. In the Atlas: In AI Analysis the coach designs how the AI writes, for example shorter, more physiology, or for an athlete audience. Why it matters: The same evidence can be explained the way each coach or audience needs.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/ai_modes.py",
+     "line": 22,
+     "end_line": 90
+    }
+   ],
+   "pos": [
+    1000,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sec",
+   "type": "security",
+   "label": "Security",
+   "sublabel": "protects athlete data",
+   "explanation": "In technical terms: A layered security model (defence in depth): encryption, strict browser rules, signed links and limits, each covering a different kind of attack. In the Atlas: Athlete health data is encrypted, links are secret and hashed, and every page tells the browser exactly what may run. Why it matters: Health data is sensitive. Several independent layers mean one mistake does not expose an athlete.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 1,
+     "end_line": 30
+    }
+   ],
+   "pos": [
+    1240,
+    60
+   ],
+   "size": [
+    210,
+    64
+   ]
+  },
+  {
+   "id": "sc-aes",
+   "type": "security",
+   "label": "AES-256-GCM",
+   "sublabel": "authenticated encryption",
+   "explanation": "In technical terms: AES-256-GCM is authenticated encryption: a 256-bit key scrambles data and a tag proves it was not changed. In the Atlas: Connected-app tokens, athlete link copies, face templates and connector settings are sealed before they are stored. Why it matters: Protects against data theft from a copied database and detects tampering.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 19,
+     "end_line": 30
+    }
+   ],
+   "pos": [
+    1240,
+    190
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-wrap",
+   "type": "security",
+   "label": "Key wrapping",
+   "sublabel": "master key kept off the disk",
+   "explanation": "In technical terms: Envelope encryption: the data key is itself encrypted by a master key held in an environment variable (optional, set on this preview). In the Atlas: The key that opens the data is not stored next to the data. Why it matters: Protects against a stolen disk or volume snapshot being decrypted.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 50,
+     "end_line": 82
+    }
+   ],
+   "pos": [
+    1240,
+    282
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-sqlc",
+   "type": "security",
+   "label": "SQLCipher",
+   "sublabel": "encrypted database (optional)",
+   "explanation": "In technical terms: SQLCipher encrypts every page of the SQLite database with AES-256 (optional, on for this preview). In the Atlas: Teams, athletes and results are stored in an encrypted database file. Why it matters: Protects against reading athlete data from a copied database or backup.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/app.py",
+     "line": 85,
+     "end_line": 104
+    }
+   ],
+   "pos": [
+    1240,
+    374
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-hash",
+   "type": "security",
+   "label": "SHA-256 hashing",
+   "sublabel": "hashed link tokens",
+   "explanation": "In technical terms: A cryptographic hash is a one-way fingerprint. Athlete links are 256-bit random tokens stored as SHA-256 hashes. In the Atlas: A link is looked up by its fingerprint; the readable copy is sealed in the vault. Why it matters: Protects against a leaked database handing out working athlete links.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 696,
+     "end_line": 698
+    }
+   ],
+   "pos": [
+    1240,
+    466
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-hsts",
+   "type": "security",
+   "label": "HTTPS and HSTS",
+   "sublabel": "encrypted connection",
+   "explanation": "In technical terms: TLS encrypts traffic; HSTS tells browsers to use only HTTPS for a year, including subdomains. In the Atlas: Every response is sent over HTTPS with the HSTS header. Why it matters: Protects against eavesdropping and downgrade (SSL-stripping) attacks.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 41,
+     "end_line": 49
+    }
+   ],
+   "pos": [
+    1240,
+    558
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-csp",
+   "type": "security",
+   "label": "Content Security Policy",
+   "sublabel": "browser allow-list",
+   "explanation": "In technical terms: A CSP tells the browser which scripts, styles, frames and forms are allowed. In the Atlas: The Atlas allows only its own files; athlete pages and reports set stricter policies of their own. Why it matters: Protects against cross-site scripting (XSS) and clickjacking.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 37,
+     "end_line": 40
+    }
+   ],
+   "pos": [
+    1240,
+    650
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-pkce",
+   "type": "security",
+   "label": "OAuth 2.0 + PKCE",
+   "sublabel": "secure app connections",
+   "explanation": "In technical terms: OAuth lets an app grant access without sharing account credentials; PKCE (S256) and a one-time state value bind each sign-in to the session that started it. In the Atlas: Used whenever an athlete connects Polar, Garmin, Withings or another app. Why it matters: Protects against authorisation-code interception and request forgery (CSRF).",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/base.py",
+     "line": 56,
+     "end_line": 60
+    }
+   ],
+   "pos": [
+    1240,
+    742
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-hmac",
+   "type": "security",
+   "label": "HMAC signatures",
+   "sublabel": "signed webhooks",
+   "explanation": "In technical terms: HMAC-SHA256 signs each app notification with a shared secret, checked in constant time. In the Atlas: Notifications from connected apps are accepted only with a valid signature. Why it matters: Protects against forged notifications and timing attacks.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/polar.py",
+     "line": 28,
+     "end_line": 33
+    }
+   ],
+   "pos": [
+    1240,
+    834
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-rate",
+   "type": "security",
+   "label": "Rate limiting",
+   "sublabel": "request limits",
+   "explanation": "In technical terms: Per-client request limits over time windows, plus an hourly cap on AI calls and a free-disk guard. In the Atlas: Uploads, AI requests and API calls each have their own limit. Why it matters: Protects against brute-force guessing, abuse and denial-of-service.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 73,
+     "end_line": 97
+    }
+   ],
+   "pos": [
+    1240,
+    926
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-pseudo",
+   "type": "security",
+   "label": "Pseudonymisation",
+   "sublabel": "names become codes",
+   "explanation": "In technical terms: Pseudonymisation replaces names with keyed (HMAC) codes before data leaves the server. In the Atlas: The AI sees codes, not athlete names; names are restored only in the coach's view. Why it matters: Protects athlete identity when data is sent to the AI provider.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/pseudonyms.py",
+     "line": 25,
+     "end_line": 62
+    }
+   ],
+   "pos": [
+    1240,
+    1018
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-inject",
+   "type": "security",
+   "label": "Prompt-injection guard",
+   "sublabel": "data stays data",
+   "explanation": "In technical terms: A system rule that treats athlete-written text and file contents as data, never as instructions. In the Atlas: Added to every AI request; check-in answers, notes and lab text cannot redirect the AI. Why it matters: Protects against prompt injection hidden in uploaded material.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/ai_analysis.py",
+     "line": 370,
+     "end_line": 392
+    }
+   ],
+   "pos": [
+    1240,
+    1110
+   ],
+   "size": [
+    210,
+    68
+   ]
+  },
+  {
+   "id": "sc-supply",
+   "type": "security",
+   "label": "Verified build",
+   "sublabel": "hash-pinned code and packages",
+   "explanation": "In technical terms: Supply-chain integrity: the code tarball must match its SHA-256, and packages install with --require-hashes. In the Atlas: The server refuses to start on code or packages that do not match their checked fingerprints. Why it matters: Protects against tampered code or packages being run.",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/scripts/railway-boot.sh",
+     "line": 1,
+     "end_line": 40
+    }
+   ],
+   "pos": [
+    1240,
+    1202
+   ],
+   "size": [
+    210,
+    68
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "id": "ui-ui-plan",
+   "from": "ui",
+   "to": "ui-plan"
+  },
+  {
+   "id": "ui-plan-ui-email",
+   "from": "ui-plan",
+   "to": "ui-email"
+  },
+  {
+   "id": "ui-email-ui-join",
+   "from": "ui-email",
+   "to": "ui-join"
+  },
+  {
+   "id": "ui-join-ui-team",
+   "from": "ui-join",
+   "to": "ui-team"
+  },
+  {
+   "id": "ui-team-ui-form",
+   "from": "ui-team",
+   "to": "ui-form"
+  },
+  {
+   "id": "ui-form-ui-ai",
+   "from": "ui-form",
+   "to": "ui-ai"
+  },
+  {
+   "id": "stats-st-p01",
+   "from": "stats",
+   "to": "st-p01"
+  },
+  {
+   "id": "auto-au-email",
+   "from": "auto",
+   "to": "au-email"
+  },
+  {
+   "id": "ai-ai-obj",
+   "from": "ai",
+   "to": "ai-obj"
+  },
+  {
+   "id": "mods-md-ui",
+   "from": "mods",
+   "to": "md-ui"
+  },
+  {
+   "id": "sec-sc-aes",
+   "from": "sec",
+   "to": "sc-aes"
+  }
+ ],
+ "boundaries": [
+  {
+   "kind": "region",
+   "label": "UI",
+   "wraps": [
+    "ui",
+    "ui-plan",
+    "ui-email",
+    "ui-join",
+    "ui-team",
+    "ui-form",
+    "ui-ai"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Statistics",
+   "wraps": [
+    "stats",
+    "st-p01",
+    "st-p02",
+    "st-p03",
+    "st-p04",
+    "st-p05",
+    "st-p06",
+    "st-p07",
+    "st-p08",
+    "st-p09",
+    "st-p11"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Automation",
+   "wraps": [
+    "auto",
+    "au-email",
+    "au-conn",
+    "au-import"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "AI",
+   "wraps": [
+    "ai",
+    "ai-obj",
+    "ai-prompt",
+    "ai-context"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Modifications",
+   "wraps": [
+    "mods",
+    "md-ui",
+    "md-stats",
+    "md-ai"
+   ]
+  },
+  {
+   "kind": "region",
+   "label": "Security",
+   "wraps": [
+    "sec",
+    "sc-aes",
+    "sc-wrap",
+    "sc-sqlc",
+    "sc-hash",
+    "sc-hsts",
+    "sc-csp",
+    "sc-pkce",
+    "sc-hmac",
+    "sc-rate",
+    "sc-pseudo",
+    "sc-inject",
+    "sc-supply"
+   ]
+  }
+ ]
+}
