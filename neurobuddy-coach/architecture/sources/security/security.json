@@ -1,0 +1,554 @@
+{
+ "schema_version": 1,
+ "diagram_type": "tree",
+ "meta": {
+  "title": "Atlas security",
+  "subtitle": "Every protection in the Atlas code. Click any box for what it is, what it does in the Atlas, what it protects against and why it matters.",
+  "output": "security.html",
+  "quality_profile": "showcase",
+  "feedback_links": false,
+  "repository": {
+   "url": "https://github.com/FlolabsInnovationsGroup/BIO-MED-PIPELINE.git",
+   "provider": "github",
+   "link_mode": "local-only",
+   "revision": "b020318d1a94e0f1c74b85bf2d148c294680f570"
+  }
+ },
+ "layout": {
+  "direction": "right"
+ },
+ "nodes": [
+  {
+   "id": "security",
+   "label": "Security",
+   "sublabel": "how the Atlas protects athlete data",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 1,
+     "end_line": 1
+    }
+   ]
+  },
+  {
+   "id": "enc",
+   "label": "Encryption at rest",
+   "sublabel": "data sealed on disk",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 1,
+     "end_line": 1
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "aes",
+   "label": "AES-256-GCM",
+   "sublabel": "authenticated encryption",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 69,
+     "end_line": 69
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "aad",
+   "label": "Associated data binding",
+   "sublabel": "each value tied to its owner",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 124,
+     "end_line": 124
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "wrap",
+   "label": "Envelope encryption",
+   "sublabel": "master key wraps the data key",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 50,
+     "end_line": 50
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "hkdf",
+   "label": "HKDF key derivation",
+   "sublabel": "one key per purpose",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 111,
+     "end_line": 111
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "sqlcipher",
+   "label": "SQLCipher database",
+   "sublabel": "whole file encrypted",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/app.py",
+     "line": 93,
+     "end_line": 93
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "perm",
+   "label": "Private key files",
+   "sublabel": "owner-only, written atomically",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/vault.py",
+     "line": 40,
+     "end_line": 40
+    }
+   ],
+   "parent": "enc"
+  },
+  {
+   "id": "hash",
+   "label": "Hashing and integrity",
+   "sublabel": "fingerprints that prove nothing changed",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 696,
+     "end_line": 696
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "tokhash",
+   "label": "Hashed link tokens",
+   "sublabel": "SHA-256, never the token itself",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 696,
+     "end_line": 696
+    }
+   ],
+   "parent": "hash"
+  },
+  {
+   "id": "filehash",
+   "label": "File checksums",
+   "sublabel": "SHA-256 of every upload",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 1042,
+     "end_line": 1042
+    }
+   ],
+   "parent": "hash"
+  },
+  {
+   "id": "build",
+   "label": "Verified build",
+   "sublabel": "code checked before it runs",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/scripts/railway-boot.sh",
+     "line": 6,
+     "end_line": 6
+    }
+   ],
+   "parent": "hash"
+  },
+  {
+   "id": "lock",
+   "label": "Locked dependencies",
+   "sublabel": "pip --require-hashes",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/scripts/railway-boot.sh",
+     "line": 7,
+     "end_line": 7
+    }
+   ],
+   "parent": "hash"
+  },
+  {
+   "id": "web",
+   "label": "Browser and transport",
+   "sublabel": "what the browser is allowed to do",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 37,
+     "end_line": 37
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "hsts",
+   "label": "HTTPS and HSTS",
+   "sublabel": "encrypted connection only",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 44,
+     "end_line": 44
+    }
+   ],
+   "parent": "web"
+  },
+  {
+   "id": "csp",
+   "label": "Content Security Policy",
+   "sublabel": "only the Atlas's own code",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 37,
+     "end_line": 37
+    }
+   ],
+   "parent": "web"
+  },
+  {
+   "id": "frame",
+   "label": "Framing rules",
+   "sublabel": "sandboxed frames, no clickjacking",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/architecture.py",
+     "line": 22,
+     "end_line": 22
+    }
+   ],
+   "parent": "web"
+  },
+  {
+   "id": "headers",
+   "label": "Isolation headers",
+   "sublabel": "nosniff, no-referrer, COOP, CORP",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 43,
+     "end_line": 43
+    }
+   ],
+   "parent": "web"
+  },
+  {
+   "id": "perms",
+   "label": "Permissions Policy",
+   "sublabel": "camera only for the face scan",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 47,
+     "end_line": 47
+    }
+   ],
+   "parent": "web"
+  },
+  {
+   "id": "access",
+   "label": "Access and identity",
+   "sublabel": "who can open what",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 129,
+     "end_line": 129
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "links",
+   "label": "Secret links",
+   "sublabel": "256-bit random tokens",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 445,
+     "end_line": 445
+    }
+   ],
+   "parent": "access"
+  },
+  {
+   "id": "device",
+   "label": "Coach device gate",
+   "sublabel": "HttpOnly cookie per device",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 129,
+     "end_line": 129
+    }
+   ],
+   "parent": "access"
+  },
+  {
+   "id": "face",
+   "label": "Face scan lock",
+   "sublabel": "template sealed, compared on server",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/face_lock.py",
+     "line": 1,
+     "end_line": 1
+    }
+   ],
+   "parent": "access"
+  },
+  {
+   "id": "pkce",
+   "label": "OAuth 2.0 with PKCE",
+   "sublabel": "app sign-in without passwords",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/base.py",
+     "line": 58,
+     "end_line": 58
+    }
+   ],
+   "parent": "access"
+  },
+  {
+   "id": "ct",
+   "label": "Constant-time comparison",
+   "sublabel": "no timing clues",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/routes.py",
+     "line": 2522,
+     "end_line": 2522
+    }
+   ],
+   "parent": "access"
+  },
+  {
+   "id": "ai",
+   "label": "AI protection",
+   "sublabel": "safe use of Claude",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/ai_analysis.py",
+     "line": 389,
+     "end_line": 389
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "pseudo",
+   "label": "Pseudonymisation",
+   "sublabel": "names become codes",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/pseudonyms.py",
+     "line": 57,
+     "end_line": 57
+    }
+   ],
+   "parent": "ai"
+  },
+  {
+   "id": "guard",
+   "label": "Prompt-injection guard",
+   "sublabel": "athlete text is data",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/ai_analysis.py",
+     "line": 371,
+     "end_line": 371
+    }
+   ],
+   "parent": "ai"
+  },
+  {
+   "id": "numbers",
+   "label": "Number check",
+   "sublabel": "every number from the evidence",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/evidence.py",
+     "line": 339,
+     "end_line": 339
+    }
+   ],
+   "parent": "ai"
+  },
+  {
+   "id": "cite",
+   "label": "Checked citations",
+   "sublabel": "only the verified library",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/research.py",
+     "line": 443,
+     "end_line": 443
+    }
+   ],
+   "parent": "ai"
+  },
+  {
+   "id": "limits",
+   "label": "Limits and resilience",
+   "sublabel": "stays up under pressure",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 148,
+     "end_line": 148
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "rate",
+   "label": "Rate limiting",
+   "sublabel": "sliding window per address",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 80,
+     "end_line": 80
+    }
+   ],
+   "parent": "limits"
+  },
+  {
+   "id": "aicap",
+   "label": "AI hourly cap",
+   "sublabel": "300 calls per hour site-wide",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 16,
+     "end_line": 16
+    }
+   ],
+   "parent": "limits"
+  },
+  {
+   "id": "disk",
+   "label": "Disk guard",
+   "sublabel": "uploads stop before the disk fills",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/security.py",
+     "line": 19,
+     "end_line": 19
+    }
+   ],
+   "parent": "limits"
+  },
+  {
+   "id": "nonroot",
+   "label": "Least privilege",
+   "sublabel": "runs as a normal user",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/scripts/railway-boot.sh",
+     "line": 8,
+     "end_line": 8
+    }
+   ],
+   "parent": "limits"
+  },
+  {
+   "id": "input",
+   "label": "Input safety",
+   "sublabel": "every input checked",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/ui_modes.py",
+     "line": 207,
+     "end_line": 207
+    }
+   ],
+   "parent": "security"
+  },
+  {
+   "id": "path",
+   "label": "Path traversal guard",
+   "sublabel": "files stay in their folder",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/adapter_base.py",
+     "line": 146,
+     "end_line": 146
+    }
+   ],
+   "parent": "input"
+  },
+  {
+   "id": "css",
+   "label": "Style sanitiser",
+   "sublabel": "layout modes stay cosmetic",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/ui_modes.py",
+     "line": 207,
+     "end_line": 207
+    }
+   ],
+   "parent": "input"
+  },
+  {
+   "id": "mail",
+   "label": "Safe emails",
+   "sublabel": "structured messages",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/mailer.py",
+     "line": 41,
+     "end_line": 41
+    }
+   ],
+   "parent": "input"
+  },
+  {
+   "id": "ssrf",
+   "label": "Fixed outbound hosts",
+   "sublabel": "redirects off",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/datasets.py",
+     "line": 66,
+     "end_line": 66
+    }
+   ],
+   "parent": "input"
+  },
+  {
+   "id": "hooks",
+   "label": "Signed webhooks",
+   "sublabel": "HMAC-SHA256 checked",
+   "sources": [
+    {
+     "path": "neurobuddy-coach/backend/atlas/connectors/polar.py",
+     "line": 32,
+     "end_line": 32
+    }
+   ],
+   "parent": "input"
+  }
+ ]
+}
