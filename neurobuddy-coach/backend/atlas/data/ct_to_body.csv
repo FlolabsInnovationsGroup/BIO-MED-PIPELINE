@@ -1,0 +1,169 @@
+# CT structure -> 3D body region map (ANAT-002/ANAT-004 bridge). contract_version=0.1.0 DRAFT
+# Rows and SNOMED CT codes from TotalSegmentator totalsegmentator/resources/totalsegmentator_snomed_mapping.csv (master, read 2026-12-19, Apache-2.0).
+# body_region = a key of backend.atlas.human_atlas.regions() (Human Atlas 1c38bf3). Pathology labels left out (no diagnosis).
+# reviewed=no: every join needs a person's check (Jack) before use; fma_id is filled at review from the BodyParts3D part list.
+ts_label,snomed_code,snomed_meaning,side,body_region,match,fma_id,reviewed,note
+adrenal_gland_left,23451007,Adrenal gland,left,adrenal_l,exact,,no,
+adrenal_gland_right,23451007,Adrenal gland,right,adrenal_r,exact,,no,
+aorta,15825003,Aorta,mid,blood,part-of-region,,no,"drawn inside ""Blood (aorta and great veins)"""
+autochthon_left,244849004,Deep muscle of back,left,,none,,no,
+autochthon_right,244849004,Deep muscle of back,right,,none,,no,
+brain,12738006,Brain,mid,,none,,no,
+clavicula_left,51299004,Clavicle,left,,none,,no,
+clavicula_right,51299004,Clavicle,right,,none,,no,
+colon,71854001,Colon,mid,,none,,no,
+duodenum,38848004,Duodenum,mid,,none,,no,
+esophagus,32849002,Esophagus,mid,,none,,no,
+face,89545001,Face,mid,,none,,no,
+femur_left,71341001,Femur,left,femur_l,exact,,no,
+femur_right,71341001,Femur,right,femur_r,exact,,no,
+gallbladder,28231008,Gallbladder,mid,,none,,no,
+gluteus_maximus_left,206007,Gluteus maximus muscle,left,hip_l,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+gluteus_maximus_right,206007,Gluteus maximus muscle,right,hip_r,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+gluteus_medius_left,78333006,Gluteus medius muscle,left,hip_l,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+gluteus_medius_right,78333006,Gluteus medius muscle,right,hip_r,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+gluteus_minimus_left,75297007,Gluteus minimus muscle,left,,none,,no,
+gluteus_minimus_right,75297007,Gluteus minimus muscle,right,,none,,no,
+heart_atrium_left,82471001,Left atrium,mid,,none,,no,
+heart_atrium_right,73829009,Right atrium,mid,,none,,no,
+heart_myocardium,74281007,Myocardium,mid,,none,,no,
+heart_ventricle_left,87878005,Left ventricle of heart,mid,,none,,no,
+heart_ventricle_right,53085002,Right ventricle of heart,mid,,none,,no,
+hip_left,29836001,Hip,left,hip_l,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+hip_right,29836001,Hip,right,hip_r,part-of-region,,no,drawn inside the hip region (hip bone and gluteal muscles)
+humerus_left,85050009,Humerus,left,arm_l,part-of-region,,no,drawn inside the upper arm and shoulder region
+humerus_right,85050009,Humerus,right,arm_r,part-of-region,,no,drawn inside the upper arm and shoulder region
+iliac_artery_left,73634005,Common iliac artery,left,,none,,no,
+iliac_artery_right,73634005,Common iliac artery,right,,none,,no,
+iliac_vena_left,46027005,Common iliac vein,left,,none,,no,
+iliac_vena_right,46027005,Common iliac vein,right,,none,,no,
+iliopsoas_left,68455001,Iliopsoas muscle,left,,none,,no,
+iliopsoas_right,68455001,Iliopsoas muscle,right,,none,,no,
+inferior_vena_cava,64131007,Inferior vena cava,mid,blood,part-of-region,,no,"drawn inside ""Blood (aorta and great veins)"""
+kidney_left,64033007,Kidney,left,kidney_l,exact,,no,
+kidney_right,64033007,Kidney,right,kidney_r,exact,,no,
+liver,10200004,Liver,mid,liver,exact,,no,
+lung_lower_lobe_left,90572001,Lower lobe of lung,left,lung_l,coarser,,no,one lobe; the body draws the whole lung
+lung_lower_lobe_right,90572001,Lower lobe of lung,right,lung_r,coarser,,no,one lobe; the body draws the whole lung
+lung_middle_lobe_right,72481006,Middle lobe of right lung,mid,lung_r,coarser,,no,one lobe; the body draws the whole lung
+lung_upper_lobe_left,45653009,Upper lobe of lung,left,lung_l,coarser,,no,one lobe; the body draws the whole lung
+lung_upper_lobe_right,45653009,Upper lobe of lung,right,lung_r,coarser,,no,one lobe; the body draws the whole lung
+pancreas,15776009,Pancreas,mid,,none,,no,
+portal_vein_and_splenic_vein,110765007,Portal vein and splenic vein,mid,,none,,no,
+pulmonary_artery,81040000,Pulmonary artery,mid,,none,,no,
+rib_left_1,48535007,First rib,left,,none,,no,
+rib_left_2,78247007,Second rib,left,,none,,no,
+rib_left_3,25888004,Third rib,left,,none,,no,
+rib_left_4,25523003,Fourth rib,left,,none,,no,
+rib_left_5,15339008,Fifth rib,left,,none,,no,
+rib_left_6,59558009,Sixth rib,left,,none,,no,
+rib_left_7,24915002,Seventh rib,left,,none,,no,
+rib_left_8,5953002,Eighth rib,left,,none,,no,
+rib_left_9,22565002,Ninth rib,left,,none,,no,
+rib_left_10,77644006,Tenth rib,left,,none,,no,
+rib_left_11,58830002,Eleventh rib,left,,none,,no,
+rib_left_12,43993008,Twelfth rib,left,,none,,no,
+rib_right_1,48535007,First rib,right,,none,,no,
+rib_right_2,78247007,Second rib,right,,none,,no,
+rib_right_3,25888004,Third rib,right,,none,,no,
+rib_right_4,25523003,Fourth rib,right,,none,,no,
+rib_right_5,15339008,Fifth rib,right,,none,,no,
+rib_right_6,59558009,Sixth rib,right,,none,,no,
+rib_right_7,24915002,Seventh rib,right,,none,,no,
+rib_right_8,5953002,Eighth rib,right,,none,,no,
+rib_right_9,22565002,Ninth rib,right,,none,,no,
+rib_right_10,77644006,Tenth rib,right,,none,,no,
+rib_right_11,58830002,Eleventh rib,right,,none,,no,
+rib_right_12,43993008,Twelfth rib,right,,none,,no,
+sacrum,54735007,Sacrum,mid,spine,coarser,,no,the body draws the whole vertebral column
+scapula_left,79601000,Scapula,left,,none,,no,
+scapula_right,79601000,Scapula,right,,none,,no,
+small_bowel,30315005,Small Intestine,mid,,none,,no,
+spleen,78961009,Spleen,mid,spleen,exact,,no,
+stomach,69695003,Stomach,mid,stomach,exact,,no,
+trachea,44567001,Trachea,mid,,none,,no,
+urinary_bladder,89837001,Urinary bladder,mid,,none,,no,
+vertebrae_S1,65985001,S1 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C1,14806007,C1 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C2,39976000,C2 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C3,113205007,C3 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C4,5329002,C4 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C5,36978003,C5 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C6,36054005,C6 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_C7,87391001,C7 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_L1,66794005,L1 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_L2,14293000,L2 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_L3,36470004,L3 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_L4,11994002,L4 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_L5,49668003,L5 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T1,64864005,T1 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T2,53733008,T2 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T3,1626008,T3 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T4,73071006,T4 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T5,56401006,T5 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T6,45296009,T6 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T7,62487009,T7 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T8,11068009,T8 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T9,82687006,T9 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T10,7610001,T10 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T11,12989004,T11 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_T12,23215003,T12 vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+heart,80891009,Heart,mid,heart,exact,,no,
+pulmonary_vein,122972007,Pulmonary vein,mid,,none,,no,
+brachiocephalic_trunk,12691009,Brachiocephalic artery,mid,,none,,no,
+subclavian_artery_right,36765005,Subclavian artery,right,,none,,no,
+subclavian_artery_left,36765005,Subclavian artery,left,,none,,no,
+common_carotid_artery_right,32062004,Common carotid artery,right,,none,,no,
+common_carotid_artery_left,32062004,Common carotid artery,left,,none,,no,
+brachiocephalic_vein_left,8887007,Brachiocephalic vein,left,,none,,no,
+brachiocephalic_vein_right,8887007,Brachiocephalic vein,right,,none,,no,
+atrial_appendage_left,68786006,Auricular appendage,left,,none,,no,
+superior_vena_cava,48345005,Superior vena cava,mid,blood,part-of-region,,no,"drawn inside ""Blood (aorta and great veins)"""
+prostate,41216001,Prostate,mid,,none,,no,
+femur,71341001,Femur,mid,,none,,no,
+patella,64234005,Patella,mid,,none,,no,
+tibia,12611008,Tibia,mid,,none,,no,
+fibula,87342007,Fibula,mid,,none,,no,
+tarsal,108371006,Tarsal bones,mid,,none,,no,
+metatarsal,53884002,Metatarsal,mid,,none,,no,
+phalanges_feet,28641004,Phalanx structure,mid,,none,,no,
+humerus,85050009,Humerus,mid,,none,,no,
+ulna,23416004,Ulna,mid,,none,,no,
+radius,62413002,Radius,mid,,none,,no,
+carpal,83936004,Carpus,mid,,none,,no,
+metacarpal,36455000,Metacarpal bones,mid,,none,,no,
+phalanges_hand,28641004,Phalanx structure,mid,,none,,no,
+sternum,56873002,Sternum,mid,sternum,exact,,no,
+skull,89546000,Skull,mid,,none,,no,
+subcutaneous_fat,67769002,Subcutaneous fatty tissue,mid,,none,,no,
+skeletal_muscle,127954009,Skeletal muscle,mid,,none,,no,
+torso_fat,55603005,Fat,mid,,none,,no,
+spinal_cord,2748008,Spinal cord,mid,,none,,no,
+coronary_arteries,41801008,Coronary artery,mid,,none,,no,
+kidney,64033007,Kidney,mid,,none,,no,
+adrenal_gland,23451007,Adrenal gland,mid,,none,,no,
+thyroid_gland,69748006,Thyroid gland,mid,,none,,no,
+vertebrae_lumbar,51282000,Vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_thoracic,51282000,Vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+vertebrae_cervical,51282000,Vertebra,mid,spine,coarser,,no,the body draws the whole vertebral column
+iliac_artery,73634005,Common iliac artery,mid,,none,,no,
+iliac_vena,46027005,Common iliac vein,mid,,none,,no,
+ribs,113197003,Rib,mid,,none,,no,
+scapula,79601000,Scapula,mid,,none,,no,
+clavicula,51299004,Clavicle,mid,,none,,no,
+hip,29836001,Hip,mid,,none,,no,
+gluteus_maximus,206007,Gluteus maximus muscle,mid,,none,,no,
+gluteus_medius,78333006,Gluteus medius muscle,mid,,none,,no,
+gluteus_minimus,75297007,Gluteus minimus muscle,mid,,none,,no,
+autochthon,244849004,Deep muscle of back,mid,,none,,no,
+iliopsoas,68455001,Iliopsoas muscle,mid,,none,,no,
+lung_vessels,59820001,Blood vessel,mid,,none,,no,
+lung_arteries,81040000,Pulmonary artery,mid,,none,,no,
+lung_veins,122972007,Pulmonary vein,mid,,none,,no,
+lung_trachea_bronchia,110726009,Trachea and bronchus,mid,,none,,no,
+body_trunc,22943007,Trunk,mid,,none,,no,
+body_extremities,66019005,Limb,mid,,none,,no,
+vertebrae_body,3572006,Vertebral body,mid,spine,coarser,,no,the body draws the whole vertebral column
+lung_pleural,3120008,Pleural membrane,mid,,none,,no,
+liver_vessels,59820001,Blood vessel,mid,,none,,no,
+costal_cartilages,50016007,Costal cartilage,mid,,none,,no,

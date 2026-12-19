@@ -1,0 +1,161 @@
+{
+ "_about": "Body-to-sensor catalogue for the 3D Analysis Buddy (ANAT-004). Placement text is paraphrased from the SENIAM recommendations (Hermens et al. 2000, J Electromyogr Kinesiol 10(5):361-374, doi:10.1016/S1050-6411(00)00027-4; seniam.org). Electrode type choice: CEDE electrode selection matrix (Besomi et al. 2019, J Electromyogr Kinesiol 48:128-144, doi:10.1016/j.jelekin.2019.07.008). status transcribed_unchecked = check each line against seniam.org before it is used with athletes.",
+ "version": "0.1.0",
+ "status": "transcribed_unchecked",
+ "sensor": {
+  "type": "Surface EMG, bipolar electrodes",
+  "reader": {
+   "pipeline_id": "P03",
+   "module_id": "emg",
+   "name": "P03 Muscle activity (surface EMG)"
+  },
+  "general": [
+   "SENIAM: bipolar electrodes with a conductive area of at most 10 mm, 20 mm apart (centre to centre), along the muscle fibres.",
+   "SENIAM recommends sampling at 1000 Hz or more (the P03 EMG part warns below that)."
+  ],
+  "source": "SENIAM (Hermens et al. 2000); CEDE electrode selection matrix (Besomi et al. 2019)"
+ },
+ "muscles": {
+  "rectus_femoris": {
+   "name": "Rectus femoris",
+   "placement": "50% on the line from the anterior superior iliac spine to the superior part of the patella.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "vastus_lateralis": {
+   "name": "Vastus lateralis",
+   "placement": "At 2/3 on the line from the anterior superior iliac spine to the lateral side of the patella.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "vastus_medialis": {
+   "name": "Vastus medialis",
+   "placement": "At 80% on the line between the anterior superior iliac spine and the joint space in front of the anterior border of the medial ligament.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "biceps_femoris": {
+   "name": "Biceps femoris (long head)",
+   "placement": "50% on the line between the ischial tuberosity and the lateral epicondyle of the tibia.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "semitendinosus": {
+   "name": "Semitendinosus",
+   "placement": "50% on the line between the ischial tuberosity and the medial epicondyle of the tibia.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "gastrocnemius_medialis": {
+   "name": "Gastrocnemius medialis",
+   "placement": "On the most prominent bulge of the muscle.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "gastrocnemius_lateralis": {
+   "name": "Gastrocnemius lateralis",
+   "placement": "At 1/3 of the line between the head of the fibula and the heel.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "soleus": {
+   "name": "Soleus",
+   "placement": "At 2/3 of the line between the medial condyle of the femur and the medial malleolus.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "tibialis_anterior": {
+   "name": "Tibialis anterior",
+   "placement": "At 1/3 on the line between the tip of the fibula and the tip of the medial malleolus.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "gluteus_maximus": {
+   "name": "Gluteus maximus",
+   "placement": "At 50% on the line between the sacral vertebrae and the greater trochanter.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "gluteus_medius": {
+   "name": "Gluteus medius",
+   "placement": "At 50% on the line from the iliac crest to the trochanter.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "biceps_brachii": {
+   "name": "Biceps brachii",
+   "placement": "On the line between the medial acromion and the fossa cubiti, at 1/3 from the fossa cubiti.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "triceps_long": {
+   "name": "Triceps brachii (long head)",
+   "placement": "At 50% on the line between the posterior crista of the acromion and the olecranon, 2 finger widths medial to the line.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "triceps_lateral": {
+   "name": "Triceps brachii (lateral head)",
+   "placement": "At 50% on the line between the posterior crista of the acromion and the olecranon, 2 finger widths lateral to the line.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "deltoid_anterior": {
+   "name": "Deltoid (anterior part)",
+   "placement": "One finger width distal and anterior to the acromion.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "deltoid_middle": {
+   "name": "Deltoid (middle part)",
+   "placement": "On the line from the acromion to the lateral epicondyle of the elbow, at the greatest bulge of the muscle.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  },
+  "deltoid_posterior": {
+   "name": "Deltoid (posterior part)",
+   "placement": "About two finger widths behind the angle of the acromion.",
+   "source": "SENIAM (Hermens et al. 2000)"
+  }
+ },
+ "regions": {
+  "quads_l": [
+   "rectus_femoris",
+   "vastus_lateralis",
+   "vastus_medialis"
+  ],
+  "quads_r": [
+   "rectus_femoris",
+   "vastus_lateralis",
+   "vastus_medialis"
+  ],
+  "hams_l": [
+   "biceps_femoris",
+   "semitendinosus"
+  ],
+  "hams_r": [
+   "biceps_femoris",
+   "semitendinosus"
+  ],
+  "leg_l": [
+   "gastrocnemius_medialis",
+   "gastrocnemius_lateralis",
+   "soleus",
+   "tibialis_anterior"
+  ],
+  "leg_r": [
+   "gastrocnemius_medialis",
+   "gastrocnemius_lateralis",
+   "soleus",
+   "tibialis_anterior"
+  ],
+  "hip_l": [
+   "gluteus_maximus",
+   "gluteus_medius"
+  ],
+  "hip_r": [
+   "gluteus_maximus",
+   "gluteus_medius"
+  ],
+  "arm_l": [
+   "biceps_brachii",
+   "triceps_long",
+   "triceps_lateral",
+   "deltoid_anterior",
+   "deltoid_middle",
+   "deltoid_posterior"
+  ],
+  "arm_r": [
+   "biceps_brachii",
+   "triceps_long",
+   "triceps_lateral",
+   "deltoid_anterior",
+   "deltoid_middle",
+   "deltoid_posterior"
+  ]
+ }
+}

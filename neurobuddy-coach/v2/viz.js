@@ -278,7 +278,7 @@
     const c = V.data.timeline.find(x => x.pipeline_id === pid && x.date === date);
     if (!c) return '';
     return `<div class="vz-plain day"><span class="eyebrow">WHAT HAPPENED ON ${esc(fmt(date).toUpperCase())}</span><p>${esc(c.plain)}</p>
-      <button type="button" class="secondary-button small-btn" data-vz-day-clear>Hide</button></div>`;
+      ${window.AtlasAnat?.enabled ? `<button type="button" class="secondary-button small-btn" data-body-open="${esc(V.sel)}" data-body-date="${esc(date)}">Open on the 3D body</button> ` : ''}<button type="button" class="secondary-button small-btn" data-vz-day-clear>Hide</button></div>`;
   }
   function card(m) {
     const st = ST[m.status];

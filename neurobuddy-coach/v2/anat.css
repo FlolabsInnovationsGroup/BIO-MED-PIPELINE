@@ -1,0 +1,20 @@
+/* ANAT-002 / ANAT-004 panels beside the 3D body (v2/anat.js). Only shown when ATLAS_ANAT004=1. */
+.an-side { display: grid; gap: 10px; margin-bottom: 12px; }
+.an-card { border: 1px solid var(--border, #2c3444); border-radius: 10px; padding: 10px 12px; background: rgba(255,255,255,.02); }
+.an-card summary { cursor: pointer; font-weight: 600; }
+.an-leg { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: center; margin: 4px 0; }
+.an-leg small, .an-list small { display: block; opacity: .8; }
+.an-list { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.an-list li { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+/* states: a letter AND a pattern for each, so colour is never the only cue (WCAG 2.2, 1.4.1) */
+.an-badge { display: inline-flex; gap: 4px; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; white-space: nowrap; }
+.an-badge b { font-weight: 800; }
+.an-measured { color: #4fc3a1; background: rgba(79,195,161,.12); }
+.an-derived { color: #8fb4ff; background: repeating-linear-gradient(45deg, rgba(143,180,255,.22) 0 3px, transparent 3px 7px); }
+.an-simulated { color: #e0a84c; border-style: dashed; background: radial-gradient(rgba(224,168,76,.35) 1px, transparent 1.5px) 0 0 / 5px 5px; }
+.an-missing { color: #9aa3b2; border-style: dotted; background: transparent; }
+.an-noscan p { margin: 4px 0 0; }
+.an-region { margin-top: 12px; border-top: 1px solid var(--border, #2c3444); padding-top: 10px; }
+.an-date { margin-left: auto; font-size: 13px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border, #2c3444); }
+.an-table td small { display: block; opacity: .7; }
+.an-warn { border-left: 3px solid #b8860b; padding-left: 8px; }

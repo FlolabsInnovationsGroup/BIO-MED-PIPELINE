@@ -1,0 +1,133 @@
+{
+ "schema": "atlas.ct_benchmark/1",
+ "run_id": "synthetic-2026-12-19",
+ "status": "smoke_test",
+ "synthetic": true,
+ "protocol_version": "0.1.0",
+ "run_date": "2026-12-19",
+ "dataset": {
+  "name": "SYNTHETIC panel test (no CT data)",
+  "licence": "none (made-up numbers)",
+  "cases": 3
+ },
+ "label_map_version": "0.1.0",
+ "models": [
+  {
+   "id": "totalseg",
+   "name": "TotalSegmentator",
+   "version": "2.18.0",
+   "licence": "Apache-2.0",
+   "validation": "peer_reviewed"
+  },
+  {
+   "id": "fennecseg",
+   "name": "FennecSeg",
+   "version": "0.4.0",
+   "licence": "Apache-2.0",
+   "validation": "preprint_only"
+  }
+ ],
+ "structures": [
+  {
+   "ts_label": "liver",
+   "n_cases": 3,
+   "results": {
+    "totalseg": {
+     "dice": {
+      "median": 0.9,
+      "ci_low": 0.85,
+      "ci_high": 0.95
+     },
+     "nsd": {
+      "median": 0.8,
+      "ci_low": 0.7,
+      "ci_high": 0.9
+     },
+     "nsd_tolerance_mm": 2.0,
+     "hd95_mm": {
+      "median": 5,
+      "ci_low": 3,
+      "ci_high": 8
+     },
+     "failures": 0
+    },
+    "fennecseg": {
+     "dice": {
+      "median": 0.88,
+      "ci_low": 0.8,
+      "ci_high": 0.93
+     },
+     "nsd": {
+      "median": 0.78,
+      "ci_low": 0.7,
+      "ci_high": 0.86
+     },
+     "nsd_tolerance_mm": 2.0,
+     "hd95_mm": {
+      "median": 6,
+      "ci_low": 4,
+      "ci_high": 9
+     },
+     "failures": 0
+    }
+   },
+   "comparison": {
+    "test": "wilcoxon_signed_rank",
+    "p_holm": 0.5,
+    "significant": false
+   }
+  },
+  {
+   "ts_label": "kidney_left",
+   "n_cases": 3,
+   "results": {
+    "totalseg": {
+     "dice": {
+      "median": 0.91,
+      "ci_low": 0.88,
+      "ci_high": 0.94
+     },
+     "nsd": {
+      "median": 0.85,
+      "ci_low": 0.8,
+      "ci_high": 0.9
+     },
+     "nsd_tolerance_mm": 2.0,
+     "hd95_mm": {
+      "median": 4,
+      "ci_low": 3,
+      "ci_high": 6
+     },
+     "failures": 0
+    },
+    "fennecseg": {
+     "dice": {
+      "median": 0.9,
+      "ci_low": 0.86,
+      "ci_high": 0.93
+     },
+     "nsd": {
+      "median": 0.84,
+      "ci_low": 0.8,
+      "ci_high": 0.88
+     },
+     "nsd_tolerance_mm": 2.0,
+     "hd95_mm": {
+      "median": 4.5,
+      "ci_low": 3,
+      "ci_high": 7
+     },
+     "failures": 0
+    }
+   },
+   "comparison": {
+    "test": "wilcoxon_signed_rank",
+    "p_holm": 0.75,
+    "significant": false
+   }
+  }
+ ],
+ "limits": [
+  "SYNTHETIC: made-up numbers that only test the Atlas panel. Not a benchmark result."
+ ]
+}
