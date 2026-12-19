@@ -88,8 +88,12 @@ Data is stored in `neurobuddy-coach/data/` (set `NEUROBUDDY_DATA_DIR` to move it
 | `ATLAS_CONNECTOR_KEY` | Key that protects connected-app tokens. Without it a key file is written next to the data, which is weaker |
 | `ATLAS_<APP>_CLIENT_ID` / `_SECRET` | One developer app per provider (Polar, Withings, Concept2, Garmin, Epic and others). See `neurobuddy-coach/README.md` |
 | `ATLAS_CONNECTORS_DEMO=1` | Every connected app answers with SYNTHETIC data, so connectors can be tried without accounts |
+| `ATLAS_COACH_GATE=device`, `ATLAS_COACH_SETUP_CODE` | Coach-device lock: only browsers set up from a one-use device link can open the coach screens and API. Off by default |
+| `ATLAS_MASTER_KEY` | Wraps the data key so the volume no longer holds a usable key. Use the same value forever (see the switch-on guide) |
+| `ATLAS_BACKUP_KEY`, `ATLAS_BACKUP_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | Nightly encrypted backups to an S3-compatible bucket. Keep a copy of the backup key outside Railway |
 
-There is no login (owner decision). Treat any public URL as open to anyone who has it.
+There is no login and no password (owner decision). Until `ATLAS_COACH_GATE=device` is set, treat any public URL as
+open to anyone who has it. How to switch the protections on: `neurobuddy-coach/docs/SECURITY_SWITCH_ON.md`.
 
 ## Hosting
 
