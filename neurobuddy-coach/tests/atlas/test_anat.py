@@ -158,7 +158,13 @@ def test_front_end_hooks_are_additive():
     b = (ROOT / 'v2' / 'body3d.js').read_text()
     assert "window.AtlasBody3D = {open, openWindow, LAYERS, state: st};" in b
     assert "new CustomEvent('atlas-body3d'" in b
+    assert "window.AtlasAnat?.overlay?.(svg, regionScreen);" in b and 'line.dataset.metric = g.metric;' in b
     js = (ROOT / 'v2' / 'anat.js').read_text()
     assert '/body3d/anat/status' in js and 'A.enabled = false' in js
+    # evidence marks on the body use the legend's colours (owner 2026-12-19 22:59Z)
+    css = (ROOT / 'v2' / 'anat.css').read_text()
+    for state, colour in (('measured', '#4fc3a1'), ('derived', '#8fb4ff'), ('simulated', '#e0a84c'), ('missing', '#9aa3b2')):
+        assert f"{state}: {{c: '{colour}'" in js and f'.an-{state} {{ color: {colour};' in css
+    assert 'A.overlay = (svg, regionScreen)' in js and "localStorage.getItem(MARKS_KEY) !== 'off'" in js
     for banned in ('<img', '<canvas', '.nii', 'dicom'):
         assert banned not in js.lower()            # numbers only: no scans or masks are drawn

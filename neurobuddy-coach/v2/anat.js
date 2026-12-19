@@ -9,13 +9,64 @@
    - a Sensor section under the selected part: SENIAM surface-EMG placement, when one is published for that part.
    - a date chip when the body was opened from a day in the Visualization Buddy, with "Back to timeline".
    - the CT test panel (ANAT-002): numbers only from a reviewed result file. No CT images or masks.
-   The coloured layers on the body itself are unchanged. */
+   - evidence marks ON the body (owner 2026-12-19 22:59Z): each callout line drawn from a body part takes the colour and
+     line pattern of its result's state, and every part with a result gets a small ring with the state's letter, in the
+     same colours as the legend badges. The results colours on the tissues themselves are unchanged. */
 (() => {
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const n3 = v => v === null || v === undefined ? '–' : Number(Number(v).toPrecision(3)).toString();
   const A = {enabled: false, status: null, states: {}, athlete: null, sensors: new Map(), ct: null, date: null};
   window.AtlasAnat = A;
+  // same colours as the legend badges (v2/anat.css); the pattern repeats the state so colour is never the only cue
+  const LOOK = {measured: {c: '#4fc3a1', dash: ''}, derived: {c: '#8fb4ff', dash: '7 4'},
+                simulated: {c: '#e0a84c', dash: '1.5 4'}, missing: {c: '#9aa3b2', dash: '2 6'}};
+  const ORDER = ['measured', 'derived', 'simulated', 'missing'];
+  const MARKS_KEY = 'atlas.anat.marks';
+  A.marks = localStorage.getItem(MARKS_KEY) !== 'off';
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+  function lineSample(state) {
+    const L = LOOK[state];
+    return `<svg class="an-sample" width="34" height="10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="${L.c}" stroke-width="2.5" stroke-linecap="round"${L.dash ? ` stroke-dasharray="${L.dash}"` : ''}/></svg>`;
+  }
+  function redrawMarks() { if (A.svg && A.regionScreen) A.overlay(A.svg, A.regionScreen); }   // only the marks: no repaint of the body
+  function stateOf(key) { return A.evidence?.[key]?.state || 'missing'; }
+
+  // called by body3d.js overlay() every time the labels are redrawn (camera moves, date changes)
+  A.overlay = (svg, regionScreen) => {
+    A.svg = svg; A.regionScreen = regionScreen;
+    svg.querySelectorAll('.an-mark').forEach(m => m.remove());
+    if (!A.enabled || !A.marks || !A.evidence) {
+      svg.querySelectorAll('polyline.bd-ov-pin[data-metric]').forEach(l => { l.removeAttribute('style'); ['stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap'].forEach(a => l.removeAttribute(a)); });
+      return;
+    }
+    const st = body(); const f = st?.data?.frames?.[st.frame]; if (!f) return;
+    const pinned = new Set();
+    svg.querySelectorAll('polyline.bd-ov-pin[data-metric]').forEach(line => {
+      const state = stateOf(line.dataset.metric), L = LOOK[state];
+      line.setAttribute('stroke', L.c); line.setAttribute('stroke-width', '2.2'); line.setAttribute('stroke-linecap', 'round');
+      line.style.opacity = '1'; line.style.stroke = L.c;
+      if (L.dash) line.setAttribute('stroke-dasharray', L.dash);
+      pinned.add(line.dataset.part);
+    });
+    const byRegion = new Map();
+    for (const [key, m] of Object.entries(st.data.metrics || {})) {
+      if (!f.rows?.[key]) continue;
+      for (const r of m.parts || []) { if (!byRegion.has(r)) byRegion.set(r, {measured: 0, derived: 0, simulated: 0, missing: 0}); byRegion.get(r)[stateOf(key)]++; }
+    }
+    for (const [region, n] of byRegion) {
+      const p = regionScreen(region); if (!p) continue;
+      const state = ORDER.reduce((best, k) => n[k] > n[best] ? k : best, ORDER[0]), L = LOOK[state];
+      const g = el('g', {class: 'an-mark'});
+      const title = el('title', {}); title.textContent = `${region}: ` + ORDER.filter(k => n[k]).map(k => `${n[k]} ${A.status.states[k].name.toLowerCase()}`).join(', ');
+      const ring = el('circle', {cx: p[0], cy: p[1], r: pinned.has(region) ? 8 : 7, fill: '#0b1020', 'fill-opacity': '.75', stroke: L.c, 'stroke-width': '2.2'});
+      if (L.dash) ring.setAttribute('stroke-dasharray', state === 'derived' ? '4 2.5' : L.dash);
+      const t = el('text', {x: p[0], y: p[1] + 3.5, 'text-anchor': 'middle', class: 'an-mark-letter', fill: L.c});
+      t.textContent = A.status.states[state].letter;
+      g.append(title, ring, t); svg.append(g);
+    }
+  };
 
   async function get(path) {
     const res = await fetch('/api/v3' + path, {cache: 'no-store'});
@@ -39,8 +90,11 @@
       <div class="an-card an-noscan" id="an-scan"></div>
       <details class="an-card" id="an-ct"><summary>CT test (ANAT-002): research numbers</summary><div id="an-ct-body"><p class="helper">Loading…</p></div></details>`;
     side.prepend(box);
-    $('an-legend').innerHTML = '<div class="eyebrow">EVIDENCE ON THE BODY</div><p class="helper">Where each result at a part of the body comes from. Letters and patterns, not colour alone.</p>' +
-      Object.keys(A.status.states).map(k => `<div class="an-leg">${badge(k)}<small>${esc(A.status.states[k].text)}</small></div>`).join('');
+    $('an-legend').innerHTML = '<div class="eyebrow">EVIDENCE ON THE BODY</div><p class="helper">Where each result at a part of the body comes from. Letters and line patterns as well as colour.</p>' +
+      Object.keys(A.status.states).map(k => `<div class="an-leg">${badge(k)}${lineSample(k)}<small>${esc(A.status.states[k].text)}</small></div>`).join('') +
+      `<label class="an-toggle"><input type="checkbox" id="an-marks"${A.marks ? ' checked' : ''}> Show these lines and rings on the body</label>
+       <p class="helper">On the body: each label line and the ring on each part take its result's colour and line pattern. A ring shows the state of most results at that part; hover it for the counts. The yellow dashed lines between parts are the existing cross-pipeline links, not a state.</p>`;
+    $('an-marks').addEventListener('change', e => { A.marks = e.target.checked; localStorage.setItem(MARKS_KEY, A.marks ? 'on' : 'off'); redrawMarks(); });
     $('an-ct').addEventListener('toggle', () => { if ($('an-ct').open) loadCt(); });
     return true;
   }
@@ -62,6 +116,7 @@
       if (A.athlete !== id) return;
       $('an-scan').innerHTML = `<div class="eyebrow">SCAN</div><p><strong>No scan.</strong> ${esc(scan.text)}</p>`;
       A.evidence = ev.metrics;
+      redrawMarks();
     } catch (e) { $('an-scan').innerHTML = `<p class="helper">Scan status could not be read (${esc(e.message)}).</p>`; }
     regionPanel();
   }
