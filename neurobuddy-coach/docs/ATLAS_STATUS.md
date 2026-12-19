@@ -359,6 +359,8 @@ research outlines). Only the 3D brain stays.
 | Item | Feature | Status |
 |---|---|---|
 | 1 | /docs, /redoc, /openapi.json off; optional coach-device gate (ATLAS_COACH_GATE=device, device links, no password) | implemented/tested; gate OFF by default (owner decision pending) |
+| 1 | Security panel (sidebar "Security" button, `v2/security-panel.js`): shows what is switched on, makes one-use coach device links, removes devices, starts a backup (2026-12-19) | implemented; gate still OFF until the owner switches it on |
+| 3 | Encrypted off-volume backups (`backend/atlas/backup.py`): nightly snapshot of the database (online backup API) and data folder, AES-256-GCM in 4 MiB chunks with a key kept only in ATLAS_BACKUP_KEY, multipart upload to an S3-compatible bucket (Railway Storage Bucket works on Hobby), keeps 14; `scripts/restore_backup.py`; SigV4 known-answer test from the AWS docs (2026-12-19) | implemented/tested with a fake bucket; not set up on any server yet |
 | 4 | Face-scan enrol/reset logged in security_events and emailed to the athlete | implemented/tested (email needs SMTP) |
 | 5 | Layout CSS filter decodes CSS escapes and comments before checking | implemented/tested |
 | 6 | Site-wide CSP, HSTS, frame-ancestors, Referrer-Policy, Permissions-Policy, COOP/CORP | implemented/tested |

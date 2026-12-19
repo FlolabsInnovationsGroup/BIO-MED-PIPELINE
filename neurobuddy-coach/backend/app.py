@@ -755,6 +755,10 @@ _atlas_api.install(app, __import__(__name__, fromlist=['*']))
 from .atlas import architecture as _architecture
 _architecture.install(app)
 
+# Encrypted off-volume backups to an S3-compatible bucket (security plan item 3; Railway backups need the Pro plan).
+from .atlas import backup as _backup
+_backup.install(app, __import__(__name__, fromlist=['*']))
+
 # Security headers, rate limits and the optional coach-device gate (security plan items 1, 6, 7). Installed last, so its
 # middleware runs first on every request.
 from .atlas import security as _security

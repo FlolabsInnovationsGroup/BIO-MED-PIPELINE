@@ -491,3 +491,20 @@ html.picking .rc-tab,html.picking .rc-side,html.picking .pick-overlay{display:no
 .acw-body #ai-report-frame{height:calc(94vh - 220px)}
 .acw-body #ai-chat-full{display:none}
 .ai-cf-athlete.busy small{color:#f3cb97}
+
+/* Security panel (2026-12-19): coach devices, data key, backups */
+.sec-open{margin-top:6px}
+.sec-dialog{width:min(640px,94vw);max-height:88vh;overflow:auto;border:1px solid var(--outline);border-radius:14px;background:var(--panel);color:inherit;padding:18px 20px}
+.sec-dialog::backdrop{background:rgba(5,8,20,.6)}
+.sec-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.sec-head h2{margin:0;font-size:1.15rem}
+.sec-dialog h3{font-size:1rem;margin:16px 0 8px}
+.sec-row{display:grid;grid-template-columns:14px 170px 1fr;gap:8px;align-items:start;padding:6px 0;border-bottom:1px solid var(--outline)}
+.sec-dot{width:10px;height:10px;border-radius:50%;margin-top:5px}
+.sec-ok{background:#2fbf71}.sec-warn{background:#f0b429}
+.sec-label{font-weight:600}
+.sec-devices{padding-left:18px;margin:6px 0}
+.sec-devices li{margin:4px 0}
+.sec-make{display:flex;gap:8px;flex-wrap:wrap}
+.sec-make input{flex:1;min-width:200px}
+.sec-link{width:100%;margin-top:6px;font-family:ui-monospace,monospace}
