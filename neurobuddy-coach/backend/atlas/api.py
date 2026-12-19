@@ -2845,6 +2845,10 @@ def install(app, base):
         database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,
         report=_report_with_rows, body_reports=_body_reports))
 
+    # ANAT-002 / ANAT-004 additions to the 3D Analysis Buddy (owner 2026-12-19): OFF unless ATLAS_ANAT004=1 (anat_routes.py)
+    from . import anat_routes
+    anat_routes.install(router, SimpleNamespace(database=database, must=must, body_reports=_body_reports, root=ROOT))
+
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.
     from . import reports_chat

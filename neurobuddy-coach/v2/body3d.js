@@ -521,6 +521,7 @@ function paint() {
   overlay();
   if (st.selPart !== null) showPart(st.selPart, true); else if (st.selected) showRegion(st.selected);
   storyPanel(brainNow);
+  document.dispatchEvent(new CustomEvent('atlas-body3d', {detail: {what: 'paint'}}));   // ANAT-004 panels (v2/anat.js) listen
 }
 
 // ------------------------------------------------- what happens in the body over time (owner 2026-12-14 06:45Z)
@@ -944,5 +945,5 @@ function wire() {
   });
 }
 
-window.AtlasBody3D = {open, LAYERS, state: st};
+window.AtlasBody3D = {open, openWindow, LAYERS, state: st};
 if (location.hash === '#body') open();
