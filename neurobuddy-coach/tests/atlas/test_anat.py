@@ -166,5 +166,6 @@ def test_front_end_hooks_are_additive():
     for state, colour in (('measured', '#4fc3a1'), ('derived', '#8fb4ff'), ('simulated', '#e0a84c'), ('missing', '#9aa3b2')):
         assert f"{state}: {{c: '{colour}'" in js and f'.an-{state} {{ color: {colour};' in css
     assert 'A.overlay = (svg, regionScreen)' in js and "localStorage.getItem(MARKS_KEY) !== 'off'" in js
+    assert "el('circle'" not in js and 'byRegion' not in js        # owner 2026-12-20: no letters or rings, lines only
     for banned in ('<img', '<canvas', '.nii', 'dicom'):
         assert banned not in js.lower()            # numbers only: no scans or masks are drawn

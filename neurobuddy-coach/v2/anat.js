@@ -4,14 +4,14 @@
 
    What it adds, all read from the server, nothing calculated here (backend/atlas/anat.py):
    - "Evidence on the body": each result at the selected part marked Measured / Derived / Simulated / Missing with a
-     letter AND a pattern, never colour alone (WCAG 2.2, 1.4.1 Use of Color).
+     colour AND a line pattern, never colour alone (WCAG 2.2, 1.4.1 Use of Color).
    - a "No scan" card: the body is one reference body, not the athlete's anatomy (the scans tab stays removed, 13 Dec).
    - a Sensor section under the selected part: SENIAM surface-EMG placement, when one is published for that part.
    - a date chip when the body was opened from a day in the Visualization Buddy, with "Back to timeline".
    - the CT test panel (ANAT-002): numbers only from a reviewed result file. No CT images or masks.
    - evidence marks ON the body (owner 2026-12-19 22:59Z): each callout line drawn from a body part takes the colour and
-     line pattern of its result's state, and every part with a result gets a small ring with the state's letter, in the
-     same colours as the legend badges. The results colours on the tissues themselves are unchanged. */
+     line pattern of its result's state, in the same colours as the legend badges. Owner 2026-12-20 02:50Z: no letters or
+     rings on the body ("too dense"), only the colour-coded lines. The results colours on the tissues themselves are unchanged. */
 (() => {
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -42,30 +42,12 @@
       return;
     }
     const st = body(); const f = st?.data?.frames?.[st.frame]; if (!f) return;
-    const pinned = new Set();
     svg.querySelectorAll('polyline.bd-ov-pin[data-metric]').forEach(line => {
       const state = stateOf(line.dataset.metric), L = LOOK[state];
       line.setAttribute('stroke', L.c); line.setAttribute('stroke-width', '2.2'); line.setAttribute('stroke-linecap', 'round');
       line.style.opacity = '1'; line.style.stroke = L.c;
       if (L.dash) line.setAttribute('stroke-dasharray', L.dash);
-      pinned.add(line.dataset.part);
     });
-    const byRegion = new Map();
-    for (const [key, m] of Object.entries(st.data.metrics || {})) {
-      if (!f.rows?.[key]) continue;
-      for (const r of m.parts || []) { if (!byRegion.has(r)) byRegion.set(r, {measured: 0, derived: 0, simulated: 0, missing: 0}); byRegion.get(r)[stateOf(key)]++; }
-    }
-    for (const [region, n] of byRegion) {
-      const p = regionScreen(region); if (!p) continue;
-      const state = ORDER.reduce((best, k) => n[k] > n[best] ? k : best, ORDER[0]), L = LOOK[state];
-      const g = el('g', {class: 'an-mark'});
-      const title = el('title', {}); title.textContent = `${region}: ` + ORDER.filter(k => n[k]).map(k => `${n[k]} ${A.status.states[k].name.toLowerCase()}`).join(', ');
-      const ring = el('circle', {cx: p[0], cy: p[1], r: pinned.has(region) ? 8 : 7, fill: '#0b1020', 'fill-opacity': '.75', stroke: L.c, 'stroke-width': '2.2'});
-      if (L.dash) ring.setAttribute('stroke-dasharray', state === 'derived' ? '4 2.5' : L.dash);
-      const t = el('text', {x: p[0], y: p[1] + 3.5, 'text-anchor': 'middle', class: 'an-mark-letter', fill: L.c});
-      t.textContent = A.status.states[state].letter;
-      g.append(title, ring, t); svg.append(g);
-    }
   };
 
   async function get(path) {
@@ -77,7 +59,7 @@
 
   function badge(state) {
     const s = A.status?.states?.[state]; if (!s) return '';
-    return `<span class="an-badge an-${esc(state)}" title="${esc(s.text)}"><b>${esc(s.letter)}</b> ${esc(s.name)}</span>`;
+    return `<span class="an-badge an-${esc(state)}" title="${esc(s.text)}">${esc(s.name)}</span>`;
   }
 
   // ---- panels in the side column ------------------------------------------------------------------------------------
@@ -90,10 +72,10 @@
       <div class="an-card an-noscan" id="an-scan"></div>
       <details class="an-card" id="an-ct"><summary>CT test (ANAT-002): research numbers</summary><div id="an-ct-body"><p class="helper">Loading…</p></div></details>`;
     side.prepend(box);
-    $('an-legend').innerHTML = '<div class="eyebrow">EVIDENCE ON THE BODY</div><p class="helper">Where each result at a part of the body comes from. Letters and line patterns as well as colour.</p>' +
+    $('an-legend').innerHTML = '<div class="eyebrow">EVIDENCE ON THE BODY</div><p class="helper">Where each result at a part of the body comes from. Each state has its own colour and line pattern.</p>' +
       Object.keys(A.status.states).map(k => `<div class="an-leg">${badge(k)}${lineSample(k)}<small>${esc(A.status.states[k].text)}</small></div>`).join('') +
-      `<label class="an-toggle"><input type="checkbox" id="an-marks"${A.marks ? ' checked' : ''}> Show these lines and rings on the body</label>
-       <p class="helper">On the body: each label line and the ring on each part take its result's colour and line pattern. A ring shows the state of most results at that part; hover it for the counts. The yellow dashed lines between parts are the existing cross-pipeline links, not a state.</p>`;
+      `<label class="an-toggle"><input type="checkbox" id="an-marks"${A.marks ? ' checked' : ''}> Colour the label lines on the body</label>
+       <p class="helper">On the body: each label line takes its result's colour and line pattern. The yellow dashed lines between parts are the existing cross-pipeline links, not a state.</p>`;
     $('an-marks').addEventListener('change', e => { A.marks = e.target.checked; localStorage.setItem(MARKS_KEY, A.marks ? 'on' : 'off'); redrawMarks(); });
     $('an-ct').addEventListener('toggle', () => { if ($('an-ct').open) loadCt(); });
     return true;
