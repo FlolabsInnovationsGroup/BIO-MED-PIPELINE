@@ -624,7 +624,7 @@ function overlay() {
       const x = side > 0 ? W - 12 : 12;
       const line = document.createElementNS(SVGNS, 'polyline');
       line.setAttribute('points', `${p[0]},${p[1]} ${x + (side > 0 ? -150 : 150)},${y} ${x},${y}`);
-      line.setAttribute('class', 'bd-ov-pin');
+      line.setAttribute('class', 'bd-ov-pin'); line.dataset.metric = g.metric; line.dataset.part = g.parts[0];
       const m = st.data.metrics[g.metric];
       const t1 = document.createElementNS(SVGNS, 'text'), t2 = document.createElementNS(SVGNS, 'text');
       for (const [t, dy, txt, cls] of [[t1, -4, partNames(g.parts), 'bd-ov-text bd-ov-strong'], [t2, 10, `${m?.label || ''} · ${g.text}`, 'bd-ov-text']]) {
@@ -635,6 +635,7 @@ function overlay() {
       y += 34;
     }
   }
+  window.AtlasAnat?.overlay?.(svg, regionScreen);   // ANAT-004 evidence marks on the body (v2/anat.js), off unless switched on
 }
 
 // ------------------------------------------------------------------ clicking a tissue or organ
