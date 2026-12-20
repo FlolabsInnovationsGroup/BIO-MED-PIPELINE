@@ -95,9 +95,9 @@ TYPED = ('P04/strength', 'P04/sprint', 'P04/endurance', 'P05/wellness', 'P05/sor
          'P07/intake', 'P08/conditions', 'P09/injury_screen', 'P11/event')
 
 
-def sections(plan: dict | None, has_sleep_app: bool) -> list[dict]:
-    """The parts on this athlete's form: the plan's parts no app sends (all of them when there is no plan yet). P05 sleep
-    nights are typed only when no app sends them; P06 is its own check-in page."""
+def sections(plan: dict | None) -> list[dict]:
+    """The parts on this athlete's form: the plan's parts (all of them when there is no plan yet). A part a connected app
+    already fills stays on the form (owner 2026-12-13), marked with what the app sent; P06 is its own check-in page."""
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     out = []
     for sh in athlete_folder.shelves():
@@ -105,11 +105,33 @@ def sections(plan: dict | None, has_sleep_app: bool) -> list[dict]:
             key = f"{x['pipeline_id']}/{x['module_id']}"
             if asked and key not in asked:
                 continue
-            if x['mode'] != 'checkin' and ((key == 'P05/sleep' and has_sleep_app) or not fields(key)):
+            if x['mode'] != 'checkin' and not fields(key):
                 continue
             out.append({**x, 'key': key, 'pipeline_name': sh['name'], 'typed': key in TYPED,
                         'baselines': (asked.get(key) or {}).get('baselines') or 2})
     return out
+
+
+def fed_note(fed: list[dict]) -> str:
+    """Owner 2026-12-13: the marker on a part a connected app already fills: which app, how much, the newest date."""
+    if not fed:
+        return ''
+    got = '; '.join(f"{x['name']}: {x['n']} {x['unit']}" + (f", newest {x['newest'][:10]}" if x.get('newest') else '') for x in fed)
+    return (f'<p class="fed"><b>&#10003; Already sent by your app.</b> {escape(got)}. Your coach gets these by themselves. '
+            'Fill in or upload below only what the app missed.</p>')
+
+
+def export_upload(token: str, s: dict) -> str:
+    """Parts an app can fill (sleep, weigh-ins, workouts) also take the app's export file here, as on the folder page."""
+    if s['mode'] not in ('export', 'mixed') or not s.get('accept'):
+        return ''
+    from .drop_page import _plus
+    accept = ','.join(e for e in s['accept'].split(',') if not athlete_folder.is_video('x' + e))
+    names = ', '.join(athlete_folder.EXPORT_SOURCES.get(s.get('kind') or '', ())[:4])
+    return (f'<div class="orfile"><p class="small"><b>Or upload your app\'s export file</b>{(" (" + escape(names) + ", ...)") if names else ""}. '
+            'It holds many days at once; your coach\'s Import sorts them.</p>'
+            + _plus(f'/drop/{token}/{s["pipeline_id"]}/{s["module_id"]}', accept, 'Choose the export file', small=True,
+                    extra='<input type="hidden" name="back" value="form">') + '</div>')
 
 
 # ------------------------------------------------------------------ reading the answers
@@ -412,16 +434,17 @@ def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error=''
     return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
             f'<p class="small">{escape(s["what"])}. {escape(hint)}'
             + (f' {escape(s["condition"])}.' if s.get('condition') else '') + '</p>'
-            + sent + (f'<p class="no">{escape(error)}</p>' if error else '') + check
+            + fed_note(s.get('fed') or []) + sent + (f'<p class="no">{escape(error)}</p>' if error else '') + check
             + f'<form method="post" enctype="multipart/form-data" action="/drop/{escape(token)}/form/{escape(key)}" class="aform">'
             f'{pick_role}<label>Date it was done<input type="date" name="date" value="{date}" required></label>{body}'
-            f'<button type="submit">Send {escape(s["name"])}</button></form></section>')
+            f'<button type="submit">Send {escape(s["name"])}</button></form>{export_upload(token, s)}</section>')
 
 
 STYLE = """.aform label{display:block;margin:8px 0;font-weight:600}.aform input,.aform select{display:block;width:100%;max-width:420px;
 margin-top:4px;padding:8px;border:1px solid #c9d1da;border-radius:8px;font:inherit}.aform fieldset{border:1px solid #dde3ea;border-radius:10px}
 .food{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}.food input[name^=food]{flex:2;min-width:160px}.food input[name^=grams]{flex:1;max-width:110px}
-.aform button{margin-top:10px}.toc a{display:inline-block;margin:2px 6px 2px 0}"""
+.aform button{margin-top:10px}.fed{background:#e8f6ec;color:#0f5a26;border-radius:8px;padding:8px 10px}
+.orfile{margin-top:12px;border-top:1px dashed #c9d1da;padding-top:8px}.toc a{display:inline-block;margin:2px 6px 2px 0}"""
 
 
 def page(name: str, token: str, secs: list[dict], nexts: dict, trials: dict | None = None, batches: list | None = None) -> str:
@@ -433,7 +456,8 @@ def page(name: str, token: str, secs: list[dict], nexts: dict, trials: dict | No
     return _page('My form', f"""<h1>My form</h1>
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Fill in each part your coach asked for, one at a time, whenever you
 have done it, and say whether it is a baseline or a test. Each Send goes straight into that part's folder in your Atlas, as many
-baselines and tests as your coach asks for. Things your apps send by themselves are not here.</p><p class="small toc">{toc}</p>{body}
+baselines and tests as your coach asks for. A part your connected app already sends is marked with a green tick;
+there you only add what the app missed.</p><p class="small toc">{toc}</p>{body}
 <p><a href="/drop/{escape(token)}">Back to my folder</a></p>""").replace('</style>', STYLE + '</style>', 1)
 
 
