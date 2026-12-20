@@ -140,7 +140,7 @@ def test_switch_on_routes(tmp_path, monkeypatch):
     s = cli.get('/api/v3/body3d/anat/status').json()
     assert s['enabled'] and set(s['states']) == {'measured', 'derived', 'simulated', 'missing'} and s['min_baselines'] == 2
     scan = cli.get(f'/api/v3/body3d/athletes/{a["id"]}/scan').json()
-    assert scan['status'] == 'none' and 'No scan' in scan['text']
+    assert scan['status'] == 'none' and 'reference adult body' in scan['text']
     assert cli.get('/api/v3/body3d/athletes/nobody/scan').status_code == 404
     assert cli.get(f'/api/v3/body3d/athletes/{a["id"]}/evidence-states').json()['metrics'] == {}
     assert cli.get('/api/v3/body3d/sensors/quads_l').json()['has_sensor'] is True

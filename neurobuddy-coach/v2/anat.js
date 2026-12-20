@@ -108,13 +108,79 @@
     chip.innerHTML = `Opened from the timeline: ${esc(A.date)} <button type="button" class="link-button" data-an-back>Back to timeline</button>`;
   }
 
+  // ---- the athlete's own body from their CT scan (owner 2026-12-20: "the CT scans are used to make an athlete body and
+  //      if not the original one is used"). Research only, not a diagnosis; a radiologist's review is recorded here.
+  const DECISION = {agree: 'Agrees with the scan', corrections_needed: 'Corrections needed', not_reviewable: 'Could not be judged'};
+  function scanCard() {
+    const sc = A.scan, box = $('an-scan'); if (!box) return;
+    if (!sc || sc.status !== 'scan') {
+      box.innerHTML = `<div class="eyebrow">ATHLETE'S OWN BODY</div><p><strong>No CT scan.</strong> ${esc(sc?.text || '')}</p>`;
+      return;
+    }
+    const own = A.bodyMode !== 'reference';
+    const rows = sc.structures.map(x => `<tr><td>${esc(x.snomed || x.ts_label)}</td><td>${x.touches_border ? 'cut off by the scan edge' : `${n3(x.volume_ml)} mL`}</td>
+      <td>${x.hu_mean != null ? `${n3(x.hu_mean)} HU` : '–'}</td><td>${x.body_region ? `<button type="button" class="link-button" data-an-region="${esc(x.body_region)}">${esc(x.body_region)}</button>` : 'not on the reference body'}</td></tr>`).join('');
+    const signed = sc.signoff.length
+      ? `<ul class="an-list">${sc.signoff.map(r => `<li><strong>${esc(DECISION[r.decision])}</strong><small>${esc(r.reviewer)} (${esc(r.role)}), ${esc(String(r.created_at).slice(0, 16).replace('T', ' '))} UTC${r.note ? ': ' + esc(r.note) : ''}</small></li>`).join('')}</ul>`
+      : '<p class="an-warn"><strong>Not reviewed.</strong> No radiologist has checked this scan\'s outlines yet.</p>';
+    box.innerHTML = `<div class="eyebrow">ATHLETE'S OWN BODY (CT)</div>
+      <p class="an-warn"><strong>${esc(sc.note)}</strong></p>
+      ${sc.synthetic ? '<p class="an-warn"><strong>SYNTHETIC.</strong> A made-up phantom scan, not anatomy.</p>' : ''}
+      <p class="helper">${esc(sc.label)} · ${esc(sc.date || 'no date')} · ${esc(sc.protocol || '')} · contrast: ${esc(sc.contrast || 'not known')} · ${sc.structures.length} structures</p>
+      <div class="an-switch" role="group" aria-label="Which body">
+        <button type="button" class="secondary-button small-btn${own ? ' active' : ''}" data-an-body="scan" aria-pressed="${own}">Athlete's own scan</button>
+        <button type="button" class="secondary-button small-btn${own ? '' : ' active'}" data-an-body="reference" aria-pressed="${!own}">Reference body</button></div>
+      <p class="helper" id="an-scan-pick">${own ? 'Click a structure on the scan to see its results on the body.' : ''}</p>
+      <details><summary>Every structure on the scan</summary><div class="table-scroll"><table class="metrics-table an-table"><thead><tr><th>Structure</th><th>Volume</th><th>Attenuation</th><th>3D body part</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="helper">Volumes from TotalSegmentator outlines (voxels x voxel size). Not compared with population ranges yet; compared with the athlete's own earlier scans in the P07 report.</p></details>
+      <div class="eyebrow">RADIOLOGIST REVIEW</div>${signed}
+      <details><summary>Record a review</summary><form class="an-signoff" data-shelf="${esc(sc.shelf_id)}">
+        <label>Name <input name="reviewer" required minlength="2" maxlength="120"></label>
+        <label>Role <input name="role" value="Radiologist" maxlength="80"></label>
+        <label>Decision <select name="decision">${Object.entries(DECISION).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        <label>Note <textarea name="note" maxlength="2000" rows="2"></textarea></label>
+        <button type="submit" class="secondary-button small-btn">Save review</button>
+        <p class="helper">The app has no logins, so this records the name typed here; it is not a verified signature.</p></form></details>`;
+  }
+  async function showScan() {
+    const stage = $('bd-stage'); if (!stage || !A.scan || A.scan.status !== 'scan') return;
+    let host = $('an-scan-host');
+    if (!host) { host = document.createElement('div'); host.id = 'an-scan-host'; host.className = 'an-scan-host'; stage.append(host); }
+    stage.classList.add('an-scan-on');
+    if (A.view && A.viewFor === A.scan.shelf_id) { A.view.resize(); return; }
+    A.view?.dispose(); A.view = null;
+    try {
+      const mod = await import('./anat-scan.js');
+      const res = await fetch(A.scan.shapes_url, {cache: 'no-store'});
+      if (!res.ok) throw new Error(`${res.status}`);
+      const doc = await res.json();
+      A.view = new mod.ScanView(host, u => {
+        const t = $('an-scan-pick');
+        if (t) t.textContent = `${u.label.replace(/_/g, ' ')}${u.cut ? ' (cut off by the scan edge, no volume)' : ''}${u.region ? '' : ': not a part of the reference body'}`;
+        if (u.region && body()?.athlete) window.AtlasBody3D.openWindow(body().athlete, u.region);
+      });
+      A.viewFor = A.scan.shelf_id;
+      A.view.load(doc);
+    } catch (e) {
+      host.innerHTML = `<p class="helper an-scan-err">The athlete's scan could not be drawn (${esc(e.message)}). The reference body is shown.</p>`;
+      stage.classList.remove('an-scan-on');
+    }
+  }
+  function hideScan() {
+    $('bd-stage')?.classList.remove('an-scan-on');
+    if (A.athlete !== A.viewAthlete) { A.view?.dispose(); A.view = null; A.viewFor = null; $('an-scan-host')?.remove(); }
+  }
+
   async function athleteChanged(id) {
-    A.athlete = id; A.evidence = null;
+    if (id !== A.athlete) { A.view?.dispose(); A.view = null; A.viewFor = null; $('an-scan-host')?.remove(); $('bd-stage')?.classList.remove('an-scan-on'); }
+    A.athlete = id; A.viewAthlete = id; A.evidence = null; A.scan = null;
     try {
       const [scan, ev] = await Promise.all([get(`/body3d/athletes/${encodeURIComponent(id)}/scan`),
         get(`/body3d/athletes/${encodeURIComponent(id)}/evidence-states`)]);
       if (A.athlete !== id) return;
-      $('an-scan').innerHTML = `<div class="eyebrow">SCAN</div><p><strong>No scan.</strong> ${esc(scan.text)}</p>`;
+      A.scan = scan;
+      scanCard();
+      if (scan.status === 'scan' && A.bodyMode !== 'reference') showScan(); else hideScan();
       A.evidence = ev.metrics;
       redrawMarks();
     } catch (e) { $('an-scan').innerHTML = `<p class="helper">Scan status could not be read (${esc(e.message)}).</p>`; }
@@ -195,6 +261,17 @@
     if (e.target.closest('[data-an-back]')) { A.date = null; dateChip(); $('bd-close')?.click(); location.hash = '#viz'; return; }
     const reg = e.target.closest('[data-an-region]');
     if (reg && body()?.athlete) window.AtlasBody3D.openWindow(body().athlete, reg.dataset.anRegion);
+    const which = e.target.closest('[data-an-body]');
+    if (which) { A.bodyMode = which.dataset.anBody; scanCard(); if (A.bodyMode === 'scan') showScan(); else hideScan(); }
+  });
+  document.addEventListener('submit', async e => {
+    const form = e.target.closest?.('form.an-signoff'); if (!form || !A.enabled) return;
+    e.preventDefault();
+    const f = new FormData(form);
+    const res = await fetch(`/api/v3/body3d/ct/scans/${encodeURIComponent(form.dataset.shelf)}/signoff`, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.fromEntries(f.entries()))});
+    if (!res.ok) { form.querySelector('.helper').textContent = `Not saved (${res.status}). Check the name and decision.`; return; }
+    A.scan.signoff = (await res.json()).signoff; scanCard();
   });
   document.addEventListener('atlas-body3d', onPaint);
 

@@ -119,6 +119,7 @@ def organ_links(metric_id: str) -> dict[str, str]:
     return {}
 
 WHY = {   # shown in the region panel: why a row is drawn on this part of the body
+    'ct_scan': 'Measured on the athlete\'s own CT scan (TotalSegmentator outline). Research only, not a diagnosis.',
     'heart': 'Heart rate, heart-rate variability and pulse describe the heart and its nervous control.',
     'ppg': 'The pulse is measured at the finger or wrist, but it describes the heart beat, so it is drawn on the heart.',
     'lungs': 'Breathing rate and variability describe the lungs and the breathing muscles (diaphragm).',
@@ -256,6 +257,13 @@ def rows_regions(row: dict, report: dict) -> tuple[list[str], str]:
         if m:
             parts = anatomy.electrode_parts(eeg_map.channel_key(m.group(1)))
             return parts, 'brain_eeg'
+    if pid == 'P07' and mod == 'ct_scan':            # CT scan (ANAT-004, off unless ATLAS_ANAT004=1): the structure's region
+        from . import anat
+        lab = mid.split('.', 2)[2] if mid.count('.') >= 2 else ''
+        region = (anat.label_map()['rows'].get(lab) or {}).get('body_region')
+        if mid == 'ct.hu.liver_minus_spleen':
+            region = 'liver'
+        return (expand([region]), 'ct_scan') if region else ([], '')
     proto = str(row.get('protocol') or report.get('protocol') or '').lower()
     for p, mo, rx, names, why in _RULES:
         if p not in ('*', pid) or mo not in ('*', mod) or not rx.search(mid):
