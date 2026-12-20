@@ -45,8 +45,8 @@ STATES = {
     'missing': {'letter': '–', 'name': 'Missing', 'fhir': 'Observation.dataAbsentReason',
                 'text': f'No result here, or fewer than {MIN_BASELINES} baselines behind it.'},
 }
-NO_SCAN = ('No scan is linked for this athlete. The body is one reference adult body (BodyParts3D), not the athlete\'s own '
-           'anatomy. The Atlas stores no CT or MRI scans.')
+NO_SCAN = ('No CT scan has been imported for this athlete, so the body shown is the reference adult body (BodyParts3D), '
+           'not the athlete\'s own anatomy. Import a CT scan under P07 to build the athlete\'s own body.')
 CT_NOTE = ('Research only. These are benchmark numbers from public CT scans of other people, run outside the Atlas. They are '
            'not this athlete\'s data and say nothing about this athlete.')
 

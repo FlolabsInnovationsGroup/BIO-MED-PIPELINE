@@ -1,0 +1,7 @@
+# OPTIONAL: only for "Run TotalSegmentator here" in the P07 CT body scan import (ATLAS_ANAT004=1).
+# Not part of requirements.txt / requirements.lock, so the normal Atlas install and the preview stay as they are.
+# Without it, upload TotalSegmentator's output folder (.zip) made elsewhere, for example on a hospital or GPU machine.
+# TotalSegmentator: Apache-2.0 code; the "total" task weights are free for commercial use (other tasks need a licence
+# and are NOT used here). It pulls in PyTorch (~1 GB on CPU). On a CPU the Atlas uses --fast (3 mm): several minutes
+# per scan; full resolution needs a GPU.
+TotalSegmentator==2.18.0
