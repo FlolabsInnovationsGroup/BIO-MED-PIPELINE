@@ -227,7 +227,7 @@ def find_masks(folder: Path, names: list[str], known: set[str]) -> dict[str, byt
 
 
 def find_scan(folder: Path, names: list[str], known: set[str]) -> str | None:
-    scans = [n for n in names if _label_of(n) and _label_of(n) not in known]
+    scans = [n for n in names if _label_of(n) and _label_of(n) not in known and (folder / n).is_file()]
     return sorted(scans)[0] if scans else None
 
 
@@ -238,6 +238,43 @@ def dicom_zip(folder: Path, names: list[str]) -> str | None:
                 if not any(_label_of(i.filename) for i in z.infolist()):
                     return n
     return None
+
+
+# ------------------------------------------------------------------ waiting for the imaging tools (owner 2026-12-20 03:50Z:
+# "combine both so when we find the placeholder, we can add it"). A raw scan is accepted and kept on its shelf; it is traced
+# automatically once TotalSegmentator is installed on the server (anat_routes.process_waiting). Nothing is invented meanwhile.
+WAITING_TEXT = ('Saved. This scan is waiting for the imaging tools: TotalSegmentator is not installed on this server yet, '
+                'so the organs have not been traced. It will be traced automatically once the tools are connected. Until '
+                'then the reference body is shown.')
+
+
+class WaitingForTools(AdapterInputError):
+    """The scan is kept, but cannot be traced until TotalSegmentator is installed."""
+
+
+def imaging_tools() -> dict:
+    """Which imaging tools this server has. Only TotalSegmentator (task "total", Apache-2.0) is used."""
+    exe = shutil.which('TotalSegmentator')
+    return {'connected': bool(exe),
+            'tools': [{'id': 'totalsegmentator', 'name': 'TotalSegmentator', 'task': 'total', 'licence': 'Apache-2.0',
+                       'installed': bool(exe), 'install': 'pip install -r requirements-ct.txt (TotalSegmentator 2.18.0)'}],
+            'text': ('TotalSegmentator is installed: scans without outlines are traced here.' if exe else
+                     'Waiting for the imaging tools: TotalSegmentator is not installed on this server. Raw scans are '
+                     'saved and wait; scans uploaded with TotalSegmentator output work now.')}
+
+
+def needs_tracing(folder: Path, names: list[str], known: set[str]) -> bool:
+    """A shelf that holds a scan (NIfTI or DICOM .zip) but no outlines and no athlete body yet."""
+    if (folder / SHAPES_FILE).is_file() or (folder / TS_OUT).is_dir():
+        return False
+    for n in names:                                    # outlines uploaded? (names only, no mask is read)
+        if _label_of(n) in known:
+            return False
+        if n.lower().endswith('.zip') and (folder / n).is_file():
+            with zipfile.ZipFile(folder / n) as z:
+                if any(_label_of(i.filename) in known for i in z.infolist()):
+                    return False
+    return bool(find_scan(folder, names, known) or dicom_zip(folder, names))
 
 
 def run_totalsegmentator(src: Path, out: Path, fast: bool) -> None:
@@ -335,8 +372,9 @@ class CtScanAdapter(Adapter):
     metrics: list[MetricConfig] = []
     suffixes = ('.nii', '.nii.gz', '.gz', '.zip')
     max_upload_mb = 200
-    intake_note = ('The CT scan as NIfTI (.nii.gz) plus TotalSegmentator\'s output folder as a .zip; or, with "run '
-                   'TotalSegmentator here" on a server with the optional CT install, only the scan (NIfTI or a DICOM .zip).')
+    intake_note = ('The CT scan as NIfTI (.nii.gz) plus TotalSegmentator\'s output folder as a .zip; or only the scan (NIfTI '
+                   'or a DICOM .zip): it is traced here when TotalSegmentator is installed, otherwise it is saved and waits '
+                   'for the imaging tools.')
     settings = [
         {'id': 'protocol', 'label': 'Scan region', 'type': 'select', 'default': 'abdomen_pelvis',
          'options': [{'value': v, 'label': lab} for v, lab in (('abdomen_pelvis', 'Abdomen and pelvis'),
@@ -347,12 +385,14 @@ class CtScanAdapter(Adapter):
          'options': [{'value': 'none', 'label': 'No contrast (unenhanced)'}, {'value': 'iv', 'label': 'IV contrast'},
                      {'value': 'unknown', 'label': 'Not known'}],
          'help': 'Contrast changes HU values and some organ volumes. The fatty-liver reference applies only without contrast.'},
-        {'id': 'segmentation', 'label': 'Segmentation', 'type': 'select', 'default': 'uploaded',
-         'options': [{'value': 'uploaded', 'label': 'Use the uploaded TotalSegmentator output'},
+        {'id': 'segmentation', 'label': 'Segmentation', 'type': 'select', 'default': 'auto',
+         'options': [{'value': 'auto', 'label': 'Uploaded outlines if there are any; otherwise trace here, or wait for the '
+                                                'imaging tools'},
+                     {'value': 'uploaded', 'label': 'Use the uploaded TotalSegmentator output'},
                      {'value': 'run_here', 'label': 'Run TotalSegmentator here (optional install; slow on CPU)'}],
          'help': 'TotalSegmentator "total" task, Apache-2.0. On a CPU the fast 3 mm mode is used.'},
     ]
-    default_params = {'protocol': 'abdomen_pelvis', 'contrast': 'unknown', 'segmentation': 'uploaded'}
+    default_params = {'protocol': 'abdomen_pelvis', 'contrast': 'unknown', 'segmentation': 'auto'}
     fixtures = [{'id': 'ct_synthetic_phantom', 'label': 'SYNTHETIC CT phantom (boxes, not anatomy)',
                  'note': 'A made-up 3-D image with box-shaped "organs" to check reading, volumes and shapes.',
                  'files': ['ct_scan/synthetic_ct.nii.gz', 'ct_scan/synthetic_segmentations.zip']}]
@@ -390,9 +430,12 @@ class CtScanAdapter(Adapter):
         masks = find_masks(folder, names, known)
         ran = False
         if not masks:
-            if params.get('segmentation') != 'run_here':
+            mode = params.get('segmentation', 'auto')
+            if mode == 'uploaded':
                 raise AdapterInputError('No TotalSegmentator output on this shelf. Upload its output folder as a .zip, or '
                                         'choose "Run TotalSegmentator here".')
+            if mode == 'auto' and (scan_name or dicom_zip(folder, names)) and not imaging_tools()['connected']:
+                raise WaitingForTools(WAITING_TEXT)
             src = folder / scan_name if scan_name else None
             dz = dicom_zip(folder, names)
             if src is None and dz:

@@ -11,7 +11,10 @@
    - the CT test panel (ANAT-002): numbers only from a reviewed result file. No CT images or masks.
    - evidence marks ON the body (owner 2026-12-19 22:59Z): each callout line drawn from a body part takes the colour and
      line pattern of its result's state, in the same colours as the legend badges. Owner 2026-12-20 02:50Z: no letters or
-     rings on the body ("too dense"), only the colour-coded lines. The results colours on the tissues themselves are unchanged. */
+     rings on the body ("too dense"), only the colour-coded lines. The results colours on the tissues themselves are unchanged.
+   - imaging-tools placeholder + sample body slot (owner 2026-12-20 03:50Z "combine both so when we find the placeholder,
+     we can add it"): a raw scan saved before TotalSegmentator is installed shows as "waiting for the imaging tools"; a
+     "Sample body" button stays disabled until a public, pre-traced CT is added to the slot (backend/atlas/ct_sample.py). */
 (() => {
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -93,13 +96,37 @@
   // ---- the athlete's own body from their CT scan (owner 2026-12-20: "the CT scans are used to make an athlete body and
   //      if not the original one is used"). Research only, not a diagnosis; a radiologist's review is recorded here.
   const DECISION = {agree: 'Agrees with the scan', corrections_needed: 'Corrections needed', not_reviewable: 'Could not be judged'};
+  // Which body is on the stage: the athlete's own scan (default when there is one), the sample body (a public CT, once
+  // one is added: owner 2026-12-20 03:50Z) or the reference body.
+  function mode() {
+    if (A.bodyMode === 'sample' && A.sample?.status === 'ready') return 'sample';
+    if (A.bodyMode === 'reference') return 'reference';
+    return A.scan?.status === 'scan' ? 'scan' : 'reference';
+  }
+  function switchHtml() {
+    const m = mode(), hasScan = A.scan?.status === 'scan', hasSample = A.sample?.status === 'ready';
+    const b = (id, label, on, ok, why) => `<button type="button" class="secondary-button small-btn${on ? ' active' : ''}" data-an-body="${id}" aria-pressed="${on}"${ok ? '' : ` disabled title="${esc(why)}"`}>${label}</button>`;
+    return `<div class="an-switch" role="group" aria-label="Which body">
+        ${b('scan', "Athlete's own scan", m === 'scan', hasScan, 'No traced CT scan for this athlete yet.')}
+        ${b('sample', 'Sample body', m === 'sample', hasSample, 'No sample CT body has been added yet.')}
+        ${b('reference', 'Reference body', m === 'reference', true, '')}</div>
+      ${m === 'sample' ? `<p class="an-warn"><strong>SAMPLE BODY, not this athlete.</strong> ${esc(A.sample.provenance.dataset)}, case ${esc(A.sample.provenance.case_id)} (${esc(A.sample.provenance.licence)}). ${esc(A.sample.provenance.attribution)}${A.sample.synthetic ? ' SYNTHETIC test image.' : ''}</p>` : ''}
+      ${hasSample ? '' : `<details><summary>Sample body: none added yet</summary><p class="helper">${esc(A.sample?.text || '')}</p><ul class="an-list">${(A.sample?.requirements || []).map(r => `<li><small>${esc(r)}</small></li>`).join('')}</ul></details>`}`;
+  }
+  function waitingHtml(list) {
+    if (!list?.length) return '';
+    return `<div class="eyebrow">WAITING FOR THE IMAGING TOOLS</div>
+      <ul class="an-list">${list.map(w => `<li><strong>${esc(w.label)}</strong><small>${esc(w.measurement_date || String(w.created_at).slice(0, 10))} · saved, not traced yet</small></li>`).join('')}</ul>
+      <p class="helper">${esc(A.scan.tools_text || '')}</p>`;
+  }
   function scanCard() {
     const sc = A.scan, box = $('an-scan'); if (!box) return;
     if (!sc || sc.status !== 'scan') {
-      box.innerHTML = `<div class="eyebrow">ATHLETE'S OWN BODY</div><p><strong>No CT scan.</strong> ${esc(sc?.text || '')}</p>`;
+      const msg = sc?.status === 'waiting' ? `<strong>${esc(sc.text)}</strong>` : `<strong>No CT scan.</strong> ${esc(sc?.text || '')}`;
+      box.innerHTML = `<div class="eyebrow">ATHLETE'S OWN BODY</div><p>${msg}</p>${sc ? waitingHtml(sc.waiting) : ''}${switchHtml()}`;
       return;
     }
-    const own = A.bodyMode !== 'reference';
+    const own = mode() === 'scan';
     const rows = sc.structures.map(x => `<tr><td>${esc(x.snomed || x.ts_label)}</td><td>${x.touches_border ? 'cut off by the scan edge' : `${n3(x.volume_ml)} mL`}</td>
       <td>${x.hu_mean != null ? `${n3(x.hu_mean)} HU` : '–'}</td><td>${x.body_region ? `<button type="button" class="link-button" data-an-region="${esc(x.body_region)}">${esc(x.body_region)}</button>` : 'not on the reference body'}</td></tr>`).join('');
     const signed = sc.signoff.length
@@ -109,10 +136,9 @@
       <p class="an-warn"><strong>${esc(sc.note)}</strong></p>
       ${sc.synthetic ? '<p class="an-warn"><strong>SYNTHETIC.</strong> A made-up phantom scan, not anatomy.</p>' : ''}
       <p class="helper">${esc(sc.label)} · ${esc(sc.date || 'no date')} · ${esc(sc.protocol || '')} · contrast: ${esc(sc.contrast || 'not known')} · ${sc.structures.length} structures</p>
-      <div class="an-switch" role="group" aria-label="Which body">
-        <button type="button" class="secondary-button small-btn${own ? ' active' : ''}" data-an-body="scan" aria-pressed="${own}">Athlete's own scan</button>
-        <button type="button" class="secondary-button small-btn${own ? '' : ' active'}" data-an-body="reference" aria-pressed="${!own}">Reference body</button></div>
+      ${switchHtml()}
       <p class="helper" id="an-scan-pick">${own ? 'Click a structure on the scan to see its results on the body.' : ''}</p>
+      ${waitingHtml(sc.waiting)}
       <details><summary>Every structure on the scan</summary><div class="table-scroll"><table class="metrics-table an-table"><thead><tr><th>Structure</th><th>Volume</th><th>Attenuation</th><th>3D body part</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="helper">Volumes from TotalSegmentator outlines (voxels x voxel size). Not compared with population ranges yet; compared with the athlete's own earlier scans in the P07 report.</p></details>
       <div class="eyebrow">RADIOLOGIST REVIEW</div>${signed}
@@ -124,16 +150,23 @@
         <button type="submit" class="secondary-button small-btn">Save review</button>
         <p class="helper">The app has no logins, so this records the name typed here; it is not a verified signature.</p></form></details>`;
   }
+  function source() {
+    const m = mode();
+    if (m === 'scan') return {key: A.scan.shelf_id, url: A.scan.shapes_url, what: "The athlete's scan"};
+    if (m === 'sample') return {key: 'sample', url: A.sample.shapes_url, what: 'The sample body'};
+    return null;
+  }
+  function stageBody() { if (source()) showScan(); else hideScan(); }
   async function showScan() {
-    const stage = $('bd-stage'); if (!stage || !A.scan || A.scan.status !== 'scan') return;
+    const stage = $('bd-stage'), src = source(); if (!stage || !src) return;
     let host = $('an-scan-host');
     if (!host) { host = document.createElement('div'); host.id = 'an-scan-host'; host.className = 'an-scan-host'; stage.append(host); }
     stage.classList.add('an-scan-on');
-    if (A.view && A.viewFor === A.scan.shelf_id) { A.view.resize(); return; }
-    A.view?.dispose(); A.view = null;
+    if (A.view && A.viewFor === src.key) { A.view.resize(); return; }
+    A.view?.dispose(); A.view = null; host.innerHTML = '';
     try {
       const mod = await import('./anat-scan.js');
-      const res = await fetch(A.scan.shapes_url, {cache: 'no-store'});
+      const res = await fetch(src.url, {cache: 'no-store'});
       if (!res.ok) throw new Error(`${res.status}`);
       const doc = await res.json();
       A.view = new mod.ScanView(host, u => {
@@ -141,10 +174,10 @@
         if (t) t.textContent = `${u.label.replace(/_/g, ' ')}${u.cut ? ' (cut off by the scan edge, no volume)' : ''}${u.region ? '' : ': not a part of the reference body'}`;
         if (u.region && body()?.athlete) window.AtlasBody3D.openWindow(body().athlete, u.region);
       });
-      A.viewFor = A.scan.shelf_id;
+      A.viewFor = src.key;
       A.view.load(doc);
     } catch (e) {
-      host.innerHTML = `<p class="helper an-scan-err">The athlete's scan could not be drawn (${esc(e.message)}). The reference body is shown.</p>`;
+      host.innerHTML = `<p class="helper an-scan-err">${src.what} could not be drawn (${esc(e.message)}). The reference body is shown.</p>`;
       stage.classList.remove('an-scan-on');
     }
   }
@@ -157,12 +190,12 @@
     if (id !== A.athlete) { A.view?.dispose(); A.view = null; A.viewFor = null; $('an-scan-host')?.remove(); $('bd-stage')?.classList.remove('an-scan-on'); }
     A.athlete = id; A.viewAthlete = id; A.evidence = null; A.scan = null;
     try {
-      const [scan, ev] = await Promise.all([get(`/body3d/athletes/${encodeURIComponent(id)}/scan`),
-        get(`/body3d/athletes/${encodeURIComponent(id)}/evidence-states`)]);
+      const [scan, ev, sample] = await Promise.all([get(`/body3d/athletes/${encodeURIComponent(id)}/scan`),
+        get(`/body3d/athletes/${encodeURIComponent(id)}/evidence-states`), A.sample ? A.sample : get('/body3d/ct/sample').catch(() => null)]);
       if (A.athlete !== id) return;
-      A.scan = scan;
+      A.scan = scan; A.sample = sample;
       scanCard();
-      if (scan.status === 'scan' && A.bodyMode !== 'reference') showScan(); else hideScan();
+      stageBody();
       A.evidence = ev.metrics;
       redrawMarks();
     } catch (e) { $('an-scan').innerHTML = `<p class="helper">Scan status could not be read (${esc(e.message)}).</p>`; }
@@ -244,7 +277,7 @@
     const reg = e.target.closest('[data-an-region]');
     if (reg && body()?.athlete) window.AtlasBody3D.openWindow(body().athlete, reg.dataset.anRegion);
     const which = e.target.closest('[data-an-body]');
-    if (which) { A.bodyMode = which.dataset.anBody; scanCard(); if (A.bodyMode === 'scan') showScan(); else hideScan(); }
+    if (which && !which.disabled) { A.bodyMode = which.dataset.anBody; scanCard(); stageBody(); }
   });
   document.addEventListener('submit', async e => {
     const form = e.target.closest?.('form.an-signoff'); if (!form || !A.enabled) return;

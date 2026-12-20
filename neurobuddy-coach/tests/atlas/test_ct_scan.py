@@ -96,7 +96,7 @@ def test_mask_from_another_scan_and_empty_segmentation_are_refused(tmp_path):
 def test_scan_only_needs_totalsegmentator(tmp_path, monkeypatch):
     d, _ = _copy(tmp_path)
     with pytest.raises(adapter_base.AdapterInputError, match='No TotalSegmentator output'):
-        ct_scan.ADAPTER.analyze(d, ['synthetic_ct.nii.gz'], ct_scan.ADAPTER.clean_params({}))
+        ct_scan.ADAPTER.analyze(d, ['synthetic_ct.nii.gz'], ct_scan.ADAPTER.clean_params({'segmentation': 'uploaded'}))
     monkeypatch.setattr(ct_scan.shutil, 'which', lambda _: None)
     with pytest.raises(adapter_base.AdapterInputError, match='not installed'):
         ct_scan.ADAPTER.analyze(d, ['synthetic_ct.nii.gz'], ct_scan.ADAPTER.clean_params({'segmentation': 'run_here'}))
@@ -153,6 +153,86 @@ def test_import_run_athlete_body_and_radiologist_review(tmp_path, monkeypatch):
 
 def test_front_end_switches_between_the_athletes_scan_and_the_reference_body():
     js = (ROOT / 'v2' / 'anat.js').read_text()
-    assert "import('./anat-scan.js')" in js and "data-an-body=\"reference\"" in js and 'signoff' in js
+    assert "import('./anat-scan.js')" in js and "b('reference', 'Reference body'" in js and 'signoff' in js
     scan = (ROOT / 'v2' / 'anat-scan.js').read_text()
     assert 'export class ScanView' in scan and "from './vendor/three-atlas.min.js'" in scan
+
+
+# ------------------------------------------------------------------ imaging-tools placeholder + sample body slot
+# (owner 2026-12-20 03:50Z: "combine both so when we find the placeholder, we can add it")
+def test_raw_scan_waits_for_the_imaging_tools(tmp_path, monkeypatch):
+    d, _ = _copy(tmp_path)
+    (d / 'synthetic_segmentations.zip').unlink()
+    known = set(__import__('backend.atlas.anat', fromlist=['x']).label_map()['rows'])
+    assert ct_scan.needs_tracing(d, ['synthetic_ct.nii.gz'], known)
+    monkeypatch.setattr(ct_scan.shutil, 'which', lambda _: None)
+    assert ct_scan.imaging_tools()['connected'] is False
+    with pytest.raises(ct_scan.WaitingForTools, match='waiting for the imaging tools'):
+        ct_scan.ADAPTER.analyze(d, ['synthetic_ct.nii.gz'], ct_scan.ADAPTER.clean_params({}))
+    with pytest.raises(adapter_base.AdapterInputError, match='No TotalSegmentator output'):
+        ct_scan.ADAPTER.analyze(d, ['synthetic_ct.nii.gz'], ct_scan.ADAPTER.clean_params({'segmentation': 'uploaded'}))
+    d2, names = _copy(tmp_path / 'b')
+    assert not ct_scan.needs_tracing(d2, names, known)          # outlines uploaded: nothing to wait for
+
+
+def test_waiting_scan_is_listed_and_sent_once_the_tools_are_connected(tmp_path, monkeypatch):
+    monkeypatch.setattr(ct_scan.shutil, 'which', lambda _: None)
+    cli = _client(tmp_path, monkeypatch, on=True)
+    a = _athlete(cli)
+    s = cli.post('/api/v3/shelves', json={'athlete_id': a['id'], 'pipeline_id': 'P07', 'module_id': 'ct_scan', 'role': 'baseline',
+                                          'protocol': 'abdomen_pelvis', 'label': 'CT raw'}).json()
+    raw = (FIX / 'synthetic_ct.nii.gz').read_bytes()
+    r = cli.post(f'/api/v3/shelves/{s["id"]}/files', files=[('uploads', ('synthetic_ct.nii.gz', raw, 'application/octet-stream'))])
+    assert r.status_code == 201, r.text
+    scan = cli.get(f'/api/v3/body3d/athletes/{a["id"]}/scan').json()
+    assert scan['status'] == 'waiting' and scan['waiting'][0]['id'] == s['id'] and scan['tools_connected'] is False
+    q = cli.get('/api/v3/body3d/ct/queue').json()
+    assert q['connected'] is False and [w['id'] for w in q['waiting']] == [s['id']]
+    assert cli.post('/api/v3/body3d/ct/queue/run').status_code == 409
+    job = cli.post('/api/v3/jobs', json={'mode': 'single', 'target_id': s['id'], 'pipeline_id': 'P07', 'module_id': 'ct_scan',
+                                         'params': {'contrast': 'none'}}).json()
+    done = wait(cli, f'/api/v3/jobs/{job["id"]}')
+    assert done['status'] == 'failed' and 'waiting for the imaging tools' in done['error']
+    # "connect" a stand-in TotalSegmentator that writes the phantom's outlines: the waiting scan is sent automatically
+    fake = tmp_path / 'bin' / 'TotalSegmentator'
+    fake.parent.mkdir()
+    fake.write_text('#!/usr/bin/env python3\nimport sys, zipfile, pathlib\nout = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])\n'
+                    f'out.mkdir(parents=True)\nz = zipfile.ZipFile({str(FIX / "synthetic_segmentations.zip")!r})\n'
+                    'for i in z.infolist():\n    (out / pathlib.Path(i.filename).name).write_bytes(z.read(i))\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(ct_scan.shutil, 'which', lambda n: str(fake) if n == 'TotalSegmentator' else None)
+    sent = cli.post('/api/v3/body3d/ct/queue/run').json()
+    assert sent['connected'] and sent['sent'][0]['shelf_id'] == s['id']
+    done = wait(cli, f'/api/v3/jobs/{sent["sent"][0]["job_id"]}')
+    assert done['status'] == 'completed', done.get('error')
+    scan = cli.get(f'/api/v3/body3d/athletes/{a["id"]}/scan').json()
+    assert scan['status'] == 'scan' and scan['waiting'] == []
+    assert {x['ts_label']: x['volume_ml'] for x in scan['structures']}['liver'] == 216.0
+    assert scan['contrast'] == 'none'                            # the coach's first settings were kept
+
+
+def test_sample_body_slot_starts_empty_and_takes_only_an_approved_open_scan(tmp_path, monkeypatch):
+    from backend.atlas import ct_sample
+    cli = _client(tmp_path, monkeypatch, on=True)
+    st = cli.get('/api/v3/body3d/ct/sample').json()
+    assert st['status'] == 'empty' and st['requirements'] and 'CC-BY-4.0' in st['allowed_licences']
+    assert cli.get('/api/v3/body3d/ct/sample/shapes').status_code == 404
+    z = zipfile.ZipFile(FIX / 'synthetic_segmentations.zip')
+    masks = {ct_scan._label_of(i.filename): z.read(i) for i in z.infolist() if ct_scan._label_of(i.filename)}
+    prov = {'dataset': 'SYNTHETIC phantom', 'case_id': 'box-1', 'url': 'https://example.org/phantom', 'licence': 'CC-BY-NC-4.0',
+            'attribution': 'made by scripts/make_ct_fixture.py', 'approved_by': 'test'}
+    storage = tmp_path / 'store'
+    with pytest.raises(ValueError, match='licence'):
+        ct_sample.put(storage, masks, None, prov)
+    with pytest.raises(ValueError, match='approved_by is missing'):
+        ct_sample.put(storage, masks, None, prov | {'licence': 'CC0-1.0', 'approved_by': ''})
+    st = ct_sample.put(storage, masks, None, prov | {'licence': 'CC0-1.0'}, synthetic=True)
+    assert st['status'] == 'ready' and st['synthetic']
+    assert {x['ts_label']: x['volume_ml'] for x in st['structures']}['spleen'] == 27.0
+    assert ct_sample.shapes_bytes(storage)
+
+
+def test_front_end_has_the_waiting_card_and_the_sample_body_button():
+    js = (ROOT / 'v2' / 'anat.js').read_text()
+    assert 'WAITING FOR THE IMAGING TOOLS' in js and "data-an-body=\"${id}\"" in js and "b('sample', 'Sample body'" in js
+    assert "/body3d/ct/sample" in js

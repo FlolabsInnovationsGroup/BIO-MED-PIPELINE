@@ -2847,7 +2847,9 @@ def install(app, base):
 
     # ANAT-002 / ANAT-004 additions to the 3D Analysis Buddy (owner 2026-12-19): OFF unless ATLAS_ANAT004=1 (anat_routes.py)
     from . import anat_routes
-    anat_routes.install(router, SimpleNamespace(database=database, must=must, body_reports=_body_reports, root=ROOT))
+    anat_routes.install(router, SimpleNamespace(database=database, must=must, body_reports=_body_reports, root=ROOT,
+        submit_job=lambda sid, params: create_job(JobBody(mode='single', target_id=sid, pipeline_id='P07', module_id='ct_scan',
+                                                          params=params), Response())))
 
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.
