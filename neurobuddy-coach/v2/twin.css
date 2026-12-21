@@ -57,3 +57,19 @@
   #view-body.tw-on>.tw-menu{grid-column:1;grid-row:auto;position:static;grid-template-columns:1fr 1fr}
   #view-body.tw-on>:not(.page-header):not(.tw-menu):not(dialog){grid-column:1}
   .tw-grid{grid-template-columns:1fr}.tw-side{max-height:none}}
+/* video beside the body (owner 2026-12-21 22:30Z) and the benchmark table */
+.tw-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:10px;margin-top:10px}
+.tw-pair .tw-stage{margin-top:0}
+.tw-video{position:relative;height:min(70vh,700px);min-height:460px;border:1px solid var(--outline);border-radius:12px;background:#03070f;overflow:hidden}
+.tw-video video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.tw-video canvas{position:absolute;inset:0;pointer-events:none}
+.tw-vnote{position:absolute;left:10px;right:10px;bottom:8px;margin:0;font-size:11px;color:var(--muted);background:rgba(6,18,36,.8);padding:6px 8px;border-radius:8px}
+.tw-bench{margin-top:14px}
+.tw-bench-table td small{display:block;color:var(--muted);font-size:10.5px;line-height:1.4;margin-top:2px}
+.tw-bench-table td{vertical-align:top}
+.tw-in{color:#86e0c9}
+.tw-out{color:#f3cb97}
+.tw-sources{margin-top:8px;font-size:11.5px;color:var(--muted)}
+.tw-sources ol{margin:6px 0 0;padding-left:18px}
+.tw-sources a{color:var(--accent)}
+@media (max-width:1400px){.tw-pair{grid-template-columns:1fr}.tw-video{min-height:300px;height:40vh}}

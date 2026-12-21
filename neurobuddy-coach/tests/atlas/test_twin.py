@@ -2,6 +2,7 @@
 read back from the SYNTHETIC MS01 generator, the angle conventions, bone rules, track finding, and the routes."""
 import importlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.atlas import gait, synthetic_p11 as sp, twin
+from backend.atlas import gait, synthetic_p11 as sp, twin, twin_bench
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -231,3 +232,110 @@ def test_page_loads_the_twin_after_the_body_and_stays_inert_without_the_switch()
     assert "api('/v3/twin/status')" in js and 'if (!s?.enabled) return;' in js
     rig = (ROOT / 'v2' / 'twin-rig.js').read_text()
     assert 'three-atlas' not in rig and 'document' not in rig                 # the rig file runs without three.js or a page
+
+
+# ------------------------------------------------------------------ benchmarks (owner 2026-12-21 22:30Z)
+
+
+@pytest.mark.parametrize('value, bench, want_value, want_text', [
+    (175.0, {'kind': 'mean_sd', 'mean': 166.8, 'sd': 10.7}, 8.2, 'within 1 SD'),
+    (190.0, {'kind': 'mean_sd', 'mean': 166.8, 'sd': 10.7}, 23.2, 'more than 2 SD above'),
+    (24.0, {'kind': 'range', 'low': 30.0, 'high': 40.0}, -6.0, '6.0 below the range'),
+    (35.0, {'kind': 'range', 'low': 30.0, 'high': 40.0}, 0.0, 'inside the range'),
+    (43.5, {'kind': 'range', 'low': 30.0, 'high': 40.0}, 3.5, '3.5 above the range'),
+    (70.3, {'kind': 'at_least', 'line': 90.0}, -19.7, '19.7 short of the line'),
+    (95.0, {'kind': 'at_least', 'line': 90.0}, 5.0, 'past the line'),
+    (12.0, {'kind': 'none'}, None, 'no published ideal'),
+])
+def test_distance_from_the_benchmark_known_answers(value, bench, want_value, want_text):
+    d = twin_bench.distance(value, bench)
+    assert d['value'] == (pytest.approx(want_value) if want_value is not None else None)
+    assert want_text in d['text']
+
+
+def test_benchmarks_read_back_the_synthetic_stories(tmp_path):
+    """Cycling: saddle raised before session 5 -> knee at the bottom 24 deg, below the 30-40 deg pedalling range;
+    lifting: the squat depth line is 90 deg; running: the published cohort values are exactly P03's."""
+    def bench(pid, k, sport):
+        p = tmp_path / f'{pid}-{k}.csv'
+        p.write_text(sp.multi_pose_csv(pid, k))
+        track, _ = twin.find_track(tmp_path, [p.name])
+        b = twin_bench.benchmarks(track, sport, twin.motion(track, sport))
+        p.unlink()
+        return {r['key']: r for r in b['rows']}, b
+    cyc1, _ = bench('MS01cyc', 1, 'cycling')
+    cyc5, b = bench('MS01cyc', 5, 'cycling')
+    assert cyc1['knee_bdc']['distance']['value'] == 0.0
+    assert cyc5['knee_bdc']['value'] == pytest.approx(sp.MULTI['MS01cyc']['bdc'][4], abs=2.5)
+    assert cyc5['knee_bdc']['distance']['value'] < 0 and 'below the range' in cyc5['knee_bdc']['distance']['text']
+    assert {'ferrer_roca', 'holmes', 'bini'} <= set(b['sources']) and all(s['short'] for s in b['sources'].values())
+    assert cyc5['knee_tdc']['compared'] is False
+    lift, _ = bench('MS01lift', 1, 'weightlifting')
+    assert lift['thigh_depth']['value'] == pytest.approx(0.6 * sp.MULTI['MS01lift']['depth'][0], abs=1.5)
+    assert lift['thigh_depth']['distance']['value'] == pytest.approx(lift['thigh_depth']['value'] - 90, abs=0.01)
+    assert lift['knee_max']['compared'] is False                          # no single ideal for training
+    run, b = bench('MS01run', 1, 'running')
+    assert run['cadence_spm']['benchmark']['mean'] == gait.LITERATURE['cadence_spm'][0] == 166.8
+    assert run['cadence_spm']['compared'] is True                         # SR01 runs at 11 km/h, inside 9-13
+    assert run['vertical_osc_pct_leg']['compared'] is False               # no comparable number published
+    swim, b = bench('MS01swim', 1, 'swimming')
+    assert swim['stroke_rate']['compared'] is False and 'single ideal' in b['note']
+
+
+def test_running_outside_the_cohort_speed_is_not_compared(tmp_path):
+    p = tmp_path / 'run.csv'
+    p.write_text(sp.multi_pose_csv('MS01run', 1))
+    track, _ = twin.find_track(tmp_path, [p.name])
+    track['meta'] = {**track['meta'], 'speed_kmh': '16'}               # the cohort ran 10-12 km/h
+    rows = {r['key']: r for r in twin_bench.benchmarks(track, 'running')['rows']}
+    assert rows['cadence_spm']['compared'] is False and '16 km/h' in rows['cadence_spm']['distance']['text']
+
+
+def test_reference_footage_column_known_answer():
+    rows = [{'key': 'cadence_spm', 'value': 180.0}, {'key': 'trunk_lean_deg', 'value': 6.0}]
+    refs = [{'label': 'A', 'values': {'cadence_spm': 170.0, 'trunk_lean_deg': 5.9}},
+            {'label': 'B', 'values': {'cadence_spm': 172.0}}]
+    out = {r['key']: r['reference'] for r in twin_bench.with_reference(rows, refs)}
+    assert out['cadence_spm']['mean'] == 171.0 and out['cadence_spm']['n'] == 2
+    assert out['cadence_spm']['z'] == pytest.approx((180 - 171) / 2.0)             # SD 1.41 floored at gait's 2.0
+    assert 'outside' in out['cadence_spm']['text']
+    assert out['trunk_lean_deg']['z'] is None and out['trunk_lean_deg']['n'] == 1
+
+
+def test_motion_carries_the_pose_and_the_video_clock(tmp_path):
+    m = _motion(tmp_path, 'MS01lift', 1, 'weightlifting')
+    pts = m['frames']['points']
+    assert set(pts) == set(twin.POINTS) and all(len(v) == m['n_frames'] for v in pts.values())
+    assert m['video_t0'] == 0.0 and m['coords']['width'] == 1280.0 and m['coords']['height'] == 720.0
+
+
+def test_routes_serve_the_video_and_the_benchmarks(tmp_path, monkeypatch):
+    cli = _client(tmp_path, monkeypatch, on=True)
+    team = cli.post('/api/v3/teams', json={'name': 'Twin team'}).json()['id']
+    ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'Synthetic MS01'}).json()['id']
+
+    def shelf(role, label, files, module='gait', protocol='treadmill'):
+        sh = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P03', 'module_id': module, 'role': role,
+                                               'protocol': protocol, 'label': label}).json()
+        r = cli.post(f'/api/v3/shelves/{sh["id"]}/files', files=[('uploads', (n, d, 'application/octet-stream')) for n, d in files])
+        assert r.status_code == 201, r.text
+        return sh['id']
+    run = shelf('baseline', 'run 1', [('run1.csv', sp.multi_pose_csv('MS01run', 1).encode())])
+    shelf('reference', 'ref A', [('run4.csv', sp.multi_pose_csv('MS01run', 4).encode())])
+    shelf('reference', 'ref B', [('run5.csv', sp.multi_pose_csv('MS01run', 5).encode())])
+    m = cli.get(f'/api/v3/twin/shelves/{run}/motion').json()
+    rows = {r['key']: r for r in m['benchmarks']['rows']}
+    assert rows['cadence_spm']['reference']['n'] == 2 and rows['cadence_spm']['benchmark']['mean'] == 166.8
+    assert m['video']['available'] is False and 'pose file only' in m['video']['note']
+    assert cli.get(f'/api/v3/twin/shelves/{run}/video').status_code == 404
+    # a video file on a shelf is served (byte ranges, so the page can seek)
+    vid = tmp_path / 'clip.webm'
+    if subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x48:d=5', '-r', '10',
+                       '-c:v', 'libvpx', str(vid)], capture_output=True).returncode != 0:
+        pytest.skip('ffmpeg with libvpx not available')
+    lift = shelf('baseline', 'lift', [('lift.webm', vid.read_bytes()), ('lift.csv', sp.multi_pose_csv('MS01lift', 1).encode())],
+                 module='lifting', protocol='back_squat')
+    m = cli.get(f'/api/v3/twin/shelves/{lift}/motion').json()
+    assert m['video']['available'] is True and m['video']['overlay'] is False      # pose came from the CSV
+    r = cli.get(m['video']['url'], headers={'Range': 'bytes=0-9'})
+    assert r.status_code == 206 and len(r.content) == 10 and r.headers['content-type'] == 'video/webm'

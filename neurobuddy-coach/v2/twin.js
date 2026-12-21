@@ -9,6 +9,11 @@
    so the prediction box says "not available yet". Body settings: Regular Model (this body, default) and CT scan
    (the athlete's own bones moving is planned, not built: shown, disabled, with the reason).
 
+   Owner 22:30Z: the athlete's video sits beside the body, in step with it (the video is the clock while playing; with
+   no video, e.g. a pose file, the tracked pose is drawn instead), and a benchmark table shows how far each measure is
+   from a published value or range, with its source (backend/atlas/twin_bench.py); "no single ideal" where research
+   has none.
+
    Nothing is measured here. Segment angles, joint angles, ranges and limits come from the server (backend/atlas/twin.py,
    known-answer tested); v2/twin-rig.js only turns the body's parts to those angles. */
 import {
@@ -165,7 +170,14 @@ function injectShell() {
     </aside>
     <section class="panel tw-centre">
       <div class="tw-head"><div><h2 id="tw-title">Digital twin</h2><p class="helper tw-tight" id="tw-sub">Pick a recording to replay it on the body.</p></div><span class="tw-synth" id="tw-synth" hidden>SYNTHETIC</span></div>
-      <div class="tw-stage" id="tw-stage"><p class="tw-msg" id="tw-msg">The body loads when the digital twin is opened.</p></div>
+      <div class="tw-pair">
+        <div class="tw-video" id="tw-video" aria-label="The athlete's video, kept in step with the body">
+          <video id="tw-vid" muted playsinline preload="auto" hidden></video>
+          <canvas id="tw-pose" aria-hidden="true"></canvas>
+          <p class="tw-vnote" id="tw-vnote">The athlete's video appears here, in step with the body.</p>
+        </div>
+        <div class="tw-stage" id="tw-stage"><p class="tw-msg" id="tw-msg">The body loads when the digital twin is opened.</p></div>
+      </div>
       <div class="tw-transport">
         <button type="button" class="secondary-button small-btn" id="tw-play" disabled>▶ Play</button>
         <input type="range" id="tw-scrub" min="0" max="1" step="0.001" value="0" disabled aria-label="Time in the recording">
@@ -173,6 +185,8 @@ function injectShell() {
         <label class="tw-speed">Speed <select id="tw-speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1">1×</option></select></label>
         <span class="tw-views" role="group" aria-label="Camera"><button type="button" class="secondary-button small-btn" data-twview="side">Side</button><button type="button" class="secondary-button small-btn" data-twview="front">Front</button><button type="button" class="secondary-button small-btn" data-twview="three-quarter">¾</button></span>
       </div>
+      <section class="tw-bench" aria-labelledby="tw-bench-h"><div class="eyebrow" id="tw-bench-h">BENCHMARKS: HOW FAR FROM THE PUBLISHED VALUES</div>
+        <div id="tw-bench"><p class="helper tw-tight">Shown when a recording is opened.</p></div></section>
       <p class="helper tw-attrib">Body: Human Atlas (BodyParts3D 4.0, CC BY 4.0, DBCLS; viewer look from Human Atlas, MIT), the same body as the 3D body view. The body is cut into 12 moving segments; bones move whole, soft tissue bends at the joints.</p>
     </section>
     <aside class="panel tw-side">
@@ -192,8 +206,11 @@ function injectShell() {
   $('tw-athlete').addEventListener('change', e => safe(() => openAthlete(e.target.value)));
   $('tw-recs').addEventListener('click', e => { const b = e.target.closest('[data-shelf]'); if (b && !b.disabled) safe(() => openRecording(b.dataset.shelf)); });
   $('tw-play').addEventListener('click', () => setPlaying(!T.playing));
-  $('tw-scrub').addEventListener('input', e => { setPlaying(false); T.t = Number(e.target.value); draw(); });
-  $('tw-speed').addEventListener('change', e => { T.speed = Number(e.target.value) || 1; remember(); });
+  $('tw-scrub').addEventListener('input', e => { setPlaying(false); T.t = Number(e.target.value); seekVideo(); draw(); });
+  $('tw-speed').addEventListener('change', e => { T.speed = Number(e.target.value) || 1; $('tw-vid').playbackRate = T.speed; remember(); });
+  $('tw-vid').addEventListener('loadedmetadata', () => { seekVideo(); T.shownFrame = -1; draw(); });
+  $('tw-vid').addEventListener('seeked', () => { T.shownFrame = -1; draw(); });
+  new ResizeObserver(() => { T.shownFrame = -1; draw(); }).observe($('tw-video'));
   main.addEventListener('click', e => {
     const v = e.target.closest('[data-twview]'); if (v && T.view) T.view.fit(v.dataset.twview, T.motion?.placement === 'prone');
     const l = e.target.closest('[data-twlook]'); if (l) setLook(l.dataset.twlook);
@@ -268,8 +285,9 @@ async function loadBody() {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     if (!T.view.onScreen || !$('view-body').classList.contains('tw-twin')) return;
     if (T.playing && T.motion) {
-      const end = T.motion.frames.t.at(-1) || 0;
-      T.t += dt * T.speed; if (T.t > end) T.t = 0;
+      const end = T.motion.frames.t.at(-1) || 0, vt = videoClock();
+      if (vt !== null && !$('tw-vid').paused) T.t = vt; else T.t += dt * T.speed;
+      if (T.t > end || T.t < 0) { T.t = 0; seekVideo(); }
       draw();
     }
     T.view.render();
@@ -285,6 +303,10 @@ function setLook(k) {
 function setPlaying(on) {
   T.playing = !!on && !!T.motion;
   const b = $('tw-play'); if (b) b.textContent = T.playing ? '⏸ Pause' : '▶ Play';
+  const vid = $('tw-vid');
+  if (vid && T.useVideo) {
+    if (T.playing) { seekVideo(); vid.playbackRate = T.speed; vid.play().catch(() => {}); } else vid.pause();
+  }
 }
 
 async function openRecording(shelfId) {
@@ -303,7 +325,82 @@ async function openRecording(shelfId) {
   $('tw-synth').hidden = !m.synthetic;
   $('tw-limits').innerHTML = m.limits.map(x => `<li>${esc(x)}</li>`).join('');
   T.view.fit('three-quarter', m.placement === 'prone');
-  draw(); setPlaying(true);
+  showBench(m.benchmarks);
+  setupVideo(m);
+  T.shownFrame = -1; draw(); setPlaying(true);
+}
+
+// ------------------------------------------------------------------ the athlete's video (or the tracked pose) beside the body
+const BONES = [['left_shoulder', 'right_shoulder'], ['left_hip', 'right_hip'], ['left_shoulder', 'left_hip'], ['right_shoulder', 'right_hip'],
+  ...['left', 'right'].flatMap(s => [[`${s}_shoulder`, `${s}_elbow`], [`${s}_elbow`, `${s}_wrist`], [`${s}_hip`, `${s}_knee`],
+    [`${s}_knee`, `${s}_ankle`], [`${s}_ankle`, `${s}_heel`], [`${s}_heel`, `${s}_foot_index`], [`${s}_ankle`, `${s}_foot_index`]]),
+  ['left_ear', 'right_ear'], ['nose', 'left_ear'], ['nose', 'right_ear']];
+function setupVideo(m) {
+  const vid = $('tw-vid'), v = m.video || {};
+  T.useVideo = !!v.available;
+  $('tw-vnote').textContent = v.note || '';
+  $('tw-vnote').hidden = !v.note;
+  vid.hidden = !T.useVideo;
+  if (T.useVideo) {
+    if (vid.dataset.src !== v.url) { vid.src = v.url; vid.dataset.src = v.url; }
+    vid.playbackRate = T.speed;
+  } else { vid.removeAttribute('src'); vid.dataset.src = ''; vid.load(); }
+  // with no video, fit the drawing to the whole clip's pose
+  const xs = [], ys = [];
+  for (const pts of Object.values(m.frames.points)) for (const p of pts) if (p) { xs.push(p[0]); ys.push(p[1]); }
+  T.poseBox = xs.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : null;
+}
+function videoClock() {                       // while playing with a video, the video is the clock
+  const vid = $('tw-vid'), m = T.motion; if (!T.useVideo || !m || vid.readyState < 2) return null;
+  return vid.currentTime - m.video_t0;
+}
+function seekVideo() {
+  const vid = $('tw-vid'), m = T.motion; if (!T.useVideo || !m || vid.readyState < 1) return;
+  const want = m.video_t0 + T.t;
+  if (Math.abs(vid.currentTime - want) > 0.04) vid.currentTime = want;
+}
+function drawPose(k) {
+  const c = $('tw-pose'), host = $('tw-video'), m = T.motion; if (!c || !m) return;
+  const W = host.clientWidth, H = host.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; c.style.width = W + 'px'; c.style.height = H + 'px'; }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const P = m.frames.points; let map;
+  const vid = $('tw-vid');
+  if (T.useVideo && m.video?.overlay && vid.videoWidth) {           // over the video: its contained box, in track pixels
+    const s = Math.min(W / vid.videoWidth, H / vid.videoHeight), vw = vid.videoWidth * s, vh = vid.videoHeight * s;
+    const k2 = vw / (m.coords.width || vid.videoWidth);
+    map = p => [(W - vw) / 2 + p[0] * k2, (H - vh) / 2 + p[1] * k2];
+  } else if (!T.useVideo && T.poseBox) {                              // on its own: fitted to the clip
+    const [x0, y0, x1, y1] = T.poseBox, s = Math.min((W - 40) / Math.max(1, x1 - x0), (H - 40) / Math.max(1, y1 - y0));
+    map = p => [W / 2 + (p[0] - (x0 + x1) / 2) * s, H / 2 + (p[1] - (y0 + y1) / 2) * s];
+  } else return;
+  g.lineWidth = 3; g.lineCap = 'round';
+  for (const [a, b] of BONES) {
+    const pa = P[a]?.[k], pb = P[b]?.[k]; if (!pa || !pb) continue;
+    g.strokeStyle = a.startsWith('left') || b.startsWith('left') ? '#45dac5' : a.startsWith('right') || b.startsWith('right') ? '#ffb86b' : '#e8ecf5';
+    const [x1, y1] = map(pa), [x2, y2] = map(pb); g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  }
+  g.fillStyle = '#ffffff';
+  for (const pts of Object.values(P)) { const p = pts[k]; if (!p) continue; const [x, y] = map(p); g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); }
+}
+
+// ------------------------------------------------------------------ benchmarks (numbers and sources from the server)
+const fmt = v => v === null || v === undefined ? '–' : Number(v.toFixed(1)).toString();
+function showBench(b) {
+  if (!b || !b.rows?.length) { $('tw-bench').innerHTML = `<p class="helper tw-tight">${esc(b?.note || 'No benchmark for this recording.')}</p>`; return; }
+  const anyRef = b.rows.some(r => r.reference);
+  const src = Object.entries(b.sources || {});
+  $('tw-bench').innerHTML = `<p class="helper tw-tight">${esc(b.note)}</p>
+    <div class="table-scroll"><table class="img-table tw-table tw-bench-table"><thead><tr><th>Measure</th><th>This clip</th><th>Benchmark</th><th>How far</th>${anyRef ? '<th>Coach\'s reference footage</th>' : ''}</tr></thead><tbody>${
+    b.rows.map(r => {
+      const pos = !r.compared ? 'tw-na' : r.distance.value === 0 || (r.distance.z !== null && Math.abs(r.distance.z) <= 1) || (r.benchmark.kind === 'at_least' && r.distance.value >= 0) ? 'tw-in' : 'tw-out';
+      const ref = r.reference ? `${fmt(r.reference.mean)}${r.reference.sd !== null ? ' ± ' + fmt(r.reference.sd) : ''} (${r.reference.n} clip${r.reference.n > 1 ? 's' : ''})<small>${esc(r.reference.text)}${r.reference.z !== null ? `, z ${r.reference.z > 0 ? '+' : ''}${fmt(r.reference.z)}` : ''}</small>` : '–';
+      return `<tr><td>${esc(r.label)}<small>${esc(r.says)}${r.sources.length ? ' (' + r.sources.map(x => esc(b.sources?.[x]?.short || x)).join(', ') + ')' : ''}</small></td>
+        <td>${r.value === null ? '<span class="tw-na">not measured</span>' : `${fmt(r.value)} ${esc(r.unit)}`}</td>
+        <td>${esc(r.benchmark.text)}${r.benchmark.group ? `<small>${esc(r.benchmark.group)}</small>` : ''}</td>
+        <td class="${pos}">${esc(r.distance.text)}</td>${anyRef ? `<td>${ref}</td>` : ''}</tr>`;
+    }).join('')}</tbody></table></div>
+    ${src.length ? `<details class="tw-sources"><summary>Sources (${src.length})</summary><ol>${src.map(([k, x]) => `<li><strong>${esc(x.short)}</strong>: ${esc(x.cite)}${x.url ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener">link</a>` : ''}</li>`).join('')}</ol></details>` : ''}`;
 }
 
 function draw() {
@@ -316,8 +413,9 @@ function draw() {
   T.view.set(P, T.names, T.offsets[i] + (T.offsets[j] - T.offsets[i]) * u);
   $('tw-scrub').value = String(T.t); $('tw-time').textContent = `${T.t.toFixed(2)} s`;
   const k = u < 0.5 ? i : j;
-  if (k === T.shownFrame && m === T.shownMotion) return;      // the table changes only when the frame does
+  if (k === T.shownFrame && m === T.shownMotion) return;      // the table and pose change only when the frame does
   T.shownFrame = k; T.shownMotion = m;
+  drawPose(k);
   $('tw-joints').innerHTML = `<table class="img-table tw-table"><thead><tr><th>Joint</th><th>Now</th><th>Range in clip</th></tr></thead><tbody>${
     Object.entries(m.joint_ranges).map(([key, r]) => {
       const v = f.joints[key][k];

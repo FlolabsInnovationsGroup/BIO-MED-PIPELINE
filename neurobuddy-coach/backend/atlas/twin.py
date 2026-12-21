@@ -64,6 +64,10 @@ SEGMENTS = {
                               ('forearm', 'upperarm', 'elbow', 'wrist'))},
 }
 
+POINTS = ('nose', 'left_ear', 'right_ear', 'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow', 'left_wrist',
+          'right_wrist', 'left_hip', 'right_hip', 'left_knee', 'right_knee', 'left_ankle', 'right_ankle', 'left_heel',
+          'right_heel', 'left_foot_index', 'right_foot_index')
+
 # Joint centres of the Human Atlas body in its own metres (left side; the right side is the mirror, x -> -x)
 REST_JOINTS = {
     'hip_mid': (0.0, 0.885, -0.015), 'shoulder_mid': (0.0, 1.385, -0.025), 'neck': (0.0, 1.45, -0.045), 'ear_mid': (0.0, 1.587, -0.015), 'head_top': (0.0, 1.72, 0.0),
@@ -355,12 +359,29 @@ def motion(track: dict, sport: str) -> dict:
               'joints': {k: r(v) for k, v in jt.items()}}
     if lift is not None:
         frames['lift'] = [None if not np.isfinite(v) else round(float(v), 4) for v in lift]
+    # the tracked landmarks themselves (smoothed, on the same clock), so the page can draw the pose over the video or,
+    # with no video, on its own beside the body
+    frames['points'] = {k: [None if not np.isfinite(p).all() else [round(float(p[0]), 1), round(float(p[1]), 1)] for p in seg[k]]
+                        for k in POINTS}
     meta = track.get('meta') or {}
+    video = track.get('video') if isinstance(track.get('video'), dict) else {}
+    coord_w = _num(video.get('resized_width')) or _num(meta.get('frame_width')) or _num(video.get('width'))
+    coord_h = (_num(video.get('height')) * coord_w / _num(video.get('width'))) if (coord_w and _num(video.get('width'))
+                                                                                   and _num(video.get('height'))) else _num(meta.get('frame_height'))
     return {'engine_version': ENGINE_VERSION, 'sport': sport, 'sport_label': SPORT_LABEL[sport], 'placement': PLACEMENT[sport],
             'fps': round(fps, 3), 'source_fps': round(float(track['fps']), 3), 'n_frames': len(tu),
             'duration_s': round(float(tu[-1] - tu[0]), 3), 'facing': 'right' if d > 0 else 'left',
             'coverage': coverage, 'assumed': assumed, 'joint_ranges': ranges, 'frames': frames, 'limits': limits(sport),
-            'synthetic': str(meta.get('synthetic', '')).lower() == 'true'}
+            'synthetic': str(meta.get('synthetic', '')).lower() == 'true',
+            'video_t0': round(float(tu[0]), 4), 'coords': {'width': coord_w, 'height': coord_h}}
+
+
+def _num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
 
 
 def limits(sport: str) -> list[str]:
