@@ -1,4 +1,4 @@
-/* Human Performance Intelligence header + buddy buttons + Scheduling Buddy calendar + Health Flo (owner 2026-12-15). */
+/* Athletic Performance Intelligence header + buddy buttons + Scheduling Buddy calendar + Health Flo (owner 2026-12-15). */
 .buddy-bar{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:14px;margin:-40px calc(-1 * clamp(18px,3.5vw,58px)) 26px;padding:10px clamp(18px,3.5vw,58px);background:#0d1426ee;backdrop-filter:blur(6px);border-bottom:1px solid var(--outline)}
 .buddy-brand{display:flex;align-items:center;gap:9px;min-width:0}
 .buddy-brand strong{display:block;font-size:13px;white-space:nowrap}

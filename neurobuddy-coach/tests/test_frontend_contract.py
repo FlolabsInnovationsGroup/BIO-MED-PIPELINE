@@ -101,7 +101,7 @@ def test_protocol_button_moved_to_the_scheduling_buddy():
     script = (ROOT / 'v2' / 'atlas.js').read_text(encoding='utf-8')
     sched = (ROOT / 'v2' / 'schedule.js').read_text(encoding='utf-8')
     assert 'ai-protocol' not in page and 'Create ideal training protocol' not in page and "'/v3/ai/protocol/'" not in script
-    assert '<title>Human Performance Intelligence</title>' in page and 'id="entry-title">Human Performance Intelligence<' in page
+    assert '<title>Athletic Performance Intelligence</title>' in page and 'id="entry-title">Athletic Performance Intelligence<' in page
     for buddy in ('biomed', 'body', 'schedule', 'health'):
         assert f'data-buddy="{buddy}"' in page
     for label in ('Team Input and Bio-Med Center', '3D Analysis Buddy', 'Scheduling Buddy', 'Health Flo'):

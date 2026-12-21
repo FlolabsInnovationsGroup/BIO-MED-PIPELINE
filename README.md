@@ -1,4 +1,4 @@
-# Human Performance Intelligence (Bio-Med Pipeline Atlas)
+# Athletic Performance Intelligence (Bio-Med Pipeline Atlas)
 
 One app where a coach brings in everything measured about an athlete, compares each new test with that athlete's own
 baselines, and gets plain-English explanations on top. The numbers are always computed in code. The AI (Claude) only
