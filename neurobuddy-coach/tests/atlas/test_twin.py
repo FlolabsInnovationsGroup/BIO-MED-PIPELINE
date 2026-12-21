@@ -1,0 +1,233 @@
+"""Digital twin (owner 2026-12-21 21:11Z): the switch (off = nothing installed), known-answer segment and joint angles
+read back from the SYNTHETIC MS01 generator, the angle conventions, bone rules, track finding, and the routes."""
+import importlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.atlas import gait, synthetic_p11 as sp, twin
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _motion(tmp_path, pid, k, sport):
+    p = tmp_path / f'{pid}-{k}.csv'
+    p.write_text(sp.multi_pose_csv(pid, k))
+    track, why = twin.find_track(tmp_path, [p.name])
+    assert track is not None, why
+    m = twin.motion(track, sport)
+    p.unlink()
+    return m
+
+
+def _arr(xs):
+    return np.array([np.nan if x is None else x for x in xs], float)
+
+
+# ------------------------------------------------------------------ conventions
+def test_rest_angles_follow_the_convention():
+    """Limbs from straight down, torso and head from straight up, forward (+z, the way the body faces) positive."""
+    seg = twin.rig()['segments']
+    assert set(seg) == set(twin.SEGMENTS) and len(seg) == 12
+    # the Human Atlas body stands nearly straight: every rest angle within 6 degrees of its axis, the foot at ~90 (forward)
+    for name, g in seg.items():
+        want = 90 if g['kind'] == 'foot' else 0
+        assert abs(g['rest_deg'] - want) < 6, (name, g['rest_deg'])
+    assert -seg['thigh_r']['pivot'][0] == seg['thigh_l']['pivot'][0] > 0          # left = +x, right mirrors
+    assert seg['shank_l']['parent'] == 'thigh_l' and seg['torso']['parent'] is None
+
+
+@pytest.mark.parametrize('vec, way, d, want', [
+    ((0.0, 1.0), 'down', 1, 0.0),              # image y points down: a limb hanging straight down
+    ((1.0, 1.0), 'down', 1, 45.0),             # distal end forward of the joint (athlete faces +x in the video)
+    ((1.0, 1.0), 'down', -1, -45.0),           # same picture, athlete faces the other way: now it is backward
+    ((1.0, -1.0), 'up', 1, 45.0),              # torso leaning forward
+    ((0.0, -1.0), 'up', 1, 0.0),
+])
+def test_segment_angle_known_answers(vec, way, d, want):
+    assert twin.segment_angle(np.array([vec]), d, way)[0] == pytest.approx(want)
+
+
+def test_joint_angles_known_answers():
+    one = {k: np.array([0.0]) for k in twin.SEGMENTS}
+    one.update(torso=np.array([30.0]), thigh_l=np.array([70.0]), shank_l=np.array([-40.0]), foot_l=np.array([80.0]),
+               upperarm_l=np.array([-50.0]), forearm_l=np.array([150.0]))
+    j = {k: float(v[0]) for k, v in twin.joints(one).items()}
+    assert j['trunk'] == 30 and j['hip_l'] == 100 and j['knee_l'] == 110          # hip = thigh + torso; knee = thigh - shank
+    assert j['ankle_l'] == pytest.approx(30)                                       # foot - shank - 90
+    assert j['shoulder_l'] == -20 and j['elbow_l'] == pytest.approx(160)           # |150 - (-50)| wrapped = 160
+    assert j['knee_r'] == 0 and j['hip_r'] == 30
+    swim = {k: float(v[0]) for k, v in twin.joints({**one, 'torso': np.array([90.0]), 'upperarm_l': np.array([-120.0])}, 'swimming').items()}
+    assert swim['shoulder_l'] == pytest.approx(330)                               # 0..360 round the shoulder
+    assert 'round the shoulder' in twin.joint_label('shoulder_l', 'swimming')
+
+
+@pytest.mark.parametrize('name, want', [
+    ('Left femur', 'thigh'), ('Right patella', 'thigh'), ('Left tibia', 'shank'), ('Right fibula', 'shank'),
+    ('Left tibialis anterior', None), ('Right fibularis longus', None), ('Left iliotibial tract', None),
+    ('Proximal phalanx of right big toe', 'foot'), ('Left talus', 'foot'), ('Right humerus', 'upperarm'),
+    ('Left radius', 'forearm'), ('Middle phalanx of left ring finger', 'forearm'), ('Occipital bone', 'head'),
+    ('Left upper central secondary incisor tooth', 'head'), ('Third lumbar vertebra', None), ('Right seventh rib', None),
+])
+def test_bone_rules_use_whole_words(name, want):
+    """Muscles filed under the skeletal system (tibialis, fibularis, iliotibial tract) must not move as bones."""
+    assert twin.bone_segment(name) == want
+
+
+# ------------------------------------------------------------------ known answers from the SYNTHETIC generator
+@pytest.mark.parametrize('k', [1, 5])
+def test_lifting_angles_known_answer(tmp_path, k):
+    """Generator: knee flexion s*depth with the shank at 0.4 of it and the thigh at -0.6 (image convention), trunk lean
+    s*38 (sessions 1-4) or s*33 (session 5); s runs 0..1..0 every 4 s."""
+    m = _motion(tmp_path, 'MS01lift', k, 'weightlifting')
+    depth = sp.MULTI['MS01lift']['depth'][k - 1]
+    a, j = m['frames']['angles'], m['frames']['joints']
+    assert np.nanmax(_arr(a['thigh_l'])) == pytest.approx(0.6 * depth, abs=1.5)
+    assert np.nanmin(_arr(a['shank_l'])) == pytest.approx(-0.4 * depth, abs=1.5)
+    assert np.nanmax(_arr(a['torso'])) == pytest.approx(38.0 if k < 5 else 33.0, abs=1.0)
+    assert np.nanmax(_arr(j['knee_l'])) == pytest.approx(depth, abs=2.5)            # same as P03's vid.lift_knee_max_deg
+    assert m['joint_ranges']['knee_l']['max'] == pytest.approx(depth, abs=2.5)
+    assert m['placement'] == 'ground' and m['synthetic'] is True and m['facing'] == 'right'
+
+
+def test_cycling_angles_known_answer(tmp_path):
+    """Generator: trunk fixed at 45 degrees; knee most extended at the bottom = the session's bottom-dead-centre flexion."""
+    for k in (1, 5):
+        m = _motion(tmp_path, 'MS01cyc', k, 'cycling')
+        assert np.nanmedian(_arr(m['frames']['angles']['torso'])) == pytest.approx(45.0, abs=0.5)
+        assert m['joint_ranges']['knee_l']['min'] == pytest.approx(sp.MULTI['MS01cyc']['bdc'][k - 1], abs=2.5)
+        assert m['placement'] == 'seated' and 'lift' not in m['frames']
+
+
+def test_swimming_is_laid_face_down_and_says_so(tmp_path):
+    m = _motion(tmp_path, 'MS01swim', 1, 'swimming')
+    a = m['frames']['angles']
+    assert m['assumed'] == ['torso'] and set(_arr(a['torso'])) == {90.0}
+    for s in ('thigh_l', 'shank_r', 'foot_l', 'head'):
+        assert all(v is None for v in a[s])
+    assert 0.3 < m['coverage']['upperarm_l'] < 0.7                                # only above the water
+    assert m['joint_ranges']['trunk']['assumed'] is True
+    assert any('face down' in x for x in m['limits'])
+
+
+def test_running_bounces_with_the_pelvis(tmp_path):
+    m = _motion(tmp_path, 'MS01run', 1, 'running')
+    lift = _arr(m['frames']['lift'])
+    assert m['placement'] == 'bounce' and np.nanmedian(lift) == pytest.approx(0, abs=1e-6)
+    assert 0.005 < np.nanmax(lift) - np.nanmin(lift) < 0.3                      # a few percent of leg length
+    assert m['coverage']['upperarm_l'] == 0                                       # SR01 has no arm landmarks
+
+
+def test_frames_are_resampled_to_at_most_60_per_second(tmp_path):
+    m = _motion(tmp_path, 'MS01cyc', 1, 'cycling')
+    t = m['frames']['t']
+    assert m['fps'] <= twin.MAX_FPS and t[0] == 0 and len(t) == m['n_frames']
+    assert all(len(v) == len(t) for v in m['frames']['angles'].values())
+    assert set(m['frames']['joints']) == set(twin.JOINTS)
+
+
+def test_unknown_sport_is_refused(tmp_path):
+    p = tmp_path / 'x.csv'
+    p.write_text(sp.multi_pose_csv('MS01cyc', 1))
+    track, _ = twin.find_track(tmp_path, [p.name])
+    with pytest.raises(ValueError):
+        twin.motion(track, 'rowing')
+
+
+# ------------------------------------------------------------------ tracks and sports
+def test_find_track_prefers_the_pose_cache_and_explains_when_missing(tmp_path):
+    assert twin.find_track(tmp_path, [])[0] is None
+    (tmp_path / 'clip.mp4').write_bytes(b'not really a video')
+    track, why = twin.find_track(tmp_path, ['clip.mp4'])
+    assert track is None and 'pose-tracked' in why
+    (tmp_path / 'lift.csv').write_text(sp.multi_pose_csv('MS01lift', 1))
+    track, why = twin.find_track(tmp_path, ['clip.mp4', 'lift.csv'])
+    assert track is not None and track['fps'] == pytest.approx(30.0) and len(track['t']) == 360
+    cache = {'fps': 25.0, 't': [0.0, 0.04], 'xy': {n: [[1.0, 2.0], [None, None]] for n in gait.LANDMARKS},
+             'vis': {n: [0.9, 0.0] for n in gait.LANDMARKS}, 'form': 'video', 'video': 'clip.mp4'}
+    (tmp_path / '.pose-abc.json').write_text(json.dumps(cache))
+    track, why = twin.find_track(tmp_path, ['clip.mp4', 'lift.csv'])
+    assert track is not None and track['fps'] == 25.0                           # the video's pose cache wins
+
+
+def test_sport_of_reads_p11_entries(tmp_path):
+    assert twin.sport_of('P03', 'gait', tmp_path, []) == 'running'
+    assert twin.sport_of('P03', 'swimming', tmp_path, []) == 'swimming'
+    files = sp.files('event', 'MS01cyc', 1)
+    for name, data in files:
+        (tmp_path / name).write_bytes(data)
+    assert twin.sport_of('P11', 'event', tmp_path, [n for n, _ in files]) == 'cycling'
+    assert twin.sport_of('P05', 'sleep', tmp_path, []) is None
+
+
+# ------------------------------------------------------------------ switch and routes
+def _client(tmp_path, monkeypatch, on):
+    monkeypatch.setenv('NEUROBUDDY_DATA_DIR', str(tmp_path / 'db'))
+    monkeypatch.delenv('NEUROBUDDY_AI_API_URL', raising=False)
+    monkeypatch.delenv('NEUROBUDDY_AI_PROVIDER', raising=False)
+    if on:
+        monkeypatch.setenv('ATLAS_TWIN', '1')
+    else:
+        monkeypatch.delenv('ATLAS_TWIN', raising=False)
+    sys.modules.pop('backend.app', None)
+    return TestClient(importlib.import_module('backend.app').app)
+
+
+def test_switch_off_installs_nothing(tmp_path, monkeypatch):
+    cli = _client(tmp_path, monkeypatch, on=False)
+    assert cli.get('/api/v3/twin/status').status_code == 404
+    assert cli.get('/api/v3/twin/rig').status_code == 404
+    assert cli.get('/api/v3/health').status_code in (200, 404)        # the rest of the app is untouched
+
+
+def test_routes_replay_a_p03_and_a_p11_recording(tmp_path, monkeypatch):
+    cli = _client(tmp_path, monkeypatch, on=True)
+    s = cli.get('/api/v3/twin/status').json()
+    assert s['enabled'] is True and s['engine_version'] == twin.ENGINE_VERSION
+    assert len(cli.get('/api/v3/twin/rig').json()['segments']) == 12
+    team = cli.post('/api/v3/teams', json={'name': 'Twin team'}).json()['id']
+    ath = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'Synthetic MS01'}).json()['id']
+
+    def shelf(pipeline, module, protocol, files):
+        sh = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': pipeline, 'module_id': module, 'role': 'baseline',
+                                               'protocol': protocol, 'label': f'{module} 1', 'measurement_date': '2026-09-10'}).json()
+        r = cli.post(f'/api/v3/shelves/{sh["id"]}/files', files=[('uploads', (n, d, 'application/octet-stream')) for n, d in files])
+        assert r.status_code == 201, r.text
+        return sh['id']
+
+    lift = shelf('P03', 'lifting', 'back_squat', [('lift1.csv', sp.multi_pose_csv('MS01lift', 1).encode())])
+    event = shelf('P11', 'event', 'cycling_20_km_time_trial', sp.files('event', 'MS01cyc', 1))
+    hrv = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P01', 'module_id': 'hrv', 'role': 'baseline',
+                                            'protocol': 'resting', 'label': 'hrv'}).json()['id']
+    a = cli.get(f'/api/v3/twin/athletes/{ath}').json()
+    recs = {r['shelf_id']: r for r in a['recordings']}
+    assert set(recs) == {lift, event}                                     # P01 has no movement
+    assert recs[lift]['sport'] == 'weightlifting' and recs[lift]['ready'] and recs[lift]['synthetic']
+    assert recs[event]['sport'] == 'cycling' and recs[event]['ready']
+    assert a['settings']['regular']['available'] is True and a['settings']['ct_scan']['available'] is False
+    assert a['prediction']['available'] is False
+
+    m = cli.get(f'/api/v3/twin/shelves/{lift}/motion').json()
+    assert m['sport'] == 'weightlifting' and m['shelf_id'] == lift
+    assert m['joint_ranges']['knee_l']['max'] == pytest.approx(sp.MULTI['MS01lift']['depth'][0], abs=2.5)
+    assert cli.get(f'/api/v3/twin/shelves/{event}/motion').json()['placement'] == 'seated'
+    assert cli.get(f'/api/v3/twin/shelves/{hrv}/motion').status_code == 404
+
+    empty = cli.post('/api/v3/shelves', json={'athlete_id': ath, 'pipeline_id': 'P03', 'module_id': 'swimming', 'role': 'baseline',
+                                              'protocol': 'freestyle_100m', 'label': 'no files yet'}).json()['id']
+    r = cli.get(f'/api/v3/twin/shelves/{empty}/motion')
+    assert r.status_code == 409 and 'No video or pose track' in r.json()['detail']
+    assert cli.get('/api/v3/twin/athletes/00000000-0000-0000-0000-000000000000').status_code == 404
+
+
+def test_page_loads_the_twin_after_the_body_and_stays_inert_without_the_switch():
+    idx = (ROOT / 'Index.html').read_text()
+    assert idx.index('v2/body3d.js') < idx.index('v2/twin.js')
+    js = (ROOT / 'v2' / 'twin.js').read_text()
+    assert "api('/v3/twin/status')" in js and 'if (!s?.enabled) return;' in js
+    rig = (ROOT / 'v2' / 'twin-rig.js').read_text()
+    assert 'three-atlas' not in rig and 'document' not in rig                 # the rig file runs without three.js or a page

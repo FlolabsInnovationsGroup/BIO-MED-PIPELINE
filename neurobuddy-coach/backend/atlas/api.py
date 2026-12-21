@@ -2851,6 +2851,10 @@ def install(app, base):
         submit_job=lambda sid, params: create_job(JobBody(mode='single', target_id=sid, pipeline_id='P07', module_id='ct_scan',
                                                           params=params), Response())))
 
+    # Digital twin (owner 2026-12-21 21:11Z): OFF unless ATLAS_TWIN=1 (twin_routes.py). Read-only over P03/P11 recordings.
+    from . import twin_routes
+    twin_routes.install(router, SimpleNamespace(database=database, must=must, shelf_dir=shelf_dir, shelf_files=shelf_files))
+
     # ------------------------------------------------------------------ coach-made Atlas versions + Reports chatbot
     # (owner 2026-12-12 22:02Z): same app, same pipelines and data; only the statistics inside the pipelines differ.
     from . import reports_chat
