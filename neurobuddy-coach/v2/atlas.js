@@ -1,4 +1,4 @@
-/* Team Input and Bio-Med Center (formerly Pipeline Atlas) front end, inside Human Performance Intelligence (owner 2026-12-15): after Enter as coach,
+/* Team Input and Bio-Med Center (formerly Pipeline Atlas) front end, inside Athletic Performance Intelligence (owner 2026-12-15): after Enter as coach,
    big buttons choose between Team Input and Bio-Med Center (Input, Reports, Architecture), Advanced Analysis Buddy (the former AI Analysis tab,
    owner 2026-12-15 20:35Z), 3D Analysis Buddy, Scheduling Buddy, Health Flo and Athlete Visualization Buddy.
    The Neuro-Buddy EEG workspace (app.js + shelf-ui.js) is pipeline P02 and keeps its own views.
@@ -3162,19 +3162,19 @@
     }
   }
   // ---- team email (owner 2026-12-09): like a CRM, the coach picks athletes and writes to them from their own mailbox.
-  // The invite holds the team ID and what Human Performance Intelligence does. Addresses are kept per athlete on the server.
+  // The invite holds the team ID and what Athletic Performance Intelligence does. Addresses are kept per athlete on the server.
   const emailTemplates = (team, jc) => ({
-    invite: {subject: `Join ${team.name} on Human Performance Intelligence`, body:
+    invite: {subject: `Join ${team.name} on Athletic Performance Intelligence`, body:
 `Hi,
 
-I'm using Human Performance Intelligence to follow your training, recovery and well-being. Please join our team:
+I'm using Athletic Performance Intelligence to follow your training, recovery and well-being. Please join our team:
 
-1. Open the athlete side of Human Performance Intelligence: ${location.origin}/?as=athlete
+1. Open the athlete side of Athletic Performance Intelligence: ${location.origin}/?as=athlete
 2. Choose "Join a team".
 3. Type the team ID ${jc.active ? jc.code : '(ask me for it)'} and your name.${jc.active ? `
    Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}
 
-What Human Performance Intelligence does:
+What Athletic Performance Intelligence does:
 - You get your own Atlas: a page where you send your files, such as heart rate and HRV recordings, lab results, sleep, daily check-ins and exports from apps like Garmin, Apple Health, WHOOP or Oura.
 - My instructions are waiting there: first a few baseline files (your normal state), then one test file each round.
 - Each test is compared with your own baseline across the pipelines: physiology, brain (EEG), running movement, performance, recovery, mood and stress, nutrition, environment, injury risk and competition.
@@ -3182,10 +3182,10 @@ What Human Performance Intelligence does:
 
 Thanks,
 `},
-    reminder: {subject: `${team.name}: please send your files on Human Performance Intelligence`, body:
+    reminder: {subject: `${team.name}: please send your files on Athletic Performance Intelligence`, body:
 `Hi,
 
-A reminder to send your files in your Atlas on Human Performance Intelligence: the baseline files first, then this round's test. Open the athlete side of Human Performance Intelligence, ${location.origin}/?as=athlete, and open your Atlas there (on the device where you joined), or use the link to your Atlas.
+A reminder to send your files in your Atlas on Athletic Performance Intelligence: the baseline files first, then this round's test. Open the athlete side of Athletic Performance Intelligence, ${location.origin}/?as=athlete, and open your Atlas there (on the device where you joined), or use the link to your Atlas.
 
 Thanks,
 `},
