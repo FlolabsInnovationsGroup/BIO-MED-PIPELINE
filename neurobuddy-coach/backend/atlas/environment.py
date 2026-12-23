@@ -469,7 +469,8 @@ class EnvironmentAdapter(_TypedAdapter):
     metrics = METRICS
     entry_form = 'conditions'
     entry_options = {'settings': list(SETTINGS)}
-    intake_note = ('Use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
+    intake_note = ('Outdoor workouts sent by the athletes\' apps get their weather by themselves once the training city is set '
+                   '(Input, team conversation, "Training city"). For other days, or a flight: use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
                    'press "Find the weather" (or type the values), and add the last flight if the athlete travelled.')
     settings = [{'id': 'protocol', 'label': 'Setting (compatibility key)', 'type': 'text', 'default': 'conditions_outdoor',
                  'help': 'Outdoor days are compared with outdoor days, indoor days with indoor days.'}]
@@ -513,7 +514,8 @@ class EnvironmentAdapter(_TypedAdapter):
     def clean(self, e):
         out = {'date': _date(e.get('date')), 'setting': str(e.get('setting') or 'outdoor').strip().lower(),
                'place_id': str(e.get('place_id') or '').strip() or None, 'place': str(e.get('place') or '')[:120],
-               'jet_lag_rating': _num(e.get('jet_lag_rating'), 'Jet lag rating', 0, 10)}
+               'jet_lag_rating': _num(e.get('jet_lag_rating'), 'Jet lag rating', 0, 10),
+               'place_from': 'training_city' if e.get('place_from') == 'training_city' else ''}
         if out['setting'] not in SETTINGS:
             raise AdapterInputError('Setting must be outdoor or indoor.')
         if out['place_id']:
@@ -623,7 +625,8 @@ class EnvironmentAdapter(_TypedAdapter):
         e = a['sessions'][0]['detail']['entry']
         w = e['weather']
         src = weather_source_text(w)
-        return super().qc_rows(a) + [('Place', f'{e["place"] or "not given"}' + (f' · {e.get("timezone")}' if e.get('timezone') else '')),
+        return super().qc_rows(a) + [('Place', f'{e["place"] or "not given"}' + (f' · {e.get("timezone")}' if e.get('timezone') else '')
+                                      + (' · the training city set for the athlete or team, not read from the workout' if e.get('place_from') else '')),
                                      ('Setting', e['setting']), ('Weather values', src),
                                      ('Places', 'GeoNames cities15000 (CC BY 4.0)')] + (
                                          [('Weather stations', 'Meteostat station list (CC BY 4.0)')] if w['source'] == 'meteostat' else [])

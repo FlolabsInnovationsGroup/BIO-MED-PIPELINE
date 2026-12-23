@@ -68,9 +68,9 @@ def fields(key: str) -> list[tuple]:
                 ('daytype', 'Kind of day', 'select', [(x, x.capitalize() + ' day') for x in _opts(pid, mid, 'day_types')]),
                 ('food', 'Foods eaten this day: name and grams', 'food', None)]
     if key == 'P08/conditions':
-        return [('place', 'City where you trained or competed', 'place', None), ('sesstime', 'Session time (local)?', 'clock', None),
+        return [('place', 'City where you trained or competed?', 'place', None), ('sesstime', 'Session time (local)?', 'clock', None),
                 ('setting', 'Setting', 'select', [(x, x.capitalize()) for x in _opts(pid, mid, 'settings')]),
-                ('temp', 'Air temperature (°C)? Leave empty and the Atlas looks it up', 'num', (-50, 60, 0.1)),
+                ('temp', 'Air temperature (°C); leave empty and the Atlas looks it up?', 'num', (-50, 60, 0.1)),
                 ('rh', 'Relative humidity (%)?', 'num', (0, 100, 1)),
                 ('from', 'Flight today or yesterday: from city?', 'place', None), ('dep', 'Departure (local)?', 'datetime', None),
                 ('to', 'Flight: to city?', 'place', None), ('arr', 'Arrival (local)?', 'datetime', None),
@@ -434,7 +434,8 @@ def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error=''
     return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
             f'<p class="small">{escape(s["what"])}. {escape(hint)}'
             + (f' {escape(s["condition"])}.' if s.get('condition') else '') + '</p>'
-            + fed_note(s.get('fed') or []) + sent + (f'<p class="no">{escape(error)}</p>' if error else '') + check
+            + (f'<p class="fed">{escape(s["auto"])}</p>' if s.get('auto') else fed_note(s.get('fed') or [])) + sent
+            + (f'<p class="no">{escape(error)}</p>' if error else '') + check
             + f'<form method="post" enctype="multipart/form-data" action="/drop/{escape(token)}/form/{escape(key)}" class="aform">'
             f'{pick_role}<label>Date it was done<input type="date" name="date" value="{date}" required></label>{body}'
             f'<button type="submit">Send {escape(s["name"])}</button></form>{export_upload(token, s)}</section>')

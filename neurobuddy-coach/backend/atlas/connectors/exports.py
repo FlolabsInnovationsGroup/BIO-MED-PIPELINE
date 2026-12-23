@@ -130,7 +130,9 @@ def _activity_item(src, key, start: dt.datetime, label: str, time_s, distance_m=
     date = start.date().isoformat()
     s = {'sport': sport, 'source_sport': str(label), 'distance_m': round(distance_m, 1) if distance_m else None,
          'time_s': round(float(time_s), 1), 'avg_hr': round(avg_hr) if avg_hr else None, 'start_local': _hhmm(start),
-         'device': device or SOURCE_NAMES[src], 'no_ai': no_ai, **workout_values(extra or {})}
+         'device': device or SOURCE_NAMES[src], 'no_ai': no_ai, **workout_values(extra or {}),
+         'start_utc': (extra or {}).get('start_utc') or (start.astimezone(dt.timezone.utc).isoformat() if start.tzinfo else None),
+         'utc_offset_min': (extra or {}).get('utc_offset_min')}
     km = f' · {distance_m / 1000:.2f} km' if distance_m else ''
     mins = int(time_s // 60)
     title = f'{date} {sport}{km} · {mins // 60}:{mins % 60:02d}:{int(time_s % 60):02d}' if mins >= 60 else f'{date} {sport}{km} · {mins}:{int(time_s % 60):02d}'
@@ -310,7 +312,9 @@ def read_fit(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item
         it = _activity_item('fit', f'{st.isoformat()}', start, label.upper(), s['total_timer_time'] or s['total_elapsed_time'],
                             s['total_distance'], s['avg_heart_rate'], device=name, synthetic=synthetic,
                             extra={'max_hr_bpm': s['max_heart_rate'], 'avg_power_w': s['avg_power'],
-                                   'weighted_power_w': s['normalized_power'], 'tss': s['training_stress_score']})
+                                   'weighted_power_w': s['normalized_power'], 'tss': s['training_stress_score'],
+                                   'start_utc': st.isoformat(),
+                                   'utc_offset_min': round(offset.total_seconds() / 60) if offset is not None else None})
         if it:
             out.append(it)
     return out
