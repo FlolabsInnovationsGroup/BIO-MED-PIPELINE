@@ -31,7 +31,7 @@ PARTS: dict[str, dict] = {
     'P03/cycling': {'mode': 'file', 'accept': VIDEO, 'what': 'Cycling video from the side, rider and bike in frame'},
     'P03/swimming': {'mode': 'file', 'accept': VIDEO, 'what': 'Swimming video from the side, above the water, 3+ strokes'},
     'P03/emg': {'mode': 'file', 'accept': '.csv,.txt', 'what': 'Muscle activity (surface EMG) of one muscle, both legs if possible'},
-    'P04/strength': {'mode': 'typed', 'what': 'Lifts: exercise, weight and reps'},
+    'P04/strength': {'mode': 'typed', 'what': 'Lifts: exercise, weight and reps. Type them on your form, or in the description of a weight training activity in Intervals.icu'},
     'P04/sprint': {'mode': 'file', 'accept': VIDEO, 'what': 'Sprint video from the side (the time is typed by the coach)'},
     'P04/endurance': {'mode': 'file', 'accept': VIDEO, 'what': 'Endurance session video (distance and time are typed by the coach)'},
     'P05/sleep': {'mode': 'export', 'accept': EXPORT, 'kind': 'sleep', 'what': 'Sleep: nights from your watch or ring app'},

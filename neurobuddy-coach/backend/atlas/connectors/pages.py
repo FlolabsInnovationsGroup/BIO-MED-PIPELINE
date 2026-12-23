@@ -61,6 +61,8 @@ def athlete_text(provider, backfill_days: int) -> list[str]:
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     if hasattr(provider, 'nutrition_days') and 'nutrition' not in provider.kinds:
         kinds += "; the day's energy, carbohydrate, protein and fat, if you or an app log them there"
+    if hasattr(provider, 'lift_sessions'):
+        kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the text is deleted)'
     auto = ('each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
     if provider.id == 'fhir':
         return fhir_text(backfill_days)

@@ -145,6 +145,14 @@ def intervals_activities(today=None):
     return rows
 
 
+def intervals_lifts(today=None):
+    """SYNTHETIC weight training activities added by hand in Intervals.icu, with the lifts typed in the description."""
+    ds, texts = _days(28, today), ('Squat 95 kg x 5, Bench 75 kg x 8', 'Squat 3x5 @ 97.5 kg\nBench 75 kg x 8, 8, 7\nFelt good', 'Squat 100 kg x 5, Bench 80x8')
+    return [{'id': f'i-lift{k}', 'start_date_local': f'{ds[i].isoformat()}T18:00:00', 'type': 'WeightTraining', 'name': 'Lift',
+             'moving_time': 3000, 'elapsed_time': 3000, 'description': t, 'source': 'MANUAL', 'synthetic': True}
+            for k, (i, t) in enumerate(zip((2, 9, 16), texts))]
+
+
 def intervals_wellness(today=None):
     r, rows = _rng('icu-well'), []
     for d in _days(28, today):
@@ -391,7 +399,7 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json({'token_type': 'Bearer', 'access_token': 'syn-icu-token', 'scope': 'ACTIVITY:READ,WELLNESS:READ',
                               'athlete': {'id': 'i777', 'name': 'SYNTHETIC athlete'}}) if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/api/v1/athlete/0/activities':
-                return _json(intervals_activities(today))
+                return _json(intervals_activities(today) + intervals_lifts(today))
             if path == '/api/v1/athlete/0/wellness':
                 return _json(intervals_nutrition(intervals_wellness(today), today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':

@@ -88,7 +88,7 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .app a.appgo{display:inline-block;background:#1f6feb;color:#fff;border-radius:10px;padding:8px 14px;text-decoration:none;font-weight:600;justify-self:start}
 .app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
 .app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
-.app .warn{color:#8a1c12;font-size:.85rem}
+.app .warn{color:#8a1c12;font-size:.85rem}.app blockquote{margin:2px 0;padding:4px 10px;border-left:3px solid #bfe5cc;background:#fff}.app p,.app ul{margin:2px 0}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
 
@@ -267,7 +267,7 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None) -> str:
+         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '') -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -324,7 +324,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
-{_apps(apps or [], token, tz)}
+{_apps(apps or [], token, tz)}{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}

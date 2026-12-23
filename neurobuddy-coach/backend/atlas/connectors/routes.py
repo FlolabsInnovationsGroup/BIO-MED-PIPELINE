@@ -47,8 +47,8 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages,
-               sorter, vault)
+from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir,
+               lifts as lift_mod, mapping, mindmonitor, pages, sorter, vault)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
@@ -148,6 +148,14 @@ class InboxDone(BaseModel):
 
 class TrainingPlaceBody(BaseModel):
     place_id: str | None = Field(default=None, max_length=20)       # a GeoNames id from /places; null = clear it
+
+
+class LiftBody(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    item_id: str = Field(min_length=1, max_length=200)
+    digest: str = Field(min_length=1, max_length=64)
+    unit: str | None = Field(default=None, pattern='^(kg|lb)$')      # what the weights typed without a unit are in
+    use: bool = True
 
 
 class UsedBody(BaseModel):
@@ -832,7 +840,7 @@ def install(app, router, ctx):
                 "SELECT COALESCE(import_batch, substr(imported_at,1,16)) b, MIN(imported_at) m FROM athlete_inbox "
                 "WHERE athlete_id=? AND imported_at IS NOT NULL AND kind='file' GROUP BY b ORDER BY m", (aid,))]
 
-    def drop_form(r, token, face=False):
+    def drop_form(r, token, face=False, lift_error='', lift_done=''):
         since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
         with database() as db:
             sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
@@ -852,7 +860,8 @@ def install(app, router, ctx):
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
-                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']))
+                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
+                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done))
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
@@ -2361,6 +2370,15 @@ def install(app, router, ctx):
                     counts['nutrition'] = n_sent
             except ConnectorError as exc:
                 errors.append(str(exc))
+        if hasattr(p, 'lift_sessions'):            # weight and reps typed in the description: they wait for a check (P04)
+            try:
+                n_lifts = lift_box.take(a['athlete_id'], p, p.lift_sessions(t, start, now.date()))
+                if n_lifts:
+                    counts['lifts_to_check'] = n_lifts
+            except ConnectorError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
+                errors.append(f'{p.name} lifts: {type(exc).__name__}')
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
         with LOCK, database() as db:
             for i in new:
@@ -2619,6 +2637,57 @@ def install(app, router, ctx):
     weather = auto_weather.AutoWeather(
         database=database, lock=LOCK, now=ctx.now, utc=utc, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
         part=lambda: athlete_folder.part('P08', 'conditions'), baselines=weather_baselines, background=background)
+
+    # ---- P04 lifts typed in a workout's description (owner 2026-12-23), lifts.py: a person checks them first
+    def lift_baselines(aid):
+        return (shelf_counts(aid)[1].get(lift_mod.KEY) or {}).get('baselines') or 2
+
+    lift_box = lift_mod.Lifts(database=database, lock=LOCK, now=ctx.now, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
+                              part=lambda: athlete_folder.part('P04', 'strength'), baselines=lift_baselines, inbox_dir=inbox_dir)
+
+    def lift_card(aid, token, error='', done=''):
+        with database() as db:
+            linked = db.execute("SELECT 1 FROM connector_accounts WHERE athlete_id=? AND provider='intervals' AND status='connected'", (aid,)).fetchone()
+        return lift_mod.card(token, lift_box.waiting(aid), bool(linked), error, done)
+
+    def lift_answer(aid, body: LiftBody, by) -> dict:
+        if not body.use:
+            lift_box.leave(aid, body.provider, body.item_id, body.digest)
+            return {'filed': [], 'skipped': []}
+        return lift_box.confirm(aid, body.provider, body.item_id, body.digest, body.unit, by)
+
+    @router.get('/connectors/athletes/{aid}/lifts')
+    def lifts_waiting(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        return {'waiting': lift_box.waiting(aid)}
+
+    @router.post('/connectors/athletes/{aid}/lifts')
+    def lifts_answer(aid: str, body: LiftBody):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        try:
+            return lift_answer(aid, body, 'coach')
+        except lift_mod.LiftError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post('/drop/{token}/lifts', include_in_schema=False)
+    async def drop_lifts(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        form = await request.form(max_files=0, max_fields=8)
+        g = lambda k: str(form.get(k) or '')  # noqa: E731
+        try:
+            body = LiftBody(provider=g('provider'), item_id=g('item'), digest=g('digest'), unit=g('unit') or None, use=g('answer') == 'yes')
+            res = await run_in_threadpool(lift_answer, r['athlete_id'], body, 'athlete')
+        except ValueError as exc:                # LiftError, or a field that does not fit
+            msg = str(exc) if isinstance(exc, lift_mod.LiftError) else 'That answer could not be read. Try again.'
+            return HTMLResponse(drop_form(r, token, lift_error=msg), status_code=409, headers=DROP_HEADERS)
+        done = ('Sent to your coach: ' + ', '.join(res['filed']) + '.' if res['filed'] else 'Nothing was added.' if body.use else 'Left out.')
+        if res['skipped']:
+            done += f' Already in your Atlas for that date, not added again: {", ".join(res["skipped"])}.'
+        return HTMLResponse(drop_form(r, token, lift_done=done), headers=DROP_HEADERS)
 
     def team_athletes(db, tid):
         return [dict(r) for r in db.execute('SELECT id, name FROM athletes WHERE team_id=? ORDER BY created_at', (tid,))]

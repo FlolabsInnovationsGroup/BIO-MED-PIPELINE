@@ -1630,7 +1630,7 @@ def install(app, base):
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
     ATHLETE_TABLES = ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
-                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days')
+                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 
     def _purge_athletes(team_id, aids, drop_team):
         """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),

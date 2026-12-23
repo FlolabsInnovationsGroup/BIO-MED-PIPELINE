@@ -16,6 +16,10 @@ training load when it has them: average_heartrate, max_heartrate, icu_average_wa
 icu_training_load, names from the forum's data model and community clients, not yet seen on a real account). Wellness -> weigh-ins (P07 form prefill)
 and a nightly list item with HRV, resting HR and hours asleep (shown to the coach only: Intervals.icu has no bedtime
 or wake time, which the P05 sleep form needs, and the Atlas computes HRV from a recording).
+
+Weight training activities -> P04 lifts (owner 2026-12-23): the weight and reps come from the description the athlete
+types, or from the sets Intervals.icu keeps itself since 18 Dec 2026 (Hevy link, field `strength`), see lift_text.py and
+lifts.py. The activity list is expected to carry `description` and `strength`; not yet seen on a real account.
 """
 from __future__ import annotations
 
@@ -28,6 +32,8 @@ from .sports import p11_sport
 from .timeutil import clock, from_iso_local, hhmm
 
 SCOPE = 'ACTIVITY:READ,WELLNESS:READ'
+LIFT_TYPE = 'WEIGHTTRAINING'
+LIFT_MAYBE = ('WORKOUT', 'CROSSFIT', 'HIGHINTENSITYINTERVALTRAINING', 'OTHER')     # only when a lift can be read in it
 EVENTS = ('ACTIVITY_UPLOADED', 'ACTIVITY_UPDATED', 'ACTIVITY_ANALYZED', 'WELLNESS_UPDATED')
 
 
@@ -86,6 +92,29 @@ class Intervals(Provider):
             out[d] = na.entry(d, 'intervals', tot, unk, apps=['Intervals.icu'], logs=0, notes=notes,
                               body_mass_kg=na.nearest_weight(weights, d), synthetic=bool(w.get('synthetic')))
         return out, []
+
+    def lift_sessions(self, tokens, start: dt.date, end: dt.date) -> list[dict]:
+        """Weight training activities with a description or sets, for lifts.py. Strava-derived ones are excluded (terms)."""
+        with self.http() as c:
+            rows = self._check(c.get(f'{_base()}/api/v1/athlete/0/activities', params={'oldest': start.isoformat(), 'newest': end.isoformat()},
+                                     headers=self._auth(tokens)), 'weight training').json() or []
+        return [s for s in map(self._lifts, rows) if s and start.isoformat() <= s['date'] <= end.isoformat()]
+
+    @staticmethod
+    def _lifts(x: dict) -> dict | None:
+        kind = str(x.get('type') or '').replace('_', '').replace(' ', '').upper()
+        if str(x.get('source') or '').upper() == 'STRAVA' or kind not in (LIFT_TYPE, *LIFT_MAYBE) or x.get('id') is None:
+            return None
+        text = x.get('description') if isinstance(x.get('description'), str) else ''
+        strength = x.get('strength') if isinstance(x.get('strength'), dict) else None
+        try:
+            date = from_iso_local(x['start_date_local']).date().isoformat()
+        except (KeyError, ValueError, TypeError):
+            return None
+        if not text.strip() and not strength:
+            return None
+        return {'id': str(x['id']), 'date': date, 'name': str(x.get('name') or '')[:80], 'text': text[:6000], 'strength': strength,
+                'loose': kind != LIFT_TYPE, 'device': str(x.get('device_name') or '').strip() or None, 'synthetic': bool(x.get('synthetic'))}
 
     def _auth(self, tokens):
         return {'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'}
