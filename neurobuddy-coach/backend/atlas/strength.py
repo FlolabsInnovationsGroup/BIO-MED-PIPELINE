@@ -6,8 +6,11 @@ session; at least 2 baseline sessions, then a testing session entered the same w
 stores {"atlas_entry": "p04.strength/1", "date", "exercise", "weight_kg", "reps"}. The exercise is the
 compatibility key: a squat is only compared with squats.
 
+Lifts typed in the description of a weight training activity (Intervals.icu, owner 2026-12-23) arrive as an entry with
+"sets": [{"load_kg", "reps", "rpe"}], read by connectors/lift_text.py and checked by a person before they are filed.
+
 Methods:
-- Weight lifted: the weight entered for the session (for pull-ups, chin-ups and dips: the ADDED weight). This is
+- Weight lifted: the weight entered for the session, or the heaviest working set when there are several (for pull-ups, chin-ups and dips: the ADDED weight). This is
   the main value compared with the baselines.
 - Only when the repetitions are entered: estimated one-repetition maximum (e1RM) from the best set with 1 to 10 repetitions:
   Epley (1985): e1RM = load x (1 + reps / 30); Brzycki (1993): e1RM = load x 36 / (37 - reps). Both are shown as
@@ -194,7 +197,7 @@ class StrengthAdapter(Adapter):
         'kept as separate metrics. Accuracy falls with more repetitions, and the formulas were derived for sets to failure.',
         'Technique, range of motion, equipment (belt, sleeves, bar) and rest between sets change what a load means. '
         'Log every session the same way.',
-        'Weights are what the coach entered; Atlas does not check them against video or a force plate.',
+        'Weights are what the coach or athlete entered, or what was read from a workout description and then checked by one of them; Atlas does not check them against video or a force plate.',
         'This report describes training data. It does not prescribe loads and is not a medical assessment.',
     ]
     method_html = '<p class="note">' + esc(__doc__.split('Methods:')[1].strip()).replace('\n', '<br>') + '</p>'
