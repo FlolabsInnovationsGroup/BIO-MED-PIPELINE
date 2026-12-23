@@ -361,6 +361,7 @@
     recovery_blood: 'Upload the lab report PDF. Atlas reads CK, CRP, urea, cortisol and testosterone itself; anything it cannot read for sure is left out and listed in the report.',
     lab_pdf: 'Upload the lab report PDF. Atlas reads the results itself; anything it cannot read for sure is left out and listed in the report.', morning_hr: 'Upload the morning recording from the chest strap or HRV app (RR intervals) or a raw ECG. Atlas computes resting heart rate, RMSSD and ln RMSSD itself.'};
   ENTRY_HINT.intake = 'Type body weight (and body fat % with its method) and every food eaten that day with its grams; Atlas computes the nutrients.';
+  ENTRY_HINT.session_fuel = 'Pick the kind of session, type its length and what the athlete ate and drank, with the minute, or the amounts per hour.';
   ENTRY_HINT.checkin = 'Type the athlete\'s email and press Send: they get a private link to a questionnaire on mood, motivation, stress, mindset and workload. Their answers appear below and are filed automatically.';
   ENTRY_HINT.injury_eeg = 'Upload a resting EEG file (EDF, BDF or FIF). Atlas compares it with the athlete\'s own baseline recordings.';
   ENTRY_HINT.injury_screen = 'Type the screening tests done that day (Nordic, hip strength, hop, Y-balance, reaction time).';
@@ -439,6 +440,12 @@
   const more = (inner) => `<details class="atlas-entry-more"><summary>More details (optional)</summary>${inner}</details>`;
   const rate = (id, label, anchors) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}" required><option value="">–</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const rate10 = (id, label, anchors, req = true) => `<label class="field">${esc(label)} <small class="secondary-text">${esc(anchors)}</small><select id="ent-${id}"${req ? ' required' : ''}><option value="">–</option>${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
+  // ---- P07 session fueling rows: minute, what it was, and the amounts from the label. A blank amount is unknown, not zero.
+  const fuelRow = o => `<div class="atlas-fuel-row" data-row><input type="number" step="1" min="-1440" max="2880" data-k="offset_min" placeholder="minute" aria-label="Minute from the start"><select data-k="entry_type" aria-label="Type">${(o.entry_types || []).map(x => opt(x.id, x.label, 'drink')).join('')}</select><input type="text" maxlength="80" data-k="food_item" placeholder="what, e.g. sports drink" aria-label="What it was"><input type="number" step="any" min="0" max="500" data-k="carb_g" placeholder="carbs g" aria-label="Carbohydrate (g)"><input type="number" step="any" min="0" max="10000" data-k="sodium_mg" placeholder="sodium mg" aria-label="Sodium (mg)"><input type="number" step="any" min="0" max="5000" data-k="fluid_ml" placeholder="fluid ml" aria-label="Fluid (ml)"><button type="button" class="danger-icon" data-row-del aria-label="Remove entry">×</button></div>`;
+  function fuelRows() {
+    return [...document.querySelectorAll('#ent-rows [data-row]')].map(r => Object.fromEntries([...r.querySelectorAll('[data-k]')].map(i => [i.dataset.k, i.value.trim() === '' ? null : i.type === 'number' ? +i.value : i.value.trim()])))
+      .filter(r => ['offset_min', 'food_item', 'carb_g', 'sodium_mg', 'fluid_ml'].some(k => r[k] !== null));
+  }
   // ---- P07 food rows: search USDA FoodData Central on the server, pick a food, type grams
   const foodRow = () => `<div class="atlas-food-row" data-food-row><div class="atlas-food-pick"><input type="search" data-k="name" placeholder="Search a food, e.g. oats" aria-label="Food" autocomplete="off"><ul class="atlas-food-list" hidden></ul></div><input type="number" data-k="grams" step="1" min="0.1" max="5000" placeholder="grams" aria-label="Grams"><small data-k="est" class="secondary-text"></small><button type="button" class="danger-icon" data-food-del aria-label="Remove food">×</button></div>`;
   function foodTotal() {
@@ -574,6 +581,28 @@
       <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-add-food">+ Add food</button></div>
       <p class="helper" id="ent-food-total"></p>
       <p class="helper">Type part of a food name (for example "rice cooked", "chicken breast roasted", "banana") and pick it from the list, then type the grams eaten. Atlas looks every food up in USDA FoodData Central and computes energy, carbohydrate, protein, fat, fibre, vitamins and minerals. Include drinks, oils and sauces. Body fat % from different methods is not compared. Not a diagnosis.</p>`;
+    if (part === 'session_fuel') return `<div class="atlas-entry-grid">
+        ${fld('date', 'Date', `type="date" value="${today()}" required`)}
+        <label class="field">Kind of session<select id="ent-skind">${(o.session_kinds || []).map(x => opt(x.id, x.label, (st.last.p07_skind || {})[st.entryAthlete] || 'endurance_ride')).join('')}</select></label>
+        ${fld('mins', 'Length of the session (min)', 'type="number" step="1" min="5" max="1440" required')}
+        ${fld('age', 'Age (years)', `type="number" step="1" min="5" max="100" required value="${esc(String((st.last.p07_age || {})[st.entryAthlete] || ''))}"`, 'Results of athletes under 18 are held for qualified review.')}</div>
+      <div class="group-heading">WHAT THE ATHLETE ATE AND DRANK</div>
+      <div class="atlas-fuel-row atlas-fuel-head secondary-text" aria-hidden="true"><span>Minute</span><span>Type</span><span>What</span><span>Carbs (g)</span><span>Sodium (mg)</span><span>Fluid (ml)</span><span></span></div>
+      <div id="ent-rows" class="atlas-fuel-rows">${fuelRow(o)}${fuelRow(o)}${fuelRow(o)}</div>
+      <div class="actions"><button type="button" class="secondary-button small-btn" id="ent-add-row">+ Add entry</button></div>
+      <p class="helper">Minute 0 is the start; use a minus for before (-120 = two hours before). Take the amounts from the label and type 0 when there is none: a blank means unknown, and that amount is then not computed.</p>
+      <div class="group-heading">OR, IF THE TIMES ARE NOT KNOWN: AMOUNTS PER HOUR</div>
+      <div class="atlas-entry-grid">
+        ${fld('carbh', 'Carbohydrate per hour (g, optional)', 'type="number" step="any" min="0" max="300"')}
+        ${fld('fluidh', 'Fluid per hour (ml, optional)', 'type="number" step="any" min="0" max="4000"')}
+        ${fld('sodh', 'Sodium per hour (mg, optional)', 'type="number" step="any" min="0" max="5000"')}
+        <label class="field">Took nothing during the session?<select id="ent-nothing">${opt('', 'No', '')}${opt('yes', 'Yes, nothing at all', '')}</select></label></div>
+      ${more(`<div class="atlas-entry-grid">
+        ${fld('pre', 'Body weight before (kg)', 'type="number" step="0.1" min="25" max="250"', 'Just before the start.')}
+        ${fld('post', 'Body weight after (kg)', 'type="number" step="0.1" min="25" max="250"', 'Same clothing, towelled dry.')}
+        ${fld('urine', 'Urine during the session (ml)', 'type="number" step="1" min="0" max="5000"', 'Type 0 if none.')}</div>
+        <p class="helper">These give a sweat-loss estimate. It is kept back until a qualified sports dietitian has reviewed it.</p>`)}
+      <p class="helper">Atlas compares the session with this athlete's own earlier sessions of the same kind. It does not say how much to eat or drink. Not clinical advice.</p>`;
     if (part === 'checkin') return `<div class="atlas-entry-grid">
         ${fld('email', 'Athlete\'s email', `type="email" required autocomplete="off" placeholder="name@example.com" value="${esc((st.last.checkin_email || {})[st.entryAthlete] || '')}"`)}
         <label class="field">Link valid for<select id="ent-days">${[3, 7, 14].map(d => opt(String(d), `${d} days`, '7')).join('')}</select></label></div>
@@ -787,6 +816,19 @@
       return {entry: {date, body_mass_kg: numv('bm'), body_fat_pct: numv('bf'), body_fat_method: val('bfm'), sex: val('sex'), age: numv('age'), training_kcal: numv('tkcal'), day_type: dt, foods: items},
               protocol: `day_${dt}`, label: `${dt[0].toUpperCase() + dt.slice(1)} day ${date} · ${numv('bm')} kg · ${kcal} kcal`};
     }
+    if (part === 'session_fuel') {
+      const entries = fuelRows(), kind = val('skind') || 'other', mins = numv('mins'), nothing = val('nothing') === 'yes';
+      if (!(mins > 0)) throw new Error('Type the length of the session in minutes.');
+      if (numv('age') === null) throw new Error('Type the age.');
+      if (entries.some(r => r.offset_min === null)) throw new Error('Type the minute of every entry (0 = the start, minus = before).');
+      const ph = {carb_g: numv('carbh'), fluid_ml: numv('fluidh'), sodium_mg: numv('sodh')}, hasPh = Object.values(ph).some(x => x !== null);
+      if (!entries.length && !hasPh && !nothing) throw new Error('Add what the athlete took in, or say that nothing was taken.');
+      remember({p07_skind: {...(st.last.p07_skind || {}), [st.entryAthlete]: kind}, p07_age: {...(st.last.p07_age || {}), [st.entryAthlete]: val('age')}});
+      const label = (m.adapter.entry_options.session_kinds.find(x => x.id === kind) || {}).label;
+      return {entry: {date, session_kind: kind, duration_min: mins, age: numv('age'), entries, per_hour: hasPh ? ph : null, nothing_taken: nothing,
+                      pre_mass_kg: numv('pre'), post_mass_kg: numv('post'), urine_ml: numv('urine')},
+              protocol: `session_${kind}`, label: `${label} ${date} · ${mins} min`};
+    }
     if (part === 'sleep') {
       const sl = val('sleep'), h = sl === null ? null : (sl.includes(':') ? seconds(sl) / 60 : +sl);
       if (sl !== null && !(h > 0)) throw new Error('Type hours asleep as h:mm (7:30) or hours (7.5).');
@@ -841,6 +883,11 @@
       const what = Object.fromEntries((m.adapter.entry_options.sports || []).map(x => [x.id, x.video || '']));
       const sync = () => { const lift = kinds[$('ent-sport').value] === 'lift'; $('ent-lift').hidden = !lift; $('ent-timed').hidden = lift; $('ent-video-what').textContent = what[$('ent-sport').value] || ''; };
       $('ent-sport').addEventListener('change', sync); sync();
+    }
+    if (part === 'session_fuel') {
+      $('ent-add-row').addEventListener('click', () => { $('ent-rows').insertAdjacentHTML('beforeend', fuelRow(m.adapter.entry_options || {})); $('ent-rows').lastElementChild.querySelector('input').focus(); });
+      $('ent-rows').addEventListener('click', e => { if (e.target.closest('[data-row-del]')) e.target.closest('[data-row]').remove(); });
+      return;
     }
     $('ent-add-row')?.addEventListener('click', () => { const n = document.querySelectorAll('#ent-rows [data-row]').length + 1; $('ent-rows').insertAdjacentHTML('beforeend', splitRow()); });
   }
@@ -2641,7 +2688,7 @@
     eda: 'please upload the skin conductance (EDA) recording: a CSV with a "# fs_hz:" line and an eda_us column, or an Empatica EDA.csv',
   };
   const HRV_ACCEPT = '.csv,.txt,.tsv,.hea,.ecg,.atr,.qrs,.ann,.ari,.beat';
-  const NOUN = {checkin: 'check-ins', intake: 'days of food and body weight', conditions: 'days of conditions', lab_pdf: 'lab reports', recovery_blood: 'lab reports',
+  const NOUN = {checkin: 'check-ins', intake: 'days of food and body weight', session_fuel: 'training sessions', conditions: 'days of conditions', lab_pdf: 'lab reports', recovery_blood: 'lab reports',
     injury_eeg: 'resting EEG recordings', morning_hr: 'morning recordings', event: 'competition results', injury_screen: 'screening sessions'};
 
   function say(who, text) { const last = st.intake.log.at(-1); if (who === 'bot' && last?.who === 'bot' && last.text === text) return; st.intake.log.push({who, text, at: Date.now()}); if (st.intake.log.length > 300) st.intake.log.splice(0, st.intake.log.length - 300); saveIntake(); renderIntakeLog(); }

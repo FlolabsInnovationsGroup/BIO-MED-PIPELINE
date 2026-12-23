@@ -79,8 +79,10 @@ PIPELINES = [
     {'id': 'P07', 'slug': 'nutrition', 'name': 'Nutrition & metabolic',
      'scope': 'Body weight, body fat % (per method) and the day\'s food intake: coach types foods and grams, Atlas computes '
               'energy, carbohydrate, protein, fat, fibre, vitamins and minerals from USDA FoodData Central, against the '
-              'athlete\'s own baseline days. Hydration, energy balance and metabolic markers planned.',
-     'modules': [_m('intake', 'Body composition and daily food intake', IMPLEMENTED, engine='atlas.nutrition'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
+              'athlete\'s own baseline days. Session fueling: carbohydrate, fluid and sodium per hour of one session, against '
+              'earlier sessions of the same kind. Daily hydration, energy balance and metabolic markers planned.',
+     'modules': [_m('intake', 'Body composition and daily food intake', IMPLEMENTED, engine='atlas.nutrition'),
+                 _m('session_fuel', 'Session fueling and hydration', IMPLEMENTED, engine='atlas.session_fuel'), _m('hydration', 'Hydration'), _m('energy', 'Energy balance'),
                  _m('metabolic', 'Metabolic markers')]},
     {'id': 'P08', 'slug': 'environment', 'name': 'Environment & context',
      'scope': 'Weather where the athlete trains (temperature, humidity, heat index, estimated WBGT, wind, altitude) sourced '

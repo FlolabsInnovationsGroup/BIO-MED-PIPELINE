@@ -202,6 +202,21 @@ energy, carbohydrate, fat, protein, fibre, sugars and 20 vitamins and minerals. 
 | 14 | `atlas-synthetic-p07`: SYNTHETIC NU01 (under-fuelled test day), NU02 (steady), NU03 (extra protein on the test day), 6 weekly days each, foods from the bundled subset | implemented/tested |
 | 14 | Supplements, branded or non-US foods, recipes, food-logging app import (MyFitnessPal, Cronometer) | planned |
 
+### P07 Session fueling and hydration ("Nutrition Buddy", owner request 2026-12-23)
+
+One session = one training session or race. Adapter `backend/atlas/session_fuel.py` (`atlas-session-fuel/1.0.0`), entry JSON
+`p07.session_fuel/1`, protocol `session_<kind of session>`. Typed entries only (athlete or coach).
+
+| Spec section | Feature | Status |
+|---|---|---|
+| 14 | What was taken and when (minutes from the start), or amounts per hour, or "took nothing". Carbohydrate, fluid and sodium per hour, first intake, longest time without intake, carbohydrate in the 4 hours before. A blank is unknown, never zero | implemented/tested (known answers, browser-driven) |
+| 14 | Longitudinal: the three per-hour values z-scored against the athlete's own earlier sessions of the same kind; the timing values are descriptive and never flagged | implemented/tested |
+| 14 | Sweat loss, sweat rate and body-mass change from weight before and after, fluid and urine | fixture-only: calculated and tested, shown only for synthetic data, held for real athletes until a qualified sports dietitian reviews it |
+| 14 | Athletes under 18 and sessions with a supplement: values held for qualified review | implemented/tested (hold only; the review step itself is not built) |
+| 14 | General per-hour intake ranges | blocked: a qualified sports dietitian has to approve the ranges and wording; the report says that none is shown |
+| 14 | `atlas-synthetic-p07`: SYNTHETIC SF01 (under-fuelled test ride), SF02 (steady), 5 rides each | implemented/tested |
+| 14 | Health Flo connection, athlete-side form, separate athlete / coach / health views, consent for sharing, energy-deficiency and eating-concern holds | deferred |
+
 ## P08 Environment and context: weather, heat and travel (owner request 2026-12-06 00:35Z)
 
 One session = one day: place (GeoNames cities15000, CC BY 4.0, downloaded by the server; 215-place subset bundled),
@@ -349,7 +364,7 @@ research outlines). Only the 3D brain stays.
 | Item | Status |
 |---|---|
 | P05 readiness overview | planned (typed parts, sleep study, blood markers are implemented) |
-| P04 workload and agility; P06 RPE and consistency; P07 hydration, energy expenditure, metabolic; P08 surface/routine; P09 load and return to performance; P11 history | listed in the atlas as planned (spec P2) |
+| P04 workload and agility; P06 RPE and consistency; P07 energy expenditure, metabolic; P08 surface/routine; P09 load and return to performance; P11 history | listed in the atlas as planned (spec P2) |
 | App connectors WHOOP, Oura, Strava, TrainingPeaks, Google Health | deferred (see Connectors: terms or approval) |
 | Organization membership, consent and authorization checks | deferred. Owner decision 2026-11-27: no login/password in the app |
 | Optional AI team summary | deferred (teams are analyzed athlete by athlete) |

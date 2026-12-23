@@ -40,7 +40,7 @@ Each pipeline compares the newest test with the athlete's own baselines (at leas
 | P04 Endurance and performance | Strength, sprints, endurance |
 | P05 Recovery and readiness | Morning check-ins (sleep, wellness, soreness, perceived recovery, heart rate and HRV), overnight sleep studies (PSG), recovery blood markers |
 | P06 Psychological & behavioral | Emailed mood, motivation and stress check-in (BRUMS, DASS-21 stress, WHO-5) and skin conductance (EDA) |
-| P07 Nutrition & metabolic | Body weight, body fat and daily food intake (nutrients from USDA FoodData Central), or imports from nutrition apps |
+| P07 Nutrition & metabolic | Body weight, body fat and daily food intake (nutrients from USDA FoodData Central), or imports from nutrition apps. Session fueling: carbohydrate, fluid and sodium per hour against the athlete's own earlier sessions |
 | P08 Environment & context | Weather and heat at the session's place and time, flights and jet lag |
 | P09 Injury prevention | Blood markers linked to injury risk, resting EEG, screening tests. Changes and associations only, no risk score |
 | P11 Competition | Results per sport and event, with an optional movement video (same engine as P03) |
