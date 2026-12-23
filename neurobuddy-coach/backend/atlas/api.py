@@ -612,7 +612,26 @@ def install(app, base):
             if not data:
                 raise HTTPException(400, f'{name} is empty.')
             payload.append((name, data))
-        return _accept_files(shelf, payload, 'downloads', None)
+        return _accept_files(shelf, payload, 'downloads', _entry_source(payload))
+
+    def _entry_source(payload):
+        """An entry the Atlas wrote from a connected account names its source. Kept as the shelf's provenance, so a source
+        whose terms forbid AI use (Withings) stays out of the AI analysis after the coach's Import."""
+        for name, data in payload:
+            if not name.lower().endswith('.json') or b'"weigh_in"' not in data:
+                continue
+            try:
+                doc = json.loads(data)
+            except ValueError:
+                continue
+            src = doc.get('source') if isinstance(doc, dict) else None
+            if isinstance(src, dict) and src.get('provider'):
+                name_ = str(src.get('provider_name') or src['provider'])[:60]
+                ok = src.get('ai_allowed') is not False
+                return {'provider': str(src['provider'])[:40], 'provider_name': name_, 'item_id': str(src.get('item_id') or '')[:120],
+                        'device': str(src.get('device') or '')[:120], 'synthetic': bool(doc.get('synthetic')), 'via': 'auto_weighin',
+                        'ai_allowed': ok, **({} if ok else {'ai_note': f"{name_}'s terms forbid using its data in AI: this session is kept out of the AI analysis."})}
+        return None
 
     def _accept_files(shelf, payload, source_id, provenance, replace=False):
         """Store files, then validate the content with the adapter. Invalid content is rolled back, so a
@@ -1611,7 +1630,7 @@ def install(app, base):
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
     ATHLETE_TABLES = ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
-                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'lift_sessions')
+                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 
     def _purge_athletes(team_id, aids, drop_team):
         """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),

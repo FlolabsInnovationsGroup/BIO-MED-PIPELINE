@@ -43,7 +43,7 @@ PARTS: dict[str, dict] = {
     'P05/recovery_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Recovery blood markers (PDF from the lab)'},
     'P06/eda': {'mode': 'file', 'accept': '.csv,.txt', 'what': 'Skin conductance (EDA) at rest from a wristband or finger sensor'},
     'P06/checkin': {'mode': 'checkin', 'what': 'Mood, motivation and stress: a short wellness check-in you fill in on this page'},
-    'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app, and food days from Cronometer (CSV) or an Apple Health export; or connect Google Health under Connect your apps. Foods you type go on your form'},
+    'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app (a connected Garmin or Withings scale sends weight and body fat by itself), and food days from Cronometer (CSV) or an Apple Health export; or connect Google Health under Connect your apps. Foods you type go on your form'},
     'P08/conditions': {'mode': 'typed', 'what': 'Weather and heat of your outdoor workouts (looked up by itself once your coach sets the training city). Flights and jet lag go on your form'},
     'P09/injury_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Blood markers linked to injury risk (PDF from the lab)'},
     'P09/injury_eeg': {'mode': 'file', 'accept': '.edf,.bdf,.fif', 'what': 'Resting EEG recording'},

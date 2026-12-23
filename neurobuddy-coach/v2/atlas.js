@@ -1009,8 +1009,8 @@
     const files = (cx.trials || []).map(t => `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(trialName(t))}</strong>
         <span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · ${esc(kb(t.files.reduce((a, f) => a + (f.size || 0), 0)))} · received ${esc(atTime(t.received_at))}</span>
         ${t.imported_at ? `<span class="status ready">imported as ${esc(t.imported_role)}</span>` : '<span class="status">new</span>'}</div>
-        <div class="actions"><button type="button" class="${t.role !== 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="baseline">Import as baseline</button>
-        <button type="button" class="${t.role === 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="testing">Import as the test</button>
+        <div class="actions">${isFormTrial(t) && t.imported_at ? '' : `<button type="button" class="${t.role !== 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="baseline">Import as baseline</button>
+        <button type="button" class="${t.role === 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="testing">Import as the test</button>`}
         <button type="button" class="secondary-button small-btn" data-cx-inbox-del="${esc(t.files[0].id)}">Remove</button></div></div>`).join('');
     const n = (cx.trials || []).length + (cx.incoming || []).length;
     return `${H(`IMPORT ATHLETE DATA (${n})`)}
@@ -1136,12 +1136,30 @@
     return new File([await res.blob()], row.filename, {type: VIDEO_RE.test(row.filename) ? 'video/mp4' : /\.pdf$/i.test(row.filename) ? 'application/pdf' : ''});
   }
   async function importInbox(id, role) {
-    const t = cx.trials.find(x => x.trial_id === id); if (!t) return;
+    const t = cx.trials.find(x => x.trial_id === id); if (!t || t.filing || (isFormTrial(t) && t.imported_at)) return;   // one day is filed once
+    t.filing = true;
+    try { await importTrial(t, role); } finally { t.filing = false; }
+  }
+  async function importTrial(t, role) {
     cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
     const files = await trialFiles(cx.aid, t);
-    const done = await cxFiles(files, role, t.date);
+    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date);
     if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
     if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
+  }
+  // A day the Atlas wrote itself (the athlete's form, a food app, the weather, a scale) keeps its own protocol and label,
+  // so it is compared with the days it belongs to: the same filing as the chat's Import.
+  async function cxForm(files, role) {
+    try {
+      const meta = JSON.parse(await files.find(f => FORM_ENTRY.test(f.name)).text()).atlas_form || {};
+      cStatus('Uploading and checking…');
+      await formEntry(cx.aid, cx.p, cxMod(), role, files);
+      const label = meta.label || files[0].name;
+      cx.filed++; cStatus(`Filed ${label} as ${role}.`, 'success');
+      await loadDirectory();
+      if (role === 'testing') await runIfReady(label, (meta.protocol || 'form').slice(0, 40));
+      return 'filed';
+    } catch (e) { cStatus(e.message, 'error'); return false; }
   }
   async function cxFiles(files, role, date = null) {
     if (!files.length) return false;

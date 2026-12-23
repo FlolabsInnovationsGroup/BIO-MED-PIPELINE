@@ -140,6 +140,10 @@ class Provider:
         """Provider-specific step after the token exchange (Polar user registration, Garmin user id)."""
         return tokens
 
+    def warning(self, tokens: TokenSet) -> str | None:
+        """Something the athlete should fix although the connection works (a permission switched off)."""
+        return None
+
     def revoke(self, tokens: TokenSet) -> None:
         """Best effort: tell the provider the athlete disconnected. Errors are reported, never hidden."""
 

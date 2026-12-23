@@ -80,7 +80,7 @@ def garmin_push(today=None, user_id='SYNTHETIC-GARMIN-USER'):
         if i % 3 == 0:
             start = dt.datetime.combine(d, dt.time(7, 0), dt.timezone.utc)
             acts.append({'userId': user_id, 'summaryId': f'syn-act-{i}', 'activityId': 9000 + i, 'activityName': 'Morning run',
-                         'activityType': 'RUNNING', 'deviceName': 'SYNTHETIC Forerunner', 'manual': False,
+                         'activityType': 'RUNNING', 'deviceName': 'SYNTHETIC Garmin Forerunner', 'manual': False,
                          'startTimeInSeconds': int(start.timestamp()) - 3600, 'startTimeOffsetInSeconds': 3600,
                          'durationInSeconds': int(1480 + r.uniform(-50, 50)), 'distanceInMeters': 5000.0,
                          'averageHeartRateInBeatsPerMinute': 152 + r.randint(-5, 5), 'synthetic': True})
@@ -341,6 +341,8 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                               'refresh_token_expires_in': 7775998, 'scope': 'HEALTH_EXPORT ACTIVITY_EXPORT'}) if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/wellness-api/rest/user/id':
                 return _json({'userId': 'SYNTHETIC-GARMIN-USER'})
+            if path == '/wellness-api/rest/user/permissions':
+                return _json(['ACTIVITY_EXPORT', 'HEALTH_EXPORT'])
             if path == '/wellness-api/rest/user/registration':
                 return httpx.Response(204)
         if provider_id == 'withings':
