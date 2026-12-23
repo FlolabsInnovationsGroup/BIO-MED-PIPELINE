@@ -6,7 +6,7 @@ from html import escape
 from ..checkin_page import _shell
 
 WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
-        'activity': 'timed workouts (sport, distance, time, average heart rate)',
+        'activity': 'timed workouts (sport, distance, time and, when recorded, heart rate, power and training load)',
         'weight': 'weigh-ins (body weight and body fat %)',
         'hrv': 'overnight heart rate variability and sleeping heart rate (shown to your coach, not used in calculations)',
         'file': 'the files you save into its Atlas folder (videos, PDFs, recordings), and nothing else in your Dropbox',

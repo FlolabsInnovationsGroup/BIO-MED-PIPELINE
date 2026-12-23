@@ -45,9 +45,11 @@ class Dropbox(Provider):
         return {'Authorization': f'Bearer {tokens.access_token}'}
 
     def authorize_url(self, redirect_uri, state, code_challenge):
+        # force_reauthentication: Dropbox signs out whoever is signed in to it in this browser and shows its login, so on a
+        # shared computer an athlete can't connect someone else's Dropbox by mistake (owner 2026-12-23).
         cid, _ = self.credentials()
         return self._q(AUTH, {'client_id': cid, 'response_type': 'code', 'redirect_uri': redirect_uri, 'state': state,
-                              'token_access_type': 'offline', 'scope': SCOPE})
+                              'token_access_type': 'offline', 'scope': SCOPE, 'force_reauthentication': 'true'})
 
     def _token(self, data, what):
         cid, secret = self.credentials()

@@ -13,7 +13,7 @@ from .. import registry
 from .catalog import CATALOG, EXPORTS
 
 VIDEO = '.mp4,.mov,.m4v,.webm,.avi'
-EXPORT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx'
+EXPORT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
 EEG = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif'
 RR = '.csv,.txt,.tsv'
 
@@ -88,7 +88,7 @@ CONDITIONS = {
 # session). Oura is kept out of the AI analysis (its terms).
 EXPORT_SOURCES = {
     'sleep': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'Oura'),
-    'activity': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'Polar Flow (.fit, .tcx)', 'Strava / Suunto / any app (.gpx, .tcx)',
+    'activity': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'TrainingPeaks (Workout Files)', 'Polar Flow (.fit, .tcx)', 'Strava / Suunto / any app (.gpx, .tcx)',
                  'Concept2 Logbook (CSV)', 'Any watch (.fit file)'),
     'weight': ('Apple Health', 'Garmin Connect'),
 }

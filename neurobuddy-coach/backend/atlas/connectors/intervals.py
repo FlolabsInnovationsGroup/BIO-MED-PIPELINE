@@ -11,7 +11,9 @@ API terms (effective 2026-12-31, checked 2026-12-11): AI use allowed if disclose
 it); Strava-derived data is excluded from the API (Schedule 1), so Strava activities are skipped; Garmin data needs
 attribution, so the device name stays on every session (11.2).
 
-Activities -> P11 timed sessions (summary values, like Polar and Concept2). Wellness -> weigh-ins (P07 form prefill)
+Activities -> P11 timed sessions (summary values, like Polar and Concept2; heart rate, power and Intervals.icu's own
+training load when it has them: average_heartrate, max_heartrate, icu_average_watts, icu_weighted_avg_watts,
+icu_training_load, names from the forum's data model and community clients, not yet seen on a real account). Wellness -> weigh-ins (P07 form prefill)
 and a nightly list item with HRV, resting HR and hours asleep (shown to the coach only: Intervals.icu has no bedtime
 or wake time, which the P05 sleep form needs, and the Atlas computes HRV from a recording).
 """
@@ -39,6 +41,10 @@ def _num(v, lo, hi):
 
 class Intervals(Provider):
     id, name = 'intervals', 'Intervals.icu'
+    athlete_title = 'COROS, Garmin, Suunto and other watches (through Intervals.icu)'
+    connect_label = 'Connect COROS or another watch'
+    athlete_steps = ('Intervals.icu is a free site that collects your watch sessions. First sign in there and link your '
+                     'COROS, Garmin or Suunto account under Settings (once). Then connect it here.')
     kinds = ('activity', 'weight', 'hrv')
     pipelines = {'activity': 'P11/event', 'weight': 'P07/intake'}
     docs_url = 'https://forum.intervals.icu/t/intervals-icu-api-integration-cookbook/80090'
@@ -131,7 +137,11 @@ class Intervals(Provider):
         dist = _num(x.get('distance'), 1, 1_000_000)
         dev = str(x.get('device_name') or '').strip() or 'device not named'
         summary = {'sport': sport, 'distance_m': dist, 'time_s': float(secs),
-                   'avg_hr_bpm': _num(x.get('average_heartrate'), 30, 230), 'name': str(x.get('name') or x.get('type')),
+                   'avg_hr_bpm': _num(x.get('average_heartrate'), 30, 230), 'max_hr_bpm': _num(x.get('max_heartrate'), 30, 250),
+                   'avg_power_w': _num(x.get('icu_average_watts'), 1, 2500),
+                   'weighted_power_w': _num(x.get('icu_weighted_avg_watts'), 1, 2500),
+                   'icu_load': _num(x.get('icu_training_load'), 0.1, 2000),
+                   'name': str(x.get('name') or x.get('type')),
                    'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu',
                    'source': str(x.get('source') or '')}
         km = f'{dist / 1000:.2f} km · ' if dist else ''

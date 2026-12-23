@@ -13,8 +13,8 @@ from html import escape
 from ..checkin_page import _shell
 from . import athlete_folder
 
-ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx'
-SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
+ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
+SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
                '.mp4,.mov,.m4v,.webm,.avi')
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
@@ -26,6 +26,9 @@ HOW = [
     {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com/modern/activities',
      'steps': 'One session: open the activity, the gear (or ... ) menu, Export Original. You get a .zip with the .fit file '
               'inside: drop the .zip as it is. Everything: Account settings, Data Management, Export Your Data (emailed).'},
+    {'name': 'TrainingPeaks', 'url': 'https://app.trainingpeaks.com',
+     'steps': 'Account settings, Export Data, Workout Files: pick the dates and drop the .zip here as it is. One session: open '
+              'the workout, Files, and download the uploaded file (.fit or .fit.gz).'},
     {'name': 'Polar Flow', 'url': 'https://flow.polar.com/diary',
      'steps': 'Diary, open the session, Export (top right), FIT.'},
     {'name': 'WHOOP', 'url': 'https://app.whoop.com',
@@ -248,12 +251,13 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
             # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; what is
             # shared is right above it, and tapping Connect is the agreement (the consent text is recorded with the account)
             terms = ''.join(f'<li>{escape(t)}</li>' for t in a.get('consent') or [])
-            body = ((f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
+            steps = f'<span class="small">{escape(a["steps"])}</span>' if a.get('steps') else ''
+            body = (steps + (f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
                     + (f'<details class="from"><summary>What is shared</summary><ul class="small">{terms}</ul></details>' if terms else '')
-                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>'
+                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{escape(a.get("connect_label") or "Connect " + a["name"])}{" again" if again else ""}</a>'
                     + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
             badge = '<span class="off">Not connected</span>'
-        rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
+        rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
                     f'<span class="small">Sends {escape(what)}.</span>{body}</div>')
     return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small">Connect once. After that, what you '
             f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'
