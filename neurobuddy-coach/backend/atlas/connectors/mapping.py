@@ -1,7 +1,8 @@
 """Connector item -> Atlas entry file, so an imported session is filed exactly like a typed one.
 
 sleep    -> P05 / sleep  ("p05.sleep/1": bedtime, wake time, hours asleep, latency, awakenings, quality)
-activity -> P11 / event  ("p11.event/1": sport, event name, distance, time)
+activity -> P11 / event  ("p11.event/1": sport, event name, distance, time and, when the source gives them, heart rate, power
+            and training load)
 weight   -> P07 / intake prefill only: a P07 day also needs the foods eaten, so the window fills the P07 form's body
             weight and body fat instead of filing a session.
 """
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 
 from ..recovery import SLEEP_SETTINGS  # the P05 sleep form's own list (home, away, altitude)
-from .base import Item
+from .base import Item, workout_values
 
 TARGET = {'sleep': ('P05', 'sleep'), 'activity': ('P11', 'event')}
 
@@ -42,7 +43,7 @@ def event_entry(item: Item, event: str) -> tuple[dict, str, str]:
     if not ev:
         raise ValueError('Name the event (the same name for the baselines and the testing session, for example "5 km tempo").')
     entry = {'date': item.date, 'sport': s['sport'], 'event': ev, 'distance_m': s.get('distance_m'),
-             'time_s': round(float(s['time_s']), 1), 'setting': ''}
+             'time_s': round(float(s['time_s']), 1), 'setting': '', **workout_values(s)}
     return entry, f'{s["sport"]}_{slug(ev)}', f'{ev} {item.date}'
 
 

@@ -1208,7 +1208,7 @@ def install(app, router, ctx):
     def _one_file(r, part, f, name, trial=None):
         if part is None:
             if not name.lower().endswith(DROP_EXT):
-                return {'filename': name, 'error': 'Only .zip, .fit, .tcx, .gpx, .csv, .xml or .json files from a watch, ring or rowing app.'}
+                return {'filename': name, 'error': 'Only .zip, .fit, .fit.gz, .tcx, .gpx, .csv, .xml or .json files from a watch, ring or rowing app.'}
             got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
         else:
             if not name.lower().endswith(tuple(part['accept'].split(','))):
@@ -2860,7 +2860,8 @@ def install(app, router, ctx):
             if pid == 'garmin' and not ready(p):
                 continue          # Garmin needs Garmin's approval first: not offered until it is set up
             a = accs.get(pid)
-            out.append({'id': pid, 'name': p.name, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
+            out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,
+                        'steps': p.athlete_steps, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
                         'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
                         'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
                         'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),

@@ -9,7 +9,10 @@ until they are filed or the upload expires.
                  weigh-ins, HRV SDNN and resting HR -> daily values (shown only).
   garmin_export  Garmin "Export your data" zip: *sleepData*.json, *summarizedActivities*.json, weight JSON and the
                  original .fit files (also inside nested zips).
-  fit            a single .fit activity file (any watch), read with fitdecode (MIT licence).
+  fit            a single .fit activity file (any watch), read with fitdecode (MIT licence): sport, time, distance and,
+                 when the session message has them, heart rate, average and normalized power and Training Stress Score.
+  .gz            a .fit, .tcx or .gpx compressed with gzip, alone or inside a zip (2026-12-23), as TrainingPeaks'
+                 Workout Files export gives them. Unpacked in memory, at most MAX_SMALL_BYTES.
   fitbit_takeout Google Takeout Fitbit folder: sleep-*.json, exercise-*.json.
   whoop          WHOOP app data export: sleeps.csv, workouts.csv, physiological_cycles.csv.
   oura           Oura export: sleep.csv (bedtime_start / bedtime_end ...), or the older one-file CSV ("Bedtime
@@ -30,15 +33,17 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import gzip
 import io
 import json
 import re
 import zipfile
+import zlib
 from pathlib import Path
 from xml.etree.ElementTree import iterparse
 from zoneinfo import ZoneInfo
 
-from .base import Item
+from .base import Item, workout_values
 from .sports import p11_sport
 
 MAX_MEMBERS = 20000                 # files read from one zip (Garmin exports hold thousands of small files)
@@ -116,7 +121,7 @@ def _sleep_item(src, key, wake: dt.datetime, bed: dt.datetime, asleep_h, *, late
 
 
 def _activity_item(src, key, start: dt.datetime, label: str, time_s, distance_m=None, avg_hr=None, device=None,
-                   synthetic=False, no_ai=False):
+                   synthetic=False, no_ai=False, extra=None):
     sport = p11_sport(label)
     if not sport or not time_s or time_s <= 0:
         return None
@@ -125,7 +130,7 @@ def _activity_item(src, key, start: dt.datetime, label: str, time_s, distance_m=
     date = start.date().isoformat()
     s = {'sport': sport, 'source_sport': str(label), 'distance_m': round(distance_m, 1) if distance_m else None,
          'time_s': round(float(time_s), 1), 'avg_hr': round(avg_hr) if avg_hr else None, 'start_local': _hhmm(start),
-         'device': device or SOURCE_NAMES[src], 'no_ai': no_ai}
+         'device': device or SOURCE_NAMES[src], 'no_ai': no_ai, **workout_values(extra or {})}
     km = f' · {distance_m / 1000:.2f} km' if distance_m else ''
     mins = int(time_s // 60)
     title = f'{date} {sport}{km} · {mins // 60}:{mins % 60:02d}:{int(time_s % 60):02d}' if mins >= 60 else f'{date} {sport}{km} · {mins}:{int(time_s % 60):02d}'
@@ -284,7 +289,8 @@ def read_fit(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item
                 if frame.name == 'session':
                     g = lambda k: frame.get_value(k, fallback=None)  # noqa: E731
                     sessions.append({k: g(k) for k in ('sport', 'sub_sport', 'start_time', 'total_timer_time',
-                                                       'total_elapsed_time', 'total_distance', 'avg_heart_rate')})
+                                                       'total_elapsed_time', 'total_distance', 'avg_heart_rate', 'max_heart_rate',
+                                                       'avg_power', 'normalized_power', 'training_stress_score')})
                 elif frame.name == 'activity':
                     ts, lt = frame.get_value('timestamp', fallback=None), frame.get_value('local_timestamp', fallback=None)
                     if isinstance(ts, dt.datetime) and isinstance(lt, (dt.datetime, int)):
@@ -302,7 +308,9 @@ def read_fit(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item
         label = f'{s["sport"] or ""} {s["sub_sport"] or ""}'.strip()
         label = {'training': 'STRENGTH'}.get(str(s['sport']), label)
         it = _activity_item('fit', f'{st.isoformat()}', start, label.upper(), s['total_timer_time'] or s['total_elapsed_time'],
-                            s['total_distance'], s['avg_heart_rate'], device=name, synthetic=synthetic)
+                            s['total_distance'], s['avg_heart_rate'], device=name, synthetic=synthetic,
+                            extra={'max_hr_bpm': s['max_heart_rate'], 'avg_power_w': s['avg_power'],
+                                   'weighted_power_w': s['normalized_power'], 'tss': s['training_stress_score']})
         if it:
             out.append(it)
     return out
@@ -593,6 +601,21 @@ def _kind_of_csv(name: str, text: str):
     return None
 
 
+GZ = ('.fit.gz', '.tcx.gz', '.gpx.gz')
+
+
+def _gunzip(data: bytes, name: str) -> bytes:
+    """One gzip file, never more than MAX_SMALL_BYTES unpacked (a small file can unpack to many GB)."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as fh:
+            out = fh.read(MAX_SMALL_BYTES + 1)
+    except (OSError, EOFError, zlib.error):
+        raise ExportError(f'{name}: not a readable .gz file.') from None
+    if len(out) > MAX_SMALL_BYTES:
+        raise ExportError(f'{name}: larger than {MAX_SMALL_BYTES // 1024 ** 2} MB once unpacked.')
+    return out
+
+
 def _apple_head(read_bytes) -> bool:
     """An Apple Health export.xml saved under another name (e.g. "export (1).xml", "apple_health_SYNTHETIC.xml"):
     recognised by its <HealthData> root, so the weigh-ins are read as well as the food days (run-all check 2026-12-14)."""
@@ -628,6 +651,14 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
             notes.extend(nts)
             return
         if size > MAX_SMALL_BYTES:
+            return
+        if n.endswith(GZ):
+            try:
+                data = _gunzip(read_bytes(), Path(name).name)
+            except ExportError as exc:
+                notes.append(str(exc))
+                return
+            member(name[:-3], lambda stream=False: io.BytesIO(data) if stream else data, len(data))
             return
         if n.endswith('.fit'):
             if sum(1 for i in items if i.id.startswith('fit:')) >= MAX_FIT:
@@ -669,7 +700,7 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as inner:
                     for info in inner.infolist()[:MAX_MEMBERS]:
-                        if info.filename.lower().endswith('.fit') and info.file_size <= MAX_SMALL_BYTES:
+                        if info.filename.lower().endswith(('.fit', '.fit.gz')) and info.file_size <= MAX_SMALL_BYTES:
                             member(info.filename, lambda stream=False, i=info: inner.read(i), info.file_size)
             except zipfile.BadZipFile:
                 return
@@ -692,7 +723,7 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
         member(low if low.endswith(('.xml', '.fit', '.json', '.csv', '.tcx', '.gpx')) else filename, rb, size)
     if not sources:
         raise ExportError('Not a recognised export. Accepted: Apple Health export.zip or export.xml, a Garmin Connect '
-                          'export zip, .fit, .tcx or .gpx activity files, Google Takeout (Fitbit), WHOOP, Oura or Concept2 logbook CSV exports.')
+                          'export zip, a TrainingPeaks Workout Files zip, .fit, .tcx or .gpx activity files (also as .gz), Google Takeout (Fitbit), WHOOP, Oura or Concept2 logbook CSV exports.')
     # one session per start (a Garmin export has both the summary and the .fit of the same activity)
     seen, uniq = set(), []
     for it in sorted(items, key=lambda i: (0 if i.id.startswith('fit:') else 1)):

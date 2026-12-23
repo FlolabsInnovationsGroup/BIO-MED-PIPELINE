@@ -54,6 +54,25 @@ class Item:
                 'synthetic': self.synthetic}
 
 
+# Optional workout values an app or file may give: summary key -> plausible range. Outside the range = not given.
+# "tss" is the Training Stress Score written in the file (it depends on the threshold set in the athlete's app);
+# "icu_load" is Intervals.icu's own training load. The two are different calculations, so they are never mixed.
+WORKOUT_VALUES = {'avg_hr_bpm': (30, 230), 'max_hr_bpm': (30, 250), 'avg_power_w': (1, 2500), 'weighted_power_w': (1, 2500),
+                  'tss': (0.1, 2000), 'icu_load': (0.1, 2000)}
+
+
+def workout_values(summary: dict) -> dict:
+    """The optional values that are present and plausible. Older readers name the mean heart rate avg_hr."""
+    out = {}
+    for k, (lo, hi) in WORKOUT_VALUES.items():
+        v = summary.get(k)
+        if v is None and k == 'avg_hr_bpm':
+            v = summary.get('avg_hr')
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi:
+            out[k] = round(float(v), 1)
+    return out
+
+
 def pkce_pair() -> tuple[str, str]:
     """-> (code_verifier, S256 code_challenge), RFC 7636."""
     verifier = secrets.token_urlsafe(64)[:96]
@@ -77,6 +96,9 @@ class Provider:
     terms_note = ''
     ai_allowed = True                         # provider terms allow this data to reach an AI model
     history_note = ''
+    athlete_title = ''                        # heading on the athlete's page when the name alone does not say enough
+    connect_label = ''                        # words on the Connect button (default: Connect <name>)
+    athlete_steps = ''                        # what the athlete does on the provider's site first
 
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self._transport = transport

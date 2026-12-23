@@ -213,7 +213,7 @@ def classify(name: str, head: bytes, tail: bytes = b'', whole=None) -> dict:
     ext = '.' + low.rsplit('.', 1)[-1] if '.' in low else ''
     if ext in VIDEO:
         return {'kind': 'file', 'parts': ['P03/gait', 'P03/lifting', 'P03/cycling', 'P03/swimming', 'P04/sprint', 'P04/endurance', 'P11/event'], 'date': video_date(head, tail), 'what': 'a video'}
-    if ext in EXPORT_EXT:
+    if ext in EXPORT_EXT or low.endswith(exports.GZ):
         return {'kind': 'export', 'parts': [], 'date': None, 'what': 'an app export'}
     if ext == '.pdf':
         parts, date, what = _pdf(whole() if whole else head)

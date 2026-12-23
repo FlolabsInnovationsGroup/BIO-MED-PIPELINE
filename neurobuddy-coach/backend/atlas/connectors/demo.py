@@ -137,7 +137,9 @@ def intervals_activities(today=None):
                      'name': 'Morning run' if garmin else 'Endurance ride', 'moving_time': secs if garmin else secs * 2,
                      'elapsed_time': secs + 60, 'distance': 5000.0 if garmin else 20000.0,
                      'average_heartrate': 150 + r.randint(-5, 5), 'device_name': 'SYNTHETIC Garmin Forerunner' if garmin
-                     else 'SYNTHETIC COROS PACE', 'source': 'GARMIN_CONNECT' if garmin else 'COROS', 'synthetic': True})
+                     else 'SYNTHETIC COROS PACE', 'source': 'GARMIN_CONNECT' if garmin else 'COROS', 'synthetic': True,
+                     **({} if garmin else {'max_heartrate': 171, 'icu_average_watts': 196 + i % 5, 'icu_weighted_avg_watts': 207 + i % 5,
+                                           'icu_training_load': 56 + i % 5})})
     rows.append({'id': 'i-strava', 'start_date_local': f'{_days(2, today)[0].isoformat()}T18:00:00', 'type': 'Run',
                  'source': 'STRAVA', '_note': 'Strava stub: not available via the API', 'synthetic': True})
     return rows

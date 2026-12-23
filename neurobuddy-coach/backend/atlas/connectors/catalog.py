@@ -152,7 +152,7 @@ CATALOG: dict[str, list[dict]] = {
     'P11/event': _f(VIDEO_APPS, 'native', 'Optional side-view video; the time is typed or comes from a signed-in app.')
                  + _l([WATCH_LOOK[2], {'name': 'Race results site', 'url': None}], 'the event, distance and time')
                  + _p([WEAR_PLANNED[2], WEAR_PLANNED[3],
-                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Needs TrainingPeaks developer approval.'},
+                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Automatic sync needs TrainingPeaks developer approval. Its Workout Files export (.zip) is read.'},
                        {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Strava terms (2026) let an app show data only to that athlete, not a coach.'}]),
 }
 
@@ -165,6 +165,7 @@ EXPORTS = [
     {'name': 'Fitbit (Google Takeout)', 'url': 'https://takeout.google.com', 'how': 'Choose only Fitbit, export as .zip.'},
     {'name': 'WHOOP', 'url': 'https://app.whoop.com', 'how': 'In the app: menu (bottom right), Data Export, pick the dates. WHOOP emails a link to the CSV files.'},
     {'name': 'Oura', 'url': 'https://membership.ouraring.com', 'how': "Membership Hub, Export data, Request your data (can take days). Kept out of the AI analysis (Oura's terms)."},
+    {'name': 'TrainingPeaks (Workout Files)', 'url': 'https://app.trainingpeaks.com', 'how': 'Account settings, Export Data, Workout Files (a .zip of .fit or .fit.gz files).'},
     {'name': 'Polar Flow (.fit)', 'url': 'https://flow.polar.com/diary', 'how': 'Diary, open the session, Export, FIT.'},
     {'name': 'Any watch (.fit file)', 'url': None, 'how': 'The original .fit file of a session from the watch app.'},
 ]
