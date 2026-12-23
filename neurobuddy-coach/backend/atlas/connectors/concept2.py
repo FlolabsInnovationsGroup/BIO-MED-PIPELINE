@@ -90,6 +90,8 @@ class Concept2(Provider):
         kind = {'rower': 'Rower', 'skierg': 'SkiErg', 'bike': 'BikeErg'}.get(str(x.get('type')), str(x.get('type')).capitalize())
         summary = {'sport': sport, 'distance_m': float(dist) if dist else None, 'time_s': secs, 'avg_hr_bpm': hr,
                    'name': f'{kind} {x.get("workout_type") or ""}'.strip(), 'device': f'Concept2 {kind}',
-                   'workout_type': x.get('workout_type')}
+                   'workout_type': x.get('workout_type'),
+                   'start_local': str(x.get('date') or '')[11:16] or None,
+                   'indoor': str(x.get('type')) not in ('water', 'snow', 'rollerski', 'paddle')}     # the machines are indoors
         return Item(str(x.get('id')), 'activity', date, f'{kind} {int(dist or 0)} m · {clock(secs)}', summary, raw=x,
                     synthetic=bool(x.get('synthetic')))

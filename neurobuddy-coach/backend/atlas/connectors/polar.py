@@ -186,7 +186,8 @@ class Polar(Provider):
         hr = (x.get('heart_rate') or {}).get('average')
         name = str(x.get('detailed_sport_info') or x.get('sport') or sport).replace('_', ' ').lower()
         summary = {'sport': sport, 'distance_m': float(dist) if dist else None, 'time_s': secs,
-                   'avg_hr_bpm': hr, 'name': name, 'start_local': hhmm(start), 'device': str(x.get('device') or 'Polar')}
+                   'avg_hr_bpm': hr, 'name': name, 'start_local': hhmm(start), 'device': str(x.get('device') or 'Polar'),
+                   'source_sport': str(x.get('detailed_sport_info') or x.get('sport') or ''), 'utc_offset_min': x.get('start_time_utc_offset')}
         km = f'{float(dist) / 1000:.2f} km · ' if dist else ''
         return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{name.capitalize()} {km}{_clock(secs)}',
                     summary, raw=x, synthetic=bool(x.get('synthetic')))

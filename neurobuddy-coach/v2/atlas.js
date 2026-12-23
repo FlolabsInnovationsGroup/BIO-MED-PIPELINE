@@ -3277,6 +3277,40 @@ Thanks,
       : `Saved. Every athlete who joins team ${team.name} gets these instructions in their Atlas at once.`);
     return true;
   }
+  // P08 weather by itself (owner 2026-12-23): every outdoor workout an app sends gets the weather of its hour. The Atlas
+  // only needs the training city, once per team, and per athlete when someone trains elsewhere. GPS is not used.
+  async function askCity(text, chips) {
+    for (;;) {
+      const q = await ask({text: `${text}\nType the city name.`, input: 'text', placeholder: 'e.g. Denver', chips});
+      if (typeof q !== 'string' || q.startsWith('__')) return q;
+      const res = await api('/v3/places?limit=8&q=' + encodeURIComponent(q));
+      if (!res.places.length) { say('bot', `No city matches "${q}" (cities with 15,000+ people). Try another spelling or a nearby city.`); continue; }
+      const pick = await ask({text: 'Which one?', chips: res.places.map(x => ({label: x.label, value: x})).concat({label: 'None of these', value: null})});
+      if (pick) return pick;
+    }
+  }
+  const put = (path, body) => api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const weatherLine = a => `${a.name}: ${a.place ? a.place.label : 'no city'}${a.place?.from === 'athlete' ? ' (own city)' : ''}, ${a.days_filled} day${a.days_filled === 1 ? '' : 's'} filled in` + [[a.waiting, 'waiting'], [a.away, 'in another time zone (add the city by hand)'],
+    [a.not_found, 'without a weather record'], [a.no_time, 'without a start time'], [a.indoor, 'indoors, left out']].filter(x => x[0]).map(x => `, ${x[0]} ${x[1]}`).join('');
+  async function cityStep(team) {
+    for (;;) {
+      const s = await api(`/v3/teams/${team.id}/training-place`);
+      const v = await askCity(`P08 weather fills in by itself for outdoor workouts that athletes' apps send, at the hour they started. It uses the training city, not GPS. ${s.place ? `Training city of ${team.name}: ${s.place.label}.` : `Team ${team.name} has no training city yet, so the weather waits.`}${s.athletes.length ? `\n${s.athletes.map(a => `• ${weatherLine(a)}`).join('\n')}` : ''}\nWhich city does the team train in?`,
+        [{label: s.place ? 'Keep it' : 'Later', value: '__back', primary: !!s.place}, ...(s.athletes.length ? [{label: 'One athlete trains elsewhere', value: '__one'}] : []), ...(s.place ? [{label: 'Remove the city', value: '__clear'}] : [])]);
+      if (v === '__back') return;
+      if (v === '__one') {
+        const a = await ask({text: 'Which athlete?', chips: s.athletes.map(x => ({label: x.name, value: x})).concat({label: 'Back', value: null})});
+        if (!a) continue;
+        const c = await askCity(`Where does ${a.name} train?`, [{label: 'Back', value: '__back'}, ...(a.place?.from === 'athlete' ? [{label: "Use the team's city", value: '__clear'}] : [])]);
+        if (c === '__back') continue;
+        await put(`/v3/athletes/${a.athlete_id}/training-place`, {place_id: c === '__clear' ? null : String(c.geonameid)});
+        say('bot', c === '__clear' ? `${a.name} uses the team's city again.` : `${a.name} trains in ${c.label}.`); continue;
+      }
+      await put(`/v3/teams/${team.id}/training-place`, {place_id: v === '__clear' ? null : String(v.geonameid)});
+      say('bot', v === '__clear' ? 'Removed. P08 weather waits until a city is set.' : `Training city: ${v.label}. The weather of new outdoor workouts now appears under Connector by itself.`);
+      return;
+    }
+  }
   // Owner 2026-12-09: right after the team's answer, offer to email every athlete the link and the team ID.
   async function offerInvite(team) {
     const jc = await api(`/v3/teams/${team.id}/join-code`);
@@ -3302,7 +3336,10 @@ Thanks,
         if (typeof v === 'number' || /^\s*\d+\s*$/.test(v)) {
           const k = Number(v);
           if (k < 2 || k > 30) { say('bot', 'The number of baselines is from 2 to 30.'); continue; }
-          if (await sendTeamInstructions(team, k)) await offerInvite(team);
+          if (await sendTeamInstructions(team, k)) {
+            if (!(await api(`/v3/teams/${team.id}/training-place`)).place) await cityStep(team);
+            await offerInvite(team);
+          }
           continue;
         }
         if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
@@ -3310,7 +3347,8 @@ Thanks,
       }
       const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. ${n ? '' : 'Email the invite (the link and the team ID) to your athletes so they can join. '}When they have added files, press Connector to see the whole team's Atlas: Import sends everything into the pipelines, the reports are made and then the AI report.`,
         input: 'text', placeholder: 'Athlete name(s) to add',
-        chips: [{label: 'Connector', value: 'connector', primary: !!n}, {label: n ? 'Email athletes' : 'Email the invite to your athletes', value: 'email', primary: !n}, {label: 'Team ID', value: 'id'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
+        chips: [{label: 'Connector', value: 'connector', primary: !!n}, {label: n ? 'Email athletes' : 'Email the invite to your athletes', value: 'email', primary: !n}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
+      if (v === 'city') { await cityStep(team); continue; }
       if (v === 'connector') { await teamConnector(team); continue; }
       if (v === 'email') { await emailTeam(team); continue; }
       if (v === 'id') { await teamIdStep(team); continue; }

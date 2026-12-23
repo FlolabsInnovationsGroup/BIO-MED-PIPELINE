@@ -1610,7 +1610,8 @@ def install(app, base):
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
     ATHLETE_TABLES = ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
-                      'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts')
+                      'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
+                      'weather_athlete_place', 'weather_sessions', 'weather_days')
 
     def _purge_athletes(team_id, aids, drop_team):
         """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),
@@ -1661,7 +1662,7 @@ def install(app, base):
             if 'team_invites' in have:      # the address stays invited; it is no longer joined
                 db.execute(f'UPDATE team_invites SET athlete_id=NULL, joined_at=NULL WHERE athlete_id IN ({am})', aids)
             if drop_team:
-                for t in ('team_joins', 'team_join_log', 'team_plans', 'team_invites'):
+                for t in ('team_joins', 'team_join_log', 'team_plans', 'team_invites', 'weather_team_place'):
                     if t in have:
                         db.execute(f'DELETE FROM {t} WHERE team_id=?', (team_id,))
                 db.execute('DELETE FROM teams WHERE id=?', (team_id,))

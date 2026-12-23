@@ -39,6 +39,15 @@ def _num(v, lo, hi):
     return float(v) if isinstance(v, (int, float)) and lo <= v <= hi else None
 
 
+def _offset_min(utc_text, local: dt.datetime) -> int | None:
+    """Minutes from UTC at the workout: start_date (UTC) against start_date_local; None when start_date is missing."""
+    try:
+        off = round((local - from_iso_local(utc_text)).total_seconds() / 60)
+    except (TypeError, ValueError):
+        return None
+    return off if -12 * 60 <= off <= 14 * 60 else None
+
+
 class Intervals(Provider):
     id, name = 'intervals', 'Intervals.icu'
     athlete_title = 'COROS, Garmin, Suunto and other watches (through Intervals.icu)'
@@ -142,7 +151,8 @@ class Intervals(Provider):
                    'weighted_power_w': _num(x.get('icu_weighted_avg_watts'), 1, 2500),
                    'icu_load': _num(x.get('icu_training_load'), 0.1, 2000),
                    'name': str(x.get('name') or x.get('type')),
-                   'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu',
+                   'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu', 'source_sport': str(x.get('type') or ''),
+                   'utc_offset_min': _offset_min(x.get('start_date'), start), 'indoor': x.get('trainer') is True,
                    'source': str(x.get('source') or '')}
         km = f'{dist / 1000:.2f} km · ' if dist else ''
         return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{summary["name"]} {km}{clock(secs)}', summary,

@@ -47,8 +47,9 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, athlete_form, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages, sorter, vault
-from .. import nutrition_apps
+from . import athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages, sorter, vault
+from .. import environment, nutrition_apps
+from ..adapter_base import AdapterInputError
 from .base import ConnectorError, Item, TokenSet
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
@@ -141,6 +142,10 @@ class MessageBody(BaseModel):
 class InboxDone(BaseModel):
     role: str = Field(pattern='^(baseline|testing)$')
     batch: str | None = Field(default=None, max_length=40)     # one coach Import = one "Coach test" folder (owner 2026-12-12)
+
+
+class TrainingPlaceBody(BaseModel):
+    place_id: str | None = Field(default=None, max_length=20)       # a GeoNames id from /places; null = clear it
 
 
 class UsedBody(BaseModel):
@@ -384,6 +389,7 @@ def install(app, router, ctx):
                             'module_id': module_id, 'date': item.date, 'item_id': item.id})
         if not created and errors:
             raise HTTPException(422, '; '.join(e['error'] for e in errors[:3]))
+        weather.queue(aid, [found[c['item_id']] for c in created])       # P08
         return {'created': created, 'errors': errors, 'athlete': ath['id']}
 
 
@@ -595,6 +601,8 @@ def install(app, router, ctx):
                        (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
                         int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
                         (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        if via == 'athlete':
+            weather.queue(aid, res['items'])           # P08 (a coach's own upload: only the sessions they file, below)
         counts = {}
         for i in res['items']:
             counts[i.kind] = counts.get(i.kind, 0) + 1
@@ -1426,6 +1434,12 @@ def install(app, router, ctx):
         fed = app_fed(aid)
         for s in secs:
             s['fed'] = fed.get(s['key'], [])
+            if s['key'] == auto_weather.KEY:
+                with database() as db:
+                    pl = weather.place(db, aid)
+                s['auto'] = (f'The weather of your outdoor workouts fills in by itself (training city: {pl["label"]}) when they come from '
+                             'a connected app or an app export. Use this only for a flight, for jet lag, or when you trained in another city.'
+                             if pl else '')
         return secs, nexts
 
     def app_fed(aid):
@@ -1609,8 +1623,9 @@ def install(app, router, ctx):
                 picks = athlete_form.unresolved(key, form)
                 if picks:
                     return out(athlete_form.one_section(token, s, nxt, form, picks), headers=DROP_HEADERS)
-                from .. import environment
                 entry, protocol, label = await run_in_threadpool(athlete_form.build, key, form, today, environment.weather_at)
+                if key == auto_weather.KEY:
+                    entry = await run_in_threadpool(weather.complete, aid, entry, inbox_dir())
                 doc = athlete_form.entry_file(key, {**entry, 'submitted_at': ctx.now()}, protocol, label)
                 date = entry['date']
             else:
@@ -1622,6 +1637,8 @@ def install(app, router, ctx):
             trial = {'id': str(uuid4()), 'role': role, 'date': date}
             if doc:
                 await run_in_threadpool(keep_file, aid, s, io.BytesIO(doc[1]), doc[0], trial)
+                if key == auto_weather.KEY:
+                    await run_in_threadpool(weather.typed_day, aid, date)
             for f in files:
                 name = f.filename.replace('\\', '/').split('/')[-1][:200]
                 await run_in_threadpool(keep_file, aid, s, f.file, name, trial)
@@ -2276,6 +2293,7 @@ def install(app, router, ctx):
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
         if fresh:
             merge_live(a['athlete_id'], p, fresh)
+            weather.queue(a['athlete_id'], fresh)          # P08: the weather of each workout
         counts = {}
         for i in fresh:
             counts[i.kind] = counts.get(i.kind, 0) + 1
@@ -2531,9 +2549,54 @@ def install(app, router, ctx):
                 for x in rows:
                     if not x['last_sync_at'] or x['last_sync_at'] < cutoff:
                         sync_account(x['id'], 'hourly check')
+                weather.fill_due()
             except Exception as exc:  # noqa: BLE001
                 print(f'[atlas connectors] hourly check: {type(exc).__name__}: {exc}', flush=True)
             time.sleep(max(60.0, min(300.0, POLL_MIN * 60 / 4)))
+
+    # ---- P08 weather by itself (owner 2026-12-23), auto_weather.py
+    def weather_baselines(aid):
+        return (shelf_counts(aid)[1].get(auto_weather.KEY) or {}).get('baselines') or 2
+
+    weather = auto_weather.AutoWeather(
+        database=database, lock=LOCK, now=ctx.now, utc=utc, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
+        part=lambda: athlete_folder.part('P08', 'conditions'), baselines=weather_baselines, background=background)
+
+    def team_athletes(db, tid):
+        return [dict(r) for r in db.execute('SELECT id, name FROM athletes WHERE team_id=? ORDER BY created_at', (tid,))]
+
+    @router.get('/teams/{tid}/training-place')
+    def team_place_get(tid: str):
+        """The team's training city and, per athlete, the city used and what the automatic weather has done."""
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            r = db.execute('SELECT place_id, label FROM weather_team_place WHERE team_id=?', (tid,)).fetchone()
+            return {'place': dict(r) if r else None,
+                    'athletes': [{'athlete_id': a['id'], 'name': a['name'], **weather.status(db, a['id'])} for a in team_athletes(db, tid)]}
+
+    @router.put('/teams/{tid}/training-place')
+    def team_place_set(tid: str, body: TrainingPlaceBody):
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            own = {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM weather_athlete_place')}
+            aids = [a['id'] for a in team_athletes(db, tid) if a['id'] not in own]
+        try:
+            weather.set_place('weather_team_place', 'team_id', tid, body.place_id, aids)
+        except AdapterInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return team_place_get(tid)
+
+    @router.put('/athletes/{aid}/training-place')
+    def athlete_place_set(aid: str, body: TrainingPlaceBody):
+        """This athlete trains somewhere else than the team (null: back to the team's city)."""
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        try:
+            weather.set_place('weather_athlete_place', 'athlete_id', aid, body.place_id, [aid])
+        except AdapterInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        with database() as db:
+            return {'athlete_id': aid, **weather.status(db, aid)}
 
     if POLL_MIN > 0 and not INLINE:
         threading.Thread(target=poller, daemon=True, name='atlas-connector-poll').start()

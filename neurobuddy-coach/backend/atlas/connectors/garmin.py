@@ -124,6 +124,7 @@ class Garmin(Provider):
         name = str(a.get('activityName') or a.get('activityType') or sport).replace('_', ' ')
         summary = {'sport': sport, 'distance_m': float(dist) if dist else None, 'time_s': float(secs),
                    'avg_hr_bpm': a.get('averageHeartRateInBeatsPerMinute'), 'name': name, 'start_local': hhmm(start),
+                   'source_sport': str(a.get('activityType') or ''), 'utc_offset_min': round(float(a['startTimeOffsetInSeconds']) / 60) if a.get('startTimeOffsetInSeconds') is not None else None,
                    'device': str(a.get('deviceName') or 'Garmin')}
         km = f'{float(dist) / 1000:.2f} km · ' if dist else ''
         return Item(str(a.get('summaryId') or a.get('activityId')), 'activity', start.date().isoformat(),
