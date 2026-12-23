@@ -143,6 +143,9 @@ CATALOG: dict[str, list[dict]] = {
                          'why': 'No public API (partners only, checked 2026-12-14). Their days arrive through Google Health or Apple Health instead.'},
                         {'name': 'Terra / Junction (paid hubs)', 'url': 'https://tryterra.co',
                          'why': 'Would pull Cronometer and MyFitnessPal directly, from about US$399-499 a month (Terra, Dec 2026). Owner choice.'}]),
+    'P07/session_fuel': _p([{'name': 'Health Flo (endurance log)', 'url': None,
+                             'why': 'It asks for carbohydrate and fluid per hour, but keeps them in the browser: needs a connection and a '
+                                    'consent record first. Type the amounts in the form for now.'}]),
     'P08/conditions': _l([{'name': 'FlightAware', 'url': 'https://www.flightaware.com'}], 'the flight\'s departure and arrival times')
                       + _p([{'name': 'Flight lookup (AeroDataBox)', 'url': None, 'why': 'Needs a paid key (commercial use is not allowed on the free plan).'}]),
     'P09/injury_blood': _f(LABS, 'native', LAB_NOTE),

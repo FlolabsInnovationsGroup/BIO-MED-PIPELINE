@@ -198,6 +198,13 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'apps', 'label': 'Food-logging app exports (MyFitnessPal, Cronometer)', 'formats': 'CSV / API', 'status': 'planned',
          'columns': 'needs a connector; type the day in the form for now'},
     ],
+    ('P07', 'session_fuel'): [
+        {'id': 'form', 'label': 'Session entry: kind, length and what was eaten and drunk', 'formats': 'typed in the app', 'status': 'supported',
+         'columns': 'timed entries (minute, carbohydrate g, sodium mg, fluid ml) or amounts per hour; optional body weight before and '
+                    'after and urine for a sweat-loss estimate (held for qualified review for real athletes)'},
+        {'id': 'apps', 'label': 'Health Flo endurance log and fueling apps', 'formats': 'API', 'status': 'planned',
+         'columns': 'needs a connector and a consent record'},
+    ],
     ('P06', 'checkin'): [
         {'id': 'email', 'label': 'Emailed check-in (athlete answers through a private link)', 'formats': 'sent from the app',
          'status': 'supported',
