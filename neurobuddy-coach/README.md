@@ -94,8 +94,9 @@ For real accounts FloLabs registers one developer app per provider and sets, on 
 | `ATLAS_CONCEPT2_CLIENT_ID` / `_SECRET` | Concept2 Logbook API (`ATLAS_CONCEPT2_BASE` defaults to the live log) |
 
 Redirect / callback URL to register with each provider: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/<app>/callback`
-(`garmin`, `polar`, `withings`, `concept2`). Garmin push and ping URL: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/garmin/push`
-(checked against the `garmin-client-id` header).
+(`garmin`, `polar`, `withings`, `concept2`). The Garmin push address holds a secret key: copy it from
+`GET /api/v3/connectors/setup` (`apps.garmin.push_url`) into every endpoint of Garmin's API Tools, delivery type push.
+Weigh-ins with body fat (Garmin, Withings, Intervals.icu) go onto the P07 shelf by themselves.
 
 ## App exports and the athlete's drop page
 

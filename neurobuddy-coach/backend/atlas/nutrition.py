@@ -16,10 +16,13 @@ Rules that keep the numbers honest:
   One day of eating is not a person's usual intake, so nothing here diagnoses a deficiency or an eating problem.
 
 Entry JSON: {"atlas_entry": "p07.intake/1", "date", "body_mass_kg", "body_fat_pct", "body_fat_method", "sex",
-"day_type", "foods": [{"fdc_id", "name", "grams"}], "synthetic"}.
+"day_type", "foods": [{"fdc_id", "name", "grams"}], "synthetic"}. Two kinds of day come from connected apps instead of the
+form: "app_totals" (a food app's day, nutrition_apps.py) and "weigh_in" (a body fat scale, connectors/weighins.py: weight
+and body fat only, no food values, compared only with earlier weigh-ins from the same source).
 """
 from __future__ import annotations
 
+from datetime import date as _day
 from pathlib import Path
 
 from . import foods, nutrition_apps, render
@@ -197,6 +200,25 @@ def weight_trend_html(sess, hist) -> str:
             'food; the mean shows the trend.</p>')
 
 
+def fat_trend_html(sess, hist, method) -> str:
+    key, days = f'body.fat_pct_{method}', {}
+    for h in list(hist) + [sess]:
+        fat, d = (h.get('values') or {}).get(key), str(h.get('date') or '')[:10]
+        if fat is not None and len(d) == 10:
+            days[d] = fat
+    if len(days) < 3:
+        return ''
+    pts = sorted(days.items())
+    means = weight_means(pts)
+    d0 = _day.fromisoformat(pts[0][0])
+    at = lambda d: (_day.fromisoformat(d) - d0).days
+    svg = render.line_svg([(at(d), x) for d, x in pts], title='Body fat and 7-day mean', x_label=f'Days since {pts[0][0]}',
+                          y_label='Body fat (%)', dots=True, overlays=[[(at(d), m) for d, m in means]])
+    return (svg + f'<p class="note">Dots: readings on file ({esc(BF_METHODS[method])}). Dashed: mean of the readings in the last '
+            f'{WEIGHT_MEAN_DAYS} days ({num(means[-1][1])} % on {esc(means[-1][0])}). A scale estimates body fat from an electrical '
+            'current, which also changes with water in the body, so single days jump around.</p>')
+
+
 class NutritionAdapter(_TypedAdapter):
     pipeline_id = 'P07'
     module_id, name, part, noun = 'intake', 'Body composition and daily food intake', 'intake', 'day'
@@ -245,6 +267,15 @@ class NutritionAdapter(_TypedAdapter):
         if out['body_fat_pct'] is not None and out['body_fat_method'] not in BF_METHODS:
             raise AdapterInputError('Say how body fat % was measured (DXA, Bod Pod, skinfolds, bioimpedance or other): '
                                     'methods are not comparable.')
+        if isinstance(e.get('weigh_in'), dict):
+            if out['body_fat_pct'] is None:
+                raise AdapterInputError('A weigh-in from a scale needs its body fat %.')
+            w = e['weigh_in']
+            t = str(w.get('time_local') or '')[:5]
+            out['weigh_in'] = {'route_name': str(w.get('route_name') or 'Connected scale')[:60], 'device': str(w.get('device') or '')[:80],
+                               'time_local': t or None}
+            out['day_type'], out['foods'] = 'not_given', []
+            return out
         if isinstance(e.get('app_totals'), dict):
             return self._clean_app(e, out)
         if out['sex'] not in (None, 'male', 'female'):
@@ -320,7 +351,16 @@ class NutritionAdapter(_TypedAdapter):
             notes.append(f'Only {e["app"]["logs"]} item(s) logged this day: the log may be incomplete.')
         return v, notes, 'valid'
 
+    @staticmethod
+    def _values_weigh_in(e):
+        v = {m.metric_id: None for m in METRICS}
+        v['body.mass_kg'] = e['body_mass_kg']
+        v[f'body.fat_pct_{e["body_fat_method"]}'] = e['body_fat_pct']
+        return v, [], 'valid'
+
     def values_for(self, e):
+        if e.get('weigh_in'):
+            return self._values_weigh_in(e)
         if e.get('app_totals') is not None:
             return self._values_app(e)
         try:
@@ -384,6 +424,14 @@ class NutritionAdapter(_TypedAdapter):
         doc, fmeta = read_entry(folder / entry, self.part, family=FAMILY)
         e = self.clean(doc)
         vals, notes, quality = self.values_for(e)
+        if e.get('weigh_in'):
+            w = e['weigh_in']
+            sess = {'session_id': f'{entry}#{e["date"] or 1}', 'date': e['date'], 'quality': quality, 'values': vals,
+                    'detail': {'entry': e, 'foods': [], 'missing_g': {}, 'grams': 0}}
+            return {'engine_version': self.engine_version, 'params': params, 'sessions': [sess],
+                    'source': {'form': fmeta['form'], 'file': entry, 'synthetic': fmeta['synthetic'] or truthy(doc.get('synthetic')),
+                               'food_table': 'not used (a weigh-in without foods)', 'scale': w['device'] or w['route_name']},
+                    'detail': {'quality': quality}, 'notes': notes}
         if e.get('app_totals') is not None:
             app = e['app']
             sess = {'session_id': f'{entry}#{e["date"] or 1}', 'date': e['date'], 'quality': quality, 'values': vals,
@@ -406,6 +454,12 @@ class NutritionAdapter(_TypedAdapter):
         s = a['sessions'][0]['detail']
         e = s['entry']
         bf = (f'{e["body_fat_pct"]:g} % ({BF_METHODS[e["body_fat_method"]]})' if e['body_fat_pct'] is not None else 'not entered')
+        if e.get('weigh_in'):
+            w = e['weigh_in']
+            return super().qc_rows(a) + [('Sent by', w['route_name']), ('Scale', w['device'] or 'not named'),
+                                         ('Time of the weigh-in', w['time_local'] or 'not given'),
+                                         ('Body weight', f'{e["body_mass_kg"]:g} kg'), ('Body fat', bf),
+                                         ('Compared with', f'earlier weigh-ins from {w["route_name"]} only')]
         if e.get('app_totals') is not None:
             return super().qc_rows(a) + [('Food values', a['source']['food_table']),
                                          ('Kind of day', 'not given by the app' if e['day_type'] == 'not_given' else e['day_type']),
@@ -418,12 +472,29 @@ class NutritionAdapter(_TypedAdapter):
                                      ('Sex for reference intakes', e['sex'] or 'not given (both shown)'),
                                      ('Age for reference intakes', f'{e["age"]:g} y' if e.get('age') else 'not given (19-30 values)')]
 
+    @staticmethod
+    def _weigh_in_html(sess, hist) -> str:
+        e, v = sess['detail']['entry'], sess['values']
+        w, method = e['weigh_in'], e['body_fat_method']
+        at = f' at {w["time_local"]}' if w['time_local'] else ''
+        return (f'<h3>Weigh-in {esc(sess.get("date") or "undated")}{esc(at)}</h3>'
+                f'<p class="note">Sent by {esc(w["route_name"])} by itself. Weight and body fat only: no food was entered for this '
+                'day, so there are no nutrition values. When there is more than one reading on a day, the earliest one with body '
+                'fat is used.</p>'
+                + render.table(['Value', 'Result', 'How it was measured'],
+                               [['Body weight', f'{num(v["body.mass_kg"])} kg', esc(w['device'] or w['route_name'])],
+                                ['Body fat', f'{num(v[f"body.fat_pct_{method}"])} %', esc(BF_METHODS[method])]])
+                + fat_trend_html(sess, hist, method) + weight_trend_html(sess, hist))
+
     def values_html(self, a):
         out = []
         hist = [h for h in a.get('_history_sessions') or [] if h.get('values')]
         for sess in a['sessions']:
             d, v = sess['detail'], sess['values']
             e = d['entry']
+            if e.get('weigh_in'):
+                out.append(self._weigh_in_html(sess, hist))
+                continue
             app = e.get('app') if e.get('app_totals') is not None else None
             kind = 'kind of day not given by the app' if e['day_type'] == 'not_given' else f'{e["day_type"]} day'
             out.append(f'<h3>Day {esc(sess.get("date") or "undated")} ({esc(kind)})</h3>')
@@ -481,6 +552,11 @@ class NutritionAdapter(_TypedAdapter):
                                     [[f'{esc(f["name"])} <small>FDC {esc(f["fdc_id"])}</small>', f'{f["grams"]:g}',
                                       f'{num(f["n"].get("energy_kcal"))} kcal', f'{num(f["n"].get("carb_g"))} g',
                                       f'{num(f["n"].get("protein_g"))} g', f'{num(f["n"].get("fat_g"))} g'] for f in d['foods']]))
+        if all(s['detail']['entry'].get('weigh_in') for s in a['sessions']):
+            out.append('<div class="card"><strong>Not a diagnosis.</strong> Body fat % from a scale is an estimate: the trend over '
+                       'weeks says more than one reading. Questions about weight, energy availability or eating habits belong with '
+                       'a sports dietitian or doctor.</div>')
+            return ''.join(out)
         out.append('<div class="card"><strong>Not a diagnosis.</strong> One day of eating is not usual intake; reference '
                    'intakes and sport ranges are shown for context. Each value is compared with this athlete\'s own earlier '
                    'days. Questions about energy availability, deficiencies or eating habits belong with a sports dietitian '

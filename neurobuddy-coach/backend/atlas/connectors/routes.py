@@ -11,7 +11,7 @@ Coach side (the import window in the pipeline view):
   DELETE /connectors/athletes/{aid}/{pid}              disconnect: tell the provider, delete tokens and cached data
 Provider side:
   GET    /connectors/{pid}/callback                    OAuth redirect target (the sign-in window lands here)
-  POST   /connectors/garmin/push                       Garmin push / ping notifications
+  POST   /connectors/garmin/push/{key}                 Garmin push / ping notifications (key: GET /connectors/setup)
   POST   /connectors/polar/webhook                     Polar AccessLink webhook (signed) -> check that athlete's account
   HEAD/POST /connectors/withings/notify?k=             Withings notifications -> check that athlete's account
   POST   /connectors/concept2/webhook                  Concept2 Logbook webhook -> check that athlete's account
@@ -47,7 +47,9 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import mailer
-from . import athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages, sorter, vault
+from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages,
+               sorter, vault)
+from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
 from .base import ConnectorError, Item, TokenSet
@@ -1466,6 +1468,8 @@ def install(app, router, ctx):
                         out.setdefault(f"{x['pipeline_id']}/{x['module_id']}", []).append(
                             {'name': name, 'n': r['n'], 'unit': unit[r['kind']][r['n'] != 1], 'newest': r['newest']})
         for r in files:
+            if r['source'].endswith(auto_weighins.SUFFIX):
+                continue                      # counted above, with the app's weigh-ins
             out.setdefault(f"{r['pipeline_id']}/{r['module_id']}", []).append(
                 {'name': r['source'], 'n': r['n'], 'unit': 'file' if r['n'] == 1 else 'files', 'newest': r['newest']})
         return out
@@ -2211,6 +2215,14 @@ def install(app, router, ctx):
             set_setting('notify_key', k)
         return k
 
+    def garmin_key():
+        """A random key in the Garmin push address: Garmin signs nothing and its client id is public."""
+        k = setting('garmin_push_key')
+        if not k:
+            k = secrets.token_urlsafe(24)
+            set_setting('garmin_push_key', k)
+        return k
+
     def concept2_key():
         k = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip() or setting('concept2_webhook_key')
         if not k:
@@ -2242,6 +2254,35 @@ def install(app, router, ctx):
                            (eid, aid, p.id, f'{p.name} (connected account)', 'connected account', vault.seal(keep, eid), notes,
                             int(p.ai_allowed), synthetic, now.isoformat(), exp, 'athlete'))
 
+    def live_items(aid, pid) -> list[dict]:
+        eid = live_id(aid, pid)
+        with database() as db:
+            r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
+        return vault.open_(r['items'], eid) if r else []
+
+    def live_changed(aid, p, item) -> bool:
+        old = next((x for x in live_items(aid, p.id) if x['id'] == item.id), None)
+        return old is not None and old['summary'] != item.summary
+
+    HUB = 'intervals'                 # Intervals.icu passes on workouts from watches that may also be connected directly
+
+    def from_other_app(aid, p, item) -> bool:
+        """The same workout already came through the other route: same date and sport, started within 2 minutes."""
+        def minute(s):
+            h, _, m = str(s.get('start_local') or '').partition(':')
+            return int(h) * 60 + int(m[:2]) if h.isdigit() and m[:2].isdigit() else None
+        at = minute(item.summary) if item.kind == 'activity' else None
+        if at is None:
+            return False
+        others = [x for x in ATHLETE_APPS if x != HUB] if p.id == HUB else [HUB]
+        for pid in others:
+            for x in live_items(aid, pid):
+                if x['kind'] == 'activity' and x['date'] == item.date and x['summary'].get('sport') == item.summary.get('sport'):
+                    other = minute(x['summary'])
+                    if other is not None and abs(other - at) <= 2:
+                        return True
+        return False
+
     def sync_account(acc_id, why='poll', min_gap_s=0.0) -> dict:
         with sync_guard:
             lock = sync_locks.setdefault(acc_id, threading.Lock())
@@ -2272,7 +2313,8 @@ def install(app, router, ctx):
             return sync_labs(a, p, t, why, now)
         if getattr(p, 'nutrition_source', False):
             return sync_nutrition(a, p, t, why, now)
-        start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
+        # A push-only app keeps everything it sent here: a watch or scale synced a week late must not fall out of the window.
+        start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] or p.push_only else
                  dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
         found, errors = [], []
         for kind in p.kinds:
@@ -2291,12 +2333,24 @@ def install(app, router, ctx):
                                                        (a['athlete_id'], p.id))}
         new = [i for i in found if (i.kind, i.id) not in seen]
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
+        aid = a['athlete_id']
+        n_weigh, handled = weighins.file(aid, p, [i for i in found if i.kind == 'weight' and i.id not in filed])
+        waiting = [i for i in fresh if i.id not in handled and not from_other_app(aid, p, i)]
+        if p.push_only:                           # Garmin sends a night again once it has scored it
+            waiting += [i for i in found if (i.kind, i.id) in seen and i.id not in filed and i.id not in handled and live_changed(aid, p, i)]
+        if waiting:
+            merge_live(aid, p, waiting)
         if fresh:
-            merge_live(a['athlete_id'], p, fresh)
             weather.queue(a['athlete_id'], fresh)          # P08: the weather of each workout
         counts = {}
         for i in fresh:
             counts[i.kind] = counts.get(i.kind, 0) + 1
+        if n_weigh and not counts.get('weight'):
+            counts['weight'] = n_weigh            # a corrected reading
+        warn = p.warning(t)
+        if warn:
+            errors.append(warn)
+            found = found or [warn]               # not a failed check: the account works, one switch is off
         if hasattr(p, 'nutrition_days'):           # Intervals.icu: the day's macros also become P07 app days
             start_n, end_n = nutrition_window(a, now)
             try:
@@ -2558,6 +2612,10 @@ def install(app, router, ctx):
     def weather_baselines(aid):
         return (shelf_counts(aid)[1].get(auto_weather.KEY) or {}).get('baselines') or 2
 
+    weighins = auto_weighins.WeighIns(
+        database=database, lock=LOCK, now=ctx.now, keep_file=keep_file, part=lambda: athlete_folder.part('P07', 'intake'),
+        baselines=lambda aid: (shelf_counts(aid)[1].get(auto_weighins.KEY) or {}).get('baselines') or 2)
+
     weather = auto_weather.AutoWeather(
         database=database, lock=LOCK, now=ctx.now, utc=utc, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
         part=lambda: athlete_folder.part('P08', 'conditions'), baselines=weather_baselines, background=background)
@@ -2779,6 +2837,9 @@ def install(app, router, ctx):
         out['polar']['webhook_url'] = f'{base}/api/v3/connectors/polar/webhook (the Atlas registers it by itself)'
         out['withings']['notify_url'] = f'{base}/api/v3/connectors/withings/notify (the Atlas subscribes each athlete by itself)'
         out['concept2']['webhook_url'] = f'{base}/api/v3/connectors/concept2/webhook?k={concept2_key()}'
+        out['garmin']['push_url'] = f'{base}/api/v3/connectors/garmin/push/{garmin_key()}'
+        out['garmin']['note'] = ('Garmin developer portal, API Tools > Endpoints: this same address, delivery type "push", for Sleeps, '
+                                 'Activities, Body Compositions, Deregistrations and User Permissions. Keep the address secret.')
         out['intervals']['webhook_url'] = (f'{base}/api/v3/connectors/intervals/webhook (paste on the Intervals.icu Manage App page; '
                                            'copy its webhook secret to ATLAS_INTERVALS_WEBHOOK_SECRET)')
         out['wahoo']['webhook_url'] = (f'{base}/api/v3/connectors/wahoo/webhook (paste in the Wahoo developer portal; '
@@ -2851,44 +2912,87 @@ def install(app, router, ctx):
     def callback(pid: str, request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
         return finish(request, pid, code, state, error)
 
-    @router.post('/connectors/garmin/push', include_in_schema=False)
-    async def garmin_push(request: Request):
+    @router.post('/connectors/garmin/push/{key}', include_in_schema=False)
+    async def garmin_push(key: str, request: Request):
+        """Store what Garmin sent, answer at once (Garmin gives up after 30 s and pauses slow endpoints), then check the
+        accounts it named so the data reaches the athlete's Atlas within seconds."""
         p = provider('garmin')
         cid, _ = p.credentials()
-        if not cid or request.headers.get('garmin-client-id') != cid:
+        sent_id = request.headers.get('garmin-client-id')
+        if not cid or not secrets.compare_digest(key.encode(), garmin_key().encode()) or (sent_id and sent_id != cid):
             raise HTTPException(401, 'Not from Garmin.')
         try:
             body = await request.json()
         except ValueError:
             raise HTTPException(400, 'Not JSON.') from None
-        stored = 0
+        body = body if isinstance(body, dict) else {}
+
+        def records(name):
+            v = body.get(name)
+            return [r for r in v if isinstance(r, dict)] if isinstance(v, list) else []
         with database() as db:
             accounts = {r['external_user_id']: dict(r) for r in
                         db.execute("SELECT * FROM connector_accounts WHERE provider='garmin' AND status='connected'")}
-        from .garmin import PUSH_KINDS
-        for key, kind in PUSH_KINDS.items():
-            for rec in body.get(key) or []:
-                a = accounts.get(str(rec.get('userId')))
-                if not a:
-                    continue
-                recs = [rec]
-                if rec.get('callbackURL'):          # PING: fetch what was announced
-                    try:
-                        recs = p.fetch_callback(tokens_of(p, a), rec['callbackURL'])
-                    except (ConnectorError, HTTPException):
+        from .garmin import PUSH_KINDS, permission_list
+        stored, touched, pings = 0, set(), []
+        with LOCK, database() as db:
+            for name, kind in PUSH_KINDS.items():
+                for rec in records(name):
+                    a = accounts.get(str(rec.get('userId')))
+                    if not a:
                         continue
-                with LOCK, database() as db:
-                    for r in recs:
-                        store_cache(db, a['id'], kind, r)
-                        stored += 1
-        for d in body.get('deregistrations') or []:
-            a = accounts.get(str(d.get('userId')))
+                    if rec.get('callbackURL'):          # PING: what was announced is fetched after answering
+                        pings.append((a, kind, str(rec['callbackURL'])))
+                        continue
+                    store_cache(db, a['id'], kind, rec)
+                    stored += 1
+                    touched.add(a['id'])
+            for rec in records('userPermissionsChange'):
+                a, perms = accounts.get(str(rec.get('userId'))), permission_list(rec)
+                row = db.execute('SELECT tokens FROM connector_accounts WHERE id=?', (a['id'],)).fetchone() if a and perms is not None else None
+                if row and row['tokens']:
+                    t = vault.open_(row['tokens'], a['id'])
+                    t['extra'] = {**(t.get('extra') or {}), 'permissions': perms}
+                    db.execute('UPDATE connector_accounts SET tokens=? WHERE id=?', (vault.seal(t, a['id']), a['id']))
+                    touched.add(a['id'])
+        for a, kind, url in pings:
+            background(garmin_fetch, a, kind, url, name='atlas-garmin-ping')
+        for rec in records('deregistrations'):
+            a = accounts.get(str(rec.get('userId')))
             if a:
-                with LOCK, database() as db:
-                    db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
-                    db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, "
-                               "last_error='The athlete removed the Atlas in Garmin Connect.' WHERE id=?", (ctx.now(), a['id']))
+                background(garmin_gone, a, name='atlas-garmin-deregistration')
+        for acc_id in touched:
+            kick(acc_id)
         return {'stored': stored}
+
+    def garmin_fetch(a, kind, url):
+        p = provider('garmin')
+        try:
+            recs = p.fetch_callback(tokens_of(p, a), url)
+        except (ConnectorError, HTTPException) as exc:
+            print(f'[atlas connectors] garmin ping: {getattr(exc, "detail", exc)}', flush=True)
+            return
+        with LOCK, database() as db:
+            for r in recs:
+                store_cache(db, a['id'], kind, r)
+        kick(a['id'])
+
+    def garmin_gone(a):
+        """The athlete removed the Atlas in Garmin Connect, unless this notice is about an earlier connection."""
+        p = provider('garmin')
+        with database() as db:
+            now_ = db.execute('SELECT * FROM connector_accounts WHERE id=?', (a['id'],)).fetchone()
+        if now_ is None or now_['status'] != 'connected':
+            return
+        try:
+            if p.grant_active(tokens_of(p, dict(now_))):
+                return
+        except HTTPException:
+            pass
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+            db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, "
+                       "last_error='The athlete removed the Atlas in Garmin Connect.' WHERE id=?", (ctx.now(), a['id']))
 
     # ------------------------------------------------------------------ athlete link
     def invite_row(token):

@@ -162,8 +162,8 @@ class Intervals(Provider):
         kg, date = _num(w.get('weight'), 25, 250), str(w.get('id') or '')[:10]
         if kg is None or len(date) < 10:
             return None
-        fat = _num(w.get('bodyFat'), 2, 60)
-        s = {'body_mass_kg': round(kg, 2), 'body_fat_pct': fat, 'body_fat_method': 'as recorded in Intervals.icu' if fat else None,
+        fat = _num(w.get('bodyFat'), 2, 60)       # Intervals.icu does not say how it was measured: "other method"
+        s = {'body_mass_kg': round(kg, 2), 'body_fat_pct': fat, 'body_fat_method': 'other' if fat else None,
              'device': 'Intervals.icu wellness'}
         return Item(f'weight-{date}', 'weight', date, f'{kg:.1f} kg', s, raw=w, synthetic=bool(w.get('synthetic')))
 

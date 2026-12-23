@@ -68,6 +68,8 @@ def athlete_text(provider, backfill_days: int) -> list[str]:
                'The first time, the Atlas also takes what is already in the folder.' if provider.id == 'dropbox' else
                'The first time, the Atlas also takes your last 14 days.' if 'nutrition' in provider.kinds else
                f'The first time, the Atlas also takes your last {backfill_days} days.')
+    if getattr(provider, 'push_only', False):
+        history = f'{provider.name} only sends what you sync after connecting, not earlier days.'
     return [f'The Atlas reads {kinds} from your {provider.name} account.',
             f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
             f'device (at the latest within the hour). {history}',

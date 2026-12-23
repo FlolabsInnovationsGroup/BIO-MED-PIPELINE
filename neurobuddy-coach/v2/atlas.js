@@ -1139,9 +1139,23 @@
     const t = cx.trials.find(x => x.trial_id === id); if (!t) return;
     cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
     const files = await trialFiles(cx.aid, t);
-    const done = await cxFiles(files, role, t.date);
+    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date);
     if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
     if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
+  }
+  // A day the Atlas wrote itself (the athlete's form, a food app, the weather, a scale) keeps its own protocol and label,
+  // so it is compared with the days it belongs to: the same filing as the chat's Import.
+  async function cxForm(files, role) {
+    try {
+      const meta = JSON.parse(await files.find(f => FORM_ENTRY.test(f.name)).text()).atlas_form || {};
+      cStatus('Uploading and checking…');
+      await formEntry(cx.aid, cx.p, cxMod(), role, files);
+      const label = meta.label || files[0].name;
+      cx.filed++; cStatus(`Filed ${label} as ${role}.`, 'success');
+      await loadDirectory();
+      if (role === 'testing') await runIfReady(label, (meta.protocol || 'form').slice(0, 40));
+      return 'filed';
+    } catch (e) { cStatus(e.message, 'error'); return false; }
   }
   async function cxFiles(files, role, date = null) {
     if (!files.length) return false;
