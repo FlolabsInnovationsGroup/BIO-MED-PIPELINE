@@ -66,3 +66,17 @@ def test_clips_in_the_dropbox_folder_land_on_the_sprint_shelf(ath, monkeypatch):
     assert len(sprint_trials(c, aid)) == 3                                                 # each file once
     assert c.post(f'{drop}/apps/dropbox/disconnect', follow_redirects=False).status_code == 303
     assert len(sprint_trials(c, aid)) == 3
+
+
+def test_every_connect_asks_for_the_dropbox_login(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from backend.atlas.connectors.dropbox import Dropbox
+    monkeypatch.setenv('ATLAS_DROPBOX_CLIENT_ID', 'syn-id')
+    monkeypatch.setenv('ATLAS_DROPBOX_CLIENT_SECRET', 'syn-secret')
+    url = urlsplit(Dropbox().authorize_url('https://atlas.example/callback', 'st', None))
+    q = {k: v[0] for k, v in parse_qs(url.query).items()}
+    assert (url.netloc, url.path) == ('www.dropbox.com', '/oauth2/authorize')
+    assert q == {'client_id': 'syn-id', 'response_type': 'code', 'redirect_uri': 'https://atlas.example/callback', 'state': 'st',
+                 'token_access_type': 'offline', 'scope': 'files.metadata.read files.content.read',
+                 'force_reauthentication': 'true'}
