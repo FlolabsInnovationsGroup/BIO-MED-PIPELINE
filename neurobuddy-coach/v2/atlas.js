@@ -2922,6 +2922,7 @@
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
         continue;
       }
+      await checkLifts(aid, name);
       if (await openAtlasView(aid, name) === 'import') { await importAll(aid); return 'done'; }
     }
   }
@@ -3389,7 +3390,28 @@ Thanks,
       writeStore(c);
     }
   }
+  // Lifts typed in the description of a weight training activity (owner 2026-12-23): the athlete checks them on their page;
+  // what they have not checked yet is offered here. Nothing reaches P04 before one of them says the reading is right.
+  async function checkLifts(aid, name) {
+    const {waiting} = await api(`/v3/connectors/athletes/${aid}/lifts`).catch(() => ({waiting: []}));
+    if (!waiting.length) return;
+    const go = await ask({text: `${name} typed lifts in ${waiting.length} weight training workout${waiting.length === 1 ? '' : 's'} (${[...new Set(waiting.map(w => w.provider_name))].join(', ')}). The Atlas read the weight and reps. ${name} can check them in their Atlas, or you can check them here. They go to P04 Strength only after that.`,
+      chips: [{label: `Check ${waiting.length} now`, value: true, primary: true}, {label: `Leave it to ${name}`, value: false}]});
+    if (!go) return;
+    for (const w of waiting) {
+      const read = w.lifts.map(l => `• ${l.label}: ${l.line}`).join('\n') || '• no lift could be read';
+      const v = await ask({text: `${w.synthetic ? 'SYNTHETIC ' : ''}${w.name || 'Weight training'}, ${w.date}${w.changed ? ' (changed since it was last checked)' : ''}\n${w.text && !w.from_sets ? `Typed:\n${w.text.slice(0, 1500)}\n` : ''}Read as:\n${read}${w.unread.length ? `\nNot read, so not used:\n${w.unread.map(u => `• ${u}`).join('\n')}` : ''}${w.needs_unit ? '\nSome weights have no unit. Are they in kg or lb?' : ''}`,
+        chips: [...(!w.lifts.length ? [] : w.needs_unit ? [{label: 'Right, in kg', value: 'kg'}, {label: 'Right, in lb', value: 'lb'}] : [{label: 'This is right', value: 'yes', primary: true}]),
+          {label: 'Later', value: 'later'}, {label: 'Do not use it', value: 'no'}]});
+      if (v === 'later') continue;
+      try {
+        const r = await post(`/v3/connectors/athletes/${aid}/lifts`, {provider: w.provider, item_id: w.item_id, digest: w.digest, use: v !== 'no', unit: ['kg', 'lb'].includes(v) ? v : null});
+        say('bot', v === 'no' ? 'Left out.' : `${r.filed.length ? `Ready to import: ${r.filed.join(', ')}.` : 'Nothing was added.'}${r.skipped.length ? ` Already there for that date: ${r.skipped.join(', ')}.` : ''}`);
+      } catch (e) { say('bot', e.message); }
+    }
+  }
   async function teamConnector(team) {
+    for (const a of team.athletes) await checkLifts(a.id, a.name);
     const counts = await Promise.all(team.athletes.map(a => api(`/v3/connectors/athletes/${a.id}/new`).then(n => ({a, n})).catch(() => ({a, n: {total: 0, parts: []}}))));
     const withNew = counts.filter(x => x.n.total), total = withNew.reduce((k, x) => k + x.n.total, 0);
     const r = await openAtlasDialog(`Team ${team.name}: the athletes' Atlas`, `/api/v3/connectors/teams/${team.id}/atlas-view?t=${Date.now()}`,
