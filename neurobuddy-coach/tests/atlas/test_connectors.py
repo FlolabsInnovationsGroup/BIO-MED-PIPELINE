@@ -182,7 +182,7 @@ def test_tokens_are_stored_encrypted_and_never_returned(dcli):
         row = dict(con.execute('SELECT * FROM connector_accounts').fetchone())
     assert row['tokens'].startswith('v1:') and 'SYNTHETIC' not in row['tokens']
     consent = json.loads(row['consent'])
-    assert consent['version'] == 'atlas-connector-consent/1' and consent['text'] and consent['demo']
+    assert consent['version'] == 'atlas-connector-consent/2' and consent['text'] and consent['demo']
 
 
 def test_import_sleep_baselines_then_testing_runs_the_p05_comparison(dcli):

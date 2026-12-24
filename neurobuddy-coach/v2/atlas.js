@@ -2329,6 +2329,7 @@
   // Automatic AI reports for every athlete (owner 2026-12-14 19:44Z): the server queues each athlete whose AI report is
   // missing or older than their newest pipeline report and writes them one at a time; the page shows progress.
   function autoText(aid, n) {
+    if (st.aiOff?.includes(aid)) return 'Left out of AI: no AI report is written';
     const j = st.autoAll?.[aid], has = (st.reports?.reports || []).some(r => r.athlete_id === aid && r.pipeline_id !== 'P10');
     if (j?.status === 'queued') return 'Waiting in line: its AI report is written automatically';
     if (j?.status === 'waiting') return 'Waiting for its pipeline runs to finish, then the AI report is written';
@@ -2338,7 +2339,8 @@
     return n ? '' : (st.aiStatus?.configured ? 'The AI report is written automatically' : 'AI backend not configured');
   }
   async function startAutoAll() {
-    st.autoAll = (await post('/v3/ai/auto-all', {})).athletes || {};
+    const all = await post('/v3/ai/auto-all', {});
+    st.autoAll = all.athletes || {}; st.aiOff = all.ai_off || [];
     renderChatFolders(); if (st.aiAthlete) renderAIReports();
     pollAutoAll();
   }
@@ -2348,7 +2350,8 @@
     if (!busy()) return;
     st.autoAllTimer = setTimeout(() => safe(async () => {
       const before = JSON.stringify(Object.entries(st.autoAll || {}).map(([k, v]) => [k, v.status]));
-      st.autoAll = (await api('/v3/ai/auto-all')).athletes || {};
+      const all = await api('/v3/ai/auto-all');
+      st.autoAll = all.athletes || {}; st.aiOff = all.ai_off || [];
       if (JSON.stringify(Object.entries(st.autoAll).map(([k, v]) => [k, v.status])) !== before) {
         st.reports = await api('/v3/reports');          // a finished AI report appears in the folders and the window
         const pick = st.aiAthlete ? (st.reports.reports || []).filter(r => r.pipeline_id === 'P10' && r.athlete_id === st.aiAthlete)
@@ -2932,9 +2935,10 @@
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
         chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
-                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'Go to the summary', value: 'done'}]});
+                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'face') { await faceStep(aid, name); continue; }
+      if (how === 'ai') { await aiUseStep(aid, name); continue; }
       if (how === 'msg') {
         const text = await ask({text: `Message to ${name} (it appears in their Atlas):`, input: 'text', placeholder: 'Your message', chips: [{label: 'Cancel', value: ''}]});
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
@@ -2955,6 +2959,19 @@
     if (v !== 'reset') return;
     await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
     say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
+  }
+  // Leave one athlete out of AI (2026-12-24). The athlete can also do it on their own page; what they switched off
+  // themselves only they can switch on again.
+  async function aiUseStep(aid, name) {
+    const p = await api(`/v3/athletes/${aid}/privacy`);
+    const own = p.ai_off && p.set_by === 'athlete';
+    const v = await ask({text: own ? `${name} left themselves out of AI on ${p.updated_at.slice(0, 10)}. Nothing about ${name} is sent to the AI. Only ${name} can switch it on again, on their own page.`
+      : p.ai_off ? `${name} is left out of AI (set by a coach on ${p.updated_at.slice(0, 10)}). Nothing about ${name} is sent to the AI.`
+      : `AI is on for ${name}: their results can go into AI reports and coach chats. If ${name} asks not to have AI used, leave them out here. The pipelines and their reports keep working.`,
+      chips: [...(own ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});
+    if (v !== 'on' && v !== 'off') return;
+    await api(`/v3/athletes/${aid}/privacy`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ai_off: v === 'off'})});
+    say('bot', v === 'off' ? `Done. Nothing about ${name} is sent to the AI from now on. AI reports written before stay until you delete them.` : `AI is on for ${name} again.`);
   }
   // The connector (owner 2026-12-09): the athlete's Atlas as the athlete sees it, read only, with one Import button.
   async function openAtlasView(aid, name) {
@@ -3088,6 +3105,7 @@
   async function autoAI(aid, name) {
     const r = await post(`/v3/ai/auto/${aid}`, {}).catch(e => ({status: 'error', error: e.message}));
     if (r.status === 'not_configured') { say('bot', 'The AI report is not made automatically: the AI is not set up on this server.'); return; }
+    if (r.status === 'ai_off') { say('bot', `${name} is left out of AI, so no AI report is made. The pipeline reports are in Reports.`); return; }
     if (!['waiting', 'running'].includes(r.status)) { say('bot', `The AI report did not start. ${r.error || ''} You can press Make the AI report again on the athlete's summary.`.trim()); return; }
     say('bot', `When every report of ${name} is ready, the AI report is made automatically from all of ${name}'s pipeline reports (usually a few minutes). It appears in the Advanced Analysis Buddy.`);
     watchAutoAI(aid, name);

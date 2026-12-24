@@ -46,7 +46,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from .. import mailer
+from .. import mailer, privacy
 from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir,
                lifts as lift_mod, mapping, mindmonitor, pages, sorter, vault)
 from . import weighins as auto_weighins
@@ -57,7 +57,7 @@ from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
 
 STATE_TTL_MIN = 15
-CONSENT_VERSION = 'atlas-connector-consent/1'
+CONSENT_VERSION = 'atlas-connector-consent/2'      # /2 (2026-12-24): who runs the app, the policy, codes instead of names
 PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
                 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
                 'X-Content-Type-Options': 'nosniff'}
@@ -156,6 +156,10 @@ class LiftBody(BaseModel):
     digest: str = Field(min_length=1, max_length=64)
     unit: str | None = Field(default=None, pattern='^(kg|lb)$')      # what the weights typed without a unit are in
     use: bool = True
+
+
+class PrivacyBody(BaseModel):
+    ai_off: bool
 
 
 class UsedBody(BaseModel):
@@ -474,7 +478,7 @@ def install(app, router, ctx):
             msg['To'] = email
             first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
             msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach asks to connect your {p.name} account to the '
-                            f'Bio-Med Pipeline Atlas. The page explains what is shared before you sign in on {p.name}:\n\n{link}\n\n'
+                            f'{privacy.APP_NAME}. The page explains what is shared before you sign in on {p.name}:\n\n{link}\n\n'
                             f'The link works once, until {exp[:16].replace("T", " ")} UTC.\n')
             delivery = mailer.send(msg)
             with LOCK, database() as db:
@@ -687,6 +691,14 @@ def install(app, router, ctx):
                               (account, item.id, aid)).fetchone():
                 db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
                            (str(uuid4()), account, aid, r['source'], item.id, 'weight', body.shelf_id, body.role, ctx.now()))
+            if not r['ai_allowed'] or item.summary.get('no_ai'):      # Withings, Oura: the day the weigh-in filled stays out of AI too
+                try:
+                    pv = json.loads(sh['provenance'] or '{}')
+                except ValueError:
+                    pv = {}
+                pv = {**(pv if isinstance(pv, dict) else {}), 'ai_allowed': False, 'provider': r['source_name'],
+                      'ai_note': f"Weigh-in from {r['source_name']}, whose terms forbid using its data in AI."}
+                db.execute('UPDATE atlas_shelves SET provenance=? WHERE id=?', (json.dumps(pv), body.shelf_id))
         return {'ok': True, 'item_id': item.id, 'shelf_id': body.shelf_id}
 
     @router.delete('/connectors/athletes/{aid}/exports/{eid}')
@@ -759,7 +771,7 @@ def install(app, router, ctx):
             msg['Subject'] = 'Your link to send training data to your coach'
             msg['To'] = email
             first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
-            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses the Bio-Med Pipeline Atlas. This is your '
+            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses {privacy.APP_NAME}. This is your '
                             f'personal page to send files from Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit. It explains '
                             f'how to download each file and what happens to it:\n\n{link}\n\nKeep the link to yourself. It works '
                             f'until your coach replaces it, and it cannot show your data to anyone.\n')
@@ -819,8 +831,9 @@ def install(app, router, ctx):
         return r
 
     def drop_ai_note(aid):
-        return ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider. '
-                'Oura data never is (Oura\'s terms).')
+        with database() as db:
+            off = privacy.ai_off(db, aid)
+        return privacy.ai_text(off) + ('' if off else ' Oura and Withings data is never sent to the AI.')
 
     def inbox_dir():
         d = ctx.data_root / '_athlete_inbox'
@@ -857,18 +870,35 @@ def install(app, router, ctx):
             plan = latest_plan(db, r['athlete_id'])
             msgs = messages_of(db, r['athlete_id'])
             cstate = checkin_state(db, r['athlete_id'], plan)
+            choices = privacy.state(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
                               apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
-                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done))
+                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices)
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
 
     def face_template(db, aid):
         row = db.execute('SELECT * FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and (row['last_match_at'] or row['created_at']) >= face_cutoff() else None
+
+    def face_cutoff():
+        return (utc() - dt.timedelta(days=face_lock.keep_days())).isoformat()
+
+    def face_expire():
+        """Delete every face template that opened or closed nothing for 12 months (privacy policy, section 8), with its
+        sessions and tries. Runs with the hourly check and before a template is read, so an old one is never used."""
+        cut = face_cutoff()
+        with LOCK, database() as db:
+            old = [x[0] for x in db.execute('SELECT athlete_id FROM athlete_faces WHERE COALESCE(last_match_at, created_at) < ?', (cut,))]
+            for aid in old:
+                for t in ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries'):
+                    db.execute(f'DELETE FROM {t} WHERE athlete_id=?', (aid,))
+        for aid in old:
+            security_event(aid, 'face_expired')
+        return old
 
     def face_session(request, token, aid):
         sid = request.cookies.get(FACE_COOKIE) or ''
@@ -938,7 +968,8 @@ def install(app, router, ctx):
                            "WHERE d.athlete_id=? AND d.email IS NOT NULL AND d.email<>'' ORDER BY d.created_at DESC LIMIT 1", (aid,)).fetchone()
         if not r:
             return
-        what = {'face_enrolled': 'set up just now', 'face_reset': 'reset by your coach just now'}.get(kind, 'changed')
+        what = {'face_enrolled': 'set up just now', 'face_reset': 'reset by your coach just now',
+                'face_expired': 'deleted by itself because it was not used for 12 months'}.get(kind, 'changed')
 
         def run():
             res = mailer.send(mailer.compose_security(r['email'], r['name'] or '', what))
@@ -959,6 +990,7 @@ def install(app, router, ctx):
         aid = r['athlete_id']
         if not body.consent:
             raise HTTPException(422, 'Tick the box to agree before the face scan is kept.')
+        face_expire()
         face_wait(aid)
         ds = face_descriptors(body)
         if len(ds) < face_lock.ENROL_SCANS:
@@ -1033,6 +1065,34 @@ def install(app, router, ctx):
         if n:
             security_event(aid, 'face_reset')
         return {'reset': bool(n)}
+
+    # ---- privacy choices (2026-12-24): leave one athlete out of AI, set by the athlete or by the coach. See privacy.py.
+    @app.post('/drop/{token}/privacy', include_in_schema=False)
+    async def drop_privacy(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        want = str((await request.form(max_files=0, max_fields=4)).get('ai') or '')
+        if want not in ('on', 'off'):
+            raise HTTPException(422, 'Choose on or off.')
+        with LOCK, database() as db:
+            privacy.set_ai(db, r['athlete_id'], want == 'off', 'athlete', ctx.now())
+        return RedirectResponse(f'/drop/{token}#privacy', status_code=303)
+
+    @router.get('/athletes/{aid}/privacy')
+    def privacy_get(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            return privacy.state(db, aid)
+
+    @router.put('/athletes/{aid}/privacy')
+    def privacy_put(aid: str, body: PrivacyBody):
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            try:
+                return privacy.set_ai(db, aid, body.ai_off, 'coach', ctx.now())
+            except privacy.AthleteDecides as exc:
+                raise HTTPException(409, str(exc)) from exc
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str, request: Request):
@@ -2250,7 +2310,8 @@ def install(app, router, ctx):
             items = {i['id']: i for i in vault.open_(r['items'], eid)} if r else {}
             for i in fresh:
                 items[i.id] = i.__dict__ | {'raw': None}
-            keep = sorted(items.values(), key=lambda x: x['date'], reverse=True)[:SYNC_KEEP]
+            oldest = (now - dt.timedelta(hours=WAIT_TTL_H)).date().isoformat()     # a waiting session goes after 366 days, like a file
+            keep = sorted((x for x in items.values() if x['date'] >= oldest), key=lambda x: x['date'], reverse=True)[:SYNC_KEEP]
             synthetic = int(bool(keep) and all(x.get('synthetic') for x in keep))
             exp = (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()
             notes = json.dumps([f'Sent automatically from the athlete\'s connected {p.name} account.'])
@@ -2725,6 +2786,18 @@ def install(app, router, ctx):
         with database() as db:
             return {'athlete_id': aid, **weather.status(db, aid)}
 
+    def face_cleaner():
+        """Its own thread, so the promise to delete unused face scans does not depend on the hourly app check being on."""
+        time.sleep(60)
+        while True:
+            try:
+                face_expire()
+            except Exception as exc:  # noqa: BLE001 - tried again in 6 hours
+                print(f'[atlas connectors] face scan expiry: {type(exc).__name__}: {exc}', flush=True)
+            time.sleep(6 * 3600)
+
+    if not INLINE:
+        threading.Thread(target=face_cleaner, daemon=True, name='atlas-face-expiry').start()
     if POLL_MIN > 0 and not INLINE:
         threading.Thread(target=poller, daemon=True, name='atlas-connector-poll').start()
 
@@ -2947,7 +3020,10 @@ def install(app, router, ctx):
             tokens = p.after_connect(tokens, acc_id)
         except ConnectorError as exc:
             return page(pages.result(False, p.name, str(exc), drop_back(row['invite_token'])), 502)
-        text = pages.athlete_text(p, SYNC_BACKFILL_DAYS) if row['via'] == 'athlete_page' else pages.consent_text(p)
+        with database() as db:
+            off = privacy.ai_off(db, row['athlete_id'])
+        days = FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS
+        text = pages.athlete_text(p, days, off) if row['via'] == 'athlete_page' else pages.consent_text(p, off)
         consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': text,
                    'demo': demo.enabled()}
         with LOCK, database() as db:
@@ -3090,6 +3166,7 @@ def install(app, router, ctx):
             sent = {x['account_id'].split(':', 1)[1]: dict(x) for x in db.execute(
                 'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced WHERE account_id LIKE ? GROUP BY account_id',
                 (f'{aid}:%',))}
+            off = privacy.ai_off(db, aid)
         out = []
         for pid in ATHLETE_APPS:
             p = provider(pid)
@@ -3101,7 +3178,8 @@ def install(app, router, ctx):
                         'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
                         'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
                         'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),
-                        'consent': pages.athlete_text(p, SYNC_BACKFILL_DAYS)})
+                        'reads': pages.data_text(p), 'ai_allowed': p.ai_allowed,
+                        'consent': pages.athlete_text(p, FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS, off)})
         return out
 
     def drop_gate(token, request):
@@ -3122,6 +3200,8 @@ def install(app, router, ctx):
         p = provider(pid)
         if not ready(p):
             return page(pages.result(False, p.name, f'Your coach\'s Atlas is not set up for {p.name} yet.', f'/drop/{token}#apps'), 409)
+        with database() as db:
+            off = privacy.ai_off(db, r['athlete_id'])
         if pid == 'fhir':
             q = (request.query_params.get('q') or '').strip()[:60]
             found, problem = [], None
@@ -3131,9 +3211,9 @@ def install(app, router, ctx):
                 except ConnectorError as exc:
                     problem = str(exc)
             return page(pages.fhir_connect((r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/fhir', f'/drop/{token}#apps',
-                                           q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS)))
+                                           q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS, off)))
         return page(pages.athlete_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/go', f'/drop/{token}#apps',
-                                          SYNC_BACKFILL_DAYS))
+                                          SYNC_BACKFILL_DAYS, off))
 
     @app.get('/drop/{token}/apps/{pid}/go', include_in_schema=False)
     def drop_app_go(token: str, pid: str, request: Request):
@@ -3260,7 +3340,9 @@ def install(app, router, ctx):
             return page(pages.result(False, 'App', 'This link has expired or was already used. Ask your coach for a new one.'), 410)
         p = provider(r['provider'])
         first = (r['athlete_name'] or '').split()[0] if (r['athlete_name'] or '').strip() else ''
-        return page(pages.landing(p, first, f'/connect/{token}/go', r['expires_at'][:16].replace('T', ' ')))
+        with database() as db:
+            off = privacy.ai_off(db, r['athlete_id'])
+        return page(pages.landing(p, first, f'/connect/{token}/go', r['expires_at'][:16].replace('T', ' '), off))
 
     @app.get('/connect/{token}/go', include_in_schema=False)
     def connect_go(token: str, request: Request):

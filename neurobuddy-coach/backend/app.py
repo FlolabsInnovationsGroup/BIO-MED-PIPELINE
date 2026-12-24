@@ -628,9 +628,27 @@ def _longitudinal_subject(folder: Path, source: dict) -> dict:
             'athletes_without_comparison': [] if evidence else [name]}
 
 
+def _refuse_left_out(job_id: str, rel: str) -> None:
+    """Never send a report of an athlete who is left out of AI (backend/atlas/privacy.py)."""
+    from .atlas import privacy
+    with database() as db:
+        out = privacy.left_out(db)
+        if not out:
+            return
+        job = dict(must_get(db, 'jobs', job_id))
+        aid = rel.split('/')[1] if rel.startswith('athletes/') else job.get('athlete_id')
+        if not aid:
+            rec = db.execute('SELECT athlete_id FROM recordings WHERE id=?', (job.get('target_id'),)).fetchone()
+            aid = rec['athlete_id'] if rec else None
+        team = {r['id'] for r in db.execute('SELECT id FROM athletes WHERE team_id=?', (job.get('team_id'),))} if not aid else set()
+    if aid in out or team & out:
+        raise HTTPException(409, privacy.AI_OFF)
+
+
 @app.post('/api/v2/ai-analysis/report')
 def ai_analyze_report(body: AIReportRequest):
     target, source = _report_source(body.job_id, body.path)
+    _refuse_left_out(body.job_id, source['path'])
     try:
         if ai_analysis.is_longitudinal_report(source['path']):
             result = ai_analysis.analyze_subject(_longitudinal_subject(target.parent, source), source)
@@ -693,7 +711,9 @@ def _athlete_comparison_folder(db, athlete_id: str, team_id: str) -> tuple[Path,
 def _subject(kind: str, subject_id: str) -> tuple[dict, dict]:
     if not _REPORT_ID.fullmatch(subject_id):
         raise HTTPException(422, 'Invalid id.')
+    from .atlas import privacy
     with database() as db:
+        out = privacy.left_out(db)
         if kind == 'athlete':
             athlete = dict(must_get(db, 'athletes', subject_id))
             team = dict(must_get(db, 'teams', athlete['team_id']))
@@ -701,6 +721,9 @@ def _subject(kind: str, subject_id: str) -> tuple[dict, dict]:
         else:
             team = dict(must_get(db, 'teams', subject_id))
             members = [dict(r) for r in db.execute('SELECT * FROM athletes WHERE team_id=? ORDER BY name', (subject_id,))]
+        if out and members and all(m['id'] in out for m in members):
+            raise HTTPException(409, privacy.AI_OFF if kind == 'athlete' else 'Every athlete in this team is left out of AI.')
+        members = [m for m in members if m['id'] not in out]
         found = [(m, _athlete_comparison_folder(db, m['id'], team['id'])) for m in members]
     athletes = []
     for member, hit in found:

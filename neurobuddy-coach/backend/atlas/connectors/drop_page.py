@@ -10,6 +10,7 @@ import datetime as dt
 import re
 from html import escape
 
+from .. import privacy
 from ..checkin_page import _shell
 from . import athlete_folder
 
@@ -89,6 +90,7 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
 .app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
 .app .warn{color:#8a1c12;font-size:.85rem}.app blockquote{margin:2px 0;padding:4px 10px;border-left:3px solid #bfe5cc;background:#fff}.app p,.app ul{margin:2px 0}
+.notice{background:#fff;border:1px solid #bfe5cc;border-radius:10px;padding:10px 12px;margin:8px 0}.notice p{margin:4px 0}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
 
@@ -225,7 +227,34 @@ def _when(iso: str | None, tz: str) -> str:
         return iso[:16].replace('T', ' ') + ' UTC'
 
 
-def _apps(apps: list[dict], token: str, tz: str) -> str:
+def _notice(ai_off: bool) -> str:
+    """What the athlete agrees to with any app below, in plain sight (not folded)."""
+    return (f'<div class="notice"><b>Before you connect</b><p class="small">{escape(privacy.who_text())} If you connect an app, we read '
+            'the data listed under it. It goes to the coaches who use the Atlas for your team, to follow your training and recovery and '
+            f'compare your sessions with your own earlier ones. {escape(privacy.ai_text(ai_off))} {escape(privacy.keep_text())} Connecting is free, and you '
+            f'can disconnect at any time.</p>{privacy.policy_html()}</div>')
+
+
+def privacy_card(token: str, state: dict, face: bool) -> str:
+    """The athlete's own choices: AI on or off for them, the face scan, the policy (2026-12-24)."""
+    off = state.get('ai_off')
+    if off:
+        by = 'You' if state.get('set_by') == 'athlete' else 'Your coach'
+        text = (f'<b>AI is off for you.</b> {by} switched it off. Nothing about you is sent to the AI. AI reports written before '
+                'that stay until your coach deletes them.')
+        button, value = 'Use AI for my results again', 'on'
+    else:
+        text = f'<b>AI is on for you.</b> {escape(privacy.ai_text())}'
+        text = text.replace(' You can leave yourself out of AI on your athlete page, under Your privacy choices.', '')
+        button, value = 'Leave me out of AI', 'off'
+    scan = ('<p class="small"><b>Face scan:</b> it is deleted by itself after 12 months without use. To delete it now, press '
+            '"Log out" at the top of this page, then "Delete my face scan and log out".</p>') if face else ''
+    return (f'<section class="card" id="privacy"><h2>Your privacy choices</h2>'
+            f'<p class="small">{text}</p><form method="post" action="/drop/{escape(token)}/privacy">'
+            f'<input type="hidden" name="ai" value="{value}"><button type="submit">{button}</button></form>{scan}{privacy.policy_html()}</section>')
+
+
+def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
         return ''
@@ -248,26 +277,31 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
             badge = '<span class="off">Coming soon</span>'
         else:
             again = a['status'] in ('expired', 'revoked')
-            # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; what is
-            # shared is right above it, and tapping Connect is the agreement (the consent text is recorded with the account)
+            # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; who runs the
+            # app, what is read, why, the AI, how long and the policy are in plain sight above it, never folded away
+            # (Intervals.icu API terms 5.2). Tapping Connect is the agreement; the consent text is recorded with the account.
             terms = ''.join(f'<li>{escape(t)}</li>' for t in a.get('consent') or [])
             steps = f'<span class="small">{escape(a["steps"])}</span>' if a.get('steps') else ''
-            body = (steps + (f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
-                    + (f'<details class="from"><summary>What is shared</summary><ul class="small">{terms}</ul></details>' if terms else '')
+            reads = f'<span class="small"><b>Reads</b> {escape(a["reads"])}.</span>' if a.get('reads') else ''
+            reads += '' if a.get('ai_allowed', True) else f'<span class="small">{escape(a["name"])} data is never sent to the AI.</span>'
+            body = (steps + reads + (f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
+                    + (f'<details class="from"><summary>All the details</summary><ul class="small">{terms}</ul></details>' if terms else '')
                     + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{escape(a.get("connect_label") or "Connect " + a["name"])}{" again" if again else ""}</a>'
                     + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
-                    f'<span class="small">Sends {escape(what)}.</span>{body}</div>')
+                    f'{f"<span class=small>Sends {escape(what)}.</span>" if what else ""}{body}</div>')
     return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small">Connect once. After that, what you '
             f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'
+            f'{_notice(ai_off) if any(a["ready"] and a["status"] != "connected" for a in apps) else ""}'
             f'{"".join(rows)}</section>')
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '') -> str:
+         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
+         privacy_state: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -324,7 +358,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
-{_apps(apps or [], token, tz)}{lifts}
+{_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
 {''.join(parts_html)}
@@ -341,8 +375,10 @@ it with one tap.</p>
 recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
 <li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
 <li>{escape(ai_note)}</li>
-<li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
-has it can send files to your coach (they cannot see your data).</li></ul></section>""",
+<li>{escape(privacy.keep_text())}</li>
+<li>Do not share this link: anyone who
+has it can send files to your coach (they cannot see your data).</li></ul></section>
+{privacy_card(token, privacy_state or {}, face)}""",
                  manifest=f'/drop/{token}/manifest.webmanifest')
 
 
@@ -475,7 +511,8 @@ Only {escape(first or 'the athlete')} should do this, on your own phone or compu
 <li>Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.</li>
 <li>The Atlas keeps your template encrypted and uses it only to open and close your Atlas. It is not shown to your coach and not sent to the AI.</li>
 <li>Your face template is biometric data. You can delete it at any time (Delete my face scan, after you log in), and your coach can reset it.
-It is deleted with your Atlas.</li>
+It is deleted with your Atlas, and by itself after 12 months without use.</li>
+<li>{escape(privacy.who_text())} <a href="{privacy.POLICY_URL}" target="_blank" rel="noopener noreferrer">Privacy policy</a>.</li>
 <li>Limit: a good photo or video of you might pass the scan. Keep your link private.</li></ul>
 <label><input type="checkbox" id="face-consent"> I agree that the Atlas keeps my face template for opening and closing my Atlas.</label></div></div>
 {_face_widget(token, 'enrol', 'Start the face scan')}"""
