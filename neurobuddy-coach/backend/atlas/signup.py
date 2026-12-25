@@ -259,7 +259,7 @@ def agree_page(first: str, base: str, form, error: str = '') -> str:
         parts.append(f'<section class="card"><h2>Sharing with your coach</h2>{_tick("coach", t["coach"]["text"], form)}<p class="small">{escape(t["coach"]["note"])}</p></section>')
     parts.append(f'<section class="card"><h2>The AI</h2>{_tick("ai", t["ai"]["text"], form)}<p class="small">{escape(t["ai"]["note"])}</p></section>')
     for c, s in t['states'].items():
-        parts.append(f"""<section class="card state" id="{c}"><h2>{escape(s['title'])}</h2><p class="small">Version: {escape(s['version'].split(' (')[0])}</p>
+        parts.append(f"""<section class="card state" id="{c}"><h2>{escape(s['title'])}</h2><p class="small">Version: {escape(s['version'][:10])}</p>
 {''.join(map(_paragraph, s['paragraphs']))}{''.join(_tick(f'box_{c}_{i}', b, form) for i, b in enumerate(s['boxes']))}<p>{escape(s['sign'])}</p>
 <label class="f">Your full name<input type="text" name="sign_{c}" maxlength="120" autocomplete="name" value="{escape(_typed(form, f'sign_{c}'))}"></label></section>""")
     button = 'Sign' if t['states'] else 'Agree and continue'
