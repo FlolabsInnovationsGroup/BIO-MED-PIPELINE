@@ -109,7 +109,7 @@ def test_openneuro_tree_mocked(tmp_path,monkeypatch):
     import importlib,sys
     sys.modules.pop('backend.app',None)
     backend=importlib.import_module('backend.app');client=TestClient(backend.app)
-    import backend.shelves as shelves
+    shelves=backend._shelves   # the copy the app uses: tests that drop backend.shelves from sys.modules can leave two
     async def mock_gql(query,params):
         if 'latestSnapshot' in query:return {'dataset':{'id':'ds000224','name':'Test public EEG','latestSnapshot':{'tag':'1.0.3'}}}
         return {'snapshot':{'files':[
