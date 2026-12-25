@@ -1,0 +1,5711 @@
+{
+ "schema": "atlas-device-registry/1",
+ "source_file": "Wearable-Integration-Matrix-72.xlsx",
+ "source_sha256": "4c7c91860d90050fdbefb89e2d585ac82a4e80893d49b8ecb1501c52f1db7e0f",
+ "built_on": "2026-12-25",
+ "columns": [
+  "No",
+  "Manufacturer",
+  "Model",
+  "Category",
+  "Origin of the row",
+  "Measures",
+  "Raw signal access",
+  "Processed data",
+  "API",
+  "SDK",
+  "Bluetooth to our app",
+  "Cloud",
+  "Sign-in",
+  "Export formats",
+  "Route type",
+  "Recommended connection",
+  "Technical needs",
+  "Main limit",
+  "Cost",
+  "Effort",
+  "Pilot priority",
+  "Evidence",
+  "Still open",
+  "Source 1",
+  "Source 2",
+  "Source 3"
+ ],
+ "note": "A working list: the original list of 72 names was not found. No device, account or live API was tested.",
+ "devices": [
+  {
+   "device_id": "wx01_garmin_forerunner_965",
+   "row": 1,
+   "manufacturer": "Garmin",
+   "model": "Forerunner 965",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "FIT file now, Garmin API when approved",
+   "route_type": "File import",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Application status today; whether a raw PPG route exists"
+   ],
+   "connector_id": "garmin",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "activity.distance",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "vendor.stress",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "HEALTH_EXPORT",
+     "ACTIVITY_EXPORT"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "FIT files are read now. The push API is coded and waits for a Garmin developer app.",
+   "match": {
+    "garmin_product": [
+     "fr965"
+    ],
+    "name": "forerunner 965"
+   },
+   "original": {
+    "No": 1,
+    "Manufacturer": "Garmin",
+    "Model": "Forerunner 965",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, activities, GPS, sleep, stress",
+    "Raw signal access": "None offered by the cloud API; the activity FIT file carries the recorded samples",
+    "Processed data": "Activity, Health and Women's Health data",
+    "API": "Yes, Personal, Starter and Enterprise access",
+    "SDK": "Connect developer program; no phone SDK checked here",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "Garmin Connect",
+    "Sign-in": "OAuth 2.0 (Business), personal key (Personal)",
+    "Export formats": "JSON, FIT, GPX, TCX",
+    "Route type": "File import",
+    "Recommended connection": "FIT file now, Garmin API when approved",
+    "Technical needs": "FIT reader (exists in Atlas); Starter request form; push endpoint",
+    "Main limit": "Starter is push only, no history, limited users",
+    "Cost": "Fee not stated on the pages opened",
+    "Effort": "Low",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Application status today; whether a raw PPG route exists",
+    "Source 1": "Garmin program",
+    "Source 2": "Garmin FAQ",
+    "Source 3": "Garmin Activity API"
+   },
+   "source_links": {
+    "Source 1": "https://developer.garmin.com/gc-developer-program/overview/",
+    "Source 2": "https://developer.garmin.com/gc-developer-program/enterprise/program-faq/",
+    "Source 3": "https://developer.garmin.com/gc-developer-program/enterprise/activity-api"
+   }
+  },
+  {
+   "device_id": "wx02_garmin_fenix_8_vivoactive_5",
+   "row": 2,
+   "manufacturer": "Garmin",
+   "model": "fēnix 8 / vívoactive 5",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Same connector as row 1",
+   "route_type": "File import",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Which metrics each model sends"
+   ],
+   "connector_id": "garmin",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "activity.distance",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "vendor.stress",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "HEALTH_EXPORT",
+     "ACTIVITY_EXPORT"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Same connector as row 1.",
+   "match": {
+    "garmin_product": [
+     "fenix8",
+     "fenix8_small",
+     "fenix8_solar",
+     "fenix8_solar_large",
+     "vivoactive5"
+    ],
+    "name": "(f[eē]nix 8|v[ií]voactive 5)\\b"
+   },
+   "original": {
+    "No": 2,
+    "Manufacturer": "Garmin",
+    "Model": "fēnix 8 / vívoactive 5",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, activities, GPS, sleep, stress",
+    "Raw signal access": "Same as row 1",
+    "Processed data": "Same as row 1",
+    "API": "Same account and API as row 1",
+    "SDK": "Same as row 1",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "Garmin Connect",
+    "Sign-in": "Same as row 1",
+    "Export formats": "JSON, FIT, GPX, TCX",
+    "Route type": "File import",
+    "Recommended connection": "Same connector as row 1",
+    "Technical needs": "Nothing extra: new Garmin devices are supported automatically",
+    "Main limit": "Garmin says not every metric is offered for every device",
+    "Cost": "As row 1",
+    "Effort": "Low",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Which metrics each model sends",
+    "Source 1": "Garmin FAQ",
+    "Source 2": "Garmin Activity API",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.garmin.com/gc-developer-program/enterprise/program-faq/",
+    "Source 2": "https://developer.garmin.com/gc-developer-program/enterprise/activity-api"
+   }
+  },
+  {
+   "device_id": "wx03_apple_watch_ultra_2_series",
+   "row": 3,
+   "manufacturer": "Apple",
+   "model": "Watch Ultra 2 / Series",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Apple Health export now, small iOS bridge app later",
+   "route_type": "File import",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Export layout on current iOS; reader never tested on a real export"
+   ],
+   "connector_id": "applehealth",
+   "connector_coded": true,
+   "families": [
+    "B",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "HealthKit read access, type by type",
+     "HealthKit background delivery"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "export.zip is read now. The phone bridge has its server side and an iOS source draft; the iOS app was never built.",
+   "match": {
+    "name": "^apple watch",
+    "hardware": "^Watch\\d"
+   },
+   "original": {
+    "No": 3,
+    "Manufacturer": "Apple",
+    "Model": "Watch Ultra 2 / Series",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, HRV, ECG, sleep, workouts, route",
+    "Raw signal access": "ECG voltage with its sampling frequency (lead I)",
+    "Processed data": "HR, HRV, sleep, workouts",
+    "API": "HealthKit, read on the phone",
+    "SDK": "Yes, HealthKit (iOS)",
+    "Bluetooth to our app": "Not needed",
+    "Cloud": "No server API found in the pages opened",
+    "Sign-in": "Permission on the iPhone per data type",
+    "Export formats": "Health export (zip) from the phone",
+    "Route type": "File import",
+    "Recommended connection": "Apple Health export now, small iOS bridge app later",
+    "Technical needs": "Export reader (exists in Atlas); later an iOS app and Apple developer account",
+    "Main limit": "Data can only leave through the phone",
+    "Cost": "Apple developer account needed for the app (price not checked)",
+    "Effort": "Low for the file, High for the app",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Export layout on current iOS; reader never tested on a real export",
+    "Source 1": "Apple HealthKit ECG",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.apple.com/documentation/healthkit/hkelectrocardiogram"
+   }
+  },
+  {
+   "device_id": "wx04_samsung_galaxy_watch8",
+   "row": 4,
+   "manufacturer": "Samsung",
+   "model": "Galaxy Watch8",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Data SDK in the Android bridge app, Sensor SDK for raw studies",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Partner approval time; units per sensor"
+   ],
+   "connector_id": "samsung_health",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ppg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "eda",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "body.impedance",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Samsung Health data permissions, type by type"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 4,
+    "Manufacturer": "Samsung",
+    "Model": "Galaxy Watch8",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, PPG, ECG, EDA, temperature, BIA",
+    "Raw signal access": "ACC 25 Hz, PPG 25 or 100 Hz, ECG 500 Hz, EDA 1 Hz, IBI",
+    "Processed data": "HR, SpO2, sleep, exercise, body composition",
+    "API": "No server API found",
+    "SDK": "Yes, Sensor SDK (watch) and Data SDK (phone)",
+    "Bluetooth to our app": "Not needed",
+    "Cloud": "No",
+    "Sign-in": "Permission on the phone, partner request for release",
+    "Export formats": "None confirmed",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "Data SDK in the Android bridge app, Sensor SDK for raw studies",
+    "Technical needs": "Android app, watch app for raw data, Samsung partner approval",
+    "Main limit": "On-demand ECG and PPG run about 30 seconds each, in the foreground",
+    "Cost": "Not stated",
+    "Effort": "High",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Partner approval time; units per sensor",
+    "Source 1": "Samsung sensor data",
+    "Source 2": "Samsung Health Data SDK",
+    "Source 3": "Samsung Data SDK FAQ"
+   },
+   "source_links": {
+    "Source 1": "https://developer.samsung.com/health/sensor/guide/data-specifications.html",
+    "Source 2": "https://developer.samsung.com/health/data/overview.html",
+    "Source 3": "https://developer.samsung.com/health/data/faq.html"
+   }
+  },
+  {
+   "device_id": "wx05_google_fitbit_charge_6_sense_2",
+   "row": 5,
+   "manufacturer": "Google Fitbit",
+   "model": "Charge 6 / Sense 2",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Google Health API; Takeout file for the pilot",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Unit of the ECG samples; EDA is not listed"
+   ],
+   "connector_id": "googlehealth",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "spo2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Takeout files are read now. The Google Health connector covers food days only so far.",
+   "match": {},
+   "original": {
+    "No": 5,
+    "Manufacturer": "Google Fitbit",
+    "Model": "Charge 6 / Sense 2",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, HRV, sleep, SpO2, ECG, activity",
+    "Raw signal access": "ECG waveform samples (example shows 250 Hz)",
+    "Processed data": "HR at up to 1 s, HRV every 5 min in sleep, sleep, exercise, daily summaries",
+    "API": "Yes, Google Health API",
+    "SDK": "No",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "Google Health",
+    "Sign-in": "Google OAuth 2.0, all scopes Restricted",
+    "Export formats": "Google Takeout (Atlas has a reader)",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Google Health API; Takeout file for the pilot",
+    "Technical needs": "Google Cloud project, privacy and security review",
+    "Main limit": "The old Fitbit Web API was turned off on 2 November 2026",
+    "Cost": "Review cost not stated",
+    "Effort": "Medium",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Unit of the ECG samples; EDA is not listed",
+    "Source 1": "Google Health API",
+    "Source 2": "Google vitals data",
+    "Source 3": "Google Health data types"
+   },
+   "source_links": {
+    "Source 1": "https://developers.google.com/health/about?hl=en",
+    "Source 2": "https://developers.google.com/health/data-types/vitals?hl=en",
+    "Source 3": "https://developers.google.com/health/data-types?hl=en"
+   }
+  },
+  {
+   "device_id": "wx06_coros_pace_3",
+   "row": 6,
+   "manufacturer": "COROS",
+   "model": "PACE 3",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "FIT file now, COROS MCP next, Partner API at scale",
+   "route_type": "File import",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Exact MCP field list"
+   ],
+   "connector_id": "coros",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "activity.distance",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "vendor.daily",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "FIT files exported from the COROS app are read now. The Partner API needs an approval from COROS.",
+   "match": {
+    "name": "coros pace 3\\b"
+   },
+   "original": {
+    "No": 6,
+    "Manufacturer": "COROS",
+    "Model": "PACE 3",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, activities, GPS, sleep, daily health",
+    "Raw signal access": "None; activity FIT carries the recorded samples",
+    "Processed data": "Workout summaries, daily health data",
+    "API": "Yes, Partner API; also a self-service MCP route",
+    "SDK": "No",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "COROS cloud",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "FIT, GPX",
+    "Route type": "File import",
+    "Recommended connection": "FIT file now, COROS MCP next, Partner API at scale",
+    "Technical needs": "FIT reader (exists); OAuth client; polling on MCP",
+    "Main limit": "Partner API needs an established user base; MCP has no push",
+    "Cost": "Not stated",
+    "Effort": "Low",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Exact MCP field list",
+    "Source 1": "COROS Partner API",
+    "Source 2": "COROS MCP",
+    "Source 3": "COROS export"
+   },
+   "source_links": {
+    "Source 1": "https://support.coros.com/hc/en-us/articles/53181766856724-Partner-API-Access",
+    "Source 2": "https://support.coros.com/hc/en-us/articles/53181619102996-Build-on-COROS-MCP",
+    "Source 3": "https://support.coros.com/hc/en-us/articles/360043975752-Exporting-Workout-Data-and-Uploading-to-3rd-Party-Apps"
+   }
+  },
+  {
+   "device_id": "wx07_suunto_race",
+   "row": 7,
+   "manufacturer": "Suunto",
+   "model": "Race",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "FIT file now, Suunto Cloud API if accepted",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Whether Suunto still accepts applications"
+   ],
+   "connector_id": "suunto",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "activity.distance",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 7,
+    "Manufacturer": "Suunto",
+    "Model": "Race",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named (brand)",
+    "Measures": "HR, activities, GPS",
+    "Raw signal access": "None; FIT has samples and laps",
+    "Processed data": "Workouts, daily steps and calories",
+    "API": "Yes, Suunto Cloud API",
+    "SDK": "No",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "Suunto app cloud",
+    "Sign-in": "OAuth, JWT, subscription key",
+    "Export formats": "FIT",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "FIT file now, Suunto Cloud API if accepted",
+    "Technical needs": "Partner application and signed agreement; FIT file until then",
+    "Main limit": "Companies only; no sleep data. Terra writes that Suunto applications are no longer open",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Whether Suunto still accepts applications",
+    "Source 1": "Suunto API FAQ",
+    "Source 2": "Terra integrations",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://apizone.suunto.com/faq",
+    "Source 2": "https://docs.tryterra.co/reference/health-and-fitness-api/supported-integrations"
+   }
+  },
+  {
+   "device_id": "wx08_polar_vantage_v3",
+   "row": 8,
+   "manufacturer": "Polar",
+   "model": "Vantage V3",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "AccessLink; BLE SDK only for raw studies",
+   "route_type": "Manufacturer API",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Final part of the API page not read"
+   ],
+   "connector_id": "polar",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "accesslink.read_all"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "AccessLink is coded and waits for client keys. FIT, TCX and GPX files are read now.",
+   "match": {
+    "name": "(polar )?vantage v3\\b"
+   },
+   "original": {
+    "No": 8,
+    "Manufacturer": "Polar",
+    "Model": "Vantage V3",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Proposed",
+    "Measures": "HR, HRV, ECG, sleep, GPS, temperature",
+    "Raw signal access": "PPG 13 Hz (20 channels), ACC and gyro 50 Hz, PPI over BLE; wrist ECG in the cloud API",
+    "Processed data": "Exercises, sleep, Nightly Recharge, cardio load, SpO2",
+    "API": "Yes, AccessLink v3",
+    "SDK": "Yes, Polar BLE SDK (iOS, Android)",
+    "Bluetooth to our app": "Yes, through the SDK",
+    "Cloud": "Polar Flow",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "JSON, FIT, TCX, GPX",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "AccessLink; BLE SDK only for raw studies",
+    "Technical needs": "AccessLink client (connector exists, fixture only)",
+    "Main limit": "Exercises only from the last 30 days and after registration",
+    "Cost": "Not stated",
+    "Effort": "Low",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Final part of the API page not read",
+    "Source 1": "Polar AccessLink",
+    "Source 2": "Polar SDK: Vantage V3",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.polar.com/accesslink-api/",
+    "Source 2": "https://github.com/polarofficial/polar-ble-sdk/blob/master/documentation/products/PolarVantageV3andGritX2Pro.md"
+   }
+  },
+  {
+   "device_id": "wx09_polar_loop",
+   "row": 9,
+   "manufacturer": "Polar",
+   "model": "Loop",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "AccessLink; BLE SDK for raw data",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Which AccessLink fields the Loop fills"
+   ],
+   "connector_id": "polar",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ppi_interval",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "accesslink.read_all"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Same AccessLink connector as row 8; not checked with this model.",
+   "match": {
+    "name": "^polar loop\\b"
+   },
+   "original": {
+    "No": 9,
+    "Manufacturer": "Polar",
+    "Model": "Loop",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, PPI, sleep, activity, temperature",
+    "Raw signal access": "PPG 22 Hz, ACC 50 Hz, PPI, skin temperature 1 to 4 Hz",
+    "Processed data": "Sleep, training, steps, Nightly Recharge",
+    "API": "Yes, AccessLink v3",
+    "SDK": "Yes, Polar BLE SDK",
+    "Bluetooth to our app": "Yes, through the SDK",
+    "Cloud": "Polar Flow",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "JSON, FIT, TCX, GPX",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "AccessLink; BLE SDK for raw data",
+    "Technical needs": "Same connector as row 8",
+    "Main limit": "PPG has green channels only",
+    "Cost": "Not stated",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Which AccessLink fields the Loop fills",
+    "Source 1": "Polar SDK: Loop",
+    "Source 2": "Polar AccessLink",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/polarofficial/polar-ble-sdk/blob/master/documentation/products/Polar360.md",
+    "Source 2": "https://www.polar.com/accesslink-api/"
+   }
+  },
+  {
+   "device_id": "wx10_whoop_5_0_mg",
+   "row": 10,
+   "manufacturer": "WHOOP",
+   "model": "5.0 / MG",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "WHOOP API; CSV export for the pilot",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Membership and API terms; MG ECG access"
+   ],
+   "connector_id": "account_export",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "vendor.recovery",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "vendor.strain",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "The CSV export is read now. The WHOOP API is not coded.",
+   "match": {},
+   "original": {
+    "No": 10,
+    "Manufacturer": "WHOOP",
+    "Model": "5.0 / MG",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "Recovery, HRV, sleep, strain",
+    "Raw signal access": "None",
+    "Processed data": "HRV (RMSSD), resting HR, SpO2, skin temperature, sleep, strain, HR zones",
+    "API": "Yes, WHOOP API",
+    "SDK": "No",
+    "Bluetooth to our app": "Not checked",
+    "Cloud": "WHOOP cloud",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "CSV export (Atlas has a reader)",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "WHOOP API; CSV export for the pilot",
+    "Technical needs": "Developer dashboard app, privacy policy URL",
+    "Main limit": "No continuous HR; 10 members until WHOOP approves more",
+    "Cost": "Not confirmed",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Membership and API terms; MG ECG access",
+    "Source 1": "WHOOP API",
+    "Source 2": "WHOOP approval",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.whoop.com/api/",
+    "Source 2": "https://developer.whoop.com/docs/developing/app-approval/"
+   }
+  },
+  {
+   "device_id": "wx11_amazfit_zepp_health_helio_strap",
+   "row": 11,
+   "manufacturer": "Amazfit (Zepp Health)",
+   "model": "Helio Strap",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Aggregator or Health Connect bridge",
+   "route_type": "Aggregator or hub",
+   "priority": "4 On hold",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Ask Zepp Health for a data API"
+   ],
+   "connector_id": "health_connect",
+   "connector_coded": false,
+   "families": [
+    "B"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Health Connect read permissions, type by type"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 11,
+    "Manufacturer": "Amazfit (Zepp Health)",
+    "Model": "Helio Strap",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named",
+    "Measures": "HR, HRV, sleep, activity",
+    "Raw signal access": "None confirmed",
+    "Processed data": "HR, sleep, workouts, SpO2, stress (as an aggregator lists them)",
+    "API": "No open cloud API found",
+    "SDK": "Zepp OS is for watch apps, not for account data",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Zepp cloud",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "Aggregator or hub",
+    "Recommended connection": "Aggregator or Health Connect bridge",
+    "Technical needs": "Aggregator contract, or the Android bridge app",
+    "Main limit": "No official route found; Terra writes that Zepp applications are not open",
+    "Cost": "Aggregator fee",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Unconfirmed",
+    "Still open": "Ask Zepp Health for a data API",
+    "Source 1": "Zepp OS discussion",
+    "Source 2": "Terra integrations",
+    "Source 3": "Thryve on Zepp"
+   },
+   "source_links": {
+    "Source 1": "https://github.com/orgs/zepp-health/discussions/261",
+    "Source 2": "https://docs.tryterra.co/reference/health-and-fitness-api/supported-integrations",
+    "Source 3": "https://www.thryve.health/features/connections/zepp-amazfit-integration"
+   }
+  },
+  {
+   "device_id": "wx12_withings_scanwatch_2",
+   "row": 12,
+   "manufacturer": "Withings",
+   "model": "ScanWatch 2",
+   "category": "Smartwatches and fitness bands",
+   "recommended_connection": "Withings Public API (same connector as rows 69 and 70)",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "ECG sampling rate and which items need the paid plan"
+   ],
+   "connector_id": "withings",
+   "connector_coded": true,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "spo2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "user.metrics",
+     "user.activity"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Sleep and weigh-ins are coded and wait for client keys. ECG, SpO2 and temperature are not read yet.",
+   "match": {},
+   "original": {
+    "No": 12,
+    "Manufacturer": "Withings",
+    "Model": "ScanWatch 2",
+    "Category": "Smartwatches and fitness bands",
+    "Origin of the row": "Named (brand)",
+    "Measures": "HR, HRV, ECG, SpO2, temperature, sleep",
+    "Raw signal access": "ECG signal",
+    "Processed data": "HR, HRV, SpO2, sleep, intervals, AFib flags",
+    "API": "Yes, Public API",
+    "SDK": "No for the watch",
+    "Bluetooth to our app": "Not the recommended route",
+    "Cloud": "Withings cloud (EU or US)",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Withings Public API (same connector as rows 69 and 70)",
+    "Technical needs": "Connector exists, fixture only; needs a FloLabs app",
+    "Main limit": "Some biomarkers need the Advanced plan",
+    "Cost": "Public API needs no contract",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "ECG sampling rate and which items need the paid plan",
+    "Source 1": "Withings data list",
+    "Source 2": "Withings API reference",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/data-api/all-available-health-data/",
+    "Source 2": "https://developer.withings.com/llms.md"
+   }
+  },
+  {
+   "device_id": "wx13_oura_ring_4_gen3_4",
+   "row": 13,
+   "manufacturer": "Oura",
+   "model": "Ring 4 (Gen3 / 4)",
+   "category": "Smart rings",
+   "recommended_connection": "CSV export for the pilot; API after a written answer from Oura",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Whether a coach counts as a third party"
+   ],
+   "connector_id": "account_export",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "The CSV export is read now and stays out of AI (Oura's terms). The Oura API is not coded.",
+   "match": {},
+   "original": {
+    "No": 13,
+    "Manufacturer": "Oura",
+    "Model": "Ring 4 (Gen3 / 4)",
+    "Category": "Smart rings",
+    "Origin of the row": "Named",
+    "Measures": "Sleep, HRV, HR, temperature, activity",
+    "Raw signal access": "None",
+    "Processed data": "Sleep, readiness, HR series, SpO2, stress",
+    "API": "Yes, Oura API v2",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Oura cloud",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "CSV from the Membership Hub (Atlas has a reader)",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "CSV export for the pilot; API after a written answer from Oura",
+    "Technical needs": "Written permission for coach view and AI use",
+    "Main limit": "Terms bar AI training and sharing user data with third parties; paid membership needed",
+    "Cost": "Oura may charge fees",
+    "Effort": "Medium",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Whether a coach counts as a third party",
+    "Source 1": "Oura API agreement",
+    "Source 2": "Oura API support",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://cloud.ouraring.com/legal/api-agreement",
+    "Source 2": "https://support.ouraring.com/hc/en-us/articles/4415266939155-The-Oura-API"
+   }
+  },
+  {
+   "device_id": "wx14_ultrahuman_ring_air",
+   "row": 14,
+   "manufacturer": "Ultrahuman",
+   "model": "Ring AIR",
+   "category": "Smart rings",
+   "recommended_connection": "Ultrahuman OAuth API",
+   "route_type": "Manufacturer API",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Other users' PPG: the page contradicts itself"
+   ],
+   "connector_id": "ultrahuman",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "hrv.rmssd",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "glucose",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 14,
+    "Manufacturer": "Ultrahuman",
+    "Model": "Ring AIR",
+    "Category": "Smart rings",
+    "Origin of the row": "Proposed",
+    "Measures": "HR, HRV, sleep, temperature, glucose (with CGM)",
+    "Raw signal access": "PPG about 50 Hz, only in Developer Mode",
+    "Processed data": "HR, HRV, sleep, recovery, movement",
+    "API": "Yes, partner API",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Ultrahuman cloud",
+    "Sign-in": "OAuth 2.0, personal token",
+    "Export formats": "JSON, NDJSON for PPG",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Ultrahuman OAuth API",
+    "Technical needs": "Developer portal app",
+    "Main limit": "CGM scope is granted on request; PPG link lasts 1 hour",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Other users' PPG: the page contradicts itself",
+    "Source 1": "Ultrahuman OAuth",
+    "Source 2": "Ultrahuman PPG",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.ultrahuman.com/developers/oauth/",
+    "Source 2": "https://www.ultrahuman.com/developers/api/?api=ppg&lang=ruby"
+   }
+  },
+  {
+   "device_id": "wx15_samsung_galaxy_ring",
+   "row": 15,
+   "manufacturer": "Samsung",
+   "model": "Galaxy Ring",
+   "category": "Smart rings",
+   "recommended_connection": "Same Android bridge app as row 4",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Which ring data the SDK returns"
+   ],
+   "connector_id": "samsung_health",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "activity.duration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Samsung Health data permissions, type by type"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 15,
+    "Manufacturer": "Samsung",
+    "Model": "Galaxy Ring",
+    "Category": "Smart rings",
+    "Origin of the row": "Proposed",
+    "Measures": "HR, sleep, temperature, activity",
+    "Raw signal access": "None confirmed",
+    "Processed data": "Data written to Samsung Health",
+    "API": "No",
+    "SDK": "Samsung Health Data SDK",
+    "Bluetooth to our app": "No",
+    "Cloud": "No server API found",
+    "Sign-in": "Permission on the phone",
+    "Export formats": "None confirmed",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "Same Android bridge app as row 4",
+    "Technical needs": "Android phone with Samsung Health",
+    "Main limit": "The SDK can name the ring as source, but the page does not list its data types",
+    "Cost": "Not stated",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Which ring data the SDK returns",
+    "Source 1": "Samsung Health Data SDK",
+    "Source 2": "Samsung Data SDK FAQ",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.samsung.com/health/data/overview.html",
+    "Source 2": "https://developer.samsung.com/health/data/faq.html"
+   }
+  },
+  {
+   "device_id": "wx16_polar_h10",
+   "row": 16,
+   "manufacturer": "Polar",
+   "model": "H10",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "RR file now, ECG through the BLE gateway next",
+   "route_type": "File import",
+   "priority": "1 First",
+   "evidence": "Verified",
+   "open_questions": [
+    "Which recording app the pilot uses"
+   ],
+   "connector_id": "polar_h10",
+   "connector_coded": true,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "rr_interval",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Bluetooth",
+     "Bluetooth in the background"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "The server side of live ECG, RR, heart rate and motion is tested with a simulated stream. The iOS source draft was never built.",
+   "match": {
+    "name": "^polar h10\\b"
+   },
+   "original": {
+    "No": 16,
+    "Manufacturer": "Polar",
+    "Model": "H10",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "ECG, HR, RR, acceleration",
+    "Raw signal access": "ECG 130 Hz in µV, ACC 25 to 200 Hz, RR in ms",
+    "Processed data": "HR",
+    "API": "No cloud API for ECG found",
+    "SDK": "Yes, Polar BLE SDK",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "Through Polar Flow for HR sessions",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "RR text or CSV from a recording app",
+    "Route type": "File import",
+    "Recommended connection": "RR file now, ECG through the BLE gateway next",
+    "Technical needs": "RR reader (exists); later a phone app with the Polar SDK",
+    "Main limit": "Only one recording can be stored on the strap",
+    "Cost": "SDK free to use, also commercially, under Polar's licence",
+    "Effort": "Low for RR, High for ECG",
+    "Pilot priority": "1 First",
+    "Evidence": "Verified",
+    "Still open": "Which recording app the pilot uses",
+    "Source 1": "Polar SDK: H10",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/polarofficial/polar-ble-sdk/blob/master/documentation/products/PolarH10.md"
+   }
+  },
+  {
+   "device_id": "wx17_polar_verity_sense",
+   "row": 17,
+   "manufacturer": "Polar",
+   "model": "Verity Sense",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "BLE gateway with the Polar SDK",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "polar_ble",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ppg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ppi_interval",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Bluetooth"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {
+    "name": "verity sense"
+   },
+   "original": {
+    "No": 17,
+    "Manufacturer": "Polar",
+    "Model": "Verity Sense",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "PPG, HR, PPI, motion",
+    "Raw signal access": "PPG 55 Hz, up to 176 Hz in SDK mode; ACC and gyro 52 Hz, up to 416 Hz",
+    "Processed data": "HR",
+    "API": "Sessions through AccessLink",
+    "SDK": "Yes, Polar BLE SDK",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "Polar Flow",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "None confirmed for raw PPG",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "BLE gateway with the Polar SDK",
+    "Technical needs": "Phone app with the Polar SDK",
+    "Main limit": "HR and PPI are off in SDK mode",
+    "Cost": "SDK free under Polar's licence",
+    "Effort": "High",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "Polar SDK: Verity Sense",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/polarofficial/polar-ble-sdk/blob/master/documentation/products/PolarVeritySense.md"
+   }
+  },
+  {
+   "device_id": "wx18_garmin_hrm_pro_plus",
+   "row": 18,
+   "manufacturer": "Garmin",
+   "model": "HRM-Pro Plus",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "Garmin FIT file from the paired watch",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Official specification not opened"
+   ],
+   "connector_id": "garmin",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "rr_interval",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ground_contact_time",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "HEALTH_EXPORT",
+     "ACTIVITY_EXPORT"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Read from the FIT file of the paired watch when that file lists the strap.",
+   "match": {
+    "garmin_product": [
+     "hrm_pro_plus"
+    ],
+    "name": "hrm-pro plus"
+   },
+   "original": {
+    "No": 18,
+    "Manufacturer": "Garmin",
+    "Model": "HRM-Pro Plus",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Proposed",
+    "Measures": "HR, RR, running dynamics",
+    "Raw signal access": "None confirmed",
+    "Processed data": "HR and running dynamics inside the watch FIT file",
+    "API": "Through Garmin Connect",
+    "SDK": "No",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Garmin Connect",
+    "Sign-in": "As row 1",
+    "Export formats": "FIT",
+    "Route type": "File import",
+    "Recommended connection": "Garmin FIT file from the paired watch",
+    "Technical needs": "Nothing beyond row 1",
+    "Main limit": "RR in the FIT file depends on a watch setting (not confirmed)",
+    "Cost": "None extra",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Unconfirmed",
+    "Still open": "Official specification not opened",
+    "Source 1": "Garmin Activity API",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.garmin.com/gc-developer-program/enterprise/activity-api"
+   }
+  },
+  {
+   "device_id": "wx19_wahoo_tickr_trackr",
+   "row": 19,
+   "manufacturer": "Wahoo",
+   "model": "TICKR / TRACKR",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "FIT file, or the watch that records it",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Partly",
+   "open_questions": [
+    "Official endpoint pages not opened"
+   ],
+   "connector_id": "wahoo",
+   "connector_coded": true,
+   "families": [
+    "A",
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "The Wahoo cloud connector is coded and waits for client keys.",
+   "match": {},
+   "original": {
+    "No": 19,
+    "Manufacturer": "Wahoo",
+    "Model": "TICKR / TRACKR",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named (brand)",
+    "Measures": "HR",
+    "Raw signal access": "None",
+    "Processed data": "HR in the workout file",
+    "API": "Yes, Wahoo Cloud API",
+    "SDK": "Not confirmed",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Wahoo cloud",
+    "Sign-in": "OAuth 2.0 (from third-party listing)",
+    "Export formats": "FIT",
+    "Route type": "File import",
+    "Recommended connection": "FIT file, or the watch that records it",
+    "Technical needs": "Connector exists, fixture only",
+    "Main limit": "Wahoo can revoke access; deletion within 48 hours on request",
+    "Cost": "Free today, fees possible later",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Partly",
+    "Still open": "Official endpoint pages not opened",
+    "Source 1": "Wahoo API agreement",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://au.wahoofitness.com/wahoo-api-agreement"
+   }
+  },
+  {
+   "device_id": "wx20_movesense_hr2_medical_flash",
+   "row": 20,
+   "manufacturer": "Movesense",
+   "model": "HR2 / Medical / Flash",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "BLE gateway, second device after Polar",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "IMU rates; how HR2 and Medical differ for ECG"
+   ],
+   "connector_id": "movesense",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "rr_interval",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    },
+    {
+     "code": "angular_velocity",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Bluetooth"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 20,
+    "Manufacturer": "Movesense",
+    "Model": "HR2 / Medical / Flash",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "ECG, HR, RR, IMU",
+    "Raw signal access": "Unfiltered 1-lead ECG at 125 to 512 Hz, plus ACC, gyro and magnetometer",
+    "Processed data": "HR, RR (1 ms on Flash)",
+    "API": "No cloud",
+    "SDK": "Yes, open device protocol and mobile library",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "Binary log from the sensor",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "BLE gateway, second device after Polar",
+    "Technical needs": "Phone app; sensor firmware with the GATT protocol",
+    "Main limit": "No vendor cloud, so our app must store and send the data",
+    "Cost": "No licence cost; tools and samples are free to use",
+    "Effort": "High",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "IMU rates; how HR2 and Medical differ for ECG",
+    "Source 1": "Movesense FAQ",
+    "Source 2": "Movesense GATT protocol",
+    "Source 3": "Movesense specifications"
+   },
+   "source_links": {
+    "Source 1": "https://www.movesense.com/faq/",
+    "Source 2": "https://movesense.com/docs/esw/gatt_sensordata_protocol/",
+    "Source 3": "https://www.movesense.com/specifications/"
+   }
+  },
+  {
+   "device_id": "wx21_zephyr_bioharness_3",
+   "row": 21,
+   "manufacturer": "Zephyr",
+   "model": "BioHarness 3",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "LSL stream in the lab",
+   "route_type": "Lab connector",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Current sales status and sampling rates"
+   ],
+   "connector_id": "lsl",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "respiration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 21,
+    "Manufacturer": "Zephyr",
+    "Model": "BioHarness 3",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "ECG, breathing, motion",
+    "Raw signal access": "ECG, breathing and ACC (LSL project lists them)",
+    "Processed data": "HR, breathing rate",
+    "API": "No",
+    "SDK": "Yes, BioModule SDK on request",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "RR converter to Kubios offered",
+    "Route type": "Lab connector",
+    "Recommended connection": "LSL stream in the lab",
+    "Technical needs": "SDK request to Zephyr",
+    "Main limit": "Some tools are marked pre-release",
+    "Cost": "SDK is sold, price on request",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Current sales status and sampling rates",
+    "Source 1": "Zephyr developer tools",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.zephyranywhere.com/resources/developer-user-tools"
+   }
+  },
+  {
+   "device_id": "wx22_hexoskin_smart_shirt",
+   "row": 22,
+   "manufacturer": "Hexoskin",
+   "model": "Smart Shirt",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "EDF export first, OneAPI if used often",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Licence price"
+   ],
+   "connector_id": "edf_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "respiration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    },
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 22,
+    "Manufacturer": "Hexoskin",
+    "Model": "Smart Shirt",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "ECG, breathing, motion, sleep",
+    "Raw signal access": "ECG 256 Hz, respiration, 3-axis ACC",
+    "Processed data": "HR, HRV, breathing rate, ventilation, energy",
+    "API": "Yes, OneAPI (REST)",
+    "SDK": "Yes, OneSDK (Android)",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "Hexoskin cloud, or local with OneSync",
+    "Sign-in": "OAuth",
+    "Export formats": "CSV, EDF, WAV",
+    "Route type": "File import",
+    "Recommended connection": "EDF export first, OneAPI if used often",
+    "Technical needs": "EDF reader (exists); OneAPI licence",
+    "Main limit": "HRV and sleep come after sync, not live",
+    "Cost": "Pro kit listed at 899 USD; API licence yearly by quote",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Licence price",
+    "Source 1": "Hexoskin developers",
+    "Source 2": "Hexoskin raw data",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://hexoskin.com/developers",
+    "Source 2": "https://support.hexoskin.com/accessing-raw-data-ecg-rr-intervals-respiration-csv-edf-wav-api"
+   }
+  },
+  {
+   "device_id": "wx23_bittium_faros_360",
+   "row": 23,
+   "manufacturer": "Bittium",
+   "model": "Faros 360",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "EDF file copied over USB",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Price"
+   ],
+   "connector_id": "edf_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 23,
+    "Manufacturer": "Bittium",
+    "Model": "Faros 360",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "ECG, motion",
+    "Raw signal access": "ECG 125 to 1000 Hz, ACC 25 or 100 Hz",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Bluetooth protocol document for partners",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "None for files",
+    "Export formats": "EDF over USB",
+    "Route type": "File import",
+    "Recommended connection": "EDF file copied over USB",
+    "Technical needs": "EDF reader (exists for EEG, needs ECG mapping)",
+    "Main limit": "SDF format is no longer supported on new firmware",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Price",
+    "Source 1": "Bittium Faros manual",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://bittium.com/wp-content/uploads/2024/10/Bittium-Faros-Manual.pdf"
+   }
+  },
+  {
+   "device_id": "wx24_empatica_embraceplus",
+   "row": 24,
+   "manufacturer": "Empatica",
+   "model": "EmbracePlus",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "Read the Avro files from the S3 bucket",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Per-sensor rates sit behind the login"
+   ],
+   "connector_id": "cloud_object_s3",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ppg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "eda",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 24,
+    "Manufacturer": "Empatica",
+    "Model": "EmbracePlus",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Named",
+    "Measures": "PPG, EDA, temperature, motion",
+    "Raw signal access": "Raw sensors in Avro files",
+    "Processed data": "Digital biomarkers in CSV",
+    "API": "Yes, Cloud API for studies",
+    "SDK": "No open SDK found",
+    "Bluetooth to our app": "Not offered in the pages opened",
+    "Cloud": "Empatica cloud",
+    "Sign-in": "S3 access keys",
+    "Export formats": "Avro, CSV",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Read the Avro files from the S3 bucket",
+    "Technical needs": "Research or enterprise plan; Avro reader",
+    "Main limit": "Data arrives every 30 minutes, not live",
+    "Cost": "By plan, price not stated",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Per-sensor rates sit behind the login",
+    "Source 1": "Empatica raw data",
+    "Source 2": "Empatica Cloud API",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.empatica.com/hc/en-us/articles/17727336158365-Raw-data-in-the-Empatica-Cloud",
+    "Source 2": "https://empatica.com/cloud-api"
+   }
+  },
+  {
+   "device_id": "wx25_alivecor_kardiamobile_6l",
+   "row": 25,
+   "manufacturer": "AliveCor",
+   "model": "KardiaMobile 6L",
+   "category": "Heart, HRV, ECG and smart clothing",
+   "recommended_connection": "Not needed while Polar H10 gives ECG",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Sampling rate and price"
+   ],
+   "connector_id": "kardia",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 25,
+    "Manufacturer": "AliveCor",
+    "Model": "KardiaMobile 6L",
+    "Category": "Heart, HRV, ECG and smart clothing",
+    "Origin of the row": "Proposed",
+    "Measures": "ECG (6 leads)",
+    "Raw signal access": "ECG time series",
+    "Processed data": "Rhythm classes",
+    "API": "Yes, REST through KardiaPro",
+    "SDK": "Yes, iOS and Android",
+    "Bluetooth to our app": "Through the SDK",
+    "Cloud": "Kardia cloud",
+    "Sign-in": "API key",
+    "Export formats": "Raw series, PDF",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Not needed while Polar H10 gives ECG",
+    "Technical needs": "Partner agreement",
+    "Main limit": "A medical route aimed at care providers",
+    "Cost": "Not stated",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Sampling rate and price",
+    "Source 1": "AliveCor integration",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://alivecor.com/data-integration"
+   }
+  },
+  {
+   "device_id": "wx26_catapult_vector_s7",
+   "row": 26,
+   "manufacturer": "Catapult",
+   "model": "Vector S7",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Connect API, only with a partner club",
+   "route_type": "Manufacturer API",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Raw inertial export"
+   ],
+   "connector_id": "catapult",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "vendor.load",
+     "domain": "performance"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 26,
+    "Manufacturer": "Catapult",
+    "Model": "Vector S7",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "GNSS, inertial load, HR",
+    "Raw signal access": "Motion sensors at 100 Hz on the device, not in the 10 Hz feed",
+    "Processed data": "Position, speed, acceleration, HR, PlayerLoad at 10 Hz",
+    "API": "Yes, Catapult Connect API",
+    "SDK": "R package catapultR",
+    "Bluetooth to our app": "No",
+    "Cloud": "OpenField Cloud",
+    "Sign-in": "API token",
+    "Export formats": "JSON, CSV",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Connect API, only with a partner club",
+    "Technical needs": "Club account with the API Token module",
+    "Main limit": "Token must be enabled by Catapult and cannot be refreshed by code",
+    "Cost": "Club licence",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Raw inertial export",
+    "Source 1": "Catapult API token",
+    "Source 2": "Catapult 10 Hz data",
+    "Source 3": "Catapult S7 features"
+   },
+   "source_links": {
+    "Source 1": "https://support.catapultsports.com/hc/en-us/articles/360002186896",
+    "Source 2": "https://catapultr.catapultsports.com/get_tenHz_demo.html",
+    "Source 3": "https://support.catapultsports.com/hc/en-us/articles/360000919456"
+   }
+  },
+  {
+   "device_id": "wx27_catapult_one",
+   "row": 27,
+   "manufacturer": "Catapult",
+   "model": "One",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Raw CSV export",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Exact CSV columns"
+   ],
+   "connector_id": "catapult_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "vendor.load",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 27,
+    "Manufacturer": "Catapult",
+    "Model": "One",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "GNSS, load",
+    "Raw signal access": "10 Hz velocity, position and acceleration in CSV",
+    "Processed data": "Distance, speed, load",
+    "API": "Not found for single athletes",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Catapult One app",
+    "Sign-in": "Account",
+    "Export formats": "CSV",
+    "Route type": "File import",
+    "Recommended connection": "Raw CSV export",
+    "Technical needs": "CSV reader to be written; request to Support",
+    "Main limit": "Catapult Support must enable raw export for the account",
+    "Cost": "179.99 EUR per year (checked 19 December)",
+    "Effort": "Medium",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Exact CSV columns",
+    "Source 1": "Catapult One raw export",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://onesupport.catapultsports.com/hc/en-us/articles/7443854057103-How-to-Export-GPS-Raw-Data-from-Catapult-One"
+   }
+  },
+  {
+   "device_id": "wx28_catapult_clearsky_lps",
+   "row": 28,
+   "manufacturer": "Catapult",
+   "model": "ClearSky (LPS)",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Same connector as row 26",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "catapult",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "vendor.load",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 28,
+    "Manufacturer": "Catapult",
+    "Model": "ClearSky (LPS)",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "Indoor position, load",
+    "Raw signal access": "No raw IMU in the 10 Hz feed",
+    "Processed data": "x, y, speed, acceleration, HR at 10 Hz",
+    "API": "Yes, same API as row 26",
+    "SDK": "As row 26",
+    "Bluetooth to our app": "No",
+    "Cloud": "OpenField Cloud",
+    "Sign-in": "API token",
+    "Export formats": "JSON, CSV",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Same connector as row 26",
+    "Technical needs": "Installed anchors at the venue",
+    "Main limit": "Needs a fixed installation",
+    "Cost": "Venue installation",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "Catapult 10 Hz data",
+    "Source 2": "Catapult API token",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://catapultr.catapultsports.com/get_tenHz_demo.html",
+    "Source 2": "https://support.catapultsports.com/hc/en-us/articles/360002186896"
+   }
+  },
+  {
+   "device_id": "wx29_statsports_apex_pro",
+   "row": 29,
+   "manufacturer": "STATSports",
+   "model": "Apex Pro",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Sonra API, only with a partner club",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Raw 10 Hz access through the API"
+   ],
+   "connector_id": "statsports",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "vendor.load",
+     "domain": "performance"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 29,
+    "Manufacturer": "STATSports",
+    "Model": "Apex Pro",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "GNSS, load, HR",
+    "Raw signal access": "None confirmed",
+    "Processed data": "Distance, speed, sprints, zones, max HR",
+    "API": "Yes, key issued by STATSports (as a partner platform documents it)",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Sonra cloud",
+    "Sign-in": "API key",
+    "Export formats": "Not confirmed",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Sonra API, only with a partner club",
+    "Technical needs": "Club account and API key",
+    "Main limit": "STATSports publishes no API page that I could find",
+    "Cost": "Club licence",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Raw 10 Hz access through the API",
+    "Source 1": "AthleteMonitoring guide",
+    "Source 2": "STATSports Sonra",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.en.athletemonitoring.com/support/solutions/articles/13000076006-statsports-sonra-integration-api-",
+    "Source 2": "https://statsports.com/sonra"
+   }
+  },
+  {
+   "device_id": "wx30_statsports_apex_athlete_series",
+   "row": 30,
+   "manufacturer": "STATSports",
+   "model": "Apex Athlete Series",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Only if the app gives a file",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Ask STATSports about export"
+   ],
+   "connector_id": "activity_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "speed",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 30,
+    "Manufacturer": "STATSports",
+    "Model": "Apex Athlete Series",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "GNSS, speed",
+    "Raw signal access": "None confirmed",
+    "Processed data": "Distance, speed, sprints",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "STATSports app",
+    "Sign-in": "Account",
+    "Export formats": "Not confirmed",
+    "Route type": "File import",
+    "Recommended connection": "Only if the app gives a file",
+    "Technical needs": "Test one unit",
+    "Main limit": "No official export page found",
+    "Cost": "280 to 340 EUR once (checked 19 December)",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Unconfirmed",
+    "Still open": "Ask STATSports about export",
+    "Source 1": "STATSports Sonra",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://statsports.com/sonra"
+   }
+  },
+  {
+   "device_id": "wx31_polar_team_pro",
+   "row": 31,
+   "manufacturer": "Polar",
+   "model": "Team Pro",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Team Pro API",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Sample spacing"
+   ],
+   "connector_id": "polar_team_pro",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 31,
+    "Manufacturer": "Polar",
+    "Model": "Team Pro",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Proposed",
+    "Measures": "HR, GPS, motion",
+    "Raw signal access": "RR intervals in ms",
+    "Processed data": "HR, speed, position, distance, cadence, power samples",
+    "API": "Yes, Team Pro API",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Polar Team Pro cloud",
+    "Sign-in": "OAuth 2.0, team_read scope",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Team Pro API",
+    "Technical needs": "A coach account signs in once for the whole team",
+    "Main limit": "About 1 request per second",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Sample spacing",
+    "Source 1": "Polar Team Pro API",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.polar.com/teampro-api/"
+   }
+  },
+  {
+   "device_id": "wx32_kinexon_perform_safetag",
+   "row": 32,
+   "manufacturer": "KINEXON",
+   "model": "PERFORM / SafeTag",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Only with a partner club",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Real API documentation from KINEXON"
+   ],
+   "connector_id": "kinexon",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    },
+    {
+     "code": "vendor.load",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 32,
+    "Manufacturer": "KINEXON",
+    "Model": "PERFORM / SafeTag",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "UWB or GPS position, load",
+    "Raw signal access": "None confirmed",
+    "Processed data": "Player statistics and events per session",
+    "API": "Yes, demo listing shows two read endpoints",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "KINEXON cloud",
+    "Sign-in": "HTTP Basic (demo)",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Only with a partner club",
+    "Technical needs": "Customer account",
+    "Main limit": "The listing is a third-party copy of a demo API",
+    "Cost": "Club licence",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Real API documentation from KINEXON",
+    "Source 1": "KINEXON tracking",
+    "Source 2": "KINEXON API listing",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://kinexon.com/technology/player-tracking",
+    "Source 2": "https://jentic.com/apis/swaggerhub.knx-sports-and-media/swaggerhub-knx-sports-and-media"
+   }
+  },
+  {
+   "device_id": "wx33_zebra_motionworks_sport",
+   "row": 33,
+   "manufacturer": "Zebra",
+   "model": "MotionWorks Sport",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Hold",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Whether any non-league access exists"
+   ],
+   "connector_id": "zebra",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "position",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 33,
+    "Manufacturer": "Zebra",
+    "Model": "MotionWorks Sport",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "RFID position",
+    "Raw signal access": "None confirmed",
+    "Processed data": "Position, speed, distance",
+    "API": "Not found in public",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Zebra",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Hold",
+    "Technical needs": "League or venue partner",
+    "Main limit": "No public API or specification found",
+    "Cost": "Venue installation",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Unconfirmed",
+    "Still open": "Whether any non-league access exists",
+    "Source 1": "Zebra player tracking",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.zebra.com/gb/en/products/location-technologies/sports-player-tracking.html"
+   }
+  },
+  {
+   "device_id": "wx34_shottracker_basketball_system",
+   "row": 34,
+   "manufacturer": "ShotTracker",
+   "model": "Basketball system",
+   "category": "GPS and team tracking",
+   "recommended_connection": "Hold until a basketball partner exists",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Fields and rates"
+   ],
+   "connector_id": "shottracker",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "shots",
+     "domain": "performance"
+    },
+    {
+     "code": "position",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 34,
+    "Manufacturer": "ShotTracker",
+    "Model": "Basketball system",
+    "Category": "GPS and team tracking",
+    "Origin of the row": "Named",
+    "Measures": "Shots, player and ball position",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Live events and statistics",
+    "API": "Yes, Event and Broadcast API",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "ShotTracker cloud",
+    "Sign-in": "Sign-in for approved users",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Hold until a basketball partner exists",
+    "Technical needs": "Access request to ShotTracker",
+    "Main limit": "Field list is behind the sign-in",
+    "Cost": "Venue installation",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Fields and rates",
+    "Source 1": "ShotTracker developer",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.shottracker.com/docs/basketball/event/authentication"
+   }
+  },
+  {
+   "device_id": "wx35_vicon_blue_trident",
+   "row": 35,
+   "manufacturer": "Vicon",
+   "model": "Blue Trident",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "CSV export",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Price"
+   ],
+   "connector_id": "imu_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    },
+    {
+     "code": "impact",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 35,
+    "Manufacturer": "Vicon",
+    "Model": "Blue Trident",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Motion, impact",
+    "Raw signal access": "ACC and gyro 1125 Hz, high-g ACC 1600 Hz, magnetometer 112 Hz",
+    "Processed data": "Step and load metrics in Vicon software",
+    "API": "No",
+    "SDK": "Not stated for this sensor",
+    "Bluetooth to our app": "Through Vicon apps",
+    "Cloud": "No",
+    "Sign-in": "None for files",
+    "Export formats": "CSV, x1d",
+    "Route type": "File import",
+    "Recommended connection": "CSV export",
+    "Technical needs": "CSV reader for P03",
+    "Main limit": "Aligned CSV needs at least two sensors",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Price",
+    "Source 1": "Vicon Blue Trident",
+    "Source 2": "Vicon export",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://vicon.com/bluetrident",
+    "Source 2": "https://vicon-help.atlassian.net/wiki/spaces/IMU/pages/73134174/Download+a+trial+from+the+sensors"
+   }
+  },
+  {
+   "device_id": "wx36_notch_motion_sensors",
+   "row": 36,
+   "manufacturer": "Notch",
+   "model": "Motion sensors",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Do not build; use row 37 or 38",
+   "route_type": "No integration",
+   "priority": "Not planned",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Whether the product is still sold"
+   ],
+   "connector_id": null,
+   "connector_coded": false,
+   "families": [],
+   "supported_metrics": [
+    {
+     "code": "joint_angle",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "The plan is not to build this one.",
+   "match": {},
+   "original": {
+    "No": 36,
+    "Manufacturer": "Notch",
+    "Model": "Motion sensors",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Joint angles",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Joint angles",
+    "API": "Not found",
+    "SDK": "Not found today",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Not confirmed",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "No integration",
+    "Recommended connection": "Do not build; use row 37 or 38",
+    "Technical needs": "None",
+    "Main limit": "Only old press pages found, no live official documentation",
+    "Cost": "Unknown",
+    "Effort": "Not estimated",
+    "Pilot priority": "Not planned",
+    "Evidence": "Unconfirmed",
+    "Still open": "Whether the product is still sold",
+    "Source 1": "Notch at TechCrunch, 2017",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://techcrunch.com/2017/12/04/notch-can-record-your-body-movements/amp/"
+   }
+  },
+  {
+   "device_id": "wx37_movella_xsens_dot",
+   "row": 37,
+   "manufacturer": "Movella",
+   "model": "Xsens DOT",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Recording file first, SDK later",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "File format of the export"
+   ],
+   "connector_id": "imu_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "orientation",
+     "domain": "performance"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    },
+    {
+     "code": "angular_velocity",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 37,
+    "Manufacturer": "Movella",
+    "Model": "Xsens DOT",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Proposed",
+    "Measures": "Orientation, inertial data",
+    "Raw signal access": "Inertial data, 60 Hz live, 120 Hz recorded",
+    "Processed data": "Orientation",
+    "API": "No",
+    "SDK": "Yes: Java, Objective-C, C++, C#, Python",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "Recording exported over Bluetooth or USB",
+    "Route type": "File import",
+    "Recommended connection": "Recording file first, SDK later",
+    "Technical needs": "SDK, up to five sensors in a starter set",
+    "Main limit": "120 Hz only when recording on the sensor",
+    "Cost": "By quote",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "File format of the export",
+    "Source 1": "Xsens DOT",
+    "Source 2": "Xsens DOT manual",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.xsens.com/wearables/xsens-dot",
+    "Source 2": "https://www.xsens.com/hubfs/Downloads/Manuals/Xsens%20DOT%20User%20Manual.pdf"
+   }
+  },
+  {
+   "device_id": "wx38_shimmer_shimmer3r_gsr_imu_ecg_emg",
+   "row": 38,
+   "manufacturer": "Shimmer",
+   "model": "Shimmer3R (GSR+, IMU, ECG, EMG)",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "LSL stream or file in the lab",
+   "route_type": "Lab connector",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "GSR sampling rate"
+   ],
+   "connector_id": "lsl",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eda",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 38,
+    "Manufacturer": "Shimmer",
+    "Model": "Shimmer3R (GSR+, IMU, ECG, EMG)",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "EDA, ECG, EMG, motion",
+    "Raw signal access": "ECG and EMG 125 to 8000 Hz, GSR 0.2 to 100 µS",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Yes: Java/Android, C#, MATLAB",
+    "Bluetooth to our app": "Yes, Classic and BLE",
+    "Cloud": "No",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "CSV from Shimmer software (not confirmed)",
+    "Route type": "Lab connector",
+    "Recommended connection": "LSL stream or file in the lab",
+    "Technical needs": "Lab computer with LSL",
+    "Main limit": "Only one C# example is tested on Shimmer3R so far",
+    "Cost": "Not checked",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "GSR sampling rate",
+    "Source 1": "Shimmer ExG sheet",
+    "Source 2": "Shimmer3R GSR sheet",
+    "Source 3": "Shimmer C# API"
+   },
+   "source_links": {
+    "Source 1": "https://www.shimmersensing.com/wp-content/uploads/2025/11/Shimmer3-ExG-ECG-EMG-Ebio-Spec-Sheet.pdf.pdf",
+    "Source 2": "https://www.shimmersensing.com/wp-content/uploads/2025/11/GSR-specs-sheet-S3R.pdf",
+    "Source 3": "https://github.com/ShimmerEngineering/Shimmer-C-API"
+   }
+  },
+  {
+   "device_id": "wx39_stryd_running_power_pod",
+   "row": 39,
+   "manufacturer": "Stryd",
+   "model": "Running power pod",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "FIT file from the paired watch",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Partly",
+   "open_questions": [
+    "PowerCenter export format"
+   ],
+   "connector_id": "activity_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "power",
+     "domain": "performance"
+    },
+    {
+     "code": "cadence",
+     "domain": "performance"
+    },
+    {
+     "code": "ground_contact_time",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 39,
+    "Manufacturer": "Stryd",
+    "Model": "Running power pod",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Running power, cadence, ground time",
+    "Raw signal access": "None offered",
+    "Processed data": "Power and form metrics in the FIT file",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Yes, Polar and Garmin document pairing",
+    "Cloud": "Stryd PowerCenter",
+    "Sign-in": "Account",
+    "Export formats": "FIT (not confirmed on an official page)",
+    "Route type": "File import",
+    "Recommended connection": "FIT file from the paired watch",
+    "Technical needs": "FIT developer fields must be read",
+    "Main limit": "Power is the maker's own model, not a force measurement",
+    "Cost": "None extra",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Partly",
+    "Still open": "PowerCenter export format",
+    "Source 1": "Polar on Stryd",
+    "Source 2": "Stryd download update",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.polar.com/en/polar-vantage-m-vantage-v-with-stryd-running-power-meter",
+    "Source 2": "https://blog.stryd.com/2023/06/15/feature-update-supp-training-activity-download/"
+   }
+  },
+  {
+   "device_id": "wx40_nurvv_run_insoles",
+   "row": 40,
+   "manufacturer": "NURVV",
+   "model": "Run insoles",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Do not build; use Moticon (row 42)",
+   "route_type": "No integration",
+   "priority": "Not planned",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Whether the company and app still run"
+   ],
+   "connector_id": null,
+   "connector_coded": false,
+   "families": [],
+   "supported_metrics": [
+    {
+     "code": "plantar_pressure",
+     "domain": "performance"
+    },
+    {
+     "code": "cadence",
+     "domain": "performance"
+    },
+    {
+     "code": "pronation",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "The plan is not to build this one.",
+   "match": {},
+   "original": {
+    "No": 40,
+    "Manufacturer": "NURVV",
+    "Model": "Run insoles",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Foot pressure, cadence, pronation",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Running form metrics",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Not confirmed",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "No integration",
+    "Recommended connection": "Do not build; use Moticon (row 42)",
+    "Technical needs": "None",
+    "Main limit": "No live official site or developer page found",
+    "Cost": "Unknown",
+    "Effort": "Not estimated",
+    "Pilot priority": "Not planned",
+    "Evidence": "Unconfirmed",
+    "Still open": "Whether the company and app still run",
+    "Source 1": "Review, 2021",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://dcrainmaker.com/2021/02/nurvv-depth-review.html"
+   }
+  },
+  {
+   "device_id": "wx41_runscribe_pods",
+   "row": 41,
+   "manufacturer": "RunScribe",
+   "model": "Pods",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "CSV per foot",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Partly",
+   "open_questions": [
+    "Source is a third-party guide"
+   ],
+   "connector_id": "runscribe_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "foot_motion",
+     "domain": "performance"
+    },
+    {
+     "code": "impact",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 41,
+    "Manufacturer": "RunScribe",
+    "Model": "Pods",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Foot motion, impact",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "One row per step: contact time, pronation, braking and impact g",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Through its app",
+    "Cloud": "RunScribe dashboard",
+    "Sign-in": "Account",
+    "Export formats": "CSV, FIT",
+    "Route type": "File import",
+    "Recommended connection": "CSV per foot",
+    "Technical needs": "CSV reader; account upgrade by RunScribe support",
+    "Main limit": "CSV download has to be enabled",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Partly",
+    "Still open": "Source is a third-party guide",
+    "Source 1": "SimpliFaster guide",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://simplifaster.com/?p=30169"
+   }
+  },
+  {
+   "device_id": "wx42_moticon_opengo_insoles",
+   "row": 42,
+   "manufacturer": "Moticon",
+   "model": "OpenGo insoles",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Raw text export, read with the Python library",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Sampling rates"
+   ],
+   "connector_id": "moticon_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "plantar_pressure",
+     "domain": "performance"
+    },
+    {
+     "code": "force",
+     "domain": "performance"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 42,
+    "Manufacturer": "Moticon",
+    "Model": "OpenGo insoles",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Plantar pressure, force, motion",
+    "Raw signal access": "Sensor channels in SI units",
+    "Processed data": "Gait and step metrics",
+    "API": "No cloud API",
+    "SDK": "Yes, Endpoint SDK, Insole SDK, Python library",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "Licence",
+    "Export formats": "Text export, spreadsheets, PDF",
+    "Route type": "File import",
+    "Recommended connection": "Raw text export, read with the Python library",
+    "Technical needs": "Moticon-OpenGo Python library",
+    "Main limit": "100 Hz appears only in a sample file name",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Sampling rates",
+    "Source 1": "Moticon software",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.moticon.de/opengo/software"
+   }
+  },
+  {
+   "device_id": "wx43_form_smart_swim_goggles",
+   "row": 43,
+   "manufacturer": "FORM",
+   "model": "Smart Swim goggles",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "FORM to Intervals.icu, then our Intervals connector",
+   "route_type": "Aggregator or hub",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "intervals",
+   "connector_coded": true,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "speed",
+     "domain": "performance"
+    },
+    {
+     "code": "stroke_count",
+     "domain": "performance"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "ACTIVITY:READ",
+     "WELLNESS:READ"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Through Intervals.icu, coded and waiting for client keys; not checked with FORM data.",
+   "match": {},
+   "original": {
+    "No": 43,
+    "Manufacturer": "FORM",
+    "Model": "Smart Swim goggles",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Swim pace, stroke, HR",
+    "Raw signal access": "None",
+    "Processed data": "Swim sessions",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Not needed",
+    "Cloud": "FORM app",
+    "Sign-in": "Account",
+    "Export formats": "No file export on the page",
+    "Route type": "Aggregator or hub",
+    "Recommended connection": "FORM to Intervals.icu, then our Intervals connector",
+    "Technical needs": "Intervals.icu connector (exists, fixture only)",
+    "Main limit": "Only swims after connecting are sent",
+    "Cost": "Not stated",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "FORM export help",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.formswim.com/hc/en-us/articles/360033565014-Can-I-export-my-swims-to-other-platforms-"
+   }
+  },
+  {
+   "device_id": "wx44_finis_smart_goggle_ciye",
+   "row": 44,
+   "manufacturer": "FINIS",
+   "model": "Smart Goggle (Ciye)",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Apple Health bridge only",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Product and app status"
+   ],
+   "connector_id": "applehealth",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "activity.laps",
+     "domain": "performance"
+    },
+    {
+     "code": "stroke_count",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "HealthKit read access, type by type",
+     "HealthKit background delivery"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 44,
+    "Manufacturer": "FINIS",
+    "Model": "Smart Goggle (Ciye)",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Swim laps, stroke",
+    "Raw signal access": "None",
+    "Processed data": "Swim sessions",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Goggle to phone",
+    "Cloud": "Ciye app",
+    "Sign-in": "Account",
+    "Export formats": "Not confirmed",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "Apple Health bridge only",
+    "Technical needs": "iOS bridge app",
+    "Main limit": "App last updated 30 December 2024 on the listing I read",
+    "Cost": "Unknown",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Product and app status",
+    "Source 1": "Ciye app listing",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://play.google.com/store/apps/details?id=co.ciye"
+   }
+  },
+  {
+   "device_id": "wx45_prevent_biometrics_impact_mouthguard",
+   "row": 45,
+   "manufacturer": "Prevent Biometrics",
+   "model": "Impact mouthguard",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Hold; contact-sport partner only",
+   "route_type": "Partner agreement",
+   "priority": "4 On hold",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Data export terms"
+   ],
+   "connector_id": "prevent",
+   "connector_coded": false,
+   "families": [
+    "F"
+   ],
+   "supported_metrics": [
+    {
+     "code": "impact",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 45,
+    "Manufacturer": "Prevent Biometrics",
+    "Model": "Impact mouthguard",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named",
+    "Measures": "Head impacts",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Impact count and size",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Through its app",
+    "Cloud": "Prevent portal",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "Partner agreement",
+    "Recommended connection": "Hold; contact-sport partner only",
+    "Technical needs": "Agreement with the maker",
+    "Main limit": "No public export or API page found",
+    "Cost": "By quote",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Unconfirmed",
+    "Still open": "Data export terms",
+    "Source 1": "Prevent app",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://apps.apple.com/us/app/prevent/id1121375378"
+   }
+  },
+  {
+   "device_id": "wx46_blast_motion_bat_sensor_for_louisville_slugger",
+   "row": 46,
+   "manufacturer": "Blast Motion",
+   "model": "Bat sensor (for Louisville Slugger)",
+   "category": "Movement, impact and swim",
+   "recommended_connection": "Coach CSV export",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Which bat sensor the team meant"
+   ],
+   "connector_id": "blast_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "bat_speed",
+     "domain": "performance"
+    },
+    {
+     "code": "swing_path",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 46,
+    "Manufacturer": "Blast Motion",
+    "Model": "Bat sensor (for Louisville Slugger)",
+    "Category": "Movement, impact and swim",
+    "Origin of the row": "Named, substitute",
+    "Measures": "Bat speed, swing path",
+    "Raw signal access": "None",
+    "Processed data": "Swing metrics",
+    "API": "On request, through sales",
+    "SDK": "No",
+    "Bluetooth to our app": "Through its app",
+    "Cloud": "Blast cloud",
+    "Sign-in": "Coach account",
+    "Export formats": "CSV, Excel (coaches only)",
+    "Route type": "File import",
+    "Recommended connection": "Coach CSV export",
+    "Technical needs": "Academy coach role",
+    "Main limit": "Players cannot export from the app",
+    "Cost": "Not stated",
+    "Effort": "Low",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Which bat sensor the team meant",
+    "Source 1": "Blast export help",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://blastmotion.com/?p=1079"
+   }
+  },
+  {
+   "device_id": "wx47_hawkin_dynamics_force_plates",
+   "row": 47,
+   "manufacturer": "Hawkin Dynamics",
+   "model": "Force plates",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "Hawkin API",
+   "route_type": "Manufacturer API",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Current API version and price"
+   ],
+   "connector_id": "hawkin",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "force",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 47,
+    "Manufacturer": "Hawkin Dynamics",
+    "Model": "Force plates",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "Vertical force",
+    "Raw signal access": "Left, right and combined force at 1000 Hz",
+    "Processed data": "Jump and strength metrics",
+    "API": "Yes",
+    "SDK": "R package",
+    "Bluetooth to our app": "No",
+    "Cloud": "Hawkin cloud",
+    "Sign-in": "Refresh token from the organisation admin",
+    "Export formats": "JSON, CSV",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Hawkin API",
+    "Technical needs": "Customer account with integration enabled",
+    "Main limit": "Large answers fail, so pull in date ranges",
+    "Cost": "Included with a customer account (not confirmed)",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Current API version and price",
+    "Source 1": "hawkinR readme",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/HawkinDynamics/hawkinR"
+   }
+  },
+  {
+   "device_id": "wx48_vald_forcedecks_nordbord_forceframe",
+   "row": 48,
+   "manufacturer": "VALD",
+   "model": "ForceDecks / NordBord / ForceFrame",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "VALD external APIs",
+   "route_type": "Manufacturer API",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Force trace access"
+   ],
+   "connector_id": "vald",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "force",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 48,
+    "Manufacturer": "VALD",
+    "Model": "ForceDecks / NordBord / ForceFrame",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "Force, strength",
+    "Raw signal access": "Trace availability not confirmed",
+    "Processed data": "Test results",
+    "API": "Yes, one API per system",
+    "SDK": "R package valdr",
+    "Bluetooth to our app": "No",
+    "Cloud": "VALD Hub",
+    "Sign-in": "OAuth client credentials",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "VALD external APIs",
+    "Technical needs": "Signed API licence, organisation ID",
+    "Main limit": "Data stays in the tenant region",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Force trace access",
+    "Source 1": "VALD API access",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.vald.com/hc/en-au/articles/23415335574553"
+   }
+  },
+  {
+   "device_id": "wx49_delsys_trigno",
+   "row": 49,
+   "manufacturer": "Delsys",
+   "model": "Trigno",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "Discover file first, API later",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Sampling rate by sensor"
+   ],
+   "connector_id": "emg_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 49,
+    "Manufacturer": "Delsys",
+    "Model": "Trigno",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "EMG, motion",
+    "Raw signal access": "EMG and IMU streams",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Yes, Delsys API (.NET, Python)",
+    "Bluetooth to our app": "Own radio base",
+    "Cloud": "No",
+    "Sign-in": "Key and licence from Delsys",
+    "Export formats": "Trigno Discover files, readers in Python, MATLAB, C#",
+    "Route type": "File import",
+    "Recommended connection": "Discover file first, API later",
+    "Technical needs": "Delsys key; Windows lab computer",
+    "Main limit": "API works only with Trigno hardware",
+    "Cost": "Not stated",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Sampling rate by sensor",
+    "Source 1": "Delsys example apps",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/delsys-inc/Example-Applications"
+   }
+  },
+  {
+   "device_id": "wx50_noraxon_ultium_emg",
+   "row": 50,
+   "manufacturer": "Noraxon",
+   "model": "Ultium EMG",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "Export from myoRESEARCH",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Export format and SDK terms"
+   ],
+   "connector_id": "emg_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 50,
+    "Manufacturer": "Noraxon",
+    "Model": "Ultium EMG",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "EMG, motion",
+    "Raw signal access": "EMG 2000 or 4000 Hz, ACC 500 Hz, IMU 400 Hz",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Not public",
+    "Bluetooth to our app": "Own radio",
+    "Cloud": "No",
+    "Sign-in": "Software licence",
+    "Export formats": "Not stated on the page",
+    "Route type": "File import",
+    "Recommended connection": "Export from myoRESEARCH",
+    "Technical needs": "Test file needed",
+    "Main limit": "Export formats and SDK not on the page opened",
+    "Cost": "By quote",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Export format and SDK terms",
+    "Source 1": "Noraxon Ultium EMG",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.noraxon.com/our-products/ultium-emg/"
+   }
+  },
+  {
+   "device_id": "wx51_plux_biosignalsplux_bitalino",
+   "row": 51,
+   "manufacturer": "PLUX",
+   "model": "biosignalsplux / BITalino",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "OpenSignals TXT, LSL for live work",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "opensignals_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "eda",
+     "domain": "biomedical"
+    },
+    {
+     "code": "respiration",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 51,
+    "Manufacturer": "PLUX",
+    "Model": "biosignalsplux / BITalino",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "EMG, ECG, EDA, breathing",
+    "Raw signal access": "Raw digital values or converted units",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Yes: Python, C#, MATLAB, C++, Android, Unity",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "TXT with JSON header",
+    "Route type": "File import",
+    "Recommended connection": "OpenSignals TXT, LSL for live work",
+    "Technical needs": "TXT reader; convertedValues flag must be read",
+    "Main limit": "Values are raw counts unless the flag is 1",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "PLUX APIs",
+    "Source 2": "OpenSignals file format",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://support.pluxbiosignals.com/knowledge-base/official-plux-application-programming-interfaces-apis",
+    "Source 2": "https://support.pluxbiosignals.com/knowledge-base/opensignals-sensor-file-specifications-txt-format"
+   }
+  },
+  {
+   "device_id": "wx52_athos_emg_training_wear",
+   "row": 52,
+   "manufacturer": "Athos",
+   "model": "EMG training wear",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "Do not build; use rows 49 to 51",
+   "route_type": "No integration",
+   "priority": "Not planned",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Whether the product still exists"
+   ],
+   "connector_id": null,
+   "connector_coded": false,
+   "families": [],
+   "supported_metrics": [
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "The plan is not to build this one.",
+   "match": {},
+   "original": {
+    "No": 52,
+    "Manufacturer": "Athos",
+    "Model": "EMG training wear",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "EMG",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Muscle effort",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Not confirmed",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "No integration",
+    "Recommended connection": "Do not build; use rows 49 to 51",
+    "Technical needs": "None",
+    "Main limit": "Only press pages from 2013 to 2018 found",
+    "Cost": "Unknown",
+    "Effort": "Not estimated",
+    "Pilot priority": "Not planned",
+    "Evidence": "Unconfirmed",
+    "Still open": "Whether the product still exists",
+    "Source 1": "CB Insights profile",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.cbinsights.com/company/athos-works"
+   }
+  },
+  {
+   "device_id": "wx53_cometa_picox",
+   "row": 53,
+   "manufacturer": "Cometa",
+   "model": "PicoX",
+   "category": "Strength and EMG lab systems",
+   "recommended_connection": "File from the Cometa software",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Export formats and SDK"
+   ],
+   "connector_id": "emg_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 53,
+    "Manufacturer": "Cometa",
+    "Model": "PicoX",
+    "Category": "Strength and EMG lab systems",
+    "Origin of the row": "Named",
+    "Measures": "EMG, motion",
+    "Raw signal access": "EMG up to 2000 Hz, IMU up to 500 Hz",
+    "Processed data": "None needed",
+    "API": "No",
+    "SDK": "Not public",
+    "Bluetooth to our app": "Own radio",
+    "Cloud": "No",
+    "Sign-in": "None for files",
+    "Export formats": "C3D or others, not confirmed",
+    "Route type": "File import",
+    "Recommended connection": "File from the Cometa software",
+    "Technical needs": "Test file needed",
+    "Main limit": "Facts come from a reseller",
+    "Cost": "By quote",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Export formats and SDK",
+    "Source 1": "Cometa PicoX reseller",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.prophysics.ch/en/our-products/emg-imu-sensors/cometa-picox-emg-imu"
+   }
+  },
+  {
+   "device_id": "wx54_interaxon_muse_s_athena_muse_2",
+   "row": 54,
+   "manufacturer": "InteraXon",
+   "model": "Muse S Athena / Muse 2",
+   "category": "EEG headsets",
+   "recommended_connection": "Mind Monitor CSV to NeuroBuddy (reader exists)",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Athena rates in Mind Monitor"
+   ],
+   "connector_id": "eeg_file",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    },
+    {
+     "code": "ppg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    },
+    {
+     "code": "fnirs",
+     "domain": "neuro"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:neuro",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Mind Monitor CSV goes to the existing EEG pipeline (P02).",
+   "match": {},
+   "original": {
+    "No": 54,
+    "Manufacturer": "InteraXon",
+    "Model": "Muse S Athena / Muse 2",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named",
+    "Measures": "EEG, PPG, motion, fNIRS (Athena)",
+    "Raw signal access": "EEG, PPG, ACC through the SDK",
+    "Processed data": "Some processed signals",
+    "API": "No",
+    "SDK": "Yes, under licence (iOS, Android)",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "No",
+    "Sign-in": "SDK licence",
+    "Export formats": "CSV through Mind Monitor, .muse files",
+    "Route type": "File import",
+    "Recommended connection": "Mind Monitor CSV to NeuroBuddy (reader exists)",
+    "Technical needs": "Constant 256 Hz recording setting",
+    "Main limit": "Commercial use needs a separate licence",
+    "Cost": "Licence price not stated",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Athena rates in Mind Monitor",
+    "Source 1": "Muse SDK",
+    "Source 2": "BrainFlow boards",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://choosemuse.com/pages/sdk-partners",
+    "Source 2": "https://github.com/brainflow-dev/brainflow/blob/master/docs/SupportedBoards.rst"
+   }
+  },
+  {
+   "device_id": "wx55_emotiv_epoc_x",
+   "row": 55,
+   "manufacturer": "Emotiv",
+   "model": "EPOC X",
+   "category": "EEG headsets",
+   "recommended_connection": "EDF file to NeuroBuddy",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Licence price"
+   ],
+   "connector_id": "eeg_file",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:neuro",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "EDF goes to the existing EEG pipeline (P02); not checked with an EPOC X file.",
+   "match": {},
+   "original": {
+    "No": 55,
+    "Manufacturer": "Emotiv",
+    "Model": "EPOC X",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named",
+    "Measures": "EEG, motion",
+    "Raw signal access": "EEG in µV per channel, contact quality",
+    "Processed data": "Band power, performance metrics",
+    "API": "Cortex API (local)",
+    "SDK": "Yes, Cortex",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "Optional",
+    "Sign-in": "Client ID and secret",
+    "Export formats": "EDF, two files",
+    "Route type": "File import",
+    "Recommended connection": "EDF file to NeuroBuddy",
+    "Technical needs": "EmotivPRO for the export",
+    "Main limit": "Raw EEG in the API needs a premium licence on EPOC X",
+    "Cost": "EPOC X from 1,599 USD",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Licence price",
+    "Source 1": "Emotiv Cortex API",
+    "Source 2": "EmotivPRO EDF",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://emotiv.gitbook.io/cortex-api",
+    "Source 2": "https://emotiv.gitbook.io/emotivpro-v3/managing-your-eeg-data-recordings/exporting-an-eeg-data-recording/edf-files"
+   }
+  },
+  {
+   "device_id": "wx56_openbci_cyton",
+   "row": 56,
+   "manufacturer": "OpenBCI",
+   "model": "Cyton",
+   "category": "EEG headsets",
+   "recommended_connection": "File to NeuroBuddy, BrainFlow for live work",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "eeg_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    },
+    {
+     "code": "emg",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ecg",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:neuro"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 56,
+    "Manufacturer": "OpenBCI",
+    "Model": "Cyton",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named",
+    "Measures": "EEG, EMG, ECG",
+    "Raw signal access": "24-bit counts at 250 Hz, 0.02235 µV per count at gain 24",
+    "Processed data": "None",
+    "API": "No",
+    "SDK": "Yes, open; BrainFlow",
+    "Bluetooth to our app": "Own radio or Wi-Fi",
+    "Cloud": "No",
+    "Sign-in": "None",
+    "Export formats": "Text, SD card file",
+    "Route type": "File import",
+    "Recommended connection": "File to NeuroBuddy, BrainFlow for live work",
+    "Technical needs": "Reader for the OpenBCI text file",
+    "Main limit": "Scale depends on gain, so gain must be stored",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "OpenBCI Cyton format",
+    "Source 2": "BrainFlow boards",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://docs.openbci.com/Cyton/CytonDataFormat/",
+    "Source 2": "https://github.com/brainflow-dev/brainflow/blob/master/docs/SupportedBoards.rst"
+   }
+  },
+  {
+   "device_id": "wx57_neurosity_crown",
+   "row": 57,
+   "manufacturer": "Neurosity",
+   "model": "Crown",
+   "category": "EEG headsets",
+   "recommended_connection": "SDK through BrainFlow or LSL",
+   "route_type": "Lab connector",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Units are not stated"
+   ],
+   "connector_id": "lsl",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:neuro"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 57,
+    "Manufacturer": "Neurosity",
+    "Model": "Crown",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named",
+    "Measures": "EEG (8 channels)",
+    "Raw signal access": "256 Hz, unfiltered stream available",
+    "Processed data": "Band power, focus",
+    "API": "Yes",
+    "SDK": "Yes, JavaScript",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "Neurosity account",
+    "Sign-in": "Account sign-in",
+    "Export formats": "JSON stream",
+    "Route type": "Lab connector",
+    "Recommended connection": "SDK through BrainFlow or LSL",
+    "Technical needs": "Small lab bridge",
+    "Main limit": "The default raw stream is already filtered 2 to 45 Hz",
+    "Cost": "Not checked",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Units are not stated",
+    "Source 1": "Neurosity brainwaves",
+    "Source 2": "BrainFlow boards",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://docs.neurosity.co/docs/api/brainwaves",
+    "Source 2": "https://github.com/brainflow-dev/brainflow/blob/master/docs/SupportedBoards.rst"
+   }
+  },
+  {
+   "device_id": "wx58_brain_products_liveamp",
+   "row": 58,
+   "manufacturer": "Brain Products",
+   "model": "LiveAmp",
+   "category": "EEG headsets",
+   "recommended_connection": "BrainVision file to NeuroBuddy (reader exists)",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "eeg_file",
+   "connector_coded": true,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    },
+    {
+     "code": "acceleration",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:neuro",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "BrainVision files go to the existing EEG pipeline (P02); not checked with a LiveAmp file.",
+   "match": {},
+   "original": {
+    "No": 58,
+    "Manufacturer": "Brain Products",
+    "Model": "LiveAmp",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named (as BrainVision)",
+    "Measures": "EEG, motion",
+    "Raw signal access": "250, 500 or 1000 Hz, 8 to 64 channels",
+    "Processed data": "None",
+    "API": "No",
+    "SDK": "SDK and LSL tools as downloads",
+    "Bluetooth to our app": "Own radio",
+    "Cloud": "No",
+    "Sign-in": "None for files",
+    "Export formats": "Own format, converter to a general format",
+    "Route type": "File import",
+    "Recommended connection": "BrainVision file to NeuroBuddy (reader exists)",
+    "Technical needs": "Vendor converter for memory-card files",
+    "Main limit": "Lab system, not for daily use",
+    "Cost": "By quote",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "Brain Products LiveAmp",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.brainproducts.com/solutions/liveamp/"
+   }
+  },
+  {
+   "device_id": "wx59_neurable_mw75_neuro_research_kit",
+   "row": 59,
+   "manufacturer": "Neurable",
+   "model": "MW75 Neuro / research kit",
+   "category": "EEG headsets",
+   "recommended_connection": "CSV to NeuroBuddy",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Whether the MW75 kit is still sold"
+   ],
+   "connector_id": "eeg_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "eeg",
+     "domain": "neuro"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:neuro"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 59,
+    "Manufacturer": "Neurable",
+    "Model": "MW75 Neuro / research kit",
+    "Category": "EEG headsets",
+    "Origin of the row": "Named (brand)",
+    "Measures": "EEG",
+    "Raw signal access": "12 channels, up to 500 Hz (current research kit)",
+    "Processed data": "Focus score in the consumer app",
+    "API": "No",
+    "SDK": "No SDK today",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "EEG is not uploaded",
+    "Sign-in": "None for files",
+    "Export formats": "CSV, LSL",
+    "Route type": "File import",
+    "Recommended connection": "CSV to NeuroBuddy",
+    "Technical needs": "Research kit",
+    "Main limit": "The page now shows the Neurable One kit, marked sold out",
+    "Cost": "2,199 USD",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Whether the MW75 kit is still sold",
+    "Source 1": "Neurable research kit",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://checkout.neurable.com/products/neurable-one-research-kit"
+   }
+  },
+  {
+   "device_id": "wx60_greenteg_core_2",
+   "row": 60,
+   "manufacturer": "greenTEG",
+   "model": "CORE 2",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "FIT file from the paired watch",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Field names in our real files"
+   ],
+   "connector_id": "activity_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "temperature.core",
+     "domain": "biomedical"
+    },
+    {
+     "code": "temperature.skin",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 60,
+    "Manufacturer": "greenTEG",
+    "Model": "CORE 2",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Proposed",
+    "Measures": "Core temperature estimate, skin temperature",
+    "Raw signal access": "None offered",
+    "Processed data": "Core and skin temperature, quality value",
+    "API": "No cloud API described",
+    "SDK": "Open BLE and ANT+ profile",
+    "Bluetooth to our app": "Yes",
+    "Cloud": "CORE app",
+    "Sign-in": "Bluetooth pairing",
+    "Export formats": "Fields inside the watch FIT file",
+    "Route type": "File import",
+    "Recommended connection": "FIT file from the paired watch",
+    "Technical needs": "Read the core_temperature field",
+    "Main limit": "An estimate, not a measured core temperature",
+    "Cost": "None extra",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Field names in our real files",
+    "Source 1": "CORE developer info",
+    "Source 2": "CORE BLE spec",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://help.corebodytemp.com/hc/en-us/articles/34477210707602-Developer-Information",
+    "Source 2": "https://github.com/CoreBodyTemp/CoreBodyTemp"
+   }
+  },
+  {
+   "device_id": "wx61_hq_inc_cortemp_pill",
+   "row": 61,
+   "manufacturer": "HQ Inc",
+   "model": "CorTemp pill",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Hold; research study only",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Recorder export format"
+   ],
+   "connector_id": "cortemp_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "temperature.core",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 61,
+    "Manufacturer": "HQ Inc",
+    "Model": "CorTemp pill",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Named",
+    "Measures": "Core temperature",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "Temperature over time",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "No",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Not confirmed",
+    "Route type": "File import",
+    "Recommended connection": "Hold; research study only",
+    "Technical needs": "Medical supervision",
+    "Main limit": "Swallowed sensor, needs a clinical protocol",
+    "Cost": "Not checked",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Unconfirmed",
+    "Still open": "Recorder export format",
+    "Source 1": "FDA device record",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://accessgudid.nlm.nih.gov/devices/00857414006001"
+   }
+  },
+  {
+   "device_id": "wx62_nix_hydration_biosensor",
+   "row": 62,
+   "manufacturer": "Nix",
+   "model": "Hydration Biosensor",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Workout export; ask Nix for the API",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Partly",
+   "open_questions": [
+    "API access terms and export format"
+   ],
+   "connector_id": "nix_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "sweat_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sweat_electrolytes",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 62,
+    "Manufacturer": "Nix",
+    "Model": "Hydration Biosensor",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Named",
+    "Measures": "Sweat rate, electrolytes",
+    "Raw signal access": "None",
+    "Processed data": "Fluid and electrolyte loss, minute by minute",
+    "API": "Nix Health names an API integration",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Sensor to phone",
+    "Cloud": "Nix app",
+    "Sign-in": "Not confirmed",
+    "Export formats": "Workout export",
+    "Route type": "File import",
+    "Recommended connection": "Workout export; ask Nix for the API",
+    "Technical needs": "Sample export file",
+    "Main limit": "Loss is estimated from the bicep",
+    "Cost": "Sensor patches are consumables",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Partly",
+    "Still open": "API access terms and export format",
+    "Source 1": "Nix FAQ",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://nixbiosensors.com/pages/faqs"
+   }
+  },
+  {
+   "device_id": "wx63_gatorade_gx_sweat_patch",
+   "row": 63,
+   "manufacturer": "Gatorade",
+   "model": "Gx Sweat Patch",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Type the result into Health Flo",
+   "route_type": "Manual entry",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Whether it is still sold"
+   ],
+   "connector_id": null,
+   "connector_coded": false,
+   "families": [],
+   "supported_metrics": [
+    {
+     "code": "sweat_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "sweat_electrolytes",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 63,
+    "Manufacturer": "Gatorade",
+    "Model": "Gx Sweat Patch",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Named",
+    "Measures": "Sweat rate, chloride",
+    "Raw signal access": "None",
+    "Processed data": "Total sweat and sodium loss",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "None, the phone takes a photo",
+    "Cloud": "Gx app",
+    "Sign-in": "Account",
+    "Export formats": "None described",
+    "Route type": "Manual entry",
+    "Recommended connection": "Type the result into Health Flo",
+    "Technical needs": "A small form",
+    "Main limit": "Photo based, iOS app, no export described",
+    "Cost": "One patch per use",
+    "Effort": "Low",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Whether it is still sold",
+    "Source 1": "GSSI on Gx patch",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://www.gssiweb.org/en/sports-science-exchange/article/gx-sweat-patch-and-app-for-personalized-hydration"
+   }
+  },
+  {
+   "device_id": "wx64_moxy_muscle_oxygen_monitor",
+   "row": 64,
+   "manufacturer": "Moxy",
+   "model": "Muscle oxygen monitor",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "FIT file from the paired watch",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Unconfirmed",
+   "open_questions": [
+    "Export route and rate"
+   ],
+   "connector_id": "activity_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "smo2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "total_haemoglobin",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 64,
+    "Manufacturer": "Moxy",
+    "Model": "Muscle oxygen monitor",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Proposed",
+    "Measures": "Muscle oxygen (SmO2), total haemoglobin",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "SmO2, THb",
+    "API": "Not found",
+    "SDK": "No",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "Moxy Portal app",
+    "Sign-in": "Not confirmed",
+    "Export formats": "CSV not confirmed",
+    "Route type": "File import",
+    "Recommended connection": "FIT file from the paired watch",
+    "Technical needs": "Read the muscle oxygen fields",
+    "Main limit": "Official pages could not be opened; Terra lists a Moxy integration",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Unconfirmed",
+    "Still open": "Export route and rate",
+    "Source 1": "Moxy Portal app",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://apps.apple.com/py/app/moxy-portal-app/id1566649779?l=en-GB"
+   }
+  },
+  {
+   "device_id": "wx65_cosmed_k5",
+   "row": 65,
+   "manufacturer": "COSMED",
+   "model": "K5",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Text export from OMNIA",
+   "route_type": "File import",
+   "priority": "3 Later",
+   "evidence": "Partly",
+   "open_questions": [
+    "Export columns"
+   ],
+   "connector_id": "cpet_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "vo2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "vco2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ventilation",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 65,
+    "Manufacturer": "COSMED",
+    "Model": "K5",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Named (brand)",
+    "Measures": "VO2, VCO2, ventilation",
+    "Raw signal access": "Breath data in OMNIA (not confirmed)",
+    "Processed data": "VO2max, thresholds",
+    "API": "HL7 through OMNIA Connector",
+    "SDK": "No",
+    "Bluetooth to our app": "Not confirmed",
+    "Cloud": "No, local SQL database",
+    "Sign-in": "Local software",
+    "Export formats": "ASCII and HL7 named in the brochure",
+    "Route type": "File import",
+    "Recommended connection": "Text export from OMNIA",
+    "Technical needs": "Reader and a sample file",
+    "Main limit": "Lab system; brochure is from a reseller",
+    "Cost": "By quote",
+    "Effort": "Medium",
+    "Pilot priority": "3 Later",
+    "Evidence": "Partly",
+    "Still open": "Export columns",
+    "Source 1": "OMNIA brochure (reseller)",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://cdn.shopify.com/s/files/1/1373/7181/files/OMNIA_Data_Management_Software_Tenby_Medical.pdf"
+   }
+  },
+  {
+   "device_id": "wx66_vo2_master_analyzer",
+   "row": 66,
+   "manufacturer": "VO2 Master",
+   "model": "Analyzer",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "File from the Manager app",
+   "route_type": "File import",
+   "priority": "4 On hold",
+   "evidence": "Partly",
+   "open_questions": [
+    "Export format and rate"
+   ],
+   "connector_id": "cpet_file",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "vo2",
+     "domain": "biomedical"
+    },
+    {
+     "code": "ventilation",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 66,
+    "Manufacturer": "VO2 Master",
+    "Model": "Analyzer",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Proposed",
+    "Measures": "VO2, ventilation",
+    "Raw signal access": "Not confirmed",
+    "Processed data": "VO2, breathing",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Yes, with its own app",
+    "Cloud": "VO2 Master cloud login",
+    "Sign-in": "Account",
+    "Export formats": "Not confirmed",
+    "Route type": "File import",
+    "Recommended connection": "File from the Manager app",
+    "Technical needs": "Sample file",
+    "Main limit": "Export details are not on the page opened",
+    "Cost": "Not checked",
+    "Effort": "Medium",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Partly",
+    "Still open": "Export format and rate",
+    "Source 1": "VO2 Master manual page",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://vo2master.com/manual"
+   }
+  },
+  {
+   "device_id": "wx67_vernier_go_direct_respiration_belt",
+   "row": 67,
+   "manufacturer": "Vernier",
+   "model": "Go Direct Respiration Belt",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Python library to file, or LSL",
+   "route_type": "Lab connector",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [
+    "Sampling rate and units"
+   ],
+   "connector_id": "lsl",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "respiration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "respiratory_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "steps",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical",
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 67,
+    "Manufacturer": "Vernier",
+    "Model": "Go Direct Respiration Belt",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Named",
+    "Measures": "Breathing force, rate, steps",
+    "Raw signal access": "Force signal",
+    "Processed data": "Respiration rate, step rate",
+    "API": "No",
+    "SDK": "Yes, Python and JavaScript",
+    "Bluetooth to our app": "Yes, and USB",
+    "Cloud": "No",
+    "Sign-in": "None",
+    "Export formats": "Through our own script",
+    "Route type": "Lab connector",
+    "Recommended connection": "Python library to file, or LSL",
+    "Technical needs": "Lab computer",
+    "Main limit": "Library is GPL v3, keep it outside our product code",
+    "Cost": "Not checked",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "Sampling rate and units",
+    "Source 1": "Vernier godirect-py",
+    "Source 2": "Vernier belt channels",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://github.com/VernierST/godirect-py",
+    "Source 2": "https://www.vernier.com/til/19229"
+   }
+  },
+  {
+   "device_id": "wx68_dexcom_g7_stelo_glucose",
+   "row": 68,
+   "manufacturer": "Dexcom",
+   "model": "G7 / Stelo (glucose)",
+   "category": "Temperature, sweat, metabolic and breathing",
+   "recommended_connection": "Dexcom API, only after health-data approval",
+   "route_type": "Manufacturer API",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [
+    "Stelo access"
+   ],
+   "connector_id": "dexcom",
+   "connector_coded": false,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "glucose",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 68,
+    "Manufacturer": "Dexcom",
+    "Model": "G7 / Stelo (glucose)",
+    "Category": "Temperature, sweat, metabolic and breathing",
+    "Origin of the row": "Category named, model proposed",
+    "Measures": "Glucose",
+    "Raw signal access": "None",
+    "Processed data": "Estimated glucose values",
+    "API": "Yes, Dexcom API v3",
+    "SDK": "No",
+    "Bluetooth to our app": "Not open",
+    "Cloud": "Dexcom cloud",
+    "Sign-in": "OAuth 2.0 with HIPAA authorisation",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Dexcom API, only after health-data approval",
+    "Technical needs": "Full Access review; Limited Access allows 5 users",
+    "Main limit": "One hour delay in the US, three outside; Stelo is not on the device list",
+    "Cost": "Registration free",
+    "Effort": "High",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "Stelo access",
+    "Source 1": "Dexcom access levels",
+    "Source 2": "Dexcom v3 endpoints",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.dexcom.com/docs/dexcom/scopes-access",
+    "Source 2": "https://developer.dexcom.com/docs/dexcomv3/endpoint-overview"
+   }
+  },
+  {
+   "device_id": "wx69_withings_body_smart_scale",
+   "row": 69,
+   "manufacturer": "Withings",
+   "model": "Body smart scale",
+   "category": "Body, sleep, hydration and environment",
+   "recommended_connection": "Same connector as row 12",
+   "route_type": "Manufacturer API",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "Which model the team means"
+   ],
+   "connector_id": "withings",
+   "connector_coded": true,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "body.mass",
+     "domain": "biomedical"
+    },
+    {
+     "code": "body.fat",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "user.metrics",
+     "user.activity"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Same connector as row 12.",
+   "match": {},
+   "original": {
+    "No": 69,
+    "Manufacturer": "Withings",
+    "Model": "Body smart scale",
+    "Category": "Body, sleep, hydration and environment",
+    "Origin of the row": "Named",
+    "Measures": "Weight, body composition",
+    "Raw signal access": "None",
+    "Processed data": "Weight, fat, muscle, water, bone",
+    "API": "Yes, Public API",
+    "SDK": "No for the scale",
+    "Bluetooth to our app": "No",
+    "Cloud": "Withings cloud",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Same connector as row 12",
+    "Technical needs": "As row 12",
+    "Main limit": "No raw signal; body composition is an estimate",
+    "Cost": "Public API needs no contract",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "Which model the team means",
+    "Source 1": "Withings data list",
+    "Source 2": "Withings API reference",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/data-api/all-available-health-data/",
+    "Source 2": "https://developer.withings.com/llms.md"
+   }
+  },
+  {
+   "device_id": "wx70_withings_sleep_analyzer",
+   "row": 70,
+   "manufacturer": "Withings",
+   "model": "Sleep Analyzer",
+   "category": "Body, sleep, hydration and environment",
+   "recommended_connection": "Same connector as row 12",
+   "route_type": "Manufacturer API",
+   "priority": "3 Later",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "withings",
+   "connector_coded": true,
+   "families": [
+    "A"
+   ],
+   "supported_metrics": [
+    {
+     "code": "sleep.duration",
+     "domain": "biomedical"
+    },
+    {
+     "code": "heart_rate",
+     "domain": "biomedical"
+    },
+    {
+     "code": "respiration",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": [
+     "user.metrics",
+     "user.activity"
+    ],
+    "phone": [],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "In development",
+   "status_note": "Same connector as row 12.",
+   "match": {},
+   "original": {
+    "No": 70,
+    "Manufacturer": "Withings",
+    "Model": "Sleep Analyzer",
+    "Category": "Body, sleep, hydration and environment",
+    "Origin of the row": "Proposed",
+    "Measures": "Sleep, HR, breathing",
+    "Raw signal access": "None",
+    "Processed data": "Sleep score, stages, snoring, HR, HRV",
+    "API": "Yes, Public API",
+    "SDK": "No",
+    "Bluetooth to our app": "No",
+    "Cloud": "Withings cloud",
+    "Sign-in": "OAuth 2.0",
+    "Export formats": "JSON",
+    "Route type": "Manufacturer API",
+    "Recommended connection": "Same connector as row 12",
+    "Technical needs": "As row 12",
+    "Main limit": "Sold only in the EU, UK and Australia per Withings",
+    "Cost": "Public API needs no contract",
+    "Effort": "Low",
+    "Pilot priority": "3 Later",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "Withings API reference",
+    "Source 2": "Withings data list",
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://developer.withings.com/llms.md",
+    "Source 2": "https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/data-api/all-available-health-data/"
+   }
+  },
+  {
+   "device_id": "wx71_hidratespark_smart_bottle",
+   "row": 71,
+   "manufacturer": "HidrateSpark",
+   "model": "Smart bottle",
+   "category": "Body, sleep, hydration and environment",
+   "recommended_connection": "Apple Health or Health Connect bridge",
+   "route_type": "Own app (SDK or Bluetooth)",
+   "priority": "4 On hold",
+   "evidence": "Verified",
+   "open_questions": [],
+   "connector_id": "health_connect",
+   "connector_coded": false,
+   "families": [
+    "C"
+   ],
+   "supported_metrics": [
+    {
+     "code": "water_intake",
+     "domain": "biomedical"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [
+     "Health Connect read permissions, type by type"
+    ],
+    "note": null,
+    "athlete_consent": [
+     "collect:biomedical"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 71,
+    "Manufacturer": "HidrateSpark",
+    "Model": "Smart bottle",
+    "Category": "Body, sleep, hydration and environment",
+    "Origin of the row": "Named (as smart bottle)",
+    "Measures": "Water intake",
+    "Raw signal access": "None",
+    "Processed data": "Water intake",
+    "API": "Not found",
+    "SDK": "Not found",
+    "Bluetooth to our app": "Bottle to phone",
+    "Cloud": "HidrateSpark app",
+    "Sign-in": "Account",
+    "Export formats": "None described",
+    "Route type": "Own app (SDK or Bluetooth)",
+    "Recommended connection": "Apple Health or Health Connect bridge",
+    "Technical needs": "Bridge app from rows 3 and 4",
+    "Main limit": "Counts the bottle only, not all drinks",
+    "Cost": "None extra",
+    "Effort": "Low after the bridge app",
+    "Pilot priority": "4 On hold",
+    "Evidence": "Verified",
+    "Still open": "None major",
+    "Source 1": "HidrateSpark app",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://hidratespark.com/pages/app"
+   }
+  },
+  {
+   "device_id": "wx72_kestrel_5400_heat_stress_tracker",
+   "row": 72,
+   "manufacturer": "Kestrel",
+   "model": "5400 Heat Stress Tracker",
+   "category": "Body, sleep, hydration and environment",
+   "recommended_connection": "CSV upload per training session",
+   "route_type": "File import",
+   "priority": "2 If owned",
+   "evidence": "Verified",
+   "open_questions": [
+    "CSV columns"
+   ],
+   "connector_id": "kestrel_csv",
+   "connector_coded": false,
+   "families": [
+    "D"
+   ],
+   "supported_metrics": [
+    {
+     "code": "environment.wbgt",
+     "domain": "performance"
+    },
+    {
+     "code": "environment.temperature",
+     "domain": "performance"
+    },
+    {
+     "code": "environment.humidity",
+     "domain": "performance"
+    },
+    {
+     "code": "environment.wind",
+     "domain": "performance"
+    },
+    {
+     "code": "environment.pressure",
+     "domain": "performance"
+    }
+   ],
+   "unmapped_measures": [],
+   "metrics_basis": "the matrix column 'Measures' (documentation); not proof that the connector delivers each one",
+   "required_permissions": {
+    "provider_scopes": null,
+    "phone": [],
+    "note": "not checked against the maker documentation yet",
+    "athlete_consent": [
+     "collect:performance"
+    ]
+   },
+   "implementation_status": "Research-listed",
+   "status_note": "No code yet.",
+   "match": {},
+   "original": {
+    "No": 72,
+    "Manufacturer": "Kestrel",
+    "Model": "5400 Heat Stress Tracker",
+    "Category": "Body, sleep, hydration and environment",
+    "Origin of the row": "Proposed",
+    "Measures": "WBGT, temperature, humidity, wind, pressure",
+    "Raw signal access": "Logged readings",
+    "Processed data": "Heat index, Thermal Work Limit",
+    "API": "Not found for this model",
+    "SDK": "Not found for this model",
+    "Bluetooth to our app": "Yes, with LiNK",
+    "Cloud": "No",
+    "Sign-in": "None for files",
+    "Export formats": "CSV from LiNK",
+    "Route type": "File import",
+    "Recommended connection": "CSV upload per training session",
+    "Technical needs": "CSV reader for P08; site and time of the session",
+    "Main limit": "Describes the place, not the athlete",
+    "Cost": "From 479 USD plus LiNK",
+    "Effort": "Low",
+    "Pilot priority": "2 If owned",
+    "Evidence": "Verified",
+    "Still open": "CSV columns",
+    "Source 1": "Kestrel 5400",
+    "Source 2": null,
+    "Source 3": null
+   },
+   "source_links": {
+    "Source 1": "https://kestrelmeters.com/products/kestrel-5400-heat-stress-tracker"
+   }
+  }
+ ]
+}
