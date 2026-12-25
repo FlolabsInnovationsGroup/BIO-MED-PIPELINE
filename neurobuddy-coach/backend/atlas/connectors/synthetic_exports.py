@@ -65,6 +65,45 @@ def fit_activity(sport: str, start_utc: dt.datetime, timer_s: float, distance_m:
     return data + struct.pack('<H', fit_crc(data))
 
 
+def fit_recording(start_utc: dt.datetime, samples: list[dict], *, maker=1, product=4315, serial=3999000001, sport='running', rr_s=(),
+                  utc_offset_s=0, strap: tuple | None = None) -> bytes:
+    """SYNTHETIC FIT activity with one record per sample {t, hr, power, cadence, distance}; None = the field is not in that record.
+    maker/product: FIT codes (1/4315 Garmin fr965, 294 COROS). strap: (maker, product, serial) of a paired sensor."""
+    ts = lambda s: int((start_utc - FIT_EPOCH).total_seconds() + s)  # noqa: E731
+    body = bytearray()
+
+    def define(local, glob, fields):
+        body.extend(struct.pack('<BBBHB', 0x40 | local, 0, 0, glob, len(fields)))
+        for num, size, base in fields:
+            body.extend(struct.pack('<BBB', num, size, base))
+    define(0, 0, [(0, 1, 0x00), (1, 2, 0x84), (2, 2, 0x84), (3, 4, 0x8C), (4, 4, 0x86)])
+    body.extend(struct.pack('<BBHHII', 0, 4, maker, product, serial, ts(0)))
+    if strap:
+        define(5, 23, [(253, 4, 0x86), (0, 1, 0x02), (2, 2, 0x84), (4, 2, 0x84), (3, 4, 0x8C)])
+        body.extend(struct.pack('<BIBHHI', 5, ts(0), 1, *strap))
+    define(1, 20, [(253, 4, 0x86), (3, 1, 0x02), (4, 1, 0x02), (7, 2, 0x84), (5, 4, 0x86)])
+    for s in samples:
+        pick = lambda k, none, f=1: none if s.get(k) is None else int(round(s[k] * f))  # noqa: E731, B023
+        body.extend(struct.pack('<BIBBHI', 1, ts(s['t']), pick('hr', 0xFF), pick('cadence', 0xFF), pick('power', 0xFFFF),
+                                pick('distance', 0xFFFFFFFF, 100)))
+    if rr_s:
+        define(2, 78, [(0, 10, 0x84)])
+        for i in range(0, len(rr_s), 5):
+            five = [int(round(x * 1000)) for x in rr_s[i:i + 5]]
+            body.extend(struct.pack('<B5H', 2, *(five + [0xFFFF] * (5 - len(five)))))
+    last = samples[-1]
+    hrs = [s['hr'] for s in samples if s.get('hr') is not None]
+    define(3, 18, [(253, 4, 0x86), (2, 4, 0x86), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86), (5, 1, 0x00), (6, 1, 0x00), (16, 1, 0x02)])
+    body.extend(struct.pack('<BIIIIIBBB', 3, ts(last['t']), ts(0), last['t'] * 1000, last['t'] * 1000,
+                            0xFFFFFFFF if last.get('distance') is None else int(last['distance'] * 100), SPORT[sport], 0,
+                            round(sum(hrs) / len(hrs)) if hrs else 0xFF))
+    define(4, 34, [(253, 4, 0x86), (5, 4, 0x86), (1, 2, 0x84)])
+    body.extend(struct.pack('<BIIH', 4, ts(last['t']), ts(last['t']) + utc_offset_s, 1))
+    header = struct.pack('<BBHI4s', 14, 0x20, 2132, len(body), b'.FIT')
+    data = header + struct.pack('<H', fit_crc(header)) + bytes(body)
+    return data + struct.pack('<H', fit_crc(data))
+
+
 def _zip(files: dict) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:

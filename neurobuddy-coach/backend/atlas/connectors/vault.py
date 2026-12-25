@@ -136,3 +136,66 @@ def open_(blob: str, aad: str) -> dict:
         raise ValueError('Unknown token format.')
     raw = base64.b64decode(blob[3:])
     return json.loads(AESGCM(_KEY).decrypt(raw[:12], raw[12:], aad.encode()))
+
+
+# ---------------------------------------------------------------- files (originals and signal recordings)
+# Layout: magic, 8 random bytes, then blocks of (4-byte length, AES-256-GCM ciphertext). Nonce = the 8 bytes + block
+# number; the block number and "last block" are authenticated, so a cut, reordered or swapped file does not open.
+FILE_MAGIC = b'ATLF1'
+FILE_BLOCK = 4 * 1024 * 1024
+
+
+def _block_aad(aad: str, n: int, last: bool) -> bytes:
+    return f'{aad}|{n}|{int(last)}'.encode()
+
+
+def seal_file(stream, path: Path, aad: str) -> int:
+    """Encrypt a readable stream to `path` (written atomically, 0600). -> plain size in bytes."""
+    if _KEY is None:
+        raise RuntimeError('Connector vault not initialised.')
+    gcm, prefix, size, n = AESGCM(_KEY), secrets.token_bytes(8), 0, 0
+    tmp = path.with_suffix('.part')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(FILE_MAGIC + prefix)
+            block = stream.read(FILE_BLOCK)
+            while True:
+                following = stream.read(FILE_BLOCK) if block else b''
+                last = not following
+                ct = gcm.encrypt(prefix + n.to_bytes(4, 'big'), block, _block_aad(aad, n, last))
+                out.write(len(ct).to_bytes(4, 'big') + ct)
+                size += len(block)
+                if last:
+                    break
+                block, n = following, n + 1
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return size
+
+
+def open_file(path: Path, aad: str):
+    """Yield the plain blocks of a file written by seal_file. Raises when it was changed or cut."""
+    if _KEY is None:
+        raise RuntimeError('Connector vault not initialised.')
+    gcm = AESGCM(_KEY)
+    with open(path, 'rb') as fh:
+        head = fh.read(len(FILE_MAGIC) + 8)
+        if head[:len(FILE_MAGIC)] != FILE_MAGIC:
+            raise ValueError('Not a sealed file.')
+        prefix, n, size = head[len(FILE_MAGIC):], 0, fh.read(4)
+        while size:
+            ct = fh.read(int.from_bytes(size, 'big'))
+            size = fh.read(4)
+            yield gcm.decrypt(prefix + n.to_bytes(4, 'big'), ct, _block_aad(aad, n, not size))
+            n += 1
+        if n == 0:
+            raise ValueError('The sealed file is cut.')
+
+
+def read_file(path: Path, aad: str) -> bytes:
+    return b''.join(open_file(path, aad))
