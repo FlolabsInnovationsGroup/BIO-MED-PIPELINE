@@ -28,6 +28,16 @@ def threshold() -> float:
     return min(max(v, 0.3), 0.6)
 
 
+def keep_days() -> int:
+    """Days a face template is kept without use. ATLAS_FACE_KEEP_DAYS can shorten it, never lengthen it: the privacy
+    policy promises 12 months at most."""
+    try:
+        v = int(os.environ.get('ATLAS_FACE_KEEP_DAYS', '') or 365)
+    except ValueError:
+        v = 365
+    return min(max(v, 1), 365)
+
+
 def enabled() -> bool:
     return os.environ.get('ATLAS_FACE_LOCK', '1').strip().lower() not in ('0', 'false', 'off', 'no')
 

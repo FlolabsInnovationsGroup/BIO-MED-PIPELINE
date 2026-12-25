@@ -3,6 +3,10 @@ page tests exercise the page behind it, so it is off here. tests/atlas/test_face
 import os
 
 os.environ.setdefault('ATLAS_FACE_LOCK', '0')
+# Age question (2026-12-24): it stands in front of every athlete page; tests/atlas/test_age_gate.py turns it on.
+os.environ.setdefault('ATLAS_AGE_CHECK', '0')
+# Agreement at sign-up (2026-12-25): also in front of every athlete page; tests/atlas/test_signup.py turns it on.
+os.environ.setdefault('ATLAS_SIGNUP', '0')
 # Connected apps (owner 2026-12-10): no hourly background check in tests, and webhook / first checks run inline.
 os.environ.setdefault('ATLAS_CONNECTOR_POLL_MIN', '0')
 os.environ.setdefault('ATLAS_CONNECTOR_SYNC_INLINE', '1')

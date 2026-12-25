@@ -26,6 +26,7 @@ from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets,
 from . import ai_modes, modes_common, ui_modes
 from . import viz
 from . import health
+from . import age_gate, privacy, signup
 import logging
 
 log = logging.getLogger('atlas.api')
@@ -212,6 +213,7 @@ def install(app, base):
 
     with LOCK, database() as db:
         db.executescript('''
+        ''' + privacy.SCHEMA + age_gate.SCHEMA + signup.SCHEMA + '''
         CREATE TABLE IF NOT EXISTS atlas_shelves (
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT NOT NULL,
           module_id TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, label TEXT NOT NULL,
@@ -464,6 +466,11 @@ def install(app, base):
         return {'id': key, 'team_id': body.team_id, 'name': name}
 
     # ------------------------------------------------------------------ shelves
+    def age_stop(db, athlete_id):
+        why = age_gate.held(db, athlete_id)          # under 18 without a parent's agreement, or not agreed at sign-up
+        if why:
+            raise HTTPException(409, why + ' Nothing new can be added until then.')
+
     @router.post('/shelves', status_code=201)
     def add_shelf(body: ShelfBody):
         mod = check_module(body.pipeline_id, body.module_id)
@@ -476,6 +483,7 @@ def install(app, base):
         key = str(uuid4())
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
+            age_stop(db, body.athlete_id)
             n = db.execute('SELECT COUNT(*) FROM atlas_shelves WHERE athlete_id=? AND module_id=? AND role=?',
                            (body.athlete_id, body.module_id, body.role)).fetchone()[0]
             label = (body.label or '').strip() or f'{body.role.title()} {n + 1}'
@@ -640,6 +648,7 @@ def install(app, base):
         ad = adapters.get(shelf['pipeline_id'], shelf['module_id'])
         folder = shelf_dir(shelf_id)
         with LOCK, database() as db:
+            age_stop(db, shelf['athlete_id'])
             before = {f['name']: f for f in shelf_files(db, shelf_id)}
             backup = {n: (folder / n).read_bytes() for n in before if (folder / n).is_file()}
             if replace:
@@ -778,6 +787,7 @@ def install(app, base):
         made = []
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
+            age_stop(db, body.athlete_id)
             for role, r in [('baseline', x) for x in bases] + [('testing', test)]:
                 if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', r['id']):
                     raise HTTPException(422, 'Invalid record ID.')
@@ -1628,7 +1638,7 @@ def install(app, base):
 
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
-    ATHLETE_TABLES = ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_signups', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_pins', 'athlete_verify_choices', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
                       'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 
@@ -1804,6 +1814,39 @@ def install(app, base):
     def ai_status():
         return ai_analysis.status()
 
+    # Leave an athlete out of AI (2026-12-24, privacy.py), and keep data out whose source forbids AI (Withings, Oura).
+    def ai_stop(db, athlete_id):
+        if privacy.ai_off(db, athlete_id):
+            raise HTTPException(409, privacy.AI_OFF)
+
+    def ai_stop_now(athlete_id):
+        """The same check inside a background answer: the athlete may have switched AI off after it was queued."""
+        with database() as db:
+            if privacy.ai_off(db, athlete_id):
+                raise ai_analysis.AIRequestFailed(privacy.AI_OFF, 409)
+
+    def no_ai_source(db, report_id):
+        # Sessions from a source whose terms forbid AI use (Oura) are filed with provenance ai_allowed=false;
+        # every report built on such a shelf stays out of the AI analysis (owner 2026-12-08).
+        row = db.execute('SELECT inputs FROM atlas_reports WHERE id=?', (report_id,)).fetchone()
+        try:
+            inp = json.loads(row[0]) if row and row[0] else {}
+        except ValueError:
+            return None
+        ids = [inp.get('test_shelf_id')] + list(inp.get('baseline_shelf_ids') or [])
+        ids = [i for i in ids if isinstance(i, str)]
+        if not ids:
+            return None
+        q = ','.join('?' * len(ids))
+        for (prov,) in db.execute(f'SELECT provenance FROM atlas_shelves WHERE id IN ({q})', ids):
+            try:
+                pv = json.loads(prov) if prov else {}
+            except ValueError:
+                continue
+            if isinstance(pv, dict) and pv.get('ai_allowed') is False:
+                return f"built on data from {pv.get('provider', 'a source')} whose terms forbid AI use"
+        return None
+
     def _resolve_scope(db, body: AIBody):
         """Selected items -> {athlete_id: [reports]} plus exclusions. Athlete/team scope = latest per sub-pipeline."""
         from datetime import datetime, timedelta, timezone
@@ -1812,6 +1855,7 @@ def install(app, base):
         if body.date_range_days:
             cutoff = (datetime.now(timezone.utc) - timedelta(days=body.date_range_days)).isoformat()
         excluded, chosen = [], {}
+        out_of_ai = privacy.left_out(db)
 
         def eligible(r):
             if r['pipeline_id'] == 'P10' and not body.include_ai_reports:
@@ -1820,33 +1864,14 @@ def install(app, base):
             if cutoff and r['created_at'] < cutoff:
                 excluded.append({'report_id': r['report_id'], 'reason': 'outside date range'})
                 return False
-            blocked = no_ai_source(r['report_id'])
+            if r['athlete_id'] in out_of_ai:
+                excluded.append({'report_id': r['report_id'], 'reason': privacy.AI_OFF})
+                return False
+            blocked = no_ai_source(db, r['report_id'])
             if blocked:
                 excluded.append({'report_id': r['report_id'], 'reason': blocked})
                 return False
             return True
-
-        def no_ai_source(report_id):
-            # Sessions from a source whose terms forbid AI use (Oura) are filed with provenance ai_allowed=false;
-            # every report built on such a shelf stays out of the AI analysis (owner 2026-12-08).
-            row = db.execute('SELECT inputs FROM atlas_reports WHERE id=?', (report_id,)).fetchone()
-            try:
-                inp = json.loads(row[0]) if row and row[0] else {}
-            except ValueError:
-                return None
-            ids = [inp.get('test_shelf_id')] + list(inp.get('baseline_shelf_ids') or [])
-            ids = [i for i in ids if isinstance(i, str)]
-            if not ids:
-                return None
-            q = ','.join('?' * len(ids))
-            for (prov,) in db.execute(f'SELECT provenance FROM atlas_shelves WHERE id IN ({q})', ids):
-                try:
-                    pv = json.loads(prov) if prov else {}
-                except ValueError:
-                    continue
-                if isinstance(pv, dict) and pv.get('ai_allowed') is False:
-                    return f"built on data from {pv.get('provider', 'a source')} whose terms forbid AI use"
-            return None
 
         def protocol_of(r):
             # Parts that keep one test per protocol (P04 exercises, P05 parts, P11 sports) have one current report
@@ -1929,6 +1954,7 @@ def install(app, base):
 
     def _ai_one(run_id, package):
         try:
+            ai_stop_now(package['athlete']['id'])
             payload = evidence.ai_request(package, ai_analysis.settings()['model'])
             # HPI coach report v2 (owner 2026-12-16): the server plans the findings first; Claude explains them in a JSON
             # schema next to the detailed Markdown chapters (both calls at once); validate() is the publish gate.
@@ -2060,6 +2086,8 @@ def install(app, base):
                 pass
             body = AIBody(items=[{'kind': 'athlete', 'id': aid}], date_range_days=None)
             with database() as db:
+                if privacy.ai_off(db, aid):
+                    state.update(status='ai_off', error=privacy.AI_OFF); return
                 packages, _ = _packages(db, body)
             if not packages:
                 state.update(status='nothing', error='No finished pipeline report to explain yet.'); return
@@ -2086,8 +2114,11 @@ def install(app, base):
     def ai_auto(athlete_id: str):
         with database() as db:
             must(db, 'athletes', athlete_id, 'Athlete')
+            off = privacy.ai_off(db, athlete_id)
         if not ai_analysis.is_configured():
             return {'status': 'not_configured'}
+        if off:
+            return {'status': 'ai_off', 'athlete_id': athlete_id, 'error': privacy.AI_OFF}
         with LOCK:
             cur = AUTO_AI.get(athlete_id)
             if cur and cur['status'] in ('queued', 'waiting', 'running'):
@@ -2107,9 +2138,10 @@ def install(app, base):
     # so Claude is never called for several athletes at once. A failed or empty try is not repeated until new reports arrive.
     def ai_needed(db) -> list[tuple[str, str]]:
         latest_ai, latest_pipe = {}, {}
+        out_of_ai = privacy.left_out(db)
         for r in all_reports(db, include_references=False):
             aid = r.get('athlete_id')
-            if not aid or r.get('reference'):
+            if not aid or r.get('reference') or aid in out_of_ai:
                 continue
             d = latest_ai if r.get('pipeline_id') == 'P10' else latest_pipe
             if (r.get('created_at') or '') > d.get(aid, ''):
@@ -2125,7 +2157,10 @@ def install(app, base):
             _auto_ai(aid, state)
 
     def _auto_all_out():
-        return {'configured': ai_analysis.is_configured(), 'athletes': {k: dict(v) for k, v in AUTO_AI.items()}}
+        with database() as db:
+            off = privacy.left_out(db)
+        return {'configured': ai_analysis.is_configured(), 'ai_off': sorted(off),
+                'athletes': {k: dict(v) for k, v in AUTO_AI.items() if k not in off}}
 
     @router.post('/ai/auto-all', status_code=202)
     def ai_auto_all():
@@ -2178,6 +2213,7 @@ def install(app, base):
     def _chat_turn(report_id, turns, package, report_md, mode=None):
         briefing = len(turns) == 1
         try:
+            ai_stop_now(package['athlete']['id'])
             blocks = coach_chat.system_blocks(package, report_md)
             extra = ai_modes.instructions(mode)
             if extra:      # after the cached evidence, so switching modes keeps the cache
@@ -2199,6 +2235,9 @@ def install(app, base):
         """Start the numbered briefing for an AI report in the background. With rewrite, a briefing in the old layout
         is replaced (its conversation is kept in chat-archive-*.json beside the report). False when nothing started."""
         package, report_md = _chat_context(report_id)
+        with database() as db:
+            if privacy.ai_off(db, package['athlete']['id']):
+                return False
         with LOCK, database() as db:
             row = _chat_row(db, report_id)
             old = json.loads(row['turns'])
@@ -2247,6 +2286,7 @@ def install(app, base):
         package, report_md = _chat_context(report_id)
         text = (body.message or '').strip()
         with database() as db:
+            ai_stop(db, package['athlete']['id'])
             mode = _mode(db, body.mode_id)
         with LOCK, database() as db:
             row = _chat_row(db, report_id)
@@ -2284,6 +2324,7 @@ def install(app, base):
 
     def _protocol_run(report_id, package, report_md):
         try:
+            ai_stop_now(package['athlete']['id'])
             ans = ai_analysis.call_anthropic_json(coach_chat.system_blocks(package, report_md), protocol_mod.messages(),
                                                   protocol_mod.SCHEMA, max_tokens=64000)
             data = protocol_mod.clean(ans['data'])
@@ -2310,6 +2351,7 @@ def install(app, base):
             raise HTTPException(503, 'The AI backend is not configured.')
         package, report_md = _chat_context(report_id)
         with LOCK, database() as db:
+            ai_stop(db, package['athlete']['id'])
             row = _protocol_row(db, report_id)
             if row['status'] == 'thinking':
                 raise HTTPException(409, 'Claude is still writing the protocol.')
@@ -2356,6 +2398,7 @@ def install(app, base):
         return schedule_mod.out(_sched_row(db, athlete_id), _newest_ai(db, athlete_id))
 
     def _sched_context(athlete_id):
+        ai_stop_now(athlete_id)
         with database() as db:
             ai = _newest_ai(db, athlete_id)
         if not ai:
@@ -2449,6 +2492,7 @@ def install(app, base):
         start = _parse_day(body.start, _dt.date.today())
         with LOCK, database() as db:
             must(db, 'athletes', athlete_id, 'Athlete')
+            ai_stop(db, athlete_id)
             row = _sched_row(db, athlete_id)
             if row['status'] == 'thinking':
                 raise HTTPException(409, 'Claude is still working on this schedule.')
@@ -2494,6 +2538,7 @@ def install(app, base):
             raise HTTPException(422, 'Type a message or pick a steering prompt.')
         with LOCK, database() as db:
             must(db, 'athletes', athlete_id, 'Athlete')
+            ai_stop(db, athlete_id)
             row = _sched_row(db, athlete_id)
             if row['status'] == 'thinking':
                 raise HTTPException(409, 'Claude is still answering the last message.')
@@ -2859,11 +2904,12 @@ def install(app, base):
     from . import health_routes
     health_ns = health_routes.install(router, SimpleNamespace(
         database=database, must=must, root=ROOT, shelf_files=shelf_files, shelf_dir=shelf_dir,
-        analyze_generic=_analyze_generic, body_reports=_body_reports))
+        analyze_generic=_analyze_generic, body_reports=_body_reports, ai_stop=ai_stop))
 
     brain3d_routes.install(router, SimpleNamespace(
         database=database, must=must, root=ROOT, latest_reports=_latest_reports, eeg_source=_eeg_source,
-        report=_report_with_rows, body_reports=_body_reports))
+        report=_report_with_rows, body_reports=_body_reports, ai_stop=ai_stop,
+        ai_reports=lambda db, aid: [r for r in _body_reports(db, aid) if not no_ai_source(db, r['report_id'])]))
 
     # ANAT-002 / ANAT-004 additions to the 3D Analysis Buddy (owner 2026-12-19): OFF unless ATLAS_ANAT004=1 (anat_routes.py)
     from . import anat_routes
@@ -2940,12 +2986,14 @@ def install(app, base):
         a = must(db, 'athletes', athlete_id, 'Athlete')
         return a['name'], [dict(a)]
 
-    def _version_rows(db, athlete_id, settings):
+    def _version_rows(db, athlete_id, settings, for_ai=False):
         """Every comparison of the athlete's Standard reports, recomputed with a version's settings from the stored
         baseline snapshots (the engine itself, no AI). Standard settings ({}) give back the stored numbers."""
         out = []
         for r in all_reports(db, athlete_id=athlete_id, include_references=False):
             if r['role'] != 'comparison' or r['pipeline_id'] in ('P02', 'P10') or r.get('source') == 'neurobuddy':
+                continue
+            if for_ai and no_ai_source(db, r['report_id']):
                 continue
             path = report_dir(r['report_id']) / 'evidence.json'
             if not path.is_file():
@@ -3104,9 +3152,15 @@ def install(app, base):
     def _rchat_context(athlete_id, version_id, team_id=None):
         with database() as db:
             label, aths = _subject(db, athlete_id, team_id)
+            if not team_id:
+                ai_stop(db, athlete_id)
+            out_of_ai = privacy.left_out(db)
+            aths = [a for a in aths if a['id'] not in out_of_ai]
+            if team_id:
+                label = f'{label.rsplit(" (", 1)[0]} ({len(aths)} athletes)'
             version = _version(db, version_id)
             settings = version['settings'] if version else {}
-            per = [(a, _round_rows(_version_rows(db, a['id'], settings))) for a in aths]
+            per = [(a, _round_rows(_version_rows(db, a['id'], settings, for_ai=True))) for a in aths]
             saved = [r['name'] for r in db.execute('SELECT name FROM atlas_versions ORDER BY created_at')]
         rows = [r for _, rs in per for r in rs]
         flagged = [r for r in rows if r['version'].get('flag') in FLAGGED or r['standard'].get('flag') in FLAGGED]
@@ -3144,10 +3198,29 @@ def install(app, base):
                 'categories': reports_chat.CATEGORIES,
                 'turns': [reports_chat.turn_out(t) for t in json.loads(row['turns'])]}
 
+    def _rchat_sendable(turns):
+        """The conversation without the questions and answers about an athlete who is left out of AI now (a version's chat
+        can hold several athletes, and earlier answers go out again with every question)."""
+        with database() as db:
+            out_of_ai = privacy.left_out(db)
+            teams = {}                    # team -> when an athlete of it was last left out: earlier team answers may hold them
+            for r in db.execute('SELECT a.team_id, p.updated_at FROM athlete_privacy p JOIN athletes a ON a.id=p.athlete_id '
+                                'WHERE p.ai_off=1'):
+                teams[r['team_id']] = max(teams.get(r['team_id'], ''), r['updated_at'])
+        keep, skip = [], False
+        for i, t in enumerate(turns):
+            if t['role'] == 'user':
+                skip = i < len(turns) - 1 and (t.get('athlete_id') in out_of_ai or (t.get('at') or '') <= teams.get(t.get('team_id'), ''))
+            if not skip:
+                keep.append(t)
+        return keep
+
     def _rchat_turn(cid, turns, context):
         try:
+            if turns[-1].get('athlete_id'):
+                ai_stop_now(turns[-1]['athlete_id'])
             ans = ai_analysis.call_anthropic_json(reports_chat.system_blocks(context),
-                                                  reports_chat.api_messages(turns), reports_chat.SCHEMA)
+                                                  reports_chat.api_messages(_rchat_sendable(turns)), reports_chat.SCHEMA)
             known = {m['name'] for m in context['catalogue']['metrics']} | {
                 x['metric'] for rows in context['comparisons_by_pipeline'].values() for x in rows} | {
                 x['metric'] for a in context.get('team_athletes') or [] for rows in a['comparisons_by_pipeline'].values() for x in rows}
@@ -3470,7 +3543,14 @@ def install(app, base):
         return {'cleared': True}
 
     # Security plan item 13: athlete and team names go to the AI as codes (ATLAS_AI_PSEUDONYMS=0 turns this off).
-    if os.environ.get('ATLAS_AI_PSEUDONYMS', '1').strip() != '0':
+    def _ai_names():
+        with database() as db:
+            off = privacy.left_out(db)
+            rows = db.execute('SELECT id, name FROM athletes').fetchall()
+            teams = [r['name'] for r in db.execute('SELECT name FROM teams')]
+        return [r['name'] or '' for r in rows if r['id'] in off], [r['name'] or '' for r in rows if r['id'] not in off] + teams
+    privacy.configure(_ai_names)
+    if privacy.names_are_coded():
         from . import pseudonyms
         from .connectors import vault as _vault
 
