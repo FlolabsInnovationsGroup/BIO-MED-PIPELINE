@@ -49,13 +49,14 @@ def state(db, athlete_id: str) -> dict:
 
 
 def ai_off(db, athlete_id: str | None) -> bool:
-    from . import age_gate                           # under 18 without a parent's agreement: also nothing to the AI
-    return bool(athlete_id) and (state(db, athlete_id)['ai_off'] or age_gate.held(db, athlete_id) is not None)
+    from . import age_gate, signup                   # no agreement yet, the athlete's or a parent's: also nothing to the AI
+    return bool(athlete_id) and (state(db, athlete_id)['ai_off'] or age_gate.held(db, athlete_id) is not None or signup.ai_waits(db, athlete_id))
 
 
 def left_out(db) -> set[str]:
-    from . import age_gate
-    return {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM athlete_privacy WHERE ai_off=1')} | age_gate.held_ids(db)
+    from . import age_gate, signup
+    waits = {r['id'] for r in db.execute('SELECT id FROM athletes').fetchall() if signup.ai_waits(db, r['id'])} if signup.enabled() else set()
+    return {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM athlete_privacy WHERE ai_off=1')} | age_gate.held_ids(db) | waits
 
 
 class AthleteDecides(Exception):

@@ -1,5 +1,5 @@
 Washington: agreement about your health data
-Version: 2026-12-25 (draft, not checked by a lawyer yet)
+Version: 2026-12-25, draft 2 (not checked by a lawyer yet)
 
 This is for you if you live in Washington State, or if your health data is collected there. "We" means FloLabs Innovations Group, which runs Athletic Performance Intelligence.
 
@@ -11,7 +11,7 @@ Who sees it: your coach, and others who use the coach side of the app for your t
 
 What the app needs: it cannot work without collecting your data and showing it to your coach. If you do not agree to both, please do not sign. You will not be able to use the app. The AI and the face scan are optional. You can say no to them and still use the app.
 
-If you change your mind: email john@flolabsinnovations.com at any time. We will stop collecting and sharing your health data, and your use of the app will end. You can also ask us for a copy or ask us to delete it.
+If you change your mind: take this agreement back on your athlete page, or email john@flolabsinnovations.com, at any time. We will stop collecting and sharing new health data, and your use of the app will end. Data your coach already has stays until you ask us to delete it. You can also ask us for a copy.
 
 More details: www.athleticperformanceintelligence.com/health-data-privacy
 

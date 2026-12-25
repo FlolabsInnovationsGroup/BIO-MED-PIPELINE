@@ -2971,7 +2971,7 @@
     if (!a.check_on) { say('bot', 'The sign-up agreement is switched off on this server.'); return; }
     const at = (a.at || '').slice(0, 10);
     const text = {
-      none: `${name} has not agreed yet. ${name} is asked the next time they open their link, after the age question.`,
+      none: `${name} has not agreed yet. ${name} is asked the next time they open their link, after the age question. Until ${name} says yes, the AI stays off for them.`,
       paper: `${name} is under 18, so a parent or legal guardian agrees on paper. See Age and parent.`,
       left: `${name} took their agreement back on ${at}. Their page is closed, nothing new can be added and nothing goes to the AI. What is already stored stays until you delete it.`,
       renew: `${name} agreed on ${at}, but the text changed since. ${name} reads and agrees again the next time they open their link.`,
@@ -3044,7 +3044,7 @@
       : byParent ? `A parent or legal guardian left ${name} out of AI on ${p.updated_at.slice(0, 10)}. While ${name} is under 18 it can only change with a newer signed agreement, under Age and parent.`
       : p.ai_off ? `${name} is left out of AI (set by a coach on ${p.updated_at.slice(0, 10)}). Nothing about ${name} is sent to the AI.`
       : `AI is on for ${name}: their results can go into AI reports and coach chats. If ${name} asks not to have AI used, leave them out here. The pipelines and their reports keep working.`,
-      chips: [...(own || byParent ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});
+      chips: [...(p.held || own || byParent ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});
     if (v !== 'on' && v !== 'off') return;
     await api(`/v3/athletes/${aid}/privacy`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ai_off: v === 'off'})});
     say('bot', v === 'off' ? `Done. Nothing about ${name} is sent to the AI from now on. AI reports written before stay until you delete them.` : `AI is on for ${name} again.`);

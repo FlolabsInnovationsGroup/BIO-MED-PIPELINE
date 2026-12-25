@@ -181,6 +181,9 @@ def test_an_athlete_who_was_never_asked_is_not_held(kid, monkeypatch):  # noqa: 
     c, aid, _ = kid
     with con() as db:
         assert age_gate.held(db, aid) is None and signup.held_ids(db) == set()
+        assert privacy.ai_off(db, aid) and aid in privacy.left_out(db)       # but the AI waits for their own yes
+    assert c.get(f'/api/v3/athletes/{aid}/privacy').json()['held'] == signup.AI_WAITS
+    assert c.put(f'/api/v3/athletes/{aid}/privacy', json={'ai_off': False}).status_code == 409
 
 
 def test_a_new_text_version_is_read_again_and_an_old_page_is_refused(adult, monkeypatch):

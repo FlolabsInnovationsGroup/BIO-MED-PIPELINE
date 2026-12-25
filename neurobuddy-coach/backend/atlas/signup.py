@@ -18,7 +18,7 @@ The state texts are the files in signup_texts/ (line 1 the title, line 2 the ver
 meaning changes or the lawyer approved it: athletes who signed another version are asked again on their next visit.
 
 Limits, said plainly: the app cannot check where someone lives or that the typed name is theirs. An athlete who has never
-opened a page has not been asked; the coach sees that. ATLAS_SIGNUP=0 switches this off.
+opened a page has not been asked; the coach sees that, and the AI stays off for them until they say yes. ATLAS_SIGNUP=0 switches this off.
 """
 from __future__ import annotations
 
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS athlete_signups (
   event TEXT NOT NULL, version TEXT, record TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_athlete_signups ON athlete_signups(athlete_id, n);
 '''
+AI_WAITS = 'The AI stays off for this athlete until they say yes to it on their own page.'
 NOT_YET = 'This athlete has not agreed at sign-up yet. They are asked when they open their page.'
 LEFT = 'This athlete took back their agreement and has not agreed again.'
 EVENTS = {'joined': 'Agreed at sign-up', 'left': 'Took the agreement back', 'ai_on': 'Said yes to the AI', 'ai_off': 'Said no to the AI'}
@@ -146,6 +147,11 @@ def held(db, aid) -> str | None:
     if s == 'left':
         return LEFT
     return NOT_YET if s == 'none' and age_gate.enabled() and age_gate.status(db, aid) == 'adult' else None
+
+
+def ai_waits(db, aid) -> bool:
+    """The AI box starts empty, so the AI stays off until the athlete said yes: also for who was never asked."""
+    return enabled() and not _by_paper(db, aid) and status(db, aid) in ('none', 'left')
 
 
 def held_ids(db) -> set[str]:

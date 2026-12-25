@@ -1447,12 +1447,14 @@ def install(app, router, ctx):
     def privacy_get(aid: str):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
-            return privacy.state(db, aid) | {'held': age_gate.held(db, aid)}
+            return privacy.state(db, aid) | {'held': age_gate.held(db, aid) or (signup.AI_WAITS if signup.ai_waits(db, aid) else None)}
 
     @router.put('/athletes/{aid}/privacy')
     def privacy_put(aid: str, body: PrivacyBody):
         with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
+            if not body.ai_off and signup.ai_waits(db, aid):
+                raise HTTPException(409, signup.AI_WAITS)
             try:
                 return privacy.set_ai(db, aid, body.ai_off, 'coach', ctx.now())
             except privacy.AthleteDecides as exc:
