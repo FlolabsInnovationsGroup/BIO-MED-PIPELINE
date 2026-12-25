@@ -304,7 +304,8 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
                     f'{f"<span class=small>Sends {escape(what)}.</span>" if what else ""}{body}</div>')
-    return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small">Connect once. After that, what you '
+    return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small"><a href="/drop/{escape(token)}/wearables">My wearable data</a>: '
+            f'what is stored, what your coach may see, and your phone.</p><p class="small">Connect once. After that, what you '
             f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'
             f'{_notice(ai_off) if any(a["ready"] and a["status"] != "connected" for a in apps) else ""}'
             f'{"".join(rows)}</section>')
@@ -384,7 +385,8 @@ it with one tap.</p>
 {_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW]).replace('<details class="from" open>', '<details class="from">').replace('Where to get it', 'How to get the whole export from your app')}
 <p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></section></div>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
-<li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
+<li>Files from a watch or ring app are read for the nights, sessions and weigh-ins. The original file is kept, encrypted, until you delete it
+under <a href="/drop/{token}/wearables">My wearable data</a>; your coach sees it only if you share it there. Other files (videos, lab PDFs,
 recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
 <li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
 <li>{escape(ai_note)}</li>

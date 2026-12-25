@@ -249,7 +249,7 @@ def test_connect_page_links_the_policy_and_the_agreed_text_is_kept(ath):  # noqa
     connect(c, drop, 'polar')
     with con() as db:
         consent = json.loads(db.execute("SELECT consent FROM connector_accounts WHERE provider='polar'").fetchone()[0])
-    assert consent['version'].endswith('/2') and privacy.COMPANY in ' '.join(consent['text'])
+    assert consent['version'].endswith('/3') and privacy.COMPANY in ' '.join(consent['text'])
 
 
 # ------------------------------------------------------------------ face scans

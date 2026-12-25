@@ -1638,9 +1638,10 @@ def install(app, base):
 
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
+    from .connectors import gateway as wearable_store
     ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_signups', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_pins', 'athlete_verify_choices', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
-                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
+                      'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions', *wearable_store.TABLES)
 
     def _purge_athletes(team_id, aids, drop_team):
         """Delete athletes (and their team when drop_team) with everything under them: uploaded files (Atlas and EEG),
@@ -1682,6 +1683,7 @@ def install(app, base):
                 if t not in have:
                     continue
                 if t == 'connector_cache':
+                    db.execute(f'DELETE FROM connector_backoff WHERE account_id IN (SELECT id FROM connector_accounts WHERE athlete_id IN ({am}))', aids)
                     db.execute(f'DELETE FROM connector_cache WHERE account_id IN (SELECT id FROM connector_accounts WHERE athlete_id IN ({am}))', aids)
                 else:
                     db.execute(f'DELETE FROM {t} WHERE athlete_id IN ({am})', aids)
@@ -1706,6 +1708,7 @@ def install(app, base):
                 shutil.rmtree(base.REPORTS / jid, ignore_errors=True)
         for iid in inbox:
             shutil.rmtree(ROOT / '_athlete_inbox' / iid, ignore_errors=True)
+        wearable_store.remove_files(ROOT, aids)
         return {'deleted': True, 'athletes': len(aids), 'reports': len(reports) + len(v2_jobs),
                 'atlas_shelves': len(shelves), 'eeg_recordings': len(recs), 'athlete_files': len(inbox)}
 
