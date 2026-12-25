@@ -205,7 +205,8 @@ PROVIDERS = {
                   'modules': ['P04/workload', 'P06/checkin', 'P09/load', 'P11/history'],
                   'dataset_url': 'https://datasets.simula.no/soccermon/'},
     'strava': {'id': 'strava', 'name': 'Strava', 'kind': 'app', 'status': PLANNED, 'modules': ['P04/endurance'],
-               'requirements': 'Registered app, OAuth, activity scope; verify processing and AI-use permissions.'},
+               'requirements': 'Separate source on the athlete\'s own page only (connectors/strava.py). Strava\'s API policy of 1 June 2026 bars '
+                               'coach view, analysis and AI, so this part takes the original FIT, GPX or TCX file instead.'},
 }
 
 STATUS_LABELS = ('No data', 'Importing', 'Needs files', 'Ready', 'Processing', 'Report ready', 'Failed')
