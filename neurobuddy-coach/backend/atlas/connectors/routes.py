@@ -159,8 +159,14 @@ class LiftBody(BaseModel):
     use: bool = True
 
 
-class ParentLinkBody(BaseModel):
-    email: str | None = Field(default=None, max_length=200)
+class ParentAgreementBody(BaseModel):
+    received: bool                                   # False: the parent did not agree, or took the agreement back
+    parent_name: str = Field(default='', max_length=200)
+    relation: str = Field(default='', max_length=20)
+    signed_on: str = Field(default='', max_length=10)
+    company_has_paper: bool = False
+    ai: bool = False
+    face: bool = False
 
 
 class PrivacyBody(BaseModel):
@@ -1088,9 +1094,9 @@ def install(app, router, ctx):
             security_event(aid, 'face_reset')
         return {'reset': bool(n)}
 
-    # ---- age and a parent's agreement (owner 2026-12-24, age_gate.py)
+    # ---- age and a parent's written agreement (owner 2026-12-24 and 25, age_gate.py)
     AGE_PAGE = re.compile(r'^/(drop|checkin|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
-    AGE_FREE = ('/age', '/parent', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget')
+    AGE_FREE = ('/age', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget')
 
     def page_athlete(kind, token):
         if kind == 'drop':
@@ -1106,7 +1112,7 @@ def install(app, router, ctx):
         with database() as db:
             name = (db.execute('SELECT name FROM athletes WHERE id=?', (aid,)).fetchone() or {'name': ''})['name']
             row = age_gate.row_of(db, aid)
-        html = age_gate.athlete_page(age_gate.status_of(row), (name.split() or [''])[0], base, row['parent_email'] if row else None, error)
+        html = age_gate.athlete_page(age_gate.status_of(row), (name.split() or [''])[0], base, error)
         return HTMLResponse(html, status_code=code or 200, headers=DROP_HEADERS)
 
     def age_closed(kind, token, rest, request):
@@ -1160,92 +1166,6 @@ def install(app, router, ctx):
         for t in ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries'):
             db.execute(f'DELETE FROM {t} WHERE athlete_id=?', (aid,))
 
-    def ask_parent(aid, email, request):
-        """A new link for the parent (the old one stops). -> (link, delivery). The link is for the parent or the coach only."""
-        token, now = secrets.token_urlsafe(32), utc()
-        with LOCK, database() as db:
-            ath = must(db, 'athletes', aid, 'Athlete')
-            team = db.execute('SELECT name FROM teams WHERE id=?', (ath['team_id'],)).fetchone()
-            db.execute('UPDATE athlete_age SET parent_email=?, link_hash=?, asked_at=?, link_expires=? WHERE athlete_id=?',
-                       (email, age_gate.link_hash(token), ctx.now(), (now + dt.timedelta(days=age_gate.LINK_DAYS)).isoformat(), aid))
-        link = f'{base_url(request)}/parent/{token}'
-        delivery = mailer.send(age_gate.mail(email, ath['name'], team['name'] if team else '', link))
-        with LOCK, database() as db:
-            db.execute('UPDATE athlete_age SET delivery=? WHERE athlete_id=?', (json.dumps(delivery), aid))
-        return link, delivery
-
-    def parent_email(db, aid, raw):
-        email = clean_email(raw)
-        if not email:
-            raise HTTPException(422, 'Type the email address of a parent or legal guardian.')
-        own = {str(x[0]).lower() for x in db.execute('SELECT email FROM athlete_contacts WHERE athlete_id=? UNION '
-                                                     'SELECT email FROM connector_drop_links WHERE athlete_id=?', (aid, aid)) if x[0]}
-        if email.lower() in own:
-            raise HTTPException(422, 'That is the athlete\'s own address. Type the address of a parent or legal guardian.')
-        return email
-
-    @app.post('/{kind}/{token}/parent', include_in_schema=False)
-    async def age_parent(kind: str, token: str, request: Request):
-        aid = age_athlete(kind, token, request)
-        form = await request.form(max_files=0, max_fields=4)
-        base = f'/{kind}/{token}'
-        with database() as db:
-            row = age_gate.row_of(db, aid)
-            if age_gate.status_of(row) not in ('need_parent', 'waiting'):
-                return RedirectResponse(base, status_code=303)
-            try:
-                email = parent_email(db, aid, str(form.get('email') or ''))
-            except HTTPException as exc:
-                return age_view(aid, base, str(exc.detail), 422)
-        if row['asked_at'] and (utc() - dt.datetime.fromisoformat(row['asked_at'])).total_seconds() < 60:
-            return age_view(aid, base, 'The email was sent a moment ago. Wait a minute before you send it again.', 429)
-        await run_in_threadpool(ask_parent, aid, email, request)
-        return RedirectResponse(base, status_code=303)
-
-    def parent_row(token):
-        if not re.fullmatch(r'[A-Za-z0-9_-]{40,60}', token or ''):
-            return None
-        with database() as db:
-            r = db.execute('SELECT g.*, a.name AS child, t.name AS team FROM athlete_age g JOIN athletes a ON a.id=g.athlete_id '
-                           'LEFT JOIN teams t ON t.id=a.team_id WHERE g.link_hash=?', (age_gate.link_hash(token),)).fetchone()
-        if r is None or (r['agreed'] is None and r['link_expires'] < utc().isoformat()):
-            return None
-        return dict(r)
-
-    def parent_view(token, error='', saved=False, code=200):
-        r = parent_row(token)
-        if r is None:
-            return page(age_gate.parent_gone(), 410)
-        with database() as db:
-            ai_on = not privacy.state(db, r['athlete_id'])['ai_off']
-        return HTMLResponse(age_gate.parent_page(r, r['child'], r['team'] or '', token, ai_on, face_lock.enabled(), error, saved),
-                            status_code=code, headers=DROP_HEADERS)
-
-    @app.get('/parent/{token}', include_in_schema=False)
-    def parent_get(token: str, saved: int = 0):
-        return parent_view(token, saved=bool(saved))
-
-    @app.post('/parent/{token}', include_in_schema=False)
-    async def parent_post(token: str, request: Request):
-        r = parent_row(token)
-        if r is None:
-            return page(age_gate.parent_gone(), 410)
-        if age_gate.status_of(r) == 'adult':
-            return parent_view(token)
-        form = await request.form(max_files=0, max_fields=8)
-        agree = form.get('answer') == 'yes'
-        name, relation = ' '.join(str(form.get('name') or '').split())[:120], str(form.get('relation') or '')
-        if agree and (len(name) < 3 or relation not in age_gate.RELATIONS or not form.get('sure')):
-            return parent_view(token, 'Type your full name and tick the first box to agree.', code=422)
-        aid, face = r['athlete_id'], bool(form.get('face')) and face_lock.enabled()
-        with LOCK, database() as db:
-            age_gate.decide(db, aid, agree, name or r['parent_name'] or '', relation if relation in age_gate.RELATIONS else r['relation'] or '',
-                            bool(form.get('ai')), face, age_gate.parent_text(), ctx.now())
-            if not (agree and face):
-                drop_face(db, aid)
-        security_event(aid, 'parent_agreed' if agree else 'parent_declined')
-        return RedirectResponse(f'/parent/{token}?saved=1', status_code=303)
-
     @router.get('/athletes/{aid}/age')
     def age_state(aid: str):
         with database() as db:
@@ -1253,21 +1173,31 @@ def install(app, router, ctx):
             r = age_gate.row_of(db, aid)
         out = {'check_on': age_gate.enabled(), 'status': age_gate.status_of(r), 'min_age': age_gate.min_age()}
         if r:
-            out |= {k: r[k] for k in ('answered_at', 'parent_email', 'asked_at', 'parent_name', 'relation', 'decided_at')}
-            out |= {'face_ok': bool(r['face_ok']), 'delivery': json.loads(r['delivery']) if r['delivery'] else None}
+            out |= {k: r[k] for k in ('answered_at', 'parent_name', 'relation', 'signed_on', 'decided_at')}
+            out['face_ok'] = bool(r['face_ok'])
         return out
 
-    @router.post('/athletes/{aid}/age/parent-link', status_code=201)
-    def age_parent_link(aid: str, body: ParentLinkBody, request: Request):
-        """The coach sends the parent a new link. Shown to the coach only when no email could be sent."""
-        with database() as db:
+    @router.put('/athletes/{aid}/age/agreement')
+    def age_agreement(aid: str, body: ParentAgreementBody):
+        """Records that the company has the paper a parent or legal guardian signed, with the choices on it, or that it was taken back."""
+        with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
-            row = age_gate.row_of(db, aid)
-            if age_gate.status_of(row) not in ('need_parent', 'waiting', 'declined', 'agreed'):
-                raise HTTPException(409, 'This athlete does not need a parent\'s agreement.')
-            email = parent_email(db, aid, body.email or row['parent_email'] or '')
-        link, delivery = ask_parent(aid, email, request)
-        return {'email': email, 'delivery': delivery, 'link': None if delivery['sent'] else link}
+            if not age_gate.is_minor(db, aid):
+                raise HTTPException(409, 'No parent\'s agreement can be recorded: this athlete has not given an age under 18.')
+            if body.received:
+                if not body.company_has_paper:
+                    raise HTTPException(422, f'First send the signed agreement to {privacy.COMPANY}. It counts once they have it.')
+                try:
+                    signed = age_gate.clean_agreement(body.parent_name, body.relation, body.signed_on)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                age_gate.record(db, aid, *signed, body.ai, body.face, ctx.now())
+            else:
+                age_gate.withdraw(db, aid, ctx.now())
+            if not (body.received and body.face):
+                drop_face(db, aid)
+        security_event(aid, 'parent_agreed' if body.received else 'parent_declined')
+        return age_state(aid)
 
     @router.delete('/athletes/{aid}/age')
     def age_reset(aid: str):
@@ -1319,7 +1249,9 @@ def install(app, router, ctx):
             with database() as db:
                 set_up = face_template(db, r['athlete_id']) is not None
             return HTMLResponse(drop_page.face_page(r['athlete_name'], token, 'unlock' if set_up else 'enrol'), headers=FACE_HEADERS)
-        return HTMLResponse(drop_form(r, token, face=face_lock.enabled()), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
+        with database() as db:                       # the parent said no to the face scan: nothing to log out of
+            scanned = face_lock.enabled() and not age_gate.face_refused(db, r['athlete_id'])
+        return HTMLResponse(drop_form(r, token, face=scanned), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
 
     @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
     def drop_manifest(token: str):

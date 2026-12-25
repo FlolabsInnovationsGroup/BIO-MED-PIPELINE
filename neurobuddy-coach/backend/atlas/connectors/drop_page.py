@@ -251,7 +251,7 @@ def privacy_card(token: str, state: dict, face: bool) -> str:
             '"Log out" at the top of this page, then "Delete my face scan and log out".</p>') if face else ''
     switch = (f'<form method="post" action="/drop/{escape(token)}/privacy"><input type="hidden" name="ai" value="{value}">'
               f'<button type="submit">{button}</button></form>') if not state.get('parent_decides') else (
-        '<p class="small">Only they can change this while you are under 18.</p>')
+        '<p class="small">While you are under 18 this can only change with a newer agreement signed by them.</p>')
     return (f'<section class="card" id="privacy"><h2>Your privacy choices</h2>'
             f'<p class="small">{text}</p>{switch}{scan}{privacy.policy_html()}</section>')
 

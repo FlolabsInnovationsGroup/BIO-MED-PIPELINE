@@ -2961,8 +2961,8 @@
     await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
     say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
   }
-  // Age and a parent's agreement (owner 2026-12-24). The athlete answers on their own page; a parent of an athlete under 18
-  // agrees on their own link. The coach sees where it stands, sends the link again, or clears a wrong answer.
+  // Age and a parent's written agreement (owner 2026-12-24 and 25). The athlete answers on their own page; a parent of an
+  // athlete under 18 signs on paper and the company keeps it. Recorded here: that it has it, its choices, or that it was taken back.
   async function ageStep(aid, name) {
     const a = await api(`/v3/athletes/${aid}/age`);
     if (!a.check_on) { say('bot', 'The age question is switched off on this server.'); return; }
@@ -2971,30 +2971,45 @@
       unknown: `${name} has not been asked yet. The age question comes the next time ${name} opens their link.`,
       adult: `${name} is 18 or over. No parent's agreement is needed.`,
       too_young: `${name} is under ${a.min_age}, the minimum age for the app, so their page stays closed.`,
-      need_parent: `${name} is under 18 and has not given a parent's email yet. Until a parent agrees, nothing new can be added and nothing goes to the AI.`,
-      waiting: `${name} is under 18. The agreement was asked for on ${day(a.asked_at)} (${a.parent_email})${a.delivery?.sent ? '' : ', but the email was NOT sent'}. Until a parent agrees, nothing new can be added and nothing goes to the AI.`,
-      agreed: `${a.parent_name} (${a.relation === 'guardian' ? 'legal guardian' : 'parent'}) agreed on ${day(a.decided_at)}. Face scan: ${a.face_ok ? 'yes' : 'no'}.`,
-      declined: `A parent or legal guardian did not agree, or took the agreement back, on ${day(a.decided_at)}. Nothing new can be added and nothing goes to the AI.`}[a.status];
-    const minor = ['need_parent', 'waiting', 'declined', 'agreed'].includes(a.status);
-    const v = await ask({text, chips: [...(minor ? [{label: 'Send the parent a new link', value: 'link'}] : []),
+      waiting: `${name} is under 18. The signed agreement of a parent or legal guardian has not been recorded yet. Until then nothing new can be added and nothing goes to the AI.`,
+      agreed: `${a.parent_name} (${a.relation === 'guardian' ? 'legal guardian' : 'parent'}) signed on ${a.signed_on}, recorded on ${day(a.decided_at)}. Face scan: ${a.face_ok ? 'yes' : 'no'}. The AI choice is under AI use.`,
+      declined: `A parent or legal guardian did not agree, or took the agreement back (recorded on ${day(a.decided_at)}). Nothing new can be added and nothing goes to the AI.`}[a.status];
+    const minor = ['waiting', 'declined', 'agreed'].includes(a.status);
+    const v = await ask({text, chips: [...(minor ? [{label: a.status === 'agreed' ? 'Record a newer signed agreement' : 'The company has the signed agreement', value: 'signed'}] : []),
+      ...(a.status === 'agreed' ? [{label: 'The parent took it back', value: 'no'}] : a.status === 'waiting' ? [{label: 'The parent did not agree', value: 'no'}] : []),
       ...(a.status !== 'unknown' ? [{label: 'The date was wrong: ask again', value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
     if (v === 'reset') {
       const sure = await ask({text: `Clear ${name}'s answer${a.status === 'agreed' ? ' and the parent\'s agreement' : ''}? ${name} is asked again on their next visit.`, chips: [{label: 'Clear it', value: true}, {label: 'Cancel', value: false, primary: true}]});
       if (sure) { await api(`/v3/athletes/${aid}/age`, {method: 'DELETE'}); say('bot', 'Cleared.'); }
-    } else if (v === 'link') {
-      const to = await ask({text: 'Email of the parent or legal guardian:', input: 'text', placeholder: a.parent_email || 'Email', chips: [...(a.parent_email ? [{label: `Use ${a.parent_email}`, value: a.parent_email}] : []), {label: 'Cancel', value: ''}]});
-      if (!to) return;
-      const r = await post(`/v3/athletes/${aid}/age/parent-link`, {email: to}).catch(e => ({error: e.message}));
-      say('bot', r.error ? r.error : r.link ? `No email could be sent from this server. Send this link to the parent yourself (${r.email}). Do not give it to ${name}: whoever opens it can agree.\n${r.link}` : `Sent to ${r.email}.`);
+    } else if (v === 'no') {
+      const sure = await ask({text: `Record that the parent does not agree${a.status === 'agreed' ? ' any more' : ''}? ${name}'s page closes, nothing new is added, nothing goes to the AI and a face scan is deleted. What is already stored stays until you delete it.`, chips: [{label: 'Record it', value: true}, {label: 'Cancel', value: false, primary: true}]});
+      if (sure) { await saveAgreement(aid, {received: false}); say('bot', 'Recorded.'); }
+    } else if (v === 'signed') {
+      const yesNo = [{label: 'Yes', value: 'yes'}, {label: 'No', value: 'no'}, {label: 'Cancel', value: ''}], stop = {label: 'Cancel', value: ''};
+      const has = await ask({text: `Does FloLabs Innovations Group have ${name}'s signed agreement? It counts only once the company has it.`, chips: [{label: 'Yes, they have it', value: 'yes'}, {label: 'Not yet', value: 'no'}]});
+      if (has !== 'yes') { say('bot', `Nothing recorded. Send the signed agreement to FloLabs Innovations Group first. ${name}'s page stays closed until then.`); return; }
+      const who = await ask({text: 'Copy these answers from the signed paper. Full name of the person who signed:', input: 'text', placeholder: 'Full name', chips: [stop]});
+      if (!who) return;
+      const relation = await ask({text: `Is ${who} a parent or a legal guardian?`, chips: [{label: 'Parent', value: 'parent'}, {label: 'Legal guardian', value: 'guardian'}, stop]});
+      if (!relation) return;
+      const signed_on = await ask({text: 'Date next to the signature (year-month-day):', input: 'text', placeholder: '2026-12-25', chips: [stop]});
+      if (!signed_on) return;
+      const ai = await ask({text: `Did they say yes to AI for ${name}? If the paper does not say, choose No.`, chips: yesNo});
+      if (!ai) return;
+      const face = await ask({text: 'Did they say yes to the face scan? If the paper does not say, choose No.', chips: yesNo});
+      if (!face) return;
+      const r = await saveAgreement(aid, {received: true, company_has_paper: true, parent_name: who, relation, signed_on, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
+      say('bot', r.error ? `Not saved. ${r.error}` : `Recorded. ${name}'s page is open now. AI: ${ai}. Face scan: ${face}. The paper itself stays with the company, not in the app.`);
     }
   }
+  const saveAgreement = (aid, body) => api(`/v3/athletes/${aid}/age/agreement`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   // Leave one athlete out of AI (2026-12-24). The athlete can also do it on their own page; what they switched off
   // themselves only they can switch on again.
   async function aiUseStep(aid, name) {
     const p = await api(`/v3/athletes/${aid}/privacy`);
     const own = p.ai_off && p.set_by === 'athlete', byParent = p.ai_off && p.set_by === 'parent';
     const v = await ask({text: own ? `${name} left themselves out of AI on ${p.updated_at.slice(0, 10)}. Nothing about ${name} is sent to the AI. Only ${name} can switch it on again, on their own page.`
-      : byParent ? `A parent or legal guardian left ${name} out of AI on ${p.updated_at.slice(0, 10)}. While ${name} is under 18, only they can change it, on their own link.`
+      : byParent ? `A parent or legal guardian left ${name} out of AI on ${p.updated_at.slice(0, 10)}. While ${name} is under 18 it can only change with a newer signed agreement, under Age and parent.`
       : p.ai_off ? `${name} is left out of AI (set by a coach on ${p.updated_at.slice(0, 10)}). Nothing about ${name} is sent to the AI.`
       : `AI is on for ${name}: their results can go into AI reports and coach chats. If ${name} asks not to have AI used, leave them out here. The pipelines and their reports keep working.`,
       chips: [...(own || byParent ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});

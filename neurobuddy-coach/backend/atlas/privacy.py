@@ -68,7 +68,7 @@ def set_ai(db, athlete_id: str, off: bool, by: str, now: str) -> dict:
     cur = state(db, athlete_id)
     if cur['ai_off'] and cur['set_by'] == 'parent' and by != 'parent' and age_gate.is_minor(db, athlete_id):
         if not off:
-            raise AthleteDecides('A parent or legal guardian left this athlete out of AI, so only they can change it, on their own link.')
+            raise AthleteDecides('A parent or legal guardian left this athlete out of AI. It can only change when they sign for it: Input, the athlete, Age and parent.')
         return cur
     if by == 'parent' and not off and cur['ai_off'] and cur['set_by'] == 'athlete':
         return cur                                   # the parent allows AI, the athlete still does not want it
