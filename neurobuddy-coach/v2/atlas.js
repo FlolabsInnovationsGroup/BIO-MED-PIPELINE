@@ -890,7 +890,7 @@
   // Route 3, for typed parts: open the app next to the form and read the values. The Atlas never sees a password.
   const EEG_ACCEPT = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif';
   const VIDEO_RE = /\.(mp4|mov|avi|m4v|webm)$/i;
-  const cx = {sec: 0, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
+  const cx = {sec: 0, wear: null, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
   const cxMod = () => cx.p.modules.find(x => x.id === cx.mid);
   const cxParts = () => cx.p.modules.filter(x => ['implemented', 'existing'].includes(x.status) && x.id !== 'ai_analysis');
   function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
@@ -915,7 +915,9 @@
     return null;
   }
   async function loadConnectors() {
-    const [p, a, r] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`), api(`/v3/connectors/parts/${cx.pid}/${cx.mid}`)]);
+    const [p, a, r, w, dv, rg] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`), api(`/v3/connectors/parts/${cx.pid}/${cx.mid}`),
+      ...[`/v3/connectors/athletes/${cx.aid}/wearables`, '/v3/connectors/devices', '/v3/connectors/registry'].map(u => api(u).catch(() => null))]);
+    cx.wear = w; if (dv && rg) p.devices = {...dv, connectors: rg.connectors};
     cx.routes = r; cx.kind = r.signin[0]?.kind || r.export_kind || null;
     const ids = new Set(r.signin.map(x => x.provider));
     cx.providers = p.providers.filter(x => ids.has(x.id)); cx.accounts = a.accounts; cx.meta = p;
@@ -976,7 +978,7 @@
     const sum = e ? `<div class="atlas-connect-row"><strong>${esc(e.synthetic ? 'SYNTHETIC ' : '')}${esc(e.source_name)}</strong> <span class="helper">${esc(e.from || '')} to ${esc(e.to || '')}</span>
         <p class="helper">${Object.entries(e.counts).map(([k, n]) => `${n} ${KIND_PLURAL[k] || k}`).join(' · ')}</p>${(e.notes || []).map(n => `<p class="helper atlas-connect-err">${esc(n)}</p>`).join('')}</div>` : '';
     return `${H('DROP THE WHOLE-ACCOUNT EXPORT (NO SIGN-IN, NO APPROVAL)')}
-      <p class="helper">The athlete downloads their own export for free; drop it here. The Atlas reads it once, keeps only the list of sessions for 24 hours and does not keep the file.</p>
+      <p class="helper">The athlete downloads their own export for free; drop it here. The list of sessions waits 24 hours for you; the original file is kept encrypted until the athlete deletes it on their page.</p>
       <details class="atlas-connect-planned"><summary>Where to get the export</summary><div class="atlas-connect-apps">${apps}</div></details>
       <div class="atlas-connect-drop" id="cx-exp-drop"><label class="intake-plus" title="Add the export"><input type="file" id="cx-exp-file" accept=".zip,.xml,.fit,.gz,.tcx,.gpx,.json,.csv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add the export (.zip, export.xml, .fit, .fit.gz, .csv), or drop it here</span></label></div>
       ${cx.export?.via === 'athlete' ? '' : sum}${cx.view === 'export' && cx.export?.via !== 'athlete' ? itemsHTML() : ''}`;
@@ -1053,7 +1055,24 @@
     const none = !r.signin.length && !r.export?.length && !r.file.length && !r.look.length ? `<p class="helper">${esc(m.name)} has no app or file route yet${m.adapter?.entry_form ? '; use its own form' : ''}.</p>` : '';
     $('atlas-connect-body').innerHTML = demo + picker
       + `<p class="helper">Whatever you bring in lands in <strong>${esc(cx.pid)} ${esc(m.name)}</strong> and is filed as a baseline or the testing session, exactly like a typed or uploaded one. The athlete's password never reaches the Atlas.</p>`
-      + (['file', 'export', 'mixed'].includes(r.athlete_mode) ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.signin.length ? signinHTML() : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
+      + (['file', 'export', 'mixed'].includes(r.athlete_mode) ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.signin.length ? signinHTML() : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '') + wearablesHTML();
+  }
+  // The 72 wearables of the matrix, with the stage of each one as the server gives it, and what arrived for this athlete.
+  function wearablesHTML() {
+    const w = cx.wear, reg = cx.meta.devices;
+    if (!w || !reg) return '';
+    const name = Object.fromEntries(reg.connectors.map(c => [c.id, c.name]));
+    const got = w.counts.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.measurements} ${esc(c.domain)} values, ${esc(c.first)} to ${esc(c.last)}</li>`).join('');
+    const devs = w.devices.map(d => `<li>${esc(d.name)}${d.identified ? '' : ' (name only, no serial number)'}, last seen ${esc(d.last_seen.slice(0, 10))}</li>`).join('');
+    const bad = w.quarantine.map(q => `<li>${esc(q.name || '')}: ${esc(q.reason)}</li>`).join('');
+    const word = w.shared.length ? `The athlete shares: ${esc(w.shared.join(', '))}.` : 'The athlete has not shared the values with you, so only the numbers of records show here.';
+    const rows = reg.devices.map(d => `<tr><td>${d.row}</td><td>${esc(d.manufacturer)} ${esc(d.model)}</td><td>${esc(d.recommended_connection)}</td><td>${esc(d.priority.replace(/^\d /, ''))}</td><td title="${esc(d.status_note)}">${esc(d.implementation_status)}</td></tr>`).join('');
+    const stage = Object.entries(reg.by_status).map(([k, n]) => `${n} ${k}`).join(', ');
+    return `${H('WEARABLES')}<p class="helper">${word}</p>${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
+      ${devs ? `<details class="atlas-connect-planned"><summary>Devices seen (${w.devices.length})</summary><ul>${devs}</ul></details>` : ''}
+      ${bad ? `<details class="atlas-connect-planned"><summary>Files that could not be read (${w.quarantine.length})</summary><ul>${bad}</ul></details>` : ''}
+      <details class="atlas-connect-planned"><summary>All ${reg.total} devices: ${esc(stage)}</summary><p class="helper">No device was tested with real hardware or a real account yet.</p>
+      <div class="atlas-wear-table"><table class="atlas-connect-items"><thead><tr><th>#</th><th>Device</th><th>Planned route</th><th>Priority</th><th>Stage</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
   }
   function itemsHTML() {
     const data = cx.items, srcName = cx.view === 'export' ? (cx.export?.source_name || 'Export') : cx.providers.find(x => x.id === cx.view)?.name || '';

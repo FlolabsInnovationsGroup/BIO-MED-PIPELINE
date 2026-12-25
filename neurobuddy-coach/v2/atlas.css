@@ -252,6 +252,9 @@ a.atlas-newtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .atlas-connect-drop{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;border:1px dashed var(--outline);border-radius:12px;padding:12px;margin:8px 0}
 .atlas-connect-drop.drag-over{border-color:var(--accent);background:rgba(136,125,255,.08)}
 .atlas-connect-planned{margin-top:10px;font-size:12px}
+.atlas-wear-table{max-height:340px;overflow:auto;margin-top:6px}
+@media(max-width:600px){.atlas-wear-table :is(th,td):is(:first-child,:nth-child(4)){display:none}}
+.atlas-wear-table th{position:sticky;top:0;text-align:left;background:var(--surface,#fff)}
 .atlas-connect-planned summary{cursor:pointer;color:var(--muted)}
 .atlas-connect-planned ul{margin:6px 0 0 18px;padding:0;color:var(--muted)}
 .atlas-connect-open{border-color:var(--primary,#1f6feb);box-shadow:0 0 0 1px var(--primary,#1f6feb)}
