@@ -1,9 +1,9 @@
 Washington: agreement about your health data
-Version: 2026-12-25, draft 3 (not checked by a lawyer yet)
+Version: 2026-12-25, draft 4 (not checked by a lawyer yet)
 
 This is for you if you live in Washington State, or if your health data is collected there. "We" means FloLabs Innovations Group, which runs Athletic Performance Intelligence.
 
-What we collect: your workouts, sleep, heart rate, weight, height, body fat, sex, year of birth, soreness, injuries, operations, blood tests, heart (ECG) and bone density results, doctor's letters, medicines, allergies, vaccinations, conditions, family history, menstrual cycle details, food, drink and supplements, mood and stress answers, movement videos, CT scans, and brain, muscle, breathing and pulse recordings. If you choose the face scan, we also keep a face template. We also keep health notes and the results we work out. We only have what you, your coach or your connected apps add. You can leave optional questions blank.
+What we collect: your workouts, sleep, heart rate, weight, height, body fat, sex, month and year of birth, soreness, injuries, operations, blood tests, heart (ECG) and bone density results, doctor's letters, medicines, allergies, vaccinations, conditions, family history, menstrual cycle details, food, drink and supplements, mood and stress answers, movement videos, CT scans, and brain, muscle, breathing and pulse recordings. If you choose the face scan, we also keep a face template. We also keep health notes and the results we work out. We only have what you, your coach or your connected apps add. You can leave optional questions blank.
 
 Why: to show your results, compare them with your earlier ones, and help your coach plan your training. The face template is only for checking that it is you.
 
