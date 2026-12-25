@@ -49,7 +49,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy
-from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir,
+from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, pin_lock,
                lifts as lift_mod, mapping, mindmonitor, pages, sorter, vault)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
@@ -258,6 +258,10 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS athlete_faces (
           athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), template TEXT NOT NULL, scans INTEGER NOT NULL,
           consent_at TEXT NOT NULL, created_at TEXT NOT NULL, last_match_at TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_pins (
+          athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), pin TEXT NOT NULL, created_at TEXT NOT NULL, last_match_at TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_verify_choices (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), at TEXT NOT NULL, choice TEXT NOT NULL, consent TEXT);
         CREATE TABLE IF NOT EXISTS athlete_face_sessions (
           sid_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), created_at TEXT NOT NULL,
           expires_at TEXT NOT NULL, ended_at TEXT, ended_how TEXT);
@@ -879,7 +883,7 @@ def install(app, router, ctx):
                 "SELECT COALESCE(import_batch, substr(imported_at,1,16)) b, MIN(imported_at) m FROM athlete_inbox "
                 "WHERE athlete_id=? AND imported_at IS NOT NULL AND kind='file' GROUP BY b ORDER BY m", (aid,))]
 
-    def drop_form(r, token, face=False, lift_error='', lift_done=''):
+    def drop_form(r, token, face='', lift_error='', lift_done=''):
         since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
         with database() as db:
             sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
@@ -911,6 +915,16 @@ def install(app, router, ctx):
         row = db.execute('SELECT * FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone()
         return dict(row) if row and (row['last_match_at'] or row['created_at']) >= face_cutoff() else None
 
+    def verify_way(db, aid):
+        """How this athlete opens their page: 'face', 'pin', or None when they have not chosen yet."""
+        if face_template(db, aid):
+            return 'face'
+        return 'pin' if db.execute('SELECT 1 FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone() else None
+
+    def verify_note(db, aid, choice, consent=None):
+        """Proof of what the athlete chose and agreed to, kept with the athlete."""
+        db.execute('INSERT INTO athlete_verify_choices VALUES(?,?,?,?,?)', (str(uuid4()), aid, ctx.now(), choice, json.dumps(consent) if consent else None))
+
     def face_cutoff():
         return (utc() - dt.timedelta(days=face_lock.keep_days())).isoformat()
 
@@ -937,10 +951,7 @@ def install(app, router, ctx):
         return dict(row) if row else None
 
     def face_gate(request, r, token):
-        """None when the athlete may use their Atlas: the lock is off, or they scanned their face in this browser."""
-        with database() as db:
-            if age_gate.face_refused(db, r['athlete_id']):          # under 18 and the parent said no to the face scan
-                return None
+        """None when the athlete may use their Atlas: the lock is off, or they scanned their face or typed their PIN in this browser."""
         if not face_lock.enabled() or face_session(request, token, r['athlete_id']):
             return None
         return 'locked'
@@ -998,13 +1009,14 @@ def install(app, router, ctx):
                            "WHERE d.athlete_id=? AND d.email IS NOT NULL AND d.email<>'' ORDER BY d.created_at DESC LIMIT 1", (aid,)).fetchone()
         if not r:
             return
-        what = {'face_enrolled': 'set up just now', 'face_reset': 'reset by your coach just now',
-                'face_expired': 'deleted by itself because it was not used for 12 months'}.get(kind)
+        what = {'face_enrolled': ('face scan', 'set up just now'), 'face_reset': ('face scan', 'reset by your coach just now'),
+                'face_expired': ('face scan', 'deleted by itself because it was not used for 12 months'),
+                'pin_set': ('PIN', 'set just now'), 'pin_reset': ('PIN', 'reset by your coach just now')}.get(kind)
         if not what:                     # age and parent events are recorded, not emailed as a face-scan notice
             return
 
         def run():
-            res = mailer.send(mailer.compose_security(r['email'], r['name'] or '', what))
+            res = mailer.send(mailer.compose_security(r['email'], r['name'] or '', *what))
             if res.get('sent'):
                 with LOCK, database() as db:
                     db.execute('UPDATE security_events SET emailed=1 WHERE id=?', (eid,))
@@ -1034,10 +1046,11 @@ def install(app, router, ctx):
             face_try(aid, False, 'enrol')
             raise HTTPException(422, 'The scans do not look like the same face. Hold still, face the camera, and start again.')
         with LOCK, database() as db:
-            if face_template(db, aid):
-                raise HTTPException(409, 'A face scan is already set up for this Atlas. Ask your coach to reset it to set it up again.')
+            if verify_way(db, aid):
+                raise HTTPException(409, 'A face scan or PIN is already set up for this Atlas. Ask your coach to reset it to choose again.')
             db.execute('INSERT INTO athlete_faces VALUES(?,?,?,?,?,NULL)',
                        (aid, vault.seal({'scans': ds}, f'face:{aid}'), len(ds), ctx.now(), ctx.now()))
+            verify_note(db, aid, 'face', {'version': drop_page.FACE_CONSENT_VERSION, 'text': drop_page.FACE_CONSENT, 'kept': drop_page.face_facts()})
         face_try(aid, True, 'enrol')
         security_event(aid, 'face_enrolled', client_ip(request))
         return face_open_session(JSONResponse({'ok': True}, status_code=201), request, token, aid)
@@ -1068,42 +1081,129 @@ def install(app, router, ctx):
 
     @app.post('/drop/{token}/face/forget', include_in_schema=False)
     def face_forget(token: str, request: Request):
-        """The athlete withdraws consent: the template and every session go; the next visit asks to set it up again."""
+        """The athlete withdraws consent: the template and every session go; the next visit asks to choose again, face scan or PIN."""
         r = drop_or_410(token)
         aid = r['athlete_id']
         if not face_session(request, token, aid):
             raise HTTPException(401, 'Open your Atlas with your face scan first.')
         resp = face_end(request, token, aid, 'deleted')
         with LOCK, database() as db:
-            db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,))
+            if db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,)).rowcount:
+                verify_note(db, aid, 'face_withdrawn')
             db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'deleted', aid))
+        return resp
+
+    # ---- the PIN, for athletes who do not want a face scan (owner 2026-12-25). See pin_lock.py. Same sessions, same page.
+    def verify_page(r, token, error='', code=200):
+        """Choose a face scan or a PIN, or open the page with the one that was chosen."""
+        with database() as db:
+            way, face_ok = verify_way(db, r['athlete_id']), age_gate.face_allowed(db, r['athlete_id'])
+        html = (drop_page.face_page(r['athlete_name'], token) if way == 'face' else drop_page.pin_page(r['athlete_name'], token, error)
+                if way == 'pin' else drop_page.choose_page(r['athlete_name'], token, face_ok, error))
+        return HTMLResponse(html, status_code=code, headers=FACE_HEADERS)
+
+    async def pin_form(token, request):
+        if not face_lock.enabled():
+            raise HTTPException(404, 'Not found.')
+        return drop_or_410(token), await request.form(max_files=0, max_fields=4)
+
+    def pin_opened(request, token, aid):
+        return face_open_session(RedirectResponse(f'/drop/{token}', status_code=303), request, token, aid)
+
+    def pin_save(r, token, form, request):
+        aid = r['athlete_id']
+        try:
+            pin = pin_lock.clean(form.get('pin'), form.get('again'))
+        except ValueError as exc:
+            return verify_page(r, token, str(exc), 422)
+        face_expire()
+        sealed = vault.seal(pin_lock.make(pin), f'pin:{aid}')
+        with LOCK, database() as db:
+            taken = verify_way(db, aid)
+            if not taken:
+                db.execute('INSERT INTO athlete_pins VALUES(?,?,?,NULL)', (aid, sealed, ctx.now()))
+                verify_note(db, aid, 'pin')
+        if taken:
+            return verify_page(r, token, '', 409)
+        security_event(aid, 'pin_set', client_ip(request))
+        return pin_opened(request, token, aid)
+
+    def pin_check(r, token, form, request):
+        aid, now, tid = r['athlete_id'], utc(), str(uuid4())
+        with LOCK, database() as db:                 # the try is counted before the PIN is checked: parallel guesses count too
+            row = db.execute('SELECT pin FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone()
+            wrong = [db.execute("SELECT COUNT(*) FROM athlete_face_tries WHERE athlete_id=? AND what='pin' AND ok=0 AND at>?",
+                                (aid, (now - ago).isoformat())).fetchone()[0] for ago in (dt.timedelta(minutes=15), dt.timedelta(hours=24))]
+            wait = wrong[0] >= pin_lock.TRIES_SHORT or wrong[1] >= pin_lock.TRIES_DAY
+            if row and not wait:
+                db.execute('INSERT INTO athlete_face_tries VALUES(?,?,?,0,?)', (tid, aid, ctx.now(), 'pin'))
+        if row is None:
+            return verify_page(r, token, '', 409)
+        if wait:
+            return verify_page(r, token, 'Too many wrong PINs. ' + ('Wait until tomorrow' if wrong[1] >= pin_lock.TRIES_DAY else 'Wait 15 minutes')
+                               + ', or ask your coach to reset it.', 429)
+        if not pin_lock.matches(vault.open_(row['pin'], f'pin:{aid}'), form.get('pin')):
+            return verify_page(r, token, 'That PIN is not right. Try again.', 403)
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_face_tries SET ok=1 WHERE id=?', (tid,))
+            db.execute('UPDATE athlete_pins SET last_match_at=? WHERE athlete_id=?', (ctx.now(), aid))
+        return pin_opened(request, token, aid)
+
+    @app.post('/drop/{token}/pin/set', include_in_schema=False)
+    async def pin_set(token: str, request: Request):
+        r, form = await pin_form(token, request)
+        return await run_in_threadpool(pin_save, r, token, form, request)
+
+    @app.post('/drop/{token}/pin/open', include_in_schema=False)
+    async def pin_open(token: str, request: Request):
+        r, form = await pin_form(token, request)
+        return await run_in_threadpool(pin_check, r, token, form, request)
+
+    @app.post('/drop/{token}/pin/{what}', include_in_schema=False)
+    def pin_leave(token: str, what: Literal['logout', 'change'], request: Request):
+        """Log out, or delete the PIN and choose again. Only from an open page."""
+        r = drop_or_410(token)
+        aid = r['athlete_id']
+        if not face_session(request, token, aid):
+            return RedirectResponse(f'/drop/{token}', status_code=303)
+        face_end(request, token, aid, 'pin' if what == 'logout' else 'deleted')
+        if what == 'change':
+            with LOCK, database() as db:
+                db.execute('DELETE FROM athlete_pins WHERE athlete_id=?', (aid,))
+                db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'deleted', aid))
+        resp = RedirectResponse(f'/drop/{token}', status_code=303)
+        resp.delete_cookie(FACE_COOKIE, path=f'/drop/{token}')
         return resp
 
     @router.get('/athletes/{aid}/face-scan')
     def face_state(aid: str):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
-            row = face_template(db, aid)
+            row, way = face_template(db, aid), verify_way(db, aid)
+            pin = db.execute('SELECT created_at, last_match_at FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone()
             live = db.execute('SELECT COUNT(*) FROM athlete_face_sessions WHERE athlete_id=? AND ended_at IS NULL AND expires_at>?',
                               (aid, ctx.now())).fetchone()[0]
-        return {'lock_on': face_lock.enabled(), 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
-                'last_match_at': row['last_match_at'] if row else None, 'open_sessions': live}
+        used = row or pin
+        return {'lock_on': face_lock.enabled(), 'way': way, 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
+                'pin_at': pin['created_at'] if pin else None, 'last_match_at': used['last_match_at'] if used else None, 'open_sessions': live}
 
     @router.delete('/athletes/{aid}/face-scan')
     def face_reset(aid: str):
-        """The coach resets an athlete's face scan (new phone, scans that no longer match): the next visit sets it up again."""
+        """The coach resets an athlete's face scan or PIN (new phone, scans that no longer match, forgotten PIN): the next visit
+        asks to choose again."""
         with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
             n = db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,)).rowcount
+            p = db.execute('DELETE FROM athlete_pins WHERE athlete_id=?', (aid,)).rowcount
             db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'reset', aid))
             db.execute('DELETE FROM athlete_face_tries WHERE athlete_id=?', (aid,))
-        if n:
-            security_event(aid, 'face_reset')
-        return {'reset': bool(n)}
+        if n or p:
+            security_event(aid, 'face_reset' if n else 'pin_reset')
+        return {'reset': bool(n or p)}
 
     # ---- age and a parent's written agreement (owner 2026-12-24 and 25, age_gate.py)
     AGE_PAGE = re.compile(r'^/(drop|checkin|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
-    AGE_FREE = ('/age', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget')
+    AGE_FREE = ('/age', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget', '/pin/open', '/pin/logout', '/pin/change')
 
     def page_athlete(kind, token):
         if kind == 'drop':
@@ -1130,9 +1230,9 @@ def install(app, router, ctx):
         with database() as db:
             if age_gate.is_open(db, aid):
                 return None
-            locked = kind == 'drop' and face_lock.enabled() and face_template(db, aid) is not None
+            locked = kind == 'drop' and face_lock.enabled() and verify_way(db, aid) is not None
         if locked and not face_session(request, token, aid):
-            return None                              # set up before the age question existed: the face scan comes first, as on every visit
+            return None                              # set up before the age question existed: the face scan or PIN comes first, as on every visit
         return age_view(aid, f'/{kind}/{token}', code=200 if request.method == 'GET' and not rest else 403)
 
     @app.middleware('http')
@@ -1150,9 +1250,9 @@ def install(app, router, ctx):
             raise HTTPException(404, 'Not found.')
         if kind == 'drop' and face_lock.enabled():
             with database() as db:
-                known = face_template(db, aid) is not None
+                known = verify_way(db, aid) is not None
             if known and not face_session(request, token, aid):
-                raise HTTPException(401, 'Open your Atlas with your face scan first.')
+                raise HTTPException(401, 'Open your Atlas with your face scan or PIN first.')
         return aid
 
     @app.post('/{kind}/{token}/age', include_in_schema=False)
@@ -1255,12 +1355,10 @@ def install(app, router, ctx):
         if r is None:
             return page(drop_page.gone(), 410)
         if face_gate(request, r, token):
-            with database() as db:
-                set_up = face_template(db, r['athlete_id']) is not None
-            return HTMLResponse(drop_page.face_page(r['athlete_name'], token, 'unlock' if set_up else 'enrol'), headers=FACE_HEADERS)
-        with database() as db:                       # the parent said no to the face scan: nothing to log out of
-            scanned = face_lock.enabled() and not age_gate.face_refused(db, r['athlete_id'])
-        return HTMLResponse(drop_form(r, token, face=scanned), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
+            return verify_page(r, token)
+        with database() as db:
+            way = verify_way(db, r['athlete_id']) if face_lock.enabled() else ''
+        return HTMLResponse(drop_form(r, token, face=way or ''), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
 
     @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
     def drop_manifest(token: str):

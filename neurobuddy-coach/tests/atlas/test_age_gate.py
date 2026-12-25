@@ -209,11 +209,17 @@ def test_face_scan_needs_the_parents_own_yes(kid, monkeypatch):
     assert c.post(f'{drop}/face/enrol', json=ENROL).status_code == 403
     c.post(f'{drop}/age', data=born(15))
     assert c.post(f'{drop}/face/enrol', json=ENROL).status_code == 403
-    paper(c, aid)                                                  # yes to the app, no to the face scan
-    assert 'My athlete folder' in c.get(drop).text and c.post(f'{drop}/face/enrol', json=ENROL).status_code == 403
-    assert 'Opened with your face scan' not in c.get(drop).text and 'Face scan:' not in c.get(drop).text
+    pin = {'pin': '482915', 'again': '482915'}
+    assert c.post(f'{drop}/pin/set', data=pin).status_code == 403
+    paper(c, aid)                                                           # yes to the app, no to the face scan: a PIN is the only way
+    page = c.get(drop).text
+    assert 'Choose a PIN to open your page' in page and 'Use a face scan' not in page and 'My athlete folder' not in page
+    assert c.post(f'{drop}/face/enrol', json=ENROL).status_code == 403
+    page = c.post(f'{drop}/pin/set', data=pin).text
+    assert 'My athlete folder' in page and 'Opened with your face scan' not in page and 'Face scan:' not in page
     paper(c, aid, face=True)
-    assert 'Set up your face scan' in c.get(drop).text and c.post(f'{drop}/face/enrol', json=ENROL).status_code == 201
+    c.post(f'{drop}/pin/change')
+    assert 'Use a face scan' in c.get(drop).text and c.post(f'{drop}/face/enrol', json=ENROL).status_code == 201
     assert 'My athlete folder' in c.get(drop).text
     taken_back(c, aid)
     with con() as db:

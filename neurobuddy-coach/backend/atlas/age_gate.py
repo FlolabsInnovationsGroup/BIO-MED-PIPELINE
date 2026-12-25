@@ -108,12 +108,6 @@ def face_allowed(db, aid) -> bool:
     return status_of(r) == 'adult' or (status_of(r) == 'agreed' and bool(r['face_ok']))
 
 
-def face_refused(db, aid) -> bool:
-    """The parent agreed to the app but not to the face scan: the page opens with the link alone. Only in this one case."""
-    r = row_of(db, aid)
-    return enabled() and status_of(r) == 'agreed' and not r['face_ok']
-
-
 # ---------------------------------------------------------------- answers
 def clean_birth(month: str, year: str) -> str:
     m, y = str(month or '').strip(), str(year or '').strip()

@@ -1638,7 +1638,7 @@ def install(app, base):
 
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
-    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_pins', 'athlete_verify_choices', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
                       'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 

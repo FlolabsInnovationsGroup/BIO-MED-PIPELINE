@@ -2935,7 +2935,7 @@
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
         chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
-                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Go to the summary', value: 'done'}]});
+                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
@@ -2949,17 +2949,18 @@
       if (await openAtlasView(aid, name) === 'import') { await importAll(aid); return 'done'; }
     }
   }
-  // Owner 2026-12-10: the athlete opens and closes their Atlas with a face scan. The coach sees whether it is set up and
-  // can reset it (new phone, scans that no longer match); the next visit sets it up again, with the athlete's consent.
+  // Owner 2026-12-10 and 2026-12-25: the athlete opens their Atlas with a face scan (their own consent) or a PIN, their choice.
+  // The coach sees which one is set up and can reset it (new phone, scans that no longer match, forgotten PIN); then they choose again.
   async function faceStep(aid, name) {
     const f = await api(`/v3/athletes/${aid}/face-scan`);
-    if (!f.lock_on) { say('bot', 'The face scan lock is switched off on this server: athletes open their Atlas with the link alone.'); return; }
-    const v = await ask({text: f.set_up ? `${name} set up the face scan on ${f.consent_at.slice(0, 10)}${f.last_match_at ? `; last scan that matched: ${f.last_match_at.slice(0, 16).replace('T', ' ')} UTC` : ''}. ${f.open_sessions ? `${name}'s Atlas is open on ${f.open_sessions} device(s) now.` : `${name}'s Atlas is locked now.`} Reset it if ${name} has a new phone or the scan no longer works: the next time ${name} opens the link, they set up a new face scan.`
-      : `${name} has not set up the face scan yet. It is asked the first time ${name} opens their link (with their consent).`,
-      chips: [...(f.set_up ? [{label: 'Reset the face scan', value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
+    if (!f.lock_on) { say('bot', 'The face scan and PIN lock is switched off on this server: athletes open their Atlas with the link alone.'); return; }
+    const what = f.way === 'pin' ? 'PIN' : 'face scan';
+    const v = await ask({text: f.way ? `${name} opens their Atlas with a ${what}, set up on ${(f.consent_at || f.pin_at).slice(0, 10)}${f.last_match_at ? `; last used: ${f.last_match_at.slice(0, 16).replace('T', ' ')} UTC` : ''}. ${f.open_sessions ? `${name}'s Atlas is open on ${f.open_sessions} device(s) now.` : `${name}'s Atlas is locked now.`} Reset it if it no longer works or ${name} wants the other way: the next time ${name} opens the link, they choose again.`
+      : `${name} has not chosen yet. The first time ${name} opens their link they choose a PIN or a face scan. The face scan needs their consent, and nobody has to use it.`,
+      chips: [...(f.way ? [{label: `Reset the ${what}`, value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
     if (v !== 'reset') return;
     await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
-    say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
+    say('bot', `Reset. ${name}'s ${what} is deleted and their Atlas is locked; ${name} chooses a PIN or a face scan the next time they open their link.`);
   }
   // Age, and under 18 the company's case by case decision with a parent's written agreement (owner 2026-12-24 and 25). The
   // athlete answers on their own page. Recorded here: the direct conversation with the parent, the signed paper and its choices, or a no.
@@ -3008,7 +3009,7 @@
       const face = await ask({text: 'Did they say yes to the face scan? If the paper does not say, choose No.', chips: yesNo});
       if (!face) return;
       const r = await saveAgreement(aid, {received: true, company_agreed: true, company_has_paper: true, talked_with, talked_by, talked_on, parent_name: who, relation, signed_on, birth_month, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
-      say('bot', r.error ? `Not saved. ${r.error}` : `Recorded. ${name}'s page is open now. AI: ${ai}. Face scan: ${face}. The paper itself stays with the company, not in the app.`);
+      say('bot', r.error ? `Not saved. ${r.error}` : `Recorded. ${name}'s page is open now. AI: ${ai}. Face scan: ${face}${face === 'no' ? ` (${name} uses a PIN)` : ''}. The paper itself stays with the company, not in the app.`);
     }
   }
   const saveAgreement = (aid, body) => api(`/v3/athletes/${aid}/age/agreement`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});

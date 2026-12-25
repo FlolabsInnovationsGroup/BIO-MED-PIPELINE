@@ -77,6 +77,6 @@ async function run() {
 $('face-go')?.addEventListener('click', run);
 $('face-out')?.addEventListener('click', () => { $('face-panel').hidden = false; $('face-out').disabled = true; $('face-panel').scrollIntoView({behavior: 'smooth'}); run(); });
 $('face-forget')?.addEventListener('click', async () => {
-  if (!confirm('Delete your face scan? You will be logged out, and the next time you open your Atlas you set up a new face scan.')) return;
+  if (!confirm('Delete your face scan? You will be logged out, and then you choose again: a PIN or a new face scan.')) return;
   try { await send('/face/forget', {}); location.replace(base); } catch (e) { say(e.message, 'err'); }
 });

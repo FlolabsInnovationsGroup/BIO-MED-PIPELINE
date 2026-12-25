@@ -235,7 +235,7 @@ def _notice(ai_off: bool) -> str:
             f'can disconnect at any time.</p>{privacy.policy_html()}</div>')
 
 
-def privacy_card(token: str, state: dict, face: bool) -> str:
+def privacy_card(token: str, state: dict, face: str) -> str:
     """The athlete's own choices: AI on or off for them, the face scan, the policy (2026-12-24)."""
     off = state.get('ai_off')
     if off:
@@ -247,8 +247,11 @@ def privacy_card(token: str, state: dict, face: bool) -> str:
         text = f'<b>AI is on for you.</b> {escape(privacy.ai_text())}'
         text = text.replace(' You can leave yourself out of AI on your athlete page, under Your privacy choices.', '')
         button, value = 'Leave me out of AI', 'off'
-    scan = ('<p class="small"><b>Face scan:</b> it is deleted by itself after 12 months without use. To delete it now, press '
-            '"Log out" at the top of this page, then "Delete my face scan and log out".</p>') if face else ''
+    scan = {'face': '<p class="small"><b>Face scan:</b> it is used only to check that it is you. It is deleted by itself after 12 months '
+                    'without use. To delete it now or use a PIN instead, press "Log out" at the top of this page, then "Delete my face scan '
+                    'and log out".</p>',
+            'pin': '<p class="small"><b>PIN:</b> you open this page with a PIN, so no face scan is kept. To choose again, press "Delete my PIN '
+                   'and choose again" at the top of this page.</p>'}.get(face, '')
     switch = (f'<form method="post" action="/drop/{escape(token)}/privacy"><input type="hidden" name="ai" value="{value}">'
               f'<button type="submit">{button}</button></form>') if not state.get('parent_decides') else (
         '<p class="small">While you are under 18 this can only change with a newer agreement signed by them.</p>')
@@ -302,7 +305,7 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
+         face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
          privacy_state: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
@@ -354,7 +357,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                           f'{" <span class=req>asked by your coach</span>" if req else ""}'
                           f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}{_shelf_platforms(sh)}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
-{face_bar(token) if face else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+{face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
 {_messages(messages or [], token_for_msg)}
@@ -490,6 +493,9 @@ padding:12px 18px;background:#2f5bd3;color:#fff;cursor:pointer}.face button[disa
 .facebar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#eef6f1;border:1px solid #b8e3c9;
 border-radius:12px;padding:8px 12px;margin:0 0 12px;font-size:.9rem}.facebar button{font:inherit;font-weight:700;border:0;border-radius:10px;
 padding:8px 12px;background:#2f5bd3;color:#fff;cursor:pointer}.facebar .link{background:none;color:#2f5bd3;text-decoration:underline;padding:0;font-weight:500}
+.face.way{border:1px solid #c9d2e0;border-radius:14px;padding:14px 16px;margin:14px auto;text-align:left}.face.way h2{margin:0 0 6px}
+.face.pin label{display:block;font-weight:600;margin:10px 0}.face.pin input{display:block;font:inherit;font-size:1.2rem;letter-spacing:.3em;
+width:9em;padding:9px 11px;border:1px solid #b9c3cf;border-radius:9px;margin-top:4px;background:#fff}.facebar form{display:inline}
 .facepanel{margin:0 0 12px}.facepanel[hidden]{display:none}
 """
 
@@ -502,28 +508,66 @@ def _face_widget(token: str, mode: str, button: str) -> str:
             '<script type="module" src="/v2/face-lock.js"></script>')
 
 
-def face_page(athlete_name: str, token: str, mode: str) -> str:
-    """mode 'enrol' (first visit: consent, then 3 scans) or 'unlock'."""
+FACE_CONSENT_VERSION = 'atlas-face-consent/2'
+FACE_CONSENT = ('I agree that the app keeps and uses my face template for one purpose: checking that it is me when I open or close my page.')
+
+
+def face_facts() -> list[str]:
+    """What the athlete reads before they agree to the face scan."""
+    return ['Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.',
+            'The template is used only to check that it is you when you open or close this page. It is not used to find or recognise you anywhere '
+            'else, not shown to your coach, not sent to the AI and not used to train anything. It is kept encrypted.',
+            'Your face template is biometric data. You can take your consent back at any time: open your page and delete the face scan, then use '
+            'a PIN. Your coach can also reset it. It is deleted with your page, and by itself after 12 months without use.',
+            'Limit: a good photo or video of you might pass the scan. Keep your link private.']
+
+
+def _hi(athlete_name: str) -> str:
     first = _first(athlete_name)
-    if mode == 'enrol':
-        body = f"""<h1>Set up your face scan</h1>
-<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Your Atlas opens with a scan of your face, and you scan again to log out.
-Only {escape(first or 'the athlete')} should do this, on your own phone or computer.</p>
-<div class="face"><div class="consent"><b>What is kept</b><ul class="small">
-<li>Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.</li>
-<li>The Atlas keeps your template encrypted and uses it only to open and close your Atlas. It is not shown to your coach and not sent to the AI.</li>
-<li>Your face template is biometric data. You can delete it at any time (Delete my face scan, after you log in), and your coach can reset it.
-It is deleted with your Atlas, and by itself after 12 months without use.</li>
-<li>{escape(privacy.who_text())} <a href="{privacy.POLICY_URL}" target="_blank" rel="noopener noreferrer">Privacy policy</a>.</li>
-<li>Limit: a good photo or video of you might pass the scan. Keep your link private.</li></ul>
-<label><input type="checkbox" id="face-consent"> I agree that the Atlas keeps my face template for opening and closing my Atlas.</label></div></div>
-{_face_widget(token, 'enrol', 'Start the face scan')}"""
-        return _face_doc('Set up your face scan', body)
-    body = f"""<h1>Scan your face to open your Atlas</h1>
-<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Look at the camera in good light, without sunglasses or a mask.</p>
+    return f'Hi {escape(first)}. ' if first else ''
+
+
+def _pin_error(error: str) -> str:
+    return f'<p class="status err" role="alert">{escape(error)}</p>' if error else ''
+
+
+def choose_page(athlete_name: str, token: str, face_ok: bool, error: str = '') -> str:
+    """First visit: a PIN or a face scan, the athlete's own choice (owner 2026-12-25). face_ok False: under 18 and no yes from the parent."""
+    who = escape(_first(athlete_name) or 'the athlete')
+    pin = f"""<section class="face way pin" id="pin"><h2>Use a PIN</h2>{_pin_error(error)}
+<form method="post" action="/drop/{escape(token)}/pin/set">
+<label>Choose 6 digits<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="new-password" required></label>
+<label>Type them again<input type="password" name="again" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="new-password" required></label>
+<button type="submit">Use this PIN</button></form>
+<p class="small">No camera and no face data. If you forget the PIN, your coach can reset it.</p></section>"""
+    other = (f'<p class="small">{escape(privacy.who_text())} <a href="{privacy.POLICY_URL}" target="_blank" rel="noopener noreferrer">Privacy policy</a>. '
+             f'Need another way to show that it is you? Ask your coach or write to {escape(privacy.CONTACT)}.</p>')
+    if not face_ok:
+        return _face_doc('Choose a PIN', f"""<h1>Choose a PIN to open your page</h1><p class="intro">{_hi(athlete_name)}Only {who} should do this.</p>{pin}{other}""")
+    facts = ''.join(f'<li>{escape(x)}</li>' for x in face_facts())
+    return _face_doc('Choose how you open your page', f"""<h1>Choose how you open your page</h1>
+<p class="intro">{_hi(athlete_name)}Pick one way to show that it is you. Both open the same page with everything in it, and you can change it later.
+You do not have to use the face scan. Only {who} should do this.</p>
+{pin}
+<section class="face way"><h2>Use a face scan</h2><div class="consent"><b>Before you agree</b><ul class="small">{facts}</ul>
+<label><input type="checkbox" id="face-consent"> {escape(FACE_CONSENT)}</label></div>
+{_face_widget(token, 'enrol', 'Start the face scan')}</section>{other}""")
+
+
+def pin_page(athlete_name: str, token: str, error: str = '') -> str:
+    return _face_doc('Open your page', f"""<h1>Type your PIN to open your page</h1><p class="intro">{_hi(athlete_name)}</p>
+<section class="face way pin">{_pin_error(error)}<form method="post" action="/drop/{escape(token)}/pin/open">
+<label>Your PIN<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="current-password" required autofocus></label>
+<button type="submit">Open</button></form><p class="small">Forgot it? Ask your coach to reset it. Then you choose again.</p></section>""")
+
+
+def face_page(athlete_name: str, token: str) -> str:
+    """Every later visit of an athlete who chose the face scan."""
+    return _face_doc('Open your Atlas', f"""<h1>Scan your face to open your Atlas</h1>
+<p class="intro">{_hi(athlete_name)}Look at the camera in good light, without sunglasses or a mask.</p>
 {_face_widget(token, 'unlock', 'Scan my face')}
-<p class="small">The scan runs on this device: no picture is sent. Not working? Ask your coach to reset your face scan.</p>"""
-    return _face_doc('Open your Atlas', body)
+<p class="small">The scan runs on this device: no picture is sent. Not working, or do you want a PIN instead? Ask your coach to reset your face scan.
+Then you choose again.</p>""")
 
 
 def _face_doc(title: str, body: str) -> str:
@@ -534,9 +578,16 @@ def face_bar(token: str) -> str:
     return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your face scan.</span>
 <span><button type="button" id="face-out">Log out (scan your face)</button></span></div>
 <div class="facepanel" id="face-panel" hidden>{_face_widget(token, 'logout', 'Scan my face to log out')}
-<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button></p></div>"""
+<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button><br>Then you can choose a PIN instead.</p></div>"""
+
+
+def pin_bar(token: str) -> str:
+    act = f'/drop/{escape(token)}/pin'
+    return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your PIN.</span>
+<span><form method="post" action="{act}/change"><button type="submit" class="link">Delete my PIN and choose again</button></form>
+<form method="post" action="{act}/logout"><button type="submit">Log out</button></form></span></div>"""
 
 
 def face_needed(token: str) -> str:
-    return _page('Scan your face first', f'<h1>Scan your face first</h1><p class="intro">Your Atlas is locked. '
-                 f'<a href="/drop/{escape(token)}">Open it with your face scan</a>, then send your file again.</p>')
+    return _page('Open your page first', f'<h1>Open your page first</h1><p class="intro">Your page is locked. '
+                 f'<a href="/drop/{escape(token)}">Open it with your face scan or PIN</a>, then send your file again.</p>')
