@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from typing import Literal
 from xml.etree import ElementTree as ET
 from email.message import EmailMessage
 from uuid import uuid4
@@ -160,11 +161,17 @@ class LiftBody(BaseModel):
 
 
 class ParentAgreementBody(BaseModel):
-    received: bool                                   # False: the parent did not agree, or took the agreement back
-    parent_name: str = Field(default='', max_length=200)
+    received: bool                                   # False: a no, or the agreement was taken back
+    refused_by: Literal['parent', 'company'] = 'parent'
+    company_agreed: bool = False                     # case by case: the company decided yes for this athlete
+    company_has_paper: bool = False
+    talked_with: str = Field(default='', max_length=200)    # the direct conversation with the parent
+    talked_by: str = Field(default='', max_length=200)
+    talked_on: str = Field(default='', max_length=10)
+    parent_name: str = Field(default='', max_length=200)    # who signed
     relation: str = Field(default='', max_length=20)
     signed_on: str = Field(default='', max_length=10)
-    company_has_paper: bool = False
+    birth_month: str = Field(default='', max_length=7)      # only for a child under 13, from the paper
     ai: bool = False
     face: bool = False
 
@@ -1171,32 +1178,34 @@ def install(app, router, ctx):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
             r = age_gate.row_of(db, aid)
-        out = {'check_on': age_gate.enabled(), 'status': age_gate.status_of(r), 'min_age': age_gate.min_age()}
+        out = {'check_on': age_gate.enabled(), 'status': age_gate.status_of(r)}
         if r:
-            out |= {k: r[k] for k in ('answered_at', 'parent_name', 'relation', 'signed_on', 'decided_at')}
-            out['face_ok'] = bool(r['face_ok'])
+            out |= {k: r[k] for k in ('answered_at', 'talked_with', 'talked_by', 'talked_on', 'parent_name', 'relation', 'signed_on',
+                                      'refused_by', 'decided_at')}
+            out |= {'face_ok': bool(r['face_ok']), 'under_13': bool(r['under_13']), 'birth_known': bool(r['birth_month']),
+                    'age': age_gate.age_from(r['birth_month']) if r['birth_month'] else None}
         return out
 
     @router.put('/athletes/{aid}/age/agreement')
     def age_agreement(aid: str, body: ParentAgreementBody):
-        """Records that the company has the paper a parent or legal guardian signed, with the choices on it, or that it was taken back."""
+        """Records that the company talked with a parent, decided yes and has the signed paper with its choices; or a no."""
         with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
             if not age_gate.is_minor(db, aid):
                 raise HTTPException(409, 'No parent\'s agreement can be recorded: this athlete has not given an age under 18.')
             if body.received:
-                if not body.company_has_paper:
-                    raise HTTPException(422, f'First send the signed agreement to {privacy.COMPANY}. It counts once they have it.')
+                if not (body.company_agreed and body.company_has_paper):
+                    raise HTTPException(422, f'First {privacy.COMPANY} has to talk with the parent, decide yes and have the signed agreement.')
                 try:
-                    signed = age_gate.clean_agreement(body.parent_name, body.relation, body.signed_on)
+                    agreement = age_gate.clean_agreement(age_gate.row_of(db, aid), body.model_dump())
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from exc
-                age_gate.record(db, aid, *signed, body.ai, body.face, ctx.now())
+                age_gate.record(db, aid, agreement, body.ai, body.face, ctx.now())
             else:
-                age_gate.withdraw(db, aid, ctx.now())
+                age_gate.refuse(db, aid, body.refused_by, ctx.now())
             if not (body.received and body.face):
                 drop_face(db, aid)
-        security_event(aid, 'parent_agreed' if body.received else 'parent_declined')
+        security_event(aid, 'parent_agreed' if body.received else f'{body.refused_by}_declined')
         return age_state(aid)
 
     @router.delete('/athletes/{aid}/age')

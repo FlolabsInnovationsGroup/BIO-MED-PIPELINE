@@ -1,18 +1,21 @@
-"""Age question and a parent's written agreement (owner 2026-12-24: "Athletes are over 18, under 18 needs parent
-agreement"; 2026-12-25: "its not in the app, its a written agreement", "the company will be provided it").
+"""Age question, and under 18 a decision by the company with a parent's written agreement. The owner's words: "Athletes are
+over 18, under 18 needs parent agreement" (2026-12-24); "its not in the app, its a written agreement", "the company will be
+provided it", "make the mimium age case by case, with direct conversation with the parents reuired" (2026-12-25).
 
 - The athlete's page asks the month and year of birth before anything else, in neutral words (it does not say which
-  answer opens the page). 18 or over: the page opens. Under 18: the page stays closed until it is recorded that
-  the company has the signed agreement of a parent or legal guardian. Under the minimum age (ATLAS_MIN_AGE, 13): the page stays
-  closed and the birth month is not kept.
+  answer opens the page). 18 or over: the page opens. Under 18 there is no fixed minimum age: the company decides case by
+  case. The page stays closed until it is recorded that the company talked directly with a parent or legal guardian,
+  decided yes, and has their signed agreement.
 - Until then the athlete is held: no files, forms, check-ins, connected apps, face scan or AI, and the coach cannot add
-  new sessions for them. Whoever records it copies the parent's choices about AI and the face scan from the paper, and
-  also records it when a parent takes the agreement back.
-- The company keeps the paper itself, outside the app. The app keeps who signed, the date on the paper, the choices and when they
-  were recorded.
+  new sessions for them. Whoever records it copies the parent's choices about AI and the face scan from the paper. A no,
+  from the parent or the company, and an agreement taken back are recorded in the same place.
+- A child who answers under 13 (US children's privacy rules): only that fact is kept, not the birth month. The birth month
+  then comes from the signed paper.
+- The company keeps the paper itself, outside the app.
 
-Limits, said plainly: the birth date is what the athlete types, and the app cannot check the signature. The app has no
-logins, so it cannot tell company staff from coaches: anyone who can open the coach side can record an agreement. An athlete who has never opened a page has not been asked; the coach sees that.
+Limits, said plainly: the birth date is what the athlete types, and the app cannot check the signature or the conversation.
+The app has no logins, so it cannot tell company staff from coaches: anyone who can open the coach side can record an
+agreement. An athlete who has never opened a page has not been asked; the coach sees that.
 ATLAS_AGE_CHECK=0 switches the check off.
 """
 from __future__ import annotations
@@ -26,29 +29,24 @@ from html import escape
 from . import privacy
 
 ADULT = 18
-CONSENT_VERSION = 'atlas-parent-paper/1'
+CHILD = 13                           # under this age US children's privacy rules (COPPA) apply: keep nothing the child typed
+CONSENT_VERSION = 'atlas-parent-paper/2'
 RELATIONS = {'parent': 'Parent', 'guardian': 'Legal guardian'}
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS athlete_age (
-  athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), birth_month TEXT, too_young INTEGER NOT NULL DEFAULT 0,
+  athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), birth_month TEXT, under_13 INTEGER NOT NULL DEFAULT 0,
   answered_at TEXT NOT NULL, agreed INTEGER, parent_name TEXT, relation TEXT, signed_on TEXT,
+  talked_with TEXT, talked_by TEXT, talked_on TEXT, refused_by TEXT,
   face_ok INTEGER NOT NULL DEFAULT 0, decided_at TEXT, consent TEXT);
 '''
-HELD = {'waiting': 'This athlete is under 18 and the signed agreement of a parent or legal guardian has not been recorded yet.',
-        'declined': 'A parent or legal guardian did not agree, or took the agreement back.',
-        'too_young': 'This athlete is under the minimum age for the app.'}
+HELD = {'waiting': 'This athlete is under 18. The company has to talk with a parent or legal guardian, decide, and have their signed '
+                   'agreement first. That has not been recorded yet.',
+        'declined': 'This athlete is under 18 and a parent or legal guardian, or the company, said no or took the agreement back.'}
 
 
 def enabled() -> bool:
     return os.environ.get('ATLAS_AGE_CHECK', '1').strip() != '0'
-
-
-def min_age() -> int:
-    try:
-        return min(ADULT, max(13, int(os.environ.get('ATLAS_MIN_AGE', '') or 13)))     # never under 13: US COPPA rules start there
-    except ValueError:
-        return 13
 
 
 def today() -> dt.date:
@@ -68,12 +66,10 @@ def row_of(db, aid):
 
 
 def status_of(r) -> str:
-    """unknown | adult | too_young | waiting | agreed | declined"""
+    """unknown | adult | waiting | agreed | declined"""
     if r is None:
         return 'unknown'
-    if r['too_young']:
-        return 'too_young'
-    if age_from(r['birth_month']) >= ADULT:
+    if r['birth_month'] and age_from(r['birth_month']) >= ADULT:
         return 'adult'
     if r['agreed'] is not None:
         return 'agreed' if r['agreed'] else 'declined'
@@ -132,42 +128,64 @@ def clean_birth(month: str, year: str) -> str:
 def save_birth(db, aid, birth: str, now: str) -> str:
     """Answered once; only the coach can clear a wrong answer."""
     if row_of(db, aid) is None:
-        young = age_from(birth) < min_age()
-        db.execute('INSERT INTO athlete_age(athlete_id, birth_month, too_young, answered_at) VALUES(?,?,?,?)',
+        young = age_from(birth) < CHILD
+        db.execute('INSERT INTO athlete_age(athlete_id, birth_month, under_13, answered_at) VALUES(?,?,?,?)',
                    (aid, None if young else birth, int(young), now))
     return status(db, aid)
 
 
-def clean_agreement(name: str, relation: str, signed_on: str) -> tuple[str, str, str]:
-    """What is copied from the paper: who signed, as what, and the date written next to the signature."""
-    name = ' '.join(str(name or '').split())[:120]
+def _name(raw, what: str) -> str:
+    name = ' '.join(str(raw or '').split())[:120]
     if len(name) < 3:
-        raise ValueError('Type the full name of the parent or legal guardian who signed.')
-    if relation not in RELATIONS:
-        raise ValueError('Say if a parent or a legal guardian signed.')
+        raise ValueError(f'Type the full name of {what}.')
+    return name
+
+
+def _day(raw, what: str) -> str:
     try:
-        day = dt.date.fromisoformat(str(signed_on or '').strip())
+        day = dt.date.fromisoformat(str(raw or '').strip())
     except ValueError:
-        raise ValueError('Type the date on the agreement as year-month-day, for example 2026-12-25.') from None
+        raise ValueError(f'Type the date {what} as year-month-day, for example 2026-12-25.') from None
     if day > today():
-        raise ValueError('The date on the agreement is in the future.')
+        raise ValueError(f'The date {what} is in the future.')
     if day < today() - dt.timedelta(days=ADULT * 366):
-        raise ValueError('The date on the agreement does not look right.')
-    return name, relation, day.isoformat()
+        raise ValueError(f'The date {what} does not look right.')
+    return day.isoformat()
 
 
-def record(db, aid, name: str, relation: str, signed_on: str, ai: bool, face: bool, now: str) -> None:
-    """The company has the signed paper. Recording a newer paper replaces the earlier entry."""
-    consent = json.dumps({'version': CONSENT_VERSION, 'agreed': True, 'company_has_paper': True, 'signed_on': signed_on, 'ai': ai, 'face': face, 'recorded_at': now})
-    db.execute('UPDATE athlete_age SET agreed=1, parent_name=?, relation=?, signed_on=?, face_ok=?, decided_at=?, consent=? WHERE athlete_id=?',
-               (name, relation, signed_on, int(face), now, consent, aid))
+def clean_agreement(r: dict, given: dict) -> dict:
+    """The conversation with the parent and what is copied from the paper, checked. r: the athlete's row."""
+    if given['relation'] not in RELATIONS:
+        raise ValueError('Say if a parent or a legal guardian signed.')
+    out = {'talked_with': _name(given['talked_with'], 'the parent or legal guardian the company talked with'),
+           'talked_by': _name(given['talked_by'], 'the person from the company who talked with them'),
+           'talked_on': _day(given['talked_on'], 'of the conversation'),
+           'parent_name': _name(given['parent_name'], 'the parent or legal guardian who signed'),
+           'relation': given['relation'], 'signed_on': _day(given['signed_on'], 'on the agreement'), 'birth_month': r['birth_month']}
+    if not out['birth_month']:                       # under 13: not kept when the child typed it
+        y, _, m = str(given['birth_month'] or '').strip().partition('-')
+        out['birth_month'] = clean_birth(m, y)
+        if age_from(out['birth_month']) >= ADULT:
+            raise ValueError('With that birth month the athlete is 18 or over. If it is right, clear the answer and let the athlete answer again.')
+    return out
+
+
+def record(db, aid, agreement: dict, ai: bool, face: bool, now: str) -> None:
+    """The company talked with a parent, decided yes and has the signed paper. A newer record replaces the earlier one."""
+    a = agreement
+    consent = json.dumps({'version': CONSENT_VERSION, 'agreed': True, 'company_agreed': True, 'company_has_paper': True, 'ai': ai, 'face': face,
+                          'recorded_at': now} | {k: a[k] for k in ('talked_with', 'talked_by', 'talked_on', 'signed_on')})
+    db.execute('UPDATE athlete_age SET agreed=1, refused_by=NULL, birth_month=?, talked_with=?, talked_by=?, talked_on=?, parent_name=?, '
+               'relation=?, signed_on=?, face_ok=?, decided_at=?, consent=? WHERE athlete_id=?',
+               (a['birth_month'], a['talked_with'], a['talked_by'], a['talked_on'], a['parent_name'], a['relation'], a['signed_on'],
+                int(face), now, consent, aid))
     privacy.set_ai(db, aid, not ai, 'parent', now)
 
 
-def withdraw(db, aid, now: str) -> None:
-    """The parent said no, or took the agreement back."""
-    db.execute('UPDATE athlete_age SET agreed=0, face_ok=0, decided_at=?, consent=? WHERE athlete_id=?',
-               (now, json.dumps({'version': CONSENT_VERSION, 'agreed': False, 'recorded_at': now}), aid))
+def refuse(db, aid, by: str, now: str) -> None:
+    """by 'parent': said no, or took the agreement back. by 'company': decided no for this athlete."""
+    db.execute('UPDATE athlete_age SET agreed=0, refused_by=?, face_ok=0, decided_at=?, consent=? WHERE athlete_id=?',
+               (by, now, json.dumps({'version': CONSENT_VERSION, 'agreed': False, 'refused_by': by, 'recorded_at': now}), aid))
     privacy.set_ai(db, aid, True, 'parent', now)
 
 
@@ -200,12 +218,11 @@ def athlete_page(state: str, first: str, base: str, error: str = '') -> str:
 <button type="submit">Continue</button></form>
 <p class="small">We use this only to know which rules apply to you. You answer it once.</p></div>{privacy.policy_html()}""")
     if state == 'waiting':
-        return _doc('A parent needs to sign first', f"""<h1>A parent needs to sign first</h1><div class="card">
-<p>{hi}You are under 18, so a parent or legal guardian has to sign a written agreement before you can use your page.</p>
-<p>Ask your coach for the agreement. The signed copy goes to {escape(privacy.COMPANY)}. Your page opens once it is recorded that they have it.</p>
+        return _doc('We need to talk with a parent first', f"""<h1>We need to talk with a parent first</h1><div class="card">
+<p>{hi}You are under 18, so {escape(privacy.COMPANY)} talks with your parent or legal guardian and decides with them if you can use the app.
+If the answer is yes, your parent or legal guardian signs a written agreement.</p>
+<p>Ask your parent or legal guardian to contact us at {escape(privacy.CONTACT)}, or ask your coach. Your page opens once the agreement is recorded.</p>
 <p class="small">If you picked the wrong date of birth, ask your coach to reset it.</p></div>{privacy.policy_html()}""")
-    if state == 'declined':
-        return _doc('Your page is closed', f"""<h1>Your page is closed</h1><div class="card"><p>{hi}Your parent or legal guardian did not agree,
-or took the agreement back. If you think this is a mistake, talk to them or your coach.</p></div>{privacy.policy_html()}""")
-    return _doc('You cannot use this page', f"""<h1>You cannot use this page yet</h1><div class="card"><p>{hi}This app is for athletes aged {min_age()} and over.
-If you picked the wrong date, ask your coach to reset it.</p></div>{privacy.policy_html()}""")
+    return _doc('Your page is closed', f"""<h1>Your page is closed</h1><div class="card"><p>{hi}You are under 18, and your page needs a yes from your
+parent or legal guardian and from {escape(privacy.COMPANY)}. Right now it does not have both. If you think this is a mistake, talk to your parent
+or legal guardian or your coach.</p></div>{privacy.policy_html()}""")

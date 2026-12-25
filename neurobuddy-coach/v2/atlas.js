@@ -2961,8 +2961,8 @@
     await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
     say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
   }
-  // Age and a parent's written agreement (owner 2026-12-24 and 25). The athlete answers on their own page; a parent of an
-  // athlete under 18 signs on paper and the company keeps it. Recorded here: that it has it, its choices, or that it was taken back.
+  // Age, and under 18 the company's case by case decision with a parent's written agreement (owner 2026-12-24 and 25). The
+  // athlete answers on their own page. Recorded here: the direct conversation with the parent, the signed paper and its choices, or a no.
   async function ageStep(aid, name) {
     const a = await api(`/v3/athletes/${aid}/age`);
     if (!a.check_on) { say('bot', 'The age question is switched off on this server.'); return; }
@@ -2970,35 +2970,44 @@
     const text = {
       unknown: `${name} has not been asked yet. The age question comes the next time ${name} opens their link.`,
       adult: `${name} is 18 or over. No parent's agreement is needed.`,
-      too_young: `${name} is under ${a.min_age}, the minimum age for the app, so their page stays closed.`,
-      waiting: `${name} is under 18. The signed agreement of a parent or legal guardian has not been recorded yet. Until then nothing new can be added and nothing goes to the AI.`,
-      agreed: `${a.parent_name} (${a.relation === 'guardian' ? 'legal guardian' : 'parent'}) signed on ${a.signed_on}, recorded on ${day(a.decided_at)}. Face scan: ${a.face_ok ? 'yes' : 'no'}. The AI choice is under AI use.`,
-      declined: `A parent or legal guardian did not agree, or took the agreement back (recorded on ${day(a.decided_at)}). Nothing new can be added and nothing goes to the AI.`}[a.status];
+      waiting: `${name} is ${a.under_13 ? 'under 13' : a.age}. Under 18 the company decides case by case: FloLabs Innovations Group talks directly with a parent or legal guardian, decides, and needs their signed agreement. Until that is recorded here, nothing new can be added and nothing goes to the AI.`,
+      agreed: `${name} is ${a.age} and may use the app. ${a.talked_by} talked with ${a.talked_with} on ${a.talked_on}. ${a.parent_name} (${a.relation === 'guardian' ? 'legal guardian' : 'parent'}) signed on ${a.signed_on}. Recorded on ${day(a.decided_at)}. Face scan: ${a.face_ok ? 'yes' : 'no'}. The AI choice is under AI use.`,
+      declined: `${a.refused_by === 'company' ? 'The company decided no' : 'A parent or legal guardian did not agree, or took the agreement back'} (recorded on ${day(a.decided_at)}). Nothing new can be added and nothing goes to the AI.`}[a.status];
     const minor = ['waiting', 'declined', 'agreed'].includes(a.status);
-    const v = await ask({text, chips: [...(minor ? [{label: a.status === 'agreed' ? 'Record a newer signed agreement' : 'The company has the signed agreement', value: 'signed'}] : []),
-      ...(a.status === 'agreed' ? [{label: 'The parent took it back', value: 'no'}] : a.status === 'waiting' ? [{label: 'The parent did not agree', value: 'no'}] : []),
+    const v = await ask({text, chips: [...(minor ? [{label: a.status === 'agreed' ? 'Record a newer agreement' : 'Record the conversation and agreement', value: 'signed'}] : []),
+      ...(a.status === 'agreed' ? [{label: 'The parent took it back', value: 'parent'}] : a.status === 'waiting' ? [{label: 'The parent said no', value: 'parent'}] : []),
+      ...(['waiting', 'agreed'].includes(a.status) ? [{label: 'The company decided no', value: 'company'}] : []),
       ...(a.status !== 'unknown' ? [{label: 'The date was wrong: ask again', value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
     if (v === 'reset') {
       const sure = await ask({text: `Clear ${name}'s answer${a.status === 'agreed' ? ' and the parent\'s agreement' : ''}? ${name} is asked again on their next visit.`, chips: [{label: 'Clear it', value: true}, {label: 'Cancel', value: false, primary: true}]});
       if (sure) { await api(`/v3/athletes/${aid}/age`, {method: 'DELETE'}); say('bot', 'Cleared.'); }
-    } else if (v === 'no') {
-      const sure = await ask({text: `Record that the parent does not agree${a.status === 'agreed' ? ' any more' : ''}? ${name}'s page closes, nothing new is added, nothing goes to the AI and a face scan is deleted. What is already stored stays until you delete it.`, chips: [{label: 'Record it', value: true}, {label: 'Cancel', value: false, primary: true}]});
-      if (sure) { await saveAgreement(aid, {received: false}); say('bot', 'Recorded.'); }
+    } else if (v === 'parent' || v === 'company') {
+      const sure = await ask({text: `Record that ${v === 'company' ? 'the company decided no' : a.status === 'agreed' ? 'the parent took the agreement back' : 'the parent said no'}? ${name}'s page closes, nothing new is added, nothing goes to the AI and a face scan is deleted. What is already stored stays until you delete it.`, chips: [{label: 'Record it', value: true}, {label: 'Cancel', value: false, primary: true}]});
+      if (sure) { await saveAgreement(aid, {received: false, refused_by: v}); say('bot', 'Recorded.'); }
     } else if (v === 'signed') {
       const yesNo = [{label: 'Yes', value: 'yes'}, {label: 'No', value: 'no'}, {label: 'Cancel', value: ''}], stop = {label: 'Cancel', value: ''};
-      const has = await ask({text: `Does FloLabs Innovations Group have ${name}'s signed agreement? It counts only once the company has it.`, chips: [{label: 'Yes, they have it', value: 'yes'}, {label: 'Not yet', value: 'no'}]});
-      if (has !== 'yes') { say('bot', `Nothing recorded. Send the signed agreement to FloLabs Innovations Group first. ${name}'s page stays closed until then.`); return; }
-      const who = await ask({text: 'Copy these answers from the signed paper. Full name of the person who signed:', input: 'text', placeholder: 'Full name', chips: [stop]});
+      const has = await ask({text: `Has FloLabs Innovations Group talked directly with a parent or legal guardian of ${name}, decided yes, and received the signed agreement?${a.under_13 ? ` ${name} is under 13, so stricter US children's privacy rules apply. They also need a time limit for keeping the data, which the app does not have yet. Check with your lawyer before you say yes.` : ''}`, chips: [{label: 'Yes, all three', value: 'yes'}, {label: 'Not yet', value: 'no'}]});
+      if (has !== 'yes') { say('bot', `Nothing recorded. ${name}'s page stays closed until all three are done.`); return; }
+      const type = (text, placeholder, extra = []) => ask({text, input: 'text', placeholder, chips: [...extra, stop]});
+      const talked_with = await type('Which parent or legal guardian did the company talk with? Full name:', 'Full name');
+      if (!talked_with) return;
+      const talked_by = await type('Who from the company talked with them? Full name:', 'Full name');
+      if (!talked_by) return;
+      const talked_on = await type('Date of the conversation (year-month-day):', '2026-12-25');
+      if (!talked_on) return;
+      const who = await type('Now copy the signed paper. Full name of the person who signed:', 'Full name', [{label: talked_with, value: talked_with}]);
       if (!who) return;
       const relation = await ask({text: `Is ${who} a parent or a legal guardian?`, chips: [{label: 'Parent', value: 'parent'}, {label: 'Legal guardian', value: 'guardian'}, stop]});
       if (!relation) return;
-      const signed_on = await ask({text: 'Date next to the signature (year-month-day):', input: 'text', placeholder: '2026-12-25', chips: [stop]});
+      const signed_on = await type('Date next to the signature (year-month-day):', '2026-12-25');
       if (!signed_on) return;
+      const birth_month = a.birth_known ? '' : await type(`${name} answered that they are under 13, so the app did not keep the birth month. Copy it from the paper (year-month):`, '2015-06');
+      if (!a.birth_known && !birth_month) return;
       const ai = await ask({text: `Did they say yes to AI for ${name}? If the paper does not say, choose No.`, chips: yesNo});
       if (!ai) return;
       const face = await ask({text: 'Did they say yes to the face scan? If the paper does not say, choose No.', chips: yesNo});
       if (!face) return;
-      const r = await saveAgreement(aid, {received: true, company_has_paper: true, parent_name: who, relation, signed_on, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
+      const r = await saveAgreement(aid, {received: true, company_agreed: true, company_has_paper: true, talked_with, talked_by, talked_on, parent_name: who, relation, signed_on, birth_month, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
       say('bot', r.error ? `Not saved. ${r.error}` : `Recorded. ${name}'s page is open now. AI: ${ai}. Face scan: ${face}. The paper itself stays with the company, not in the app.`);
     }
   }

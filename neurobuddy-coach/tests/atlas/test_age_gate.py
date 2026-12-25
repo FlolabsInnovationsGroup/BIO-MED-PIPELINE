@@ -41,9 +41,10 @@ def status(c, aid):
 
 
 def paper(c, aid, **change):
-    """The company has the signed paper; ai and face are the choices on it."""
+    """The company talked with the parent, decided yes and has the signed paper; ai and face are the choices on it."""
     return c.put(f'/api/v3/athletes/{aid}/age/agreement', json={
-        'received': True, 'company_has_paper': True, 'parent_name': 'SYNTHETIC Parent', 'relation': 'parent',
+        'received': True, 'company_agreed': True, 'company_has_paper': True, 'talked_with': 'SYNTHETIC Parent',
+        'talked_by': 'SYNTHETIC Staff', 'talked_on': dt.date.today().isoformat(), 'parent_name': 'SYNTHETIC Parent', 'relation': 'parent',
         'signed_on': dt.date.today().isoformat(), **change})
 
 
@@ -66,12 +67,6 @@ def test_nonsense_dates_are_asked_again(month, year):
         age_gate.clean_birth(month, year)
 
 
-def test_minimum_age_is_never_under_13(monkeypatch):
-    for raw, want in (('', 13), ('16', 16), ('8', 13), ('40', 18), ('x', 13)):
-        monkeypatch.setenv('ATLAS_MIN_AGE', raw)
-        assert age_gate.min_age() == want
-
-
 # ------------------------------------------------------------------ the athlete's page
 def test_page_asks_first_and_opens_for_an_adult(kid):
     c, aid, drop = kid
@@ -86,31 +81,41 @@ def test_page_asks_first_and_opens_for_an_adult(kid):
     assert status(c, aid) == 'adult'
 
 
-def test_too_young_stays_closed_and_the_birth_month_is_not_kept(kid):
+def test_no_fixed_minimum_age_and_under_13_the_birth_month_is_not_kept(kid):
     c, aid, drop = kid
-    c.post(f'{drop}/age', data=born(11))
-    assert status(c, aid) == 'too_young' and 'aged 13 and over' in c.get(drop).text
+    c.post(f'{drop}/age', data=born(8))
+    a = c.get(f'/api/v3/athletes/{aid}/age').json()
+    assert a['status'] == 'waiting' and a['under_13'] is True and a['age'] is None and 'min_age' not in a
+    assert 'We need to talk with a parent first' in c.get(drop).text
     with con() as db:
         assert db.execute('SELECT birth_month FROM athlete_age').fetchone()[0] is None
-    c.post(f'{drop}/age', data=born(20))
-    assert status(c, aid) == 'too_young'
+    c.post(f'{drop}/age', data=born(20))                                    # answered once
+    assert status(c, aid) == 'waiting'
+    d = dt.date.today()
+    for bad in ('', '2015', 'x-y', f'{d.year - 30}-01', '2999-01'):         # it has to come from the paper, and be under 18
+        assert paper(c, aid, birth_month=bad).status_code == 422, bad
+    got = paper(c, aid, birth_month=f'{d.year - 9}-{d.month:02d}').json()
+    assert got['status'] == 'agreed' and got['age'] == 8 and 'My athlete folder' in c.get(drop).text
     assert c.delete(f'/api/v3/athletes/{aid}/age').json()['reset'] is True and status(c, aid) == 'unknown'
 
 
-def test_under_18_waits_until_the_company_has_the_signed_paper(kid):
+def test_under_18_waits_for_the_conversation_the_decision_and_the_signed_paper(kid):
     c, aid, drop = kid
     assert paper(c, aid).status_code == 409                                 # the age is not known yet
     c.post(f'{drop}/age', data=born(15))
     page = c.get(drop).text
-    assert 'A parent needs to sign first' in page and privacy.COMPANY in page and status(c, aid) == 'waiting'
+    assert 'We need to talk with a parent first' in page and privacy.COMPANY in page and status(c, aid) == 'waiting'
     tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
-    for bad in ({'company_has_paper': False}, {'parent_name': ' '}, {'relation': 'coach'}, {'signed_on': ''}, {'signed_on': '25/12/2026'},
+    for bad in ({'company_has_paper': False}, {'company_agreed': False}, {'talked_with': ''}, {'talked_by': ' '}, {'talked_on': ''},
+                {'talked_on': tomorrow}, {'parent_name': ' '}, {'relation': 'coach'}, {'signed_on': ''}, {'signed_on': '25/12/2026'},
                 {'signed_on': tomorrow}, {'signed_on': '1990-01-01'}):
         assert paper(c, aid, **bad).status_code == 422, bad
     assert status(c, aid) == 'waiting' and c.get(drop).text == page
 
     got = paper(c, aid).json()
     assert got['status'] == 'agreed' and got['signed_on'] == dt.date.today().isoformat() and got['face_ok'] is False
+    assert (got['talked_with'], got['talked_by'], got['talked_on']) == ('SYNTHETIC Parent', 'SYNTHETIC Staff', dt.date.today().isoformat())
+    assert got['age'] == 15 and got['under_13'] is False
     assert 'My athlete folder' in c.get(drop).text
     ai = c.get(f'/api/v3/athletes/{aid}/privacy').json()
     assert ai['ai_off'] is True and ai['set_by'] == 'parent'                # no yes to AI on the paper
@@ -120,19 +125,19 @@ def test_under_18_waits_until_the_company_has_the_signed_paper(kid):
     assert c.get(f'/api/v3/athletes/{aid}/privacy').json()['ai_off'] is False
     with con() as db:
         kept = json.loads(db.execute('SELECT consent FROM athlete_age').fetchone()[0])
-    assert kept['version'] == age_gate.CONSENT_VERSION and kept['ai'] is True and kept['company_has_paper'] is True
+    assert kept['version'] == age_gate.CONSENT_VERSION and kept['ai'] is True and kept['company_has_paper'] is True and kept['talked_with'] == 'SYNTHETIC Parent'
 
     assert taken_back(c, aid).json()['status'] == 'declined' and 'Your page is closed' in c.get(drop).text
     assert c.get(f'/api/v3/athletes/{aid}/privacy').json()['ai_off'] is True
     assert paper(c, aid).json()['status'] == 'agreed'
+    no = c.put(f'/api/v3/athletes/{aid}/age/agreement', json={'received': False, 'refused_by': 'company'}).json()
+    assert no['status'] == 'declined' and no['refused_by'] == 'company' and 'Your page is closed' in c.get(drop).text
 
 
-def test_no_agreement_for_an_adult_or_under_the_minimum(kid):
+def test_no_agreement_for_an_adult(kid):
     c, aid, drop = kid
-    for years in (18, 11):
-        c.post(f'{drop}/age', data=born(years))
-        assert paper(c, aid).status_code == 409 and taken_back(c, aid).status_code == 409
-        c.delete(f'/api/v3/athletes/{aid}/age')
+    c.post(f'{drop}/age', data=born(18))
+    assert paper(c, aid).status_code == 409 and taken_back(c, aid).status_code == 409
 
 
 def test_the_athlete_cannot_record_it_and_the_parent_has_no_page(kid, monkeypatch):
@@ -239,4 +244,5 @@ def test_goes_with_the_athlete(kid):
 
 def test_coach_screen_has_it():
     js = (Path(__file__).resolve().parents[2] / 'v2' / 'atlas.js').read_text()
+    assert 'Check with your lawyer before you say yes' in js                 # under 13
     assert "label: 'Age and parent'" in js and '/age/agreement' in js and 'parent-link' not in js
