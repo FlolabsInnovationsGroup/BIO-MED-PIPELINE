@@ -49,6 +49,9 @@ class Garmin(Provider):
                   'data to unapproved third parties; the application asks which AI services see the data.')
     athlete_steps = ('On Garmin\'s page, leave the health and activity switches on. With a Garmin Index scale, your weight and '
                      'body fat come in too.')
+    families = ('A', 'D')
+    waiting_for = 'Garmin has to accept the developer application; then a test with a real Forerunner 965, fēnix 8 or vívoactive 5.'
+    limits = ('The push names the watch model, not its serial number; the FIT file has the serial number.', 'No raw heart signal.')
     history_note = 'Garmin sends data after each sync from the moment the athlete connects; earlier days are not available on the Startup tier.'
 
     def authorize_url(self, redirect_uri, state, code_challenge):
