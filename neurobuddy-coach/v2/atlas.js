@@ -2935,11 +2935,12 @@
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
         chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
-                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Go to the summary', value: 'done'}]});
+                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
       if (how === 'age') { await ageStep(aid, name); continue; }
+      if (how === 'signup') { await signupStep(aid, name); continue; }
       if (how === 'msg') {
         const text = await ask({text: `Message to ${name} (it appears in their Atlas):`, input: 'text', placeholder: 'Your message', chips: [{label: 'Cancel', value: ''}]});
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
@@ -2964,6 +2965,20 @@
   }
   // Age, and under 18 the company's case by case decision with a parent's written agreement (owner 2026-12-24 and 25). The
   // athlete answers on their own page. Recorded here: the direct conversation with the parent, the signed paper and its choices, or a no.
+  // What the athlete agreed to at sign-up (2026-12-25). Read only: a coach cannot agree or sign for an athlete.
+  async function signupStep(aid, name) {
+    const a = await api(`/v3/athletes/${aid}/signup`);
+    if (!a.check_on) { say('bot', 'The sign-up agreement is switched off on this server.'); return; }
+    const at = (a.at || '').slice(0, 10);
+    const text = {
+      none: `${name} has not agreed yet. ${name} is asked the next time they open their link, after the age question.`,
+      paper: `${name} is under 18, so a parent or legal guardian agrees on paper. See Age and parent.`,
+      left: `${name} took their agreement back on ${at}. Their page is closed, nothing new can be added and nothing goes to the AI. What is already stored stays until you delete it.`,
+      renew: `${name} agreed on ${at}, but the text changed since. ${name} reads and agrees again the next time they open their link.`,
+      joined: `${name} agreed on ${at} to share their data with you. AI at sign-up: ${a.ai_at_signup ? 'yes' : 'no'} (the choice now is under AI use). ${name} lives in ${(a.places || [])[0]}${(a.places || []).length > 1 ? ` and also trains in ${a.places.slice(1).join(' and ')}` : ''}.${(a.signed || []).map(s => ` ${s.state} section signed as "${s.name}", version ${s.version}.`).join('')}`}[a.status];
+    const v = await ask({text, chips: [...(a.agreements ? [{label: 'Open the signed record', value: 'open'}] : []), {label: 'Back', value: 'back'}]});
+    if (v === 'open') window.open(`/api/v3/athletes/${aid}/signup/record`, '_blank', 'noopener');
+  }
   async function ageStep(aid, name) {
     const a = await api(`/v3/athletes/${aid}/age`);
     if (!a.check_on) { say('bot', 'The age question is switched off on this server.'); return; }
@@ -3004,11 +3019,18 @@
       if (!signed_on) return;
       const birth_month = a.birth_known ? '' : await type(`${name} answered that they are under 13, so the app did not keep the birth month. Copy it from the paper (year-month):`, '2015-06');
       if (!a.birth_known && !birth_month) return;
+      const where = await ask({text: `Does ${name} live or train in Washington or Illinois? Each of these states has its own page that the parent also signs.`, chips: [{label: 'Neither', value: 'none'}, {label: 'Washington', value: 'WA'}, {label: 'Illinois', value: 'IL'}, {label: 'Both', value: 'WA,IL'}, stop]});
+      if (!where) return;
+      const states = where === 'none' ? [] : where.split(',');
+      if (states.length) {
+        const page = await ask({text: `Is the page for ${states.map(s => ({WA: 'Washington', IL: 'Illinois'})[s]).join(' and ')} signed?${states.includes('WA') ? ' On the Washington page both answers, collecting and sharing, have to be yes.' : ''}${states.includes('IL') ? ' On the Illinois page a no to the face scan is fine: the athlete uses a PIN.' : ''}`, chips: [{label: 'Yes', value: 'yes'}, {label: 'Not yet', value: 'no'}]});
+        if (page !== 'yes') { say('bot', `Nothing recorded. ${name}'s page stays closed until that page is signed.`); return; }
+      }
       const ai = await ask({text: `Did they say yes to AI for ${name}? If the paper does not say, choose No.`, chips: yesNo});
       if (!ai) return;
       const face = await ask({text: 'Did they say yes to the face scan? If the paper does not say, choose No.', chips: yesNo});
       if (!face) return;
-      const r = await saveAgreement(aid, {received: true, company_agreed: true, company_has_paper: true, talked_with, talked_by, talked_on, parent_name: who, relation, signed_on, birth_month, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
+      const r = await saveAgreement(aid, {received: true, company_agreed: true, company_has_paper: true, talked_with, talked_by, talked_on, parent_name: who, relation, signed_on, birth_month, states, state_pages_signed: states.length > 0, ai: ai === 'yes', face: face === 'yes'}).catch(e => ({error: e.message}));
       say('bot', r.error ? `Not saved. ${r.error}` : `Recorded. ${name}'s page is open now. AI: ${ai}. Face scan: ${face}${face === 'no' ? ` (${name} uses a PIN)` : ''}. The paper itself stays with the company, not in the app.`);
     }
   }
@@ -3018,7 +3040,7 @@
   async function aiUseStep(aid, name) {
     const p = await api(`/v3/athletes/${aid}/privacy`);
     const own = p.ai_off && p.set_by === 'athlete', byParent = p.ai_off && p.set_by === 'parent';
-    const v = await ask({text: own ? `${name} left themselves out of AI on ${p.updated_at.slice(0, 10)}. Nothing about ${name} is sent to the AI. Only ${name} can switch it on again, on their own page.`
+    const v = await ask({text: p.held ? `Nothing about ${name} is sent to the AI right now. ${p.held}` : own ? `${name} left themselves out of AI on ${p.updated_at.slice(0, 10)}. Nothing about ${name} is sent to the AI. Only ${name} can switch it on again, on their own page.`
       : byParent ? `A parent or legal guardian left ${name} out of AI on ${p.updated_at.slice(0, 10)}. While ${name} is under 18 it can only change with a newer signed agreement, under Age and parent.`
       : p.ai_off ? `${name} is left out of AI (set by a coach on ${p.updated_at.slice(0, 10)}). Nothing about ${name} is sent to the AI.`
       : `AI is on for ${name}: their results can go into AI reports and coach chats. If ${name} asks not to have AI used, leave them out here. The pipelines and their reports keep working.`,

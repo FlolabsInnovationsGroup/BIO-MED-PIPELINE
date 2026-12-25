@@ -11,6 +11,7 @@ provided it", "make the mimium age case by case, with direct conversation with t
   from the parent or the company, and an agreement taken back are recorded in the same place.
 - A child who answers under 13 (US children's privacy rules): only that fact is kept, not the birth month. The birth month
   then comes from the signed paper.
+- An athlete who lives or trains in Washington or Illinois also needs that state's own page signed by the parent.
 - The company keeps the paper itself, outside the app.
 
 Limits, said plainly: the birth date is what the athlete types, and the app cannot check the signature or the conversation.
@@ -30,7 +31,7 @@ from . import privacy
 
 ADULT = 18
 CHILD = 13                           # under this age US children's privacy rules (COPPA) apply: keep nothing the child typed
-CONSENT_VERSION = 'atlas-parent-paper/2'
+CONSENT_VERSION = 'atlas-parent-paper/3'           # /3 (2026-12-25): the page for Washington or Illinois
 RELATIONS = {'parent': 'Parent', 'guardian': 'Legal guardian'}
 
 SCHEMA = '''
@@ -86,14 +87,16 @@ def is_open(db, aid) -> bool:
 
 
 def held(db, aid) -> str | None:
-    """Why nothing new may be collected about this athlete, or None. Athletes who were never asked are not held."""
-    return HELD.get(status(db, aid)) if enabled() else None
+    """Why nothing new may be collected about this athlete, or None: the age rules, then the agreement at sign-up (signup.py).
+    Athletes who were never asked are not held."""
+    from . import signup
+    return (HELD.get(status(db, aid)) if enabled() else None) or signup.held(db, aid)
 
 
 def held_ids(db) -> set[str]:
-    if not enabled():
-        return set()
-    return {r['athlete_id'] for r in db.execute('SELECT * FROM athlete_age').fetchall() if status_of(dict(r)) in HELD}
+    from . import signup
+    young = {r['athlete_id'] for r in db.execute('SELECT * FROM athlete_age').fetchall() if status_of(dict(r)) in HELD} if enabled() else set()
+    return young | signup.held_ids(db)
 
 
 def is_minor(db, aid) -> bool:
@@ -149,6 +152,7 @@ def _day(raw, what: str) -> str:
 
 def clean_agreement(r: dict, given: dict) -> dict:
     """The conversation with the parent and what is copied from the paper, checked. r: the athlete's row."""
+    from . import signup
     if given['relation'] not in RELATIONS:
         raise ValueError('Say if a parent or a legal guardian signed.')
     out = {'talked_with': _name(given['talked_with'], 'the parent or legal guardian the company talked with'),
@@ -156,6 +160,12 @@ def clean_agreement(r: dict, given: dict) -> dict:
            'talked_on': _day(given['talked_on'], 'of the conversation'),
            'parent_name': _name(given['parent_name'], 'the parent or legal guardian who signed'),
            'relation': given['relation'], 'signed_on': _day(given['signed_on'], 'on the agreement'), 'birth_month': r['birth_month']}
+    states = given['states']
+    if states is None or not set(states) <= set(signup.SIGNED):
+        raise ValueError('Say if the athlete lives or trains in Washington or Illinois.')
+    out['states'] = [c for c in signup.SIGNED if c in states]
+    if out['states'] and not given['state_pages_signed']:
+        raise ValueError('The parent or legal guardian also has to sign the page for ' + ' and '.join(signup.SIGNED[c][0] for c in out['states']) + '.')
     if not out['birth_month']:                       # under 13: not kept when the child typed it
         y, _, m = str(given['birth_month'] or '').strip().partition('-')
         out['birth_month'] = clean_birth(m, y)
@@ -168,7 +178,7 @@ def record(db, aid, agreement: dict, ai: bool, face: bool, now: str) -> None:
     """The company talked with a parent, decided yes and has the signed paper. A newer record replaces the earlier one."""
     a = agreement
     consent = json.dumps({'version': CONSENT_VERSION, 'agreed': True, 'company_agreed': True, 'company_has_paper': True, 'ai': ai, 'face': face,
-                          'recorded_at': now} | {k: a[k] for k in ('talked_with', 'talked_by', 'talked_on', 'signed_on')})
+                          'recorded_at': now} | {k: a[k] for k in ('talked_with', 'talked_by', 'talked_on', 'signed_on', 'states')})
     db.execute('UPDATE athlete_age SET agreed=1, refused_by=NULL, birth_month=?, talked_with=?, talked_by=?, talked_on=?, parent_name=?, '
                'relation=?, signed_on=?, face_ok=?, decided_at=?, consent=? WHERE athlete_id=?',
                (a['birth_month'], a['talked_with'], a['talked_by'], a['talked_on'], a['parent_name'], a['relation'], a['signed_on'],

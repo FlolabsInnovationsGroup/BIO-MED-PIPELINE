@@ -1,0 +1,22 @@
+Washington: agreement about your health data
+Version: 2026-12-25 (draft, not checked by a lawyer yet)
+
+This is for you if you live in Washington State, or if your health data is collected there. "We" means FloLabs Innovations Group, which runs Athletic Performance Intelligence.
+
+What we collect: your workouts, sleep, heart rate, weight, body fat, soreness, injuries, blood tests, medicines, conditions, menstrual cycle details, food and drink, mood answers, movement videos, and brain and body recordings. We also keep the results we work out from them. We only have what you, your coach or your connected apps add. You can leave optional questions blank.
+
+Why: to show your results, compare them with your earlier ones, and help your coach plan your training.
+
+Who sees it: your coach, and others who use the coach side of the app for your team. Railway stores it for us. Anthropic's AI receives some of it only if you say yes to the AI. We do not sell your health data.
+
+What the app needs: it cannot work without collecting your data and showing it to your coach. If you do not agree to both, please do not sign. You will not be able to use the app. The AI and the face scan are optional. You can say no to them and still use the app.
+
+If you change your mind: email john@flolabsinnovations.com at any time. We will stop collecting and sharing your health data, and your use of the app will end. You can also ask us for a copy or ask us to delete it.
+
+More details: www.athleticperformanceintelligence.com/health-data-privacy
+
+[Box 1, starts empty] I agree that FloLabs Innovations Group collects and uses my health data as described here.
+
+[Box 2, starts empty] I agree that FloLabs Innovations Group shares my health data with my coach, and others who use the coach side of the app for my team.
+
+By typing my full name and pressing Sign, I am signing this agreement.

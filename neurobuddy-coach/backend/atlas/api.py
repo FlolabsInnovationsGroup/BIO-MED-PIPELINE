@@ -26,7 +26,7 @@ from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets,
 from . import ai_modes, modes_common, ui_modes
 from . import viz
 from . import health
-from . import age_gate, privacy
+from . import age_gate, privacy, signup
 import logging
 
 log = logging.getLogger('atlas.api')
@@ -213,7 +213,7 @@ def install(app, base):
 
     with LOCK, database() as db:
         db.executescript('''
-        ''' + privacy.SCHEMA + age_gate.SCHEMA + '''
+        ''' + privacy.SCHEMA + age_gate.SCHEMA + signup.SCHEMA + '''
         CREATE TABLE IF NOT EXISTS atlas_shelves (
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT NOT NULL,
           module_id TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, label TEXT NOT NULL,
@@ -467,7 +467,7 @@ def install(app, base):
 
     # ------------------------------------------------------------------ shelves
     def age_stop(db, athlete_id):
-        why = age_gate.held(db, athlete_id)          # under 18 without a parent's agreement (age_gate.py)
+        why = age_gate.held(db, athlete_id)          # under 18 without a parent's agreement, or not agreed at sign-up
         if why:
             raise HTTPException(409, why + ' Nothing new can be added until then.')
 
@@ -1638,7 +1638,7 @@ def install(app, base):
 
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
-    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_pins', 'athlete_verify_choices', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_signups', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_pins', 'athlete_verify_choices', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
                       'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 

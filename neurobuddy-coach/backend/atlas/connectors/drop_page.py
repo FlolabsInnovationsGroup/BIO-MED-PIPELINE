@@ -256,7 +256,15 @@ def privacy_card(token: str, state: dict, face: str) -> str:
               f'<button type="submit">{button}</button></form>') if not state.get('parent_decides') else (
         '<p class="small">While you are under 18 this can only change with a newer agreement signed by them.</p>')
     return (f'<section class="card" id="privacy"><h2>Your privacy choices</h2>'
-            f'<p class="small">{text}</p>{switch}{scan}{privacy.policy_html()}</section>')
+            f'<p class="small">{text}</p>{switch}{scan}{_agreement(token) if state.get("signup") else ""}{privacy.policy_html()}</section>')
+
+
+def _agreement(token: str) -> str:
+    base = f'/drop/{escape(token)}/signup'
+    return (f'<p class="small"><b>Your agreement:</b> <a href="{base}/record">read what you agreed to</a>. Did you move, or do you train in another '
+            f'state now? <a href="{base}">Agree again</a>.</p><details class="small"><summary>Take back my agreement</summary><p>Your page closes, nothing new '
+            'is collected or shared, nothing goes to the AI, and a face scan is deleted. What your coach already has stays until your coach deletes it '
+            f'or you ask {escape(privacy.CONTACT)} to delete it.</p><form method="post" action="{base}/leave"><button type="submit">Take back my agreement</button></form></details>')
 
 
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:

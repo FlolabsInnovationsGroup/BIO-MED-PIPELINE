@@ -45,7 +45,7 @@ def paper(c, aid, **change):
     return c.put(f'/api/v3/athletes/{aid}/age/agreement', json={
         'received': True, 'company_agreed': True, 'company_has_paper': True, 'talked_with': 'SYNTHETIC Parent',
         'talked_by': 'SYNTHETIC Staff', 'talked_on': dt.date.today().isoformat(), 'parent_name': 'SYNTHETIC Parent', 'relation': 'parent',
-        'signed_on': dt.date.today().isoformat(), **change})
+        'signed_on': dt.date.today().isoformat(), 'states': [], **change})
 
 
 def taken_back(c, aid):

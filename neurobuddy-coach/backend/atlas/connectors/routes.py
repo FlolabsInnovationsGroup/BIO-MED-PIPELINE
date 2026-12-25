@@ -48,7 +48,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from .. import age_gate, mailer, privacy
+from .. import age_gate, mailer, privacy, signup
 from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, pin_lock,
                lifts as lift_mod, mapping, mindmonitor, pages, sorter, vault)
 from . import weighins as auto_weighins
@@ -172,6 +172,8 @@ class ParentAgreementBody(BaseModel):
     relation: str = Field(default='', max_length=20)
     signed_on: str = Field(default='', max_length=10)
     birth_month: str = Field(default='', max_length=7)      # only for a child under 13, from the paper
+    states: list[str] | None = None                  # 'WA', 'IL': where the athlete lives or trains; [] = neither
+    state_pages_signed: bool = False
     ai: bool = False
     face: bool = False
 
@@ -901,6 +903,7 @@ def install(app, router, ctx):
             msgs = messages_of(db, r['athlete_id'])
             cstate = checkin_state(db, r['athlete_id'], plan)
             choices = privacy.state(db, r['athlete_id'])
+            choices['signup'] = signup.enabled() and not age_gate.is_minor(db, r['athlete_id'])
             choices['parent_decides'] = choices['set_by'] == 'parent' and choices['ai_off'] and age_gate.is_minor(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
@@ -1203,7 +1206,7 @@ def install(app, router, ctx):
 
     # ---- age and a parent's written agreement (owner 2026-12-24 and 25, age_gate.py)
     AGE_PAGE = re.compile(r'^/(drop|checkin|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
-    AGE_FREE = ('/age', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget', '/pin/open', '/pin/logout', '/pin/change')
+    AGE_FREE = ('/age', '/signup', '/signup/where', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget', '/pin/open', '/pin/logout', '/pin/change')
 
     def page_athlete(kind, token):
         if kind == 'drop':
@@ -1218,8 +1221,9 @@ def install(app, router, ctx):
     def age_view(aid, base, error='', code=None):
         with database() as db:
             name = (db.execute('SELECT name FROM athletes WHERE id=?', (aid,)).fetchone() or {'name': ''})['name']
-            row = age_gate.row_of(db, aid)
-        html = age_gate.athlete_page(age_gate.status_of(row), (name.split() or [''])[0], base, error)
+            row, first = age_gate.row_of(db, aid), (name.split() or [''])[0]
+            html = (signup.where_page(first, base, signup.status(db, aid), error) if age_gate.is_open(db, aid)
+                    else age_gate.athlete_page(age_gate.status_of(row), first, base, error))
         return HTMLResponse(html, status_code=code or 200, headers=DROP_HEADERS)
 
     def age_closed(kind, token, rest, request):
@@ -1228,7 +1232,7 @@ def install(app, router, ctx):
         if aid is None or rest in AGE_FREE:
             return None
         with database() as db:
-            if age_gate.is_open(db, aid):
+            if age_gate.is_open(db, aid) and signup.is_open(db, aid):
                 return None
             locked = kind == 'drop' and face_lock.enabled() and verify_way(db, aid) is not None
         if locked and not face_session(request, token, aid):
@@ -1237,15 +1241,15 @@ def install(app, router, ctx):
 
     @app.middleware('http')
     async def age_first(request: Request, call_next):
-        m = AGE_PAGE.match(request.url.path) if age_gate.enabled() else None
+        m = AGE_PAGE.match(request.url.path) if age_gate.enabled() or signup.enabled() else None
         if m:
             stop = await run_in_threadpool(age_closed, m[1], m[2], (m[3] or '').rstrip('/'), request)
             if stop is not None:
                 return stop
         return await call_next(request)
 
-    def age_athlete(kind, token, request):
-        aid = page_athlete(kind, token) if kind in ('drop', 'checkin', 'connect') and age_gate.enabled() else None
+    def age_athlete(kind, token, request, on=age_gate.enabled):
+        aid = page_athlete(kind, token) if kind in ('drop', 'checkin', 'connect') and on() else None
         if aid is None:
             raise HTTPException(404, 'Not found.')
         if kind == 'drop' and face_lock.enabled():
@@ -1269,6 +1273,110 @@ def install(app, router, ctx):
                 drop_face(db, aid)
         return RedirectResponse(f'/{kind}/{token}', status_code=303)
 
+    # ---- agreement at sign-up, with a signed section for Washington and Illinois (owner 2026-12-25, signup.py)
+    async def signup_form(kind, token, request):
+        aid = age_athlete(kind, token, request, signup.enabled)
+        with database() as db:
+            if not age_gate.is_open(db, aid):
+                raise HTTPException(403, 'Answer the age question on your page first.')
+            if age_gate.is_minor(db, aid):
+                raise HTTPException(409, 'Under 18 your parent or legal guardian agrees for you, on paper.')
+            name = db.execute('SELECT name FROM athletes WHERE id=?', (aid,)).fetchone()['name']
+        return aid, (name.split() or [''])[0], dict(await request.form(max_files=0, max_fields=20))
+
+    def had_face(db, aid):
+        return db.execute('SELECT 1 FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone() is not None
+
+    def signup_html(html, code=200):
+        return HTMLResponse(html, status_code=code, headers=DROP_HEADERS)
+
+    @app.post('/{kind}/{token}/signup/where', include_in_schema=False)
+    async def signup_where(kind: str, token: str, request: Request):
+        aid, first, form = await signup_form(kind, token, request)
+        try:
+            signup.clean_places(form)
+        except signup.Again as exc:
+            return signup_html(signup.where_page(first, f'/{kind}/{token}', 'none', str(exc)), 422)
+        only = {k: v for k, v in form.items() if k == 'live' or k.startswith('train_')}
+        return signup_html(signup.agree_page(first, f'/{kind}/{token}', only))
+
+    @app.post('/{kind}/{token}/signup', include_in_schema=False)
+    async def signup_join(kind: str, token: str, request: Request):
+        aid, first, form = await signup_form(kind, token, request)
+        base = f'/{kind}/{token}'
+        try:
+            signup.clean_places(form)
+        except signup.Again as exc:
+            return signup_html(signup.where_page(first, base, 'none', str(exc)), 422)
+        try:
+            record = signup.clean(form)
+        except signup.Again as exc:
+            return signup_html(signup.agree_page(first, base, form, str(exc)), 422)
+        illinois = any(x['state'] == 'IL' for x in record['signed'])
+        with LOCK, database() as db:
+            before = signup.current(db, aid)
+            signed = before and any(x['state'] == 'IL' for x in before['record'].get('signed', []))
+            signup.join(db, aid, record, ctx.now())
+            if illinois and not signed and had_face(db, aid):              # a face scan made before the Illinois section was signed goes: choose again
+                drop_face(db, aid)
+        security_event(aid, 'signup_agreed', client_ip(request))
+        return RedirectResponse(base, status_code=303)
+
+    @app.get('/drop/{token}/signup', include_in_schema=False)
+    def signup_again(token: str, request: Request):
+        """Moved, or wants to read and sign again."""
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        with database() as db:
+            if not signup.enabled() or not age_gate.is_open(db, r['athlete_id']) or age_gate.is_minor(db, r['athlete_id']):
+                return RedirectResponse(f'/drop/{token}', status_code=303)
+        return signup_html(signup.where_page('', f'/drop/{token}'))
+
+    @app.get('/drop/{token}/signup/record', include_in_schema=False)
+    def signup_mine(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        with database() as db:
+            return signup_html(signup.record_page(r['athlete_name'], signup.rows(db, r['athlete_id']), f'/drop/{token}'))
+
+    @app.post('/drop/{token}/signup/leave', include_in_schema=False)
+    def signup_leave(token: str, request: Request):
+        """The athlete takes the agreement back: the page closes, nothing new is added, nothing goes to the AI, the face scan goes."""
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        aid = r['athlete_id']
+        with LOCK, database() as db:
+            if signup.enabled() and not age_gate.is_minor(db, aid) and signup.status(db, aid) in ('joined', 'renew'):
+                signup.leave(db, aid, ctx.now())
+                if had_face(db, aid):                # a PIN stays, so the closed page keeps its lock
+                    verify_note(db, aid, 'face_withdrawn')
+                    drop_face(db, aid)
+        security_event(aid, 'signup_taken_back')
+        return RedirectResponse(f'/drop/{token}', status_code=303)
+
+    @router.get('/athletes/{aid}/signup')
+    def signup_state(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            now, minor, all_rows = signup.current(db, aid), age_gate.is_minor(db, aid), signup.rows(db, aid)
+            out = {'check_on': signup.enabled(), 'status': 'paper' if minor else signup.status(db, aid), 'agreements': len(all_rows)}
+        if now and now['event'] == 'joined':
+            x = now['record']
+            out |= {'at': now['at'], 'version': now['version'], 'places': [signup.PLACES[p] for p in x['places']], 'ai_at_signup': x['ai']['yes'],
+                    'signed': [{'state': signup.SIGNED[s['state']][0], 'name': s['name'], 'version': s['version']} for s in x['signed']]}
+        elif now:
+            out['at'] = now['at']
+        return out
+
+    @router.get('/athletes/{aid}/signup/record', include_in_schema=False)
+    def signup_record(aid: str):
+        with database() as db:
+            name = must(db, 'athletes', aid, 'Athlete')['name']
+            return signup_html(signup.record_page(name, signup.rows(db, aid)))
+
     def drop_face(db, aid):
         for t in ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries'):
             db.execute(f'DELETE FROM {t} WHERE athlete_id=?', (aid,))
@@ -1282,7 +1390,7 @@ def install(app, router, ctx):
         if r:
             out |= {k: r[k] for k in ('answered_at', 'talked_with', 'talked_by', 'talked_on', 'parent_name', 'relation', 'signed_on',
                                       'refused_by', 'decided_at')}
-            out |= {'face_ok': bool(r['face_ok']), 'under_13': bool(r['under_13']), 'birth_known': bool(r['birth_month']),
+            out |= {'states': json.loads(r['consent'] or '{}').get('states', []), 'face_ok': bool(r['face_ok']), 'under_13': bool(r['under_13']), 'birth_known': bool(r['birth_month']),
                     'age': age_gate.age_from(r['birth_month']) if r['birth_month'] else None}
         return out
 
@@ -1332,13 +1440,14 @@ def install(app, router, ctx):
                 privacy.set_ai(db, r['athlete_id'], want == 'off', 'athlete', ctx.now())
             except privacy.AthleteDecides as exc:
                 raise HTTPException(409, str(exc)) from exc
+            signup.add(db, r['athlete_id'], f'ai_{want}', ctx.now(), {'text': signup.ai_box()})
         return RedirectResponse(f'/drop/{token}#privacy', status_code=303)
 
     @router.get('/athletes/{aid}/privacy')
     def privacy_get(aid: str):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
-            return privacy.state(db, aid)
+            return privacy.state(db, aid) | {'held': age_gate.held(db, aid)}
 
     @router.put('/athletes/{aid}/privacy')
     def privacy_put(aid: str, body: PrivacyBody):
@@ -2626,7 +2735,7 @@ def install(app, router, ctx):
         a = dict(row)
         with database() as db:
             if age_gate.held(db, a['athlete_id']):
-                return {'skipped': 'a parent or legal guardian has not agreed', 'new': 0}
+                return {'skipped': 'no agreement for this athlete', 'new': 0}
         p = provider(a['provider'])
         now = utc()
         if min_gap_s and a['last_sync_at'] and (now - dt.datetime.fromisoformat(a['last_sync_at'])).total_seconds() < min_gap_s:

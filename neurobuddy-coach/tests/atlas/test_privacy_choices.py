@@ -47,7 +47,7 @@ def ai(monkeypatch):
 # ------------------------------------------------------------------ the switch
 def test_athlete_switches_ai_off_and_only_the_athlete_can_switch_it_on(ath):  # noqa: F811
     c, aid, drop = ath
-    assert c.get(f'/api/v3/athletes/{aid}/privacy').json() == {'ai_off': False, 'set_by': None, 'updated_at': None}
+    assert c.get(f'/api/v3/athletes/{aid}/privacy').json() == {'ai_off': False, 'set_by': None, 'updated_at': None, 'held': None}
     page = c.get(drop).text
     assert 'Your privacy choices' in page and 'Leave me out of AI' in page and privacy.POLICY_URL in page
     r = c.post(f'{drop}/privacy', data={'ai': 'off'}, follow_redirects=False)
