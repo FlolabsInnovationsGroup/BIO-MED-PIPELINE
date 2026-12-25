@@ -49,11 +49,13 @@ def state(db, athlete_id: str) -> dict:
 
 
 def ai_off(db, athlete_id: str | None) -> bool:
-    return bool(athlete_id) and state(db, athlete_id)['ai_off']
+    from . import age_gate                           # under 18 without a parent's agreement: also nothing to the AI
+    return bool(athlete_id) and (state(db, athlete_id)['ai_off'] or age_gate.held(db, athlete_id) is not None)
 
 
 def left_out(db) -> set[str]:
-    return {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM athlete_privacy WHERE ai_off=1')}
+    from . import age_gate
+    return {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM athlete_privacy WHERE ai_off=1')} | age_gate.held_ids(db)
 
 
 class AthleteDecides(Exception):
@@ -61,8 +63,15 @@ class AthleteDecides(Exception):
 
 
 def set_ai(db, athlete_id: str, off: bool, by: str, now: str) -> dict:
-    """by: 'athlete' | 'coach'."""
+    """by: 'athlete' | 'coach' | 'parent' (of an athlete under 18)."""
+    from . import age_gate
     cur = state(db, athlete_id)
+    if cur['ai_off'] and cur['set_by'] == 'parent' and by != 'parent' and age_gate.is_minor(db, athlete_id):
+        if not off:
+            raise AthleteDecides('A parent or legal guardian left this athlete out of AI, so only they can change it, on their own link.')
+        return cur
+    if by == 'parent' and not off and cur['ai_off'] and cur['set_by'] == 'athlete':
+        return cur                                   # the parent allows AI, the athlete still does not want it
     if by == 'coach' and cur['ai_off'] and cur['set_by'] == 'athlete':
         if not off:
             raise AthleteDecides('The athlete switched AI off themselves, so only they can switch it on again, on their own page.')

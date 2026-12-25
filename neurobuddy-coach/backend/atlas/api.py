@@ -26,7 +26,7 @@ from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets,
 from . import ai_modes, modes_common, ui_modes
 from . import viz
 from . import health
-from . import privacy
+from . import age_gate, privacy
 import logging
 
 log = logging.getLogger('atlas.api')
@@ -213,7 +213,7 @@ def install(app, base):
 
     with LOCK, database() as db:
         db.executescript('''
-        ''' + privacy.SCHEMA + '''
+        ''' + privacy.SCHEMA + age_gate.SCHEMA + '''
         CREATE TABLE IF NOT EXISTS atlas_shelves (
           id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), pipeline_id TEXT NOT NULL,
           module_id TEXT NOT NULL, role TEXT NOT NULL, protocol TEXT NOT NULL, label TEXT NOT NULL,
@@ -466,6 +466,11 @@ def install(app, base):
         return {'id': key, 'team_id': body.team_id, 'name': name}
 
     # ------------------------------------------------------------------ shelves
+    def age_stop(db, athlete_id):
+        why = age_gate.held(db, athlete_id)          # under 18 without a parent's agreement (age_gate.py)
+        if why:
+            raise HTTPException(409, why + ' Nothing new can be added until then.')
+
     @router.post('/shelves', status_code=201)
     def add_shelf(body: ShelfBody):
         mod = check_module(body.pipeline_id, body.module_id)
@@ -478,6 +483,7 @@ def install(app, base):
         key = str(uuid4())
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
+            age_stop(db, body.athlete_id)
             n = db.execute('SELECT COUNT(*) FROM atlas_shelves WHERE athlete_id=? AND module_id=? AND role=?',
                            (body.athlete_id, body.module_id, body.role)).fetchone()[0]
             label = (body.label or '').strip() or f'{body.role.title()} {n + 1}'
@@ -642,6 +648,7 @@ def install(app, base):
         ad = adapters.get(shelf['pipeline_id'], shelf['module_id'])
         folder = shelf_dir(shelf_id)
         with LOCK, database() as db:
+            age_stop(db, shelf['athlete_id'])
             before = {f['name']: f for f in shelf_files(db, shelf_id)}
             backup = {n: (folder / n).read_bytes() for n in before if (folder / n).is_file()}
             if replace:
@@ -780,6 +787,7 @@ def install(app, base):
         made = []
         with LOCK, database() as db:
             must(db, 'athletes', body.athlete_id, 'Athlete')
+            age_stop(db, body.athlete_id)
             for role, r in [('baseline', x) for x in bases] + [('testing', test)]:
                 if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', r['id']):
                     raise HTTPException(422, 'Invalid record ID.')
@@ -1630,7 +1638,7 @@ def install(app, base):
 
     # Tables the athlete's own Atlas (connectors) keeps per athlete: removed with the athlete, else the athlete row
     # cannot be deleted (foreign keys are on; owner 2026-12-09 could not delete teams whose athletes had instructions).
-    ATHLETE_TABLES = ('athlete_privacy', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
+    ATHLETE_TABLES = ('athlete_privacy', 'athlete_age', 'athlete_faces', 'athlete_face_sessions', 'athlete_face_tries', 'athlete_contacts', 'athlete_email_log', 'athlete_messages', 'athlete_instructions', 'athlete_inbox', 'connector_drop_links', 'connector_exports',
                       'connector_imports', 'connector_cache', 'connector_states', 'connector_invites', 'connector_accounts',
                       'weather_athlete_place', 'weather_sessions', 'weather_days', 'weighin_days', 'lift_sessions')
 

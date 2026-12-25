@@ -2935,10 +2935,11 @@
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
         chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
-                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Go to the summary', value: 'done'}]});
+                {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
+      if (how === 'age') { await ageStep(aid, name); continue; }
       if (how === 'msg') {
         const text = await ask({text: `Message to ${name} (it appears in their Atlas):`, input: 'text', placeholder: 'Your message', chips: [{label: 'Cancel', value: ''}]});
         if (text) { await post(`/v3/connectors/athletes/${aid}/messages`, {body: text}); say('bot', `Sent to ${name}'s Atlas.`); }
@@ -2960,15 +2961,43 @@
     await api(`/v3/athletes/${aid}/face-scan`, {method: 'DELETE'});
     say('bot', `Reset. ${name}'s face scan is deleted and their Atlas is locked; ${name} sets up a new one the next time they open their link.`);
   }
+  // Age and a parent's agreement (owner 2026-12-24). The athlete answers on their own page; a parent of an athlete under 18
+  // agrees on their own link. The coach sees where it stands, sends the link again, or clears a wrong answer.
+  async function ageStep(aid, name) {
+    const a = await api(`/v3/athletes/${aid}/age`);
+    if (!a.check_on) { say('bot', 'The age question is switched off on this server.'); return; }
+    const day = s => (s || '').slice(0, 10);
+    const text = {
+      unknown: `${name} has not been asked yet. The age question comes the next time ${name} opens their link.`,
+      adult: `${name} is 18 or over. No parent's agreement is needed.`,
+      too_young: `${name} is under ${a.min_age}, the minimum age for the app, so their page stays closed.`,
+      need_parent: `${name} is under 18 and has not given a parent's email yet. Until a parent agrees, nothing new can be added and nothing goes to the AI.`,
+      waiting: `${name} is under 18. The agreement was asked for on ${day(a.asked_at)} (${a.parent_email})${a.delivery?.sent ? '' : ', but the email was NOT sent'}. Until a parent agrees, nothing new can be added and nothing goes to the AI.`,
+      agreed: `${a.parent_name} (${a.relation === 'guardian' ? 'legal guardian' : 'parent'}) agreed on ${day(a.decided_at)}. Face scan: ${a.face_ok ? 'yes' : 'no'}.`,
+      declined: `A parent or legal guardian did not agree, or took the agreement back, on ${day(a.decided_at)}. Nothing new can be added and nothing goes to the AI.`}[a.status];
+    const minor = ['need_parent', 'waiting', 'declined', 'agreed'].includes(a.status);
+    const v = await ask({text, chips: [...(minor ? [{label: 'Send the parent a new link', value: 'link'}] : []),
+      ...(a.status !== 'unknown' ? [{label: 'The date was wrong: ask again', value: 'reset'}] : []), {label: 'Back', value: 'back'}]});
+    if (v === 'reset') {
+      const sure = await ask({text: `Clear ${name}'s answer${a.status === 'agreed' ? ' and the parent\'s agreement' : ''}? ${name} is asked again on their next visit.`, chips: [{label: 'Clear it', value: true}, {label: 'Cancel', value: false, primary: true}]});
+      if (sure) { await api(`/v3/athletes/${aid}/age`, {method: 'DELETE'}); say('bot', 'Cleared.'); }
+    } else if (v === 'link') {
+      const to = await ask({text: 'Email of the parent or legal guardian:', input: 'text', placeholder: a.parent_email || 'Email', chips: [...(a.parent_email ? [{label: `Use ${a.parent_email}`, value: a.parent_email}] : []), {label: 'Cancel', value: ''}]});
+      if (!to) return;
+      const r = await post(`/v3/athletes/${aid}/age/parent-link`, {email: to}).catch(e => ({error: e.message}));
+      say('bot', r.error ? r.error : r.link ? `No email could be sent from this server. Send this link to the parent yourself (${r.email}). Do not give it to ${name}: whoever opens it can agree.\n${r.link}` : `Sent to ${r.email}.`);
+    }
+  }
   // Leave one athlete out of AI (2026-12-24). The athlete can also do it on their own page; what they switched off
   // themselves only they can switch on again.
   async function aiUseStep(aid, name) {
     const p = await api(`/v3/athletes/${aid}/privacy`);
-    const own = p.ai_off && p.set_by === 'athlete';
+    const own = p.ai_off && p.set_by === 'athlete', byParent = p.ai_off && p.set_by === 'parent';
     const v = await ask({text: own ? `${name} left themselves out of AI on ${p.updated_at.slice(0, 10)}. Nothing about ${name} is sent to the AI. Only ${name} can switch it on again, on their own page.`
+      : byParent ? `A parent or legal guardian left ${name} out of AI on ${p.updated_at.slice(0, 10)}. While ${name} is under 18, only they can change it, on their own link.`
       : p.ai_off ? `${name} is left out of AI (set by a coach on ${p.updated_at.slice(0, 10)}). Nothing about ${name} is sent to the AI.`
       : `AI is on for ${name}: their results can go into AI reports and coach chats. If ${name} asks not to have AI used, leave them out here. The pipelines and their reports keep working.`,
-      chips: [...(own ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});
+      chips: [...(own || byParent ? [] : [p.ai_off ? {label: `Use AI for ${name} again`, value: 'on'} : {label: `Leave ${name} out of AI`, value: 'off'}]), {label: 'Back', value: 'back'}]});
     if (v !== 'on' && v !== 'off') return;
     await api(`/v3/athletes/${aid}/privacy`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ai_off: v === 'off'})});
     say('bot', v === 'off' ? `Done. Nothing about ${name} is sent to the AI from now on. AI reports written before stay until you delete them.` : `AI is on for ${name} again.`);

@@ -333,6 +333,9 @@ async def upload_recording(athlete_id: str, classification: str = Form(...), upl
             sizes.append(size)
         with LOCK, database() as db:
             must_get(db,'athletes',athlete_id)
+            from .atlas import age_gate
+            if age_gate.held(db, athlete_id):
+                raise HTTPException(409, age_gate.held(db, athlete_id))
             db.execute('INSERT INTO recordings(id,athlete_id,classification,source_name,directory,created_at) VALUES(?,?,?,?,?,?)',
                        (key,athlete_id,classification,signals[0],key,now()))
             for name,size in zip(names,sizes):

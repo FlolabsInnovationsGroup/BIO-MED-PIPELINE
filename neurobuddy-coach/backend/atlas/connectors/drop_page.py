@@ -239,7 +239,7 @@ def privacy_card(token: str, state: dict, face: bool) -> str:
     """The athlete's own choices: AI on or off for them, the face scan, the policy (2026-12-24)."""
     off = state.get('ai_off')
     if off:
-        by = 'You' if state.get('set_by') == 'athlete' else 'Your coach'
+        by = {'athlete': 'You', 'parent': 'Your parent or legal guardian'}.get(state.get('set_by'), 'Your coach')
         text = (f'<b>AI is off for you.</b> {by} switched it off. Nothing about you is sent to the AI. AI reports written before '
                 'that stay until your coach deletes them.')
         button, value = 'Use AI for my results again', 'on'
@@ -249,9 +249,11 @@ def privacy_card(token: str, state: dict, face: bool) -> str:
         button, value = 'Leave me out of AI', 'off'
     scan = ('<p class="small"><b>Face scan:</b> it is deleted by itself after 12 months without use. To delete it now, press '
             '"Log out" at the top of this page, then "Delete my face scan and log out".</p>') if face else ''
+    switch = (f'<form method="post" action="/drop/{escape(token)}/privacy"><input type="hidden" name="ai" value="{value}">'
+              f'<button type="submit">{button}</button></form>') if not state.get('parent_decides') else (
+        '<p class="small">Only they can change this while you are under 18.</p>')
     return (f'<section class="card" id="privacy"><h2>Your privacy choices</h2>'
-            f'<p class="small">{text}</p><form method="post" action="/drop/{escape(token)}/privacy">'
-            f'<input type="hidden" name="ai" value="{value}"><button type="submit">{button}</button></form>{scan}{privacy.policy_html()}</section>')
+            f'<p class="small">{text}</p>{switch}{scan}{privacy.policy_html()}</section>')
 
 
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:

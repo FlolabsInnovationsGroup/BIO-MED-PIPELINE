@@ -55,7 +55,7 @@ GATE_HEADER = 'X-Atlas-Gate'
 _AI_PATH = re.compile(r'^/api/v[23]/(ai|ai-analysis|ai-modes|ui-modes|ui-guide|versions|stats)(/|$)|/chat$|/steer$|/protocol/')
 _PUBLIC_API = re.compile(r'^/api/v2/health$|^/api/v3/join$|^/api/v3/connectors/[\w-]+/(callback|webhook)$|'
                          r'^/api/v3/connectors/fhir/jwks\.json$')
-_PUBLIC_PAGE = re.compile(r'^/(drop|checkin|connect)/|^/coach/device/|^/v2/|^/(favicon\.(svg|ico)|index\.html|Index\.html)?$')
+_PUBLIC_PAGE = re.compile(r'^/(drop|checkin|connect|parent)/|^/coach/device/|^/v2/|^/(favicon\.(svg|ico)|index\.html|Index\.html)?$')
 
 
 def _int(name, default):
