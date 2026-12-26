@@ -2170,7 +2170,7 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')  # garmin: only when set up
+    ATHLETE_APPS = ('intervals', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')  # garmin: only when set up
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export

@@ -50,17 +50,20 @@ def _offset_min(utc_text, local: dt.datetime) -> int | None:
 
 class Intervals(Provider):
     id, name = 'intervals', 'Intervals.icu'
-    athlete_title = 'COROS, Garmin, Suunto and other watches (through Intervals.icu)'
-    connect_label = 'Connect COROS or another watch'
-    athlete_steps = ('Intervals.icu is a free site that collects your watch sessions. First sign in there and link your '
-                     'COROS, Garmin or Suunto account under Settings (once). Then connect it here.')
+    athlete_title = 'Intervals.icu (COROS, Suunto, Zwift and many other apps)'
+    # names only apps from intervals.icu/integrations that have no row of their own on the page (checked 2026-12-26)
+    athlete_steps = ('Intervals.icu is a free site that collects workouts from many watches and apps, such as COROS, Suunto, '
+                     'Zwift, Huawei Health, Amazfit and Hammerhead. First sign in there and link your apps under Settings '
+                     '(once). Then connect Intervals.icu here, and the workouts those apps send there come into your Atlas too. '
+                     'Strava activities cannot come through, and Garmin ones may stop.')
     kinds = ('activity', 'weight', 'hrv')
     pipelines = {'activity': 'P11/event', 'weight': 'P07/intake'}
     docs_url = 'https://forum.intervals.icu/t/intervals-icu-api-integration-cookbook/80090'
     register_url = 'https://intervals.icu/oauth/apply'
     terms_note = ('Intervals.icu API terms (effective 31 Dec 2026): free today, AI use allowed when disclosed, Strava '
                   'activities are not available, Garmin sessions keep their device name. The app needs Intervals.icu approval.')
-    history_note = 'Sessions from any watch the athlete links to Intervals.icu (Garmin, COROS, Suunto, Wahoo ...), except Strava.'
+    history_note = ('Sessions from the watches and apps the athlete links to Intervals.icu (COROS, Suunto, Zwift ...). Not Strava, '
+                    'and Intervals.icu says it may have to block Garmin data.')
 
     def nutrition_days(self, tokens, start: dt.date, end: dt.date) -> tuple[dict[str, dict], list[str]]:
         """Wellness nutrition (owner 2026-12-14) -> ({date: P07 app-day entry}, notes). Intervals.icu stores the day's
