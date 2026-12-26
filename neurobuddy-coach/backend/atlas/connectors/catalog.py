@@ -153,7 +153,7 @@ CATALOG: dict[str, list[dict]] = {
                  + _l([WATCH_LOOK[2], {'name': 'Race results site', 'url': None}], 'the event, distance and time')
                  + _p([WEAR_PLANNED[2], WEAR_PLANNED[3],
                        {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Automatic sync needs TrainingPeaks developer approval. Its Workout Files export (.zip) is read.'},
-                       {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Strava terms (2026) let an app show data only to that athlete, not a coach.'}]),
+                       {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Strava lets an app show its data only to that athlete, so it connects on the athlete\'s own page and nothing from it comes here. Add the original FIT, GPX or TCX file.'}]),
 }
 
 

@@ -344,6 +344,22 @@ def power_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
             'power_version': ((doc.get('header') or {}).get('api') or {}).get('version')}
 
 
+SOLAR_UNITS = {'Wh/m^2': 1.0, 'W/m^2': 1.0, 'kW-hr/m^2': 1000.0, 'MJ/m^2': 1e6 / 3600}      # to the mean W/m2 of one hour
+
+
+def solar_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
+    """Sunlight on level ground during that UTC hour (NASA POWER, modeled from satellite data, grid cell of 1 degree).
+    Read with the unit the answer itself states; an unknown unit gives nothing rather than a guess."""
+    d = utc_hour.strftime('%Y%m%d')
+    doc = json.loads(_get(f'{POWER_URL}?parameters=ALLSKY_SFC_SW_DWN&community=RE&longitude={place["lon"]:.4f}&latitude={place["lat"]:.4f}'
+                          f'&start={d}&end={d}&format=JSON&time-standard=UTC', opener, timeout=60))
+    v = (((doc.get('properties') or {}).get('parameter') or {}).get('ALLSKY_SFC_SW_DWN') or {}).get(utc_hour.strftime('%Y%m%d%H'))
+    factor = SOLAR_UNITS.get(((doc.get('parameters') or {}).get('ALLSKY_SFC_SW_DWN') or {}).get('units'))
+    if v is None or factor is None or v == (doc.get('header') or {}).get('fill_value', -999.0) or v < 0:
+        return None
+    return {'solar_w_m2': round(v * factor, 1), 'source': 'nasa_power', 'kind': 'model', 'value_time': utc_hour.isoformat().replace('+00:00', 'Z')}
+
+
 def met_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
     doc = fetch_met(place['lat'], place['lon'], opener)
     series = (doc.get('properties') or {}).get('timeseries') or []

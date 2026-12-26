@@ -404,6 +404,17 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json(intervals_nutrition(intervals_wellness(today), today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':
                 return httpx.Response(200)
+        if provider_id == 'strava':
+            if path == '/oauth/token':
+                return _json({'token_type': 'Bearer', 'access_token': 'syn-strava-token', 'refresh_token': 'syn-strava-refresh',
+                              'expires_at': int(dt.datetime.now().timestamp()) + 21600, 'athlete': {'id': 909}}) if token_ok else _json({'message': 'Bad Request'}, 400)
+            if path == '/oauth/revoke':
+                return httpx.Response(200)
+            if path == '/api/v3/athlete':
+                return _json({'id': 909})
+            if path == '/api/v3/athlete/activities':
+                return _json([{'id': 7001, 'name': 'Morning ride', 'sport_type': 'Ride', 'start_date_local': f'{_days(2, today)[0].isoformat()}T07:00:00Z',
+                               'distance': 30250.0, 'moving_time': 3725, 'average_heartrate': 141.0, 'synthetic': True}])
         if provider_id == 'googlehealth':
             if url.startswith('https://oauth2.googleapis.com/token'):
                 return _json({'access_token': 'syn-gh-token', 'refresh_token': 'syn-gh-refresh', 'expires_in': 3599, 'token_type': 'Bearer',

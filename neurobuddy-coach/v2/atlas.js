@@ -890,7 +890,7 @@
   // Route 3, for typed parts: open the app next to the form and read the values. The Atlas never sees a password.
   const EEG_ACCEPT = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif';
   const VIDEO_RE = /\.(mp4|mov|avi|m4v|webm)$/i;
-  const cx = {sec: 0, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
+  const cx = {sec: 0, wear: null, table: null, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
   const cxMod = () => cx.p.modules.find(x => x.id === cx.mid);
   const cxParts = () => cx.p.modules.filter(x => ['implemented', 'existing'].includes(x.status) && x.id !== 'ai_analysis');
   function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
@@ -915,7 +915,9 @@
     return null;
   }
   async function loadConnectors() {
-    const [p, a, r] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`), api(`/v3/connectors/parts/${cx.pid}/${cx.mid}`)]);
+    const [p, a, r, w, dv, rg] = await Promise.all([api('/v3/connectors'), api(`/v3/connectors/athletes/${cx.aid}`), api(`/v3/connectors/parts/${cx.pid}/${cx.mid}`),
+      ...[`/v3/connectors/athletes/${cx.aid}/wearables`, '/v3/connectors/devices', '/v3/connectors/registry'].map(u => api(u).catch(() => null))]);
+    cx.wear = w; if (dv && rg) p.devices = {...dv, connectors: rg.connectors};
     cx.routes = r; cx.kind = r.signin[0]?.kind || r.export_kind || null;
     const ids = new Set(r.signin.map(x => x.provider));
     cx.providers = p.providers.filter(x => ids.has(x.id)); cx.accounts = a.accounts; cx.meta = p;
@@ -976,7 +978,7 @@
     const sum = e ? `<div class="atlas-connect-row"><strong>${esc(e.synthetic ? 'SYNTHETIC ' : '')}${esc(e.source_name)}</strong> <span class="helper">${esc(e.from || '')} to ${esc(e.to || '')}</span>
         <p class="helper">${Object.entries(e.counts).map(([k, n]) => `${n} ${KIND_PLURAL[k] || k}`).join(' · ')}</p>${(e.notes || []).map(n => `<p class="helper atlas-connect-err">${esc(n)}</p>`).join('')}</div>` : '';
     return `${H('DROP THE WHOLE-ACCOUNT EXPORT (NO SIGN-IN, NO APPROVAL)')}
-      <p class="helper">The athlete downloads their own export for free; drop it here. The Atlas reads it once, keeps only the list of sessions for 24 hours and does not keep the file.</p>
+      <p class="helper">The athlete downloads their own export for free; drop it here. The list of sessions waits 24 hours for you; the original file is kept encrypted until the athlete deletes it on their page.</p>
       <details class="atlas-connect-planned"><summary>Where to get the export</summary><div class="atlas-connect-apps">${apps}</div></details>
       <div class="atlas-connect-drop" id="cx-exp-drop"><label class="intake-plus" title="Add the export"><input type="file" id="cx-exp-file" accept=".zip,.xml,.fit,.gz,.tcx,.gpx,.json,.csv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add the export (.zip, export.xml, .fit, .fit.gz, .csv), or drop it here</span></label></div>
       ${cx.export?.via === 'athlete' ? '' : sum}${cx.view === 'export' && cx.export?.via !== 'athlete' ? itemsHTML() : ''}`;
@@ -1053,7 +1055,97 @@
     const none = !r.signin.length && !r.export?.length && !r.file.length && !r.look.length ? `<p class="helper">${esc(m.name)} has no app or file route yet${m.adapter?.entry_form ? '; use its own form' : ''}.</p>` : '';
     $('atlas-connect-body').innerHTML = demo + picker
       + `<p class="helper">Whatever you bring in lands in <strong>${esc(cx.pid)} ${esc(m.name)}</strong> and is filed as a baseline or the testing session, exactly like a typed or uploaded one. The athlete's password never reaches the Atlas.</p>`
-      + (['file', 'export', 'mixed'].includes(r.athlete_mode) ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.signin.length ? signinHTML() : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '');
+      + (['file', 'export', 'mixed'].includes(r.athlete_mode) ? dropHTML() + (cx.view === 'export' && cx.export?.via === 'athlete' ? itemsHTML() : '') : '') + (r.signin.length ? signinHTML() : '') + (r.export?.length ? exportHTML() : '') + (r.file.length ? fileHTML() : '') + (r.look.length ? lookHTML() : '') + none + (r.planned.length ? plannedHTML() : '') + wearablesHTML();
+  }
+  // The 72 wearables of the matrix, with the stage of each one as the server gives it, and what arrived for this athlete.
+  function wearablesHTML() {
+    const w = cx.wear, reg = cx.meta.devices;
+    if (!w || !reg) return '';
+    const name = Object.fromEntries(reg.connectors.map(c => [c.id, c.name]));
+    const got = w.counts.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.measurements} ${esc(c.domain)} values, ${esc(c.first)} to ${esc(c.last)}</li>`).join('')
+      + w.signals.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.n} ${esc(c.domain)} signals, sample by sample</li>`).join('');
+    const devs = w.devices.map(d => `<li>${esc(d.name)}${d.identified ? '' : ' (name only, no serial number)'}, last seen ${esc(d.last_seen.slice(0, 10))}</li>`).join('');
+    const bad = w.quarantine.map(q => `<li>${esc(q.name || '')}: ${esc(q.reason)}</li>`).join('');
+    const word = w.shared.length ? `The athlete shares: ${esc(w.shared.join(', '))}.` : 'The athlete has not shared the values with you, so only the numbers of records show here.';
+    const rows = reg.devices.map(d => `<tr><td>${d.row}</td><td>${esc(d.manufacturer)} ${esc(d.model)}</td><td>${esc(d.recommended_connection)}</td><td>${esc(d.priority.replace(/^\d /, ''))}</td><td title="${esc(d.status_note)}">${esc(d.implementation_status)}</td></tr>`).join('');
+    const stage = Object.entries(reg.by_status).map(([k, n]) => `${n} ${k}`).join(', ');
+    const open = w.shared.includes('performance') && w.signals.length ? '<p><button type="button" class="secondary-button small-btn" data-ses-open>Open the training sessions: watch, video and weather on one clock</button></p>' : '';
+    return `${H('WEARABLES')}<p class="helper">${word}</p>${open}
+      <div class="atlas-connect-drop"><label class="intake-plus"><input type="file" id="cx-wear-file" accept=".fit,.tcx,.gpx,.gz,.zip,.edf,.bdf,.xdf,.avro,.csv,.txt,.tsv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add a file from any device (watch, lab recording, or a CSV/TXT table)</span></label></div>
+      ${cx.table ? tableHTML() : ''}${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
+      ${devs ? `<details class="atlas-connect-planned"><summary>Devices seen (${w.devices.length})</summary><ul>${devs}</ul></details>` : ''}
+      ${bad ? `<details class="atlas-connect-planned"><summary>Files that could not be read (${w.quarantine.length})</summary><ul>${bad}</ul></details>` : ''}
+      <details class="atlas-connect-planned"><summary>All ${reg.total} devices: ${esc(stage)}</summary><p class="helper">“In development” means that code exists. No device was tested with real hardware or a real account yet.</p>
+      <div class="atlas-wear-table"><table class="atlas-connect-items"><thead><tr><th>#</th><th>Device</th><th>Planned route</th><th>Priority</th><th>Stage</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  }
+  // A table no maker documents: the person says what each column is. Nothing is filled in for them except how the text is cut.
+  const cellNum = (s, d) => d === ',' ? /^-?\d+(,\d+)?$/.test(s) : /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(s);
+  const options = (list, now) => list.map(([v, t]) => `<option value="${esc(String(v))}"${String(v) === String(now ?? '') ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  async function wearFile(f) {
+    cStatus(`Reading ${f.name}…`); cx.table = null;
+    const fd = () => { const d = new FormData(); d.append('upload', f); return d; };
+    let look = null;
+    if (/\.(csv|txt|tsv)$/i.test(f.name)) look = await api(`/v3/connectors/athletes/${cx.aid}/tables/look`, {method: 'POST', body: fd()});
+    if (look && !look.reader) {
+      const meta = await api('/v3/connectors/table-layouts'), cells = look.rows.flat();
+      const decimal = look.delimiter !== ',' && cells.filter(c => /^-?\d+,\d+$/.test(c)).length > cells.filter(c => /^-?\d+\.\d+$/.test(c)).length ? ',' : '.';
+      const skip = look.rows.findIndex(r => r.some(c => cellNum(c, decimal)));
+      cx.table = {file: f, look, meta, cols: {}, v: {shape: 'signal', header_line: look.header_line, skip_after: Math.max(0, skip), delimiter: look.delimiter, decimal,
+        time_format: '', time_column: '', clock_column: '', hz: '', device_row: '', name: '', start: ''}};
+      cStatus('Say what each column is, then store the file.');
+    } else {
+      const d = fd(); d.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      const r = await api(`/v3/connectors/athletes/${cx.aid}/exports`, {method: 'POST', body: d});
+      const n = Object.values(r.counts).reduce((a, b) => a + b, 0);
+      cStatus(`${f.name} was read as: ${r.source_name}. It is being stored under WEARABLES${n ? `; ${n} sessions can also be filed for a comparison` : ''}.`, 'success');
+      await new Promise(ok => setTimeout(ok, 1200)); await loadConnectors();
+    }
+    renderConnectors();
+  }
+  function tableHTML() {
+    const {file, look, meta, cols, v} = cx.table, names = look.columns.map((c, i) => [i, c || `column ${i + 1}`]);
+    const sel = (key, label, list, hint) => `<label class="field">${label}<select data-tb="${key}">${options(list, v[key])}</select>${hint ? `<small class="secondary-text">${hint}</small>` : ''}</label>`;
+    const words = m => m.metric.replace(/[._]/g, ' ');
+    const groups = now => ['performance', 'biomedical', 'neuro'].map(d => `<optgroup label="${d}">${options(meta.metrics.filter(m => m.domain === d).map(m => [m.metric, words(m)]), now)}</optgroup>`).join('');
+    const rel = /^(elapsed|none)/.test(v.time_format);
+    const rows = names.map(([i, n]) => {
+      const c = cols[i] || {}, m = meta.metrics.find(x => x.metric === c.metric), t = String(i) === String(v.time_column) || String(i) === String(v.clock_column);
+      const eg = look.rows.slice(v.skip_after, v.skip_after + 3).map(r => r[i]).filter(Boolean).join(', ');
+      return `<tr><td>${esc(n)}<br><span class="helper">${esc(eg)}</span></td><td>${t ? 'Time' : `<select data-tb-metric="${i}" aria-label="What ${esc(n)} is"><option value="">Not read</option>${groups(c.metric)}</select>`}</td>
+        <td>${m && !t ? `<select data-tb-unit="${i}" aria-label="Unit of ${esc(n)}">${options([['', 'Unit?'], ...m.units.map(u => [u, u])], c.unit)}</select>` : ''}</td></tr>`;
+    }).join('');
+    const same = look.saved.map(l => `<button type="button" class="secondary-button small-btn" data-tb-use="${esc(l.id)}">Use the layout “${esc(l.name)}”</button>`).join(' ');
+    return `<div class="atlas-table-map"><strong>${esc(file.name)}</strong>
+      <p class="helper">The Atlas does not guess what a column is. Columns marked “Not read” stay in the original file only.</p>${same ? `<p>${same}</p>` : ''}
+      <div class="atlas-table-fields">
+        ${sel('shape', 'Each row is', [['signal', 'one sample of a recording'], ['rows', 'one test, swing or session']])}
+        ${sel('time_format', 'How time is written', [['', 'Choose…'], ...Object.entries(meta.time_formats)])}
+        ${v.time_format === 'none' ? `<label class="field">Samples per second<input data-tb="hz" type="number" min="0" step="any" value="${esc(v.hz)}"></label>` : sel('time_column', 'Time column', [['', 'Choose…'], ...names])}
+        ${/^(iso|dmy|mdy)$/.test(v.time_format) ? sel('clock_column', 'Clock in another column', [['', 'No, date and time stand together'], ...names]) : ''}
+        ${rel ? `<label class="field">When the recording started<input data-tb="start" type="datetime-local" step="1" value="${esc(v.start)}"></label>` : ''}
+        ${sel('decimal', 'Decimals are written with', [['.', 'a point (1.5)'], [',', 'a comma (1,5)']])}
+        <label class="field">Lines under the names without data<input data-tb="skip_after" type="number" min="0" max="20" value="${esc(v.skip_after)}"></label>
+        ${sel('device_row', 'Device', [['', 'Another device'], ...cx.meta.devices.devices.map(d => [d.row, `${d.manufacturer} ${d.model}`])])}
+        <label class="field">Name of this layout<input data-tb="name" type="text" maxlength="80" value="${esc(v.name)}" placeholder="for example: insoles, left foot"></label>
+      </div>
+      <div class="atlas-table-cols"><table class="atlas-connect-items"><thead><tr><th>Column</th><th>What it is</th><th>Unit</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="helper">Times without a zone are read as ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')}.</p>
+      <button type="button" class="primary-button small-btn" id="tb-store">Store this file</button> <button type="button" class="secondary-button small-btn" id="tb-cancel">Cancel</button></div>`;
+  }
+  async function storeTable() {
+    const {file, cols, v} = cx.table, num = x => x === '' || x == null ? null : Number(x);
+    const columns = Object.entries(cols).filter(([i, c]) => c.metric && i !== String(v.time_column) && i !== String(v.clock_column)).map(([i, c]) => ({column: +i, metric: c.metric, unit: c.unit || ''}));
+    const lack = !v.time_format ? 'Choose how time is written.' : !columns.length ? 'Name at least one column.' : columns.some(c => !c.unit) ? 'Choose the unit of each column.' : !v.name.trim() ? 'Give this layout a name.'
+      : v.time_format === 'none' && !v.hz ? 'Give the samples per second.' : v.time_format !== 'none' && v.time_column === '' ? 'Choose the time column.' : /^(elapsed|none)/.test(v.time_format) && !v.start ? 'Say when the recording started.' : '';
+    if (lack) { cStatus(lack, 'error'); return; }
+    const none = v.time_format === 'none', layout = {shape: v.shape, header_line: +v.header_line, skip_after: +v.skip_after || 0, delimiter: v.delimiter, decimal: v.decimal, time_format: v.time_format,
+      time_column: none ? null : num(v.time_column), clock_column: /^(iso|dmy|mdy)$/.test(v.time_format) ? num(v.clock_column) : null, hz: none ? num(v.hz) : null, columns, device_row: num(v.device_row), name: v.name.trim()};
+    const fd = new FormData(); fd.append('upload', file); fd.append('layout', JSON.stringify(layout)); fd.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    if (/^(elapsed|none)/.test(v.time_format)) fd.append('start', v.start);
+    const r = await api(`/v3/connectors/athletes/${cx.aid}/tables`, {method: 'POST', body: fd}), n = r.not_read;
+    cx.table = null; await loadConnectors(); renderConnectors();
+    const odd = [[n.empty, 'empty cells'], [n.not_a_number, 'cells that are not numbers'], [n.rows_without_time, 'rows without a time'], [n.out_of_range, 'values outside the possible range']].filter(x => x[0]).map(x => `${x[0]} ${x[1]}`).join(', ');
+    cStatus(r.duplicates ? 'This file was stored before with the same layout. Nothing changed.' : `Stored: ${r.measurements || 0} values and ${r.signals || 0} signals from ${n.rows} rows.${r.not_permitted ? ' The athlete does not allow some of this data, so it was left out.' : ''}${odd ? ` Found: ${odd}.` : ''}`, 'success');
   }
   function itemsHTML() {
     const data = cx.items, srcName = cx.view === 'export' ? (cx.export?.source_name || 'Export') : cx.providers.find(x => x.id === cx.view)?.name || '';
@@ -1222,6 +1314,13 @@
     });
     if (b.dataset.cxType) { const role = b.dataset.cxType; $('atlas-connect-dialog').close(); openEntry(cx.aid, cx.mid, role); }
     if (b.id === 'cx-import') safe(importTicked);
+    if (b.id === 'tb-store') safe(async () => { try { await storeTable(); } catch (x) { cStatus(x.message, 'error'); } });
+    if (b.id === 'tb-cancel') { cx.table = null; cStatus(''); renderConnectors(); }
+    if (b.dataset.tbUse) {
+      const {columns, header, ...l} = cx.table.look.saved.find(x => x.id === b.dataset.tbUse).layout;
+      Object.assign(cx.table.v, Object.fromEntries(Object.entries(l).map(([k, x]) => [k, x ?? '']))); cx.table.cols = Object.fromEntries(columns.map(c => [c.column, {metric: c.metric, unit: c.unit}]));
+      renderConnectors();
+    }
     if (b.dataset.cxDrop) safe(() => dropAction(b.dataset.cxDrop));
     if (b.dataset.cxInbox) safe(() => importInbox(b.dataset.cxInbox, b.dataset.role));
     if (b.dataset.cxInboxDel) safe(async () => {
@@ -1240,6 +1339,12 @@
   });
   cxBody?.addEventListener('change', e => {
     if (e.target.id === 'cx-part') { cx.mid = e.target.value; const keep = cx.view === 'export' && cx.export; cx.view = null; cStatus(''); safe(async () => { await loadConnectors(); if (keep && cx.routes.export_kind) await showItems('export'); }); }
+    if (e.target.id === 'cx-wear-file') { const f = e.target.files[0]; e.target.value = ''; if (f) safe(async () => { try { await wearFile(f); } catch (x) { cStatus(x.message, 'error'); renderConnectors(); } }); }
+    const d = e.target.dataset;
+    if (cx.table && (d.tb || d.tbMetric || d.tbUnit)) cStatus('');
+    if (cx.table && d.tb) { cx.table.v[d.tb] = e.target.value; if (e.target.tagName === 'SELECT' || d.tb === 'skip_after') renderConnectors(); }
+    if (cx.table && d.tbMetric) { const m = cx.table.meta.metrics.find(x => x.metric === e.target.value); cx.table.cols[d.tbMetric] = m ? {metric: m.metric, unit: m.units.length === 1 ? m.unit : ''} : {}; renderConnectors(); }
+    if (cx.table && d.tbUnit) cx.table.cols[d.tbUnit].unit = e.target.value;
     if (e.target.id === 'cx-exp-file') { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => cxExport(f)); }
     if (e.target.id === 'cx-file') { const files = [...e.target.files]; e.target.value = ''; safe(() => cxFiles(files, $('cx-file-role').value)); }
   });
@@ -4324,6 +4429,221 @@ Thanks,
     if (e.key === 'ArrowRight') { e.preventDefault(); showRW(RW.i + 1); }
   });
   new MutationObserver(() => document.body.classList.toggle('rw-open', $('report-window').open)).observe($('report-window'), {attributes: true, attributeFilter: ['open']});
+
+  // ---- One training session on one clock (person's request 2026-12-26): what the watch recorded, what was calculated, what the
+  // video estimates and the weather, with the video itself. The server finds the value of a moment; nothing is filled in here.
+  const ses = {aid: null, list: [], t: null, at: 0, from: 0, to: 1, vid: null, moment: null, ask: 0, timer: 0, poll: 0};
+  const KIND = {device: 'Recorded by the device', calculated: 'Calculated', video: 'Estimated from video, rough', context: 'Weather nearby'};
+  const FLAG = {no_sample: 'nothing recorded here', outside_recording: 'not recorded at this time', out_of_range: 'impossible value', sync_uncertain: 'video time is uncertain', clock_not_checked: 'other device, clock not compared'};
+  const ORDER = ['speed', 'altitude', 'heart_rate', 'power', 'cadence'];
+  const sesBody = $('ses-body'), sesDialog = $('atlas-session-dialog');
+  const sStatus = (m, type = '') => { const el = $('ses-status'); if (el) { el.textContent = m; el.className = 'import-status' + (type ? ' ' + type : ''); } };
+  const sesUrl = rest => `/v3/connectors/athletes/${encodeURIComponent(ses.aid)}/${rest}`;
+  const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+  const paceOf = v => v > 0.3 ? `${Math.floor(1000 / v / 60)}:${String(Math.round(1000 / v % 60) % 60).padStart(2, '0')} /km` : 'standing';
+  const sesVideo = () => ses.t.videos.find(v => v.id === ses.vid) || null;
+  const videoSpan = v => v?.sync ? [v.sync.a_ms, v.sync.a_ms + v.sync.b * v.duration_s * 1000] : null;
+  const shown = (v, unit) => `${Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10} ${unit === '1/min' ? 'per min' : unit}`;
+
+  async function openSessions(aid) {
+    Object.assign(ses, {aid, t: null, vid: null, moment: null});
+    sesBody.innerHTML = ''; sStatus('Loading the sessions…');
+    if (!sesDialog.open) sesDialog.showModal();
+    ses.list = (await api(sesUrl('sessions'))).sessions;
+    if (!ses.list.length) { sStatus('No session with sample by sample data is shared yet.'); return; }
+    await loadSession(ses.list[0].id);
+  }
+  async function loadSession(sid, keep) {
+    clearTimeout(ses.poll);
+    const t = await api(sesUrl(`sessions/${encodeURIComponent(sid)}/timeline`));
+    ses.t = t;
+    if (!t.videos.some(v => v.id === ses.vid)) ses.vid = t.videos[0]?.id || null;
+    if (!keep) { ses.from = 0; ses.to = Math.max(1, ses.t.session.duration_s * 1000 || Math.max(1, ...t.streams.flatMap(s => s.t_ms || s.envelope.t_ms).slice(-1))); ses.at = videoSpan(sesVideo())?.[0] ?? 0; }
+    sStatus(''); renderSession(); setMoment(ses.at);
+    if (t.videos.some(v => ['waiting', 'running'].includes(v.pose_status))) {
+      sStatus('The video is being measured. This can take a few minutes.');
+      ses.poll = setTimeout(() => sesDialog.open && safe(() => loadSession(sid, true)), 4000);
+    }
+  }
+
+  function sesChart(s) {
+    const env = s.envelope, t = env ? env.t_ms : s.t_ms, W = 1000, HH = 56, span = ses.to - ses.from;
+    const lo = env ? env.low : s.values, hi = env ? env.high : s.values;
+    const inside = t.map((x, i) => i).filter(i => t[i] >= ses.from - (s.step_ms || 0) && t[i] <= ses.to + (s.step_ms || 0));
+    if (!inside.length) return '';
+    let a = Math.min(...inside.map(i => lo[i])), b = Math.max(...inside.map(i => hi[i]));
+    const low = a, high = b;
+    const least = Math.max(1e-6, 0.1 * Math.abs((a + b) / 2));        // tiny changes stay looking tiny
+    if (b - a < least) { const m = (a + b) / 2; a = m - least / 2; b = m + least / 2; }
+    const x = i => ((t[i] - ses.from) / span * W).toFixed(1), y = v => (HH - 4 - (v - a) / (b - a) * (HH - 8)).toFixed(1);
+    const step = env ? (t[1] - t[0]) * 1.5 : (s.step_ms || 1000) * 1.5;
+    let d = '';
+    if (env) for (const i of inside) d += `M${x(i)} ${y(lo[i])}V${(+y(hi[i]) - 0.5).toFixed(1)}`;
+    else if (s.kind === 'context') for (const i of inside) d += `M${((t[i] - ses.from - 1800000) / span * W).toFixed(1)} ${y(lo[i])}h${(3600000 / span * W).toFixed(1)}`;
+    else { let last = null; for (const i of inside) { d += (last === null || t[i] - last > step ? 'M' : 'L') + x(i) + ' ' + y(lo[i]); if (last === null || t[i] - last > step) d += 'h.1'; last = t[i]; } }
+    const pace = s.metric === 'speed' && /run|walk|hik/i.test(ses.t.session.label || '');
+    const say = v => pace ? paceOf(v) : shown(v, s.unit);
+    const name = (pace ? 'Pace' : s.label[0].toUpperCase() + s.label.slice(1)) + (s.kind === 'context' ? ` (${s.context_kind})` : '');
+    return `<div class="ses-row" data-kind="${s.kind}"><div class="ses-name" title="${esc(s.source)}. ${esc(s.method)}"><strong>${esc(name)}</strong><span>${KIND[s.kind]}</span></div>
+      <div class="ses-plot"><svg viewBox="0 0 ${W} ${HH}" preserveAspectRatio="none" role="img" aria-label="${esc(name)}, ${esc(KIND[s.kind])}, from ${esc(say(low))} to ${esc(say(high))}"><path d="${d}"/></svg></div>
+      <div class="ses-ends"><span>${esc(say(high))}</span><span>${high === low ? '' : esc(say(low))}</span></div></div>`;
+  }
+  function sesBands() {
+    const span = ses.to - ses.from, pct = v => Math.max(0, Math.min(100, (v - ses.from) / span * 100));
+    const bar = (a, b, cls, text, title) => b < ses.from || a > ses.to ? '' : `<i class="${cls}" style="left:${pct(a)}%;width:${Math.max(0.3, pct(b) - pct(a))}%" title="${esc(title)}">${pct(b) - pct(a) > 6 ? esc(text) : ''}</i>`;
+    const laps = ses.t.marks.filter(m => m.kind === 'lap').map(m => bar(m.start_ms, m.end_ms, 'lap', `Lap ${m.number}`, `Lap ${m.number}, ${clock(m.start_ms)} to ${clock(m.end_ms)}`)).join('');
+    const stops = ses.t.marks.filter(m => m.kind === 'pause').map(m => bar(m.start_ms, m.end_ms, 'pause', 'Pause', `Paused ${clock(m.start_ms)} to ${clock(m.end_ms)}`)).join('');
+    const hills = ses.t.segments.segments.map(g => bar(g.start_ms, g.end_ms, g.kind, g.kind, `${g.kind}, ${g.grade_pct} %`)).join('');
+    const v = sesVideo(), sp = videoSpan(v), film = sp ? bar(sp[0], sp[1], 'film', 'Video', `Video, ${clock(sp[0])} to ${clock(sp[1])}`) : '';
+    const row = (name, html) => html ? `<div class="ses-row ses-band"><div class="ses-name"><strong>${name}</strong></div><div class="ses-plot">${html}</div><div></div></div>` : '';
+    return row('Laps and pauses', laps + stops) + row('Slope', hills) + row('Video', film);
+  }
+  function sesRoute() {
+    const r = ses.t.route;
+    if (r.state !== 'shown') return `<p class="helper">${r.state === 'not_shared' ? 'The athlete does not share the route. Distance, pace and climbs still show below.' : 'This recording has no positions.'}</p>`;
+    const x0 = Math.min(...r.x_m), x1 = Math.max(...r.x_m), y0 = Math.min(...r.y_m), y1 = Math.max(...r.y_m), size = Math.max(x1 - x0, y1 - y0, 1), p = size * 0.06;
+    ses.map = {x0: x0 - p, y1: y1 + p, r: size * 0.022};
+    const pts = r.x_m.map((x, i) => `${(x - ses.map.x0).toFixed(1)},${(ses.map.y1 - r.y_m[i]).toFixed(1)}`).join(' ');
+    return `<svg class="ses-map" viewBox="0 0 ${(x1 - x0 + 2 * p).toFixed(1)} ${Math.max(y1 - y0 + 2 * p, size * 0.2).toFixed(1)}" role="img" aria-label="Shape of the route, ${Math.round(x1 - x0)} m wide">
+      <polyline points="${pts}"/><circle id="ses-here" r="${ses.map.r}" cx="0" cy="0"/></svg><p class="helper">Shape only, north is up. No map is loaded, so no map service learns the place.</p>`;
+  }
+  function sesVideoHTML() {
+    const a = ses.t.video_access, v = sesVideo(), t = ses.t;
+    if (!a.store && !t.videos.length) return '<p class="helper">The athlete has not agreed to videos. They can do that on their own page, under My wearable data.</p>';
+    if (!a.show) return '<p class="helper">The athlete does not show their videos to a coach.</p>';
+    const add = a.store ? `<details class="atlas-connect-planned"${v ? '' : ' open'}><summary>Add a video of this session</summary><div class="ses-add"><label class="field">Camera<select id="ses-view"><option value="side">From the side</option><option value="front">From the front</option><option value="back">From behind</option><option value="other">Other</option></select></label>
+      <label class="field">Camera note<input id="ses-note" maxlength="300" placeholder="height, distance, treadmill or track"></label><label class="secondary-button small-btn"><input type="file" id="ses-file" accept="video/mp4,video/quicktime,video/webm" hidden>Choose the video</label></div>
+      <p class="helper">${a.real_data ? '' : 'This server takes SYNTHETIC videos only, until login and permissions are ready. '}Fixed camera from the side, whole body in the picture, 60 pictures per second or more. Deleted after ${a.keep_days} days.</p></details>` : '';
+    if (!v) return add;
+    const y = v.sync, p = v.pose, c = v.cadence_check, laps = t.marks.filter(m => m.kind === 'lap');
+    const sync = !y ? '<b>Not on the session clock yet.</b> Stop the video at a moment you also know on the watch, and mark it.'
+      : y.status === 'aligned' ? `<b>On the session clock</b>, to about ${(y.u_ms / 1000).toFixed(1)} s.` : `<b>Time is uncertain.</b> ${esc(y.notes.join(' '))}`;
+    const drift = y && y.method === 'events' ? (y.drift_ppm === null ? ' One moment is marked, so a drift between the clocks cannot be seen.' : ' ' + esc(y.notes.join(' '))) : '';
+    const vals = p?.values ? Object.entries(p.values).map(([k, x]) => `<tr><td>${esc(x.label.replace(' (video 2D)', ''))}</td><td>${x.value} ${esc(x.unit)}</td></tr>`) : [];
+    const steady = p?.values ? Object.values(p.values).filter(x => x.trust === 'timing').length : 0;
+    const pose = v.pose_status === 'done' ? `<p class="helper">${p.frames} pictures read, a body found in ${p.frames_with_pose_pct} %, every needed point visible in ${p.core_visible_pct} %. ${esc(p.claim)}</p>${p.notes.map(n => `<p class="helper">${esc(n)}</p>`).join('')}
+        ${vals.length ? `<table class="atlas-connect-items"><tbody>${vals.slice(0, steady).join('')}</tbody></table><details class="atlas-connect-planned"><summary>Rough estimates (${vals.length - steady})</summary><p class="helper">On a drawn test runner with known values, these were clearly off, and left and right were mixed up at times. Do not base a decision on them.</p><table class="atlas-connect-items"><tbody>${vals.slice(steady).join('')}</tbody></table></details>` : ''}` : v.pose_status === 'failed' ? `<p class="atlas-connect-err">${esc(p?.error || 'The video could not be measured.')}</p>` : '';
+    const check = c ? `<p>${c.result === 'not_comparable' ? `Cadence, watch and video: not compared. ${esc(c.why)}` : `<b>Cadence:</b> watch ${c.watch_spm}, video ${c.video_spm} steps/min. Difference ${c.difference_spm}, ${c.result === 'within_limit' ? 'within' : 'outside'} the pilot limit of ${c.limit_spm}.`}</p>` : '';
+    return `${t.videos.length > 1 ? `<label class="field">Video<select id="ses-vid">${t.videos.map((x, i) => `<option value="${esc(x.id)}"${x.id === v.id ? ' selected' : ''}>Video ${i + 1}, ${esc(x.view)}, ${Math.round(x.duration_s)} s</option>`).join('')}</select></label>` : ''}
+      <div class="ses-video"><video id="ses-player" src="/api${sesUrl(`videos/${encodeURIComponent(v.id)}/file`)}" controls muted playsinline preload="auto"></video><canvas id="ses-overlay" width="${v.width}" height="${v.height}"></canvas></div>
+      <p class="helper">${Math.round(v.fps * 100) / 100} pictures per second, ${esc(v.view)} view${v.note ? `, ${esc(v.note)}` : ''}.</p><p>${sync}${drift}</p>
+      <div class="ses-sync"><label class="field">This picture is<select id="ses-ev">${laps.map(m => `<option value="lap:${m.number}">the button press that ended lap ${m.number} (${clock(m.end_ms)})</option>`).join('')}<option value="time">a time of the session</option></select></label>
+        <label class="field" id="ses-ev-time-box"${laps.length ? ' hidden' : ''}>Time, min:s<input id="ses-ev-time" placeholder="12:05" inputmode="numeric"></label>
+        <button type="button" class="secondary-button small-btn" data-ses="mark">Mark this moment</button>${y?.events?.length ? '<button type="button" class="secondary-button small-btn" data-ses="again">Mark it and forget the earlier ones</button>' : ''}</div>
+      ${y?.events?.length ? `<p class="helper">Marked: ${y.events.map((e, i) => `${e.video_s.toFixed(2)} s in the video is ${clock(e.session_ms)}${Math.abs(y.residuals_ms[i]) > 1 ? ` (off by ${(y.residuals_ms[i] / 1000).toFixed(2)} s)` : ''}`).join('; ')}.</p>` : ''}
+      ${check}${pose}<p>${['waiting', 'running'].includes(v.pose_status) ? 'Measuring…' : `<button type="button" class="secondary-button small-btn" data-ses="pose">${v.pose_status === 'done' ? 'Measure again from here' : 'Measure 20 s from here'}</button>`}
+        <button type="button" class="secondary-button small-btn" data-ses="delete">Delete this video</button></p>${add}`;
+  }
+  function renderSession() {
+    const t = ses.t, s = t.session, order = x => { const i = ORDER.indexOf(x.metric); return ['device', 'calculated', 'video', 'context'].indexOf(x.kind) * 100 + (x.kind === 'calculated' ? -100 : 0) + (i < 0 ? 50 : i); };
+    const v = sesVideo(), sp = videoSpan(v), full = s.duration_s * 1000, c = t.context;
+    const charts = t.streams.filter(x => x.metric !== 'activity.distance').sort((a, b) => order(a) - order(b)).map(sesChart).join('');
+    const segs = t.segments.segments, cell = (x, unit = '') => x === null || x === undefined ? '' : `${x}${unit}`;
+    $('ses-title').textContent = `${s.label || 'Session'}, ${s.local_date}`;
+    sesBody.innerHTML = `${s.synthetic ? '<p class="banner atlas-connect-demo">SYNTHETIC session: made up for testing, no real athlete.</p>' : ''}
+      <div class="ses-head"><label class="field">Session<select id="ses-pick">${ses.list.map(x => `<option value="${esc(x.id)}"${x.id === s.id ? ' selected' : ''}>${esc(x.local_date)} ${esc(x.label || '')}, ${clock((x.duration_s || 0) * 1000)}${x.device ? ', ' + esc(x.device) : ''}</option>`).join('')}</select></label>
+        <p class="helper">${esc(t.athlete)}. ${s.start_utc ? `Starts ${esc(s.start_utc.slice(0, 19).replace('T', ' '))} UTC` : 'The file does not give a UTC time'}${s.utc_offset_min === null ? ', time zone not stated in the file' : `, local time is UTC${s.utc_offset_min < 0 ? '-' : '+'}${Math.abs(s.utc_offset_min) / 60}`}.${t.not_shared.length ? ` Not shared: ${esc(t.not_shared.join(', '))}.` : ''}</p></div>
+      <div class="ses-top"><section><h3>Video</h3>${sesVideoHTML()}</section><section><h3 id="ses-now">This moment</h3><div id="ses-values" aria-live="off"></div><h3>Route</h3>${sesRoute()}</section></div>
+      <div class="ses-scrub"><input type="range" id="ses-range" min="${ses.from}" max="${ses.to}" step="any" value="${ses.at}" aria-label="Moment of the session"><div class="ses-zoom"><button type="button" class="secondary-button small-btn" data-ses="all"${ses.from === 0 && ses.to >= full ? ' disabled' : ''}>Whole session</button>${sp ? '<button type="button" class="secondary-button small-btn" data-ses="film">Only the video part</button>' : ''}</div></div>
+      <div class="ses-charts" id="ses-charts">${sesBands()}${charts}<div class="ses-cursor" id="ses-cursor" hidden></div></div>
+      <div class="ses-axis"><span>${clock(ses.from)}</span><span>${clock((ses.from + ses.to) / 2)}</span><span>${clock(ses.to)}</span></div>
+      ${segs.length ? `<details class="atlas-connect-planned" open><summary>Uphill, flat and downhill (calculated)</summary><div class="atlas-wear-table"><table class="atlas-connect-items ses-table"><thead><tr><th>Part</th><th>From</th><th>Length</th><th>Slope</th><th>Pace</th><th>Heart rate</th><th>Power</th><th>Steps per min</th></tr></thead><tbody>${segs.map(g => `<tr><td>${g.kind}</td><td>${clock(g.start_ms)}</td><td>${Math.round(g.distance_m)} m</td><td>${g.grade_pct} %</td><td>${g.pace_s_per_km ? paceOf(1000 / g.pace_s_per_km) : ''}</td><td>${cell(g.mean_heart_rate)}</td><td>${cell(g.mean_power, ' W')}</td><td>${cell(g.mean_cadence_spm)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="helper">${esc(t.segments.method)}.${t.segments.left_out_m ? ` ${Math.round(t.segments.left_out_m)} m left out: samples are missing there, or the piece at the end is too short.` : ''} The numbers stand side by side. They do not say that one causes the other.</p></details>` : ''}
+      <details class="atlas-connect-planned"${c ? ' open' : ''}><summary>Weather</summary>${c ? `<p class="helper">${esc(c.place)}: ${esc(c.place_from)}. ${c.rows.map(r => `${esc(r.kind)}: ${esc(r.source)}`).filter((x, i, l) => l.indexOf(x) === i).join('. ')}.</p>${c.notes.map(n => `<p class="helper">${esc(n)}</p>`).join('')}` : ''}<button type="button" class="secondary-button small-btn" data-ses="weather">${c ? 'Look it up again' : 'Look up the weather of these hours'}</button></details>
+      <p><a class="secondary-button small-btn" href="/api${sesUrl(`sessions/${encodeURIComponent(s.id)}/samples.csv`)}" download>All values as a table (CSV)</a></p>`;
+    const p = $('ses-player');
+    if (p) {
+      p.addEventListener('loadedmetadata', () => seekVideo());
+      p.addEventListener('timeupdate', () => { const x = sesVideo()?.sync; if (x && !p.paused) setMoment(x.a_ms + x.b * p.currentTime * 1000, true); });
+      p.addEventListener('error', () => sStatus('This browser cannot play this video. Videos straight from an iPhone are often HEVC: save it as H.264 (MP4) and add it again. Measuring it can still work.', 'error'));
+      p.addEventListener('play', () => drawPose(null));
+      p.addEventListener('pause', () => { const x = sesVideo()?.sync; if (x) setMoment(x.a_ms + x.b * p.currentTime * 1000, true); });
+      p.addEventListener('seeked', () => { const x = sesVideo()?.sync; if (x && p.paused && Math.abs(x.a_ms + x.b * p.currentTime * 1000 - ses.at) > 1000 / sesVideo().fps) setMoment(x.a_ms + x.b * p.currentTime * 1000, true); });
+    }
+  }
+  function seekVideo() {
+    const p = $('ses-player'), v = sesVideo();
+    if (!p || !v?.sync || !p.paused) return;
+    const s = (ses.at - v.sync.a_ms) / v.sync.b / 1000;
+    if (s >= 0 && s <= v.duration_s && Math.abs(p.currentTime - s) > 0.5 / v.fps) p.currentTime = s;
+  }
+  function setMoment(ms, fromVideo) {
+    if (!ses.t) return;
+    ses.at = Math.max(0, Math.min(ses.t.session.duration_s * 1000 || ses.to, ms));
+    const r = $('ses-range'), cur = $('ses-cursor'), x = (ses.at - ses.from) / (ses.to - ses.from);
+    if (r) { r.value = ses.at; r.setAttribute('aria-valuetext', clock(ses.at)); }
+    if (cur) { cur.hidden = x < 0 || x > 1; cur.style.setProperty('--x', x); }
+    $('ses-now').textContent = `This moment: ${clock(ses.at)}`;
+    const route = ses.t.route, dot = $('ses-here');
+    if (dot && route.state === 'shown') { let i = route.t_ms.findIndex(t => t >= ses.at); if (i < 0) i = route.t_ms.length - 1; dot.setAttribute('cx', route.x_m[i] - ses.map.x0); dot.setAttribute('cy', ses.map.y1 - route.y_m[i]); }
+    if (!fromVideo) seekVideo();
+    if (!ses.timer) ses.timer = setTimeout(() => { ses.timer = 0; loadMoment().catch(e => sStatus(e.message, 'error')); }, fromVideo ? 250 : 90);
+  }
+  async function loadMoment() {
+    if (!ses.t || !sesDialog.open) return;
+    const n = ++ses.ask, m = await api(sesUrl(`sessions/${encodeURIComponent(ses.t.session.id)}/moment?t_ms=${ses.at}`));
+    if (n !== ses.ask) return;
+    const runs = /run|walk|hik/i.test(ses.t.session.label || '');
+    $('ses-values').innerHTML = Object.entries(KIND).map(([k, name]) => {
+      const rows = m.values.filter(v => v.kind === k);
+      return rows.length ? `<div class="ses-group" data-kind="${k}"><h4>${name}</h4><dl>${rows.map(v => `<div><dt>${esc(v.metric === 'speed' && runs ? 'pace' : v.label)}${v.context_kind ? ` (${esc(v.context_kind)})` : ''}</dt><dd>${v.value === null ? '<span class="helper">no value</span>' : esc(v.metric === 'speed' && runs ? paceOf(v.value) : shown(v.value, v.unit))}${v.quality_flag === 'ok' ? '' : `<small>${esc(FLAG[v.quality_flag] || v.quality_flag)}</small>`}</dd></div>`).join('')}</dl></div>` : '';
+    }).join('');
+    const f = m.videos.find(v => v.video_id === ses.vid);
+    drawPose($('ses-player')?.paused ? f : null);
+  }
+  const BONES = [['left_shoulder', 'right_shoulder'], ['left_hip', 'right_hip'], ...['left', 'right'].flatMap(s => [[`${s}_shoulder`, `${s}_hip`], [`${s}_shoulder`, `${s}_elbow`], [`${s}_elbow`, `${s}_wrist`], [`${s}_hip`, `${s}_knee`], [`${s}_knee`, `${s}_ankle`], [`${s}_ankle`, `${s}_heel`], [`${s}_heel`, `${s}_foot_index`]])];
+  function drawPose(f) {
+    const c = $('ses-overlay');
+    if (!c) return;
+    const g = c.getContext('2d'), L = f?.frame?.landmarks, w = c.width, h = c.height;
+    g.clearRect(0, 0, w, h);
+    if (!L) return;
+    const ok = n => L[n] && L[n][2] >= 0.5;              // the same limit the measurement uses
+    g.strokeStyle = '#00a888'; g.fillStyle = '#ffffff'; g.lineWidth = Math.max(2, w / 300);
+    for (const [a, b] of BONES) if (ok(a) && ok(b)) { g.beginPath(); g.moveTo(L[a][0] * w, L[a][1] * h); g.lineTo(L[b][0] * w, L[b][1] * h); g.stroke(); }
+    for (const n of Object.keys(L)) if (ok(n)) { g.beginPath(); g.arc(L[n][0] * w, L[n][1] * h, Math.max(2.5, w / 260), 0, 7); g.fill(); }
+  }
+  async function markMoment(alone) {
+    const p = $('ses-player'), v = sesVideo(), how = $('ses-ev').value, e = {video_s: Math.round(p.currentTime * 1000) / 1000};
+    if (how === 'time') {
+      const parts = $('ses-ev-time').value.trim().split(':').map(Number);
+      if (!parts.length || parts.length > 3 || parts.some(x => !(x >= 0))) throw new Error('Type the time as min:s, for example 12:05.');
+      e.session_ms = parts.reduce((a, b) => a * 60 + b, 0) * 1000;
+    } else e.lap = +how.split(':')[1];
+    const old = alone ? [] : (v.sync?.events || []).map(x => ({video_s: x.video_s, session_ms: x.session_ms, uncertainty_ms: x.u_ms}));
+    const y = await post(sesUrl(`videos/${encodeURIComponent(v.id)}/sync`), {events: [...old, e]});
+    ses.at = y.a_ms + y.b * e.video_s * 1000;
+    await loadSession(ses.t.session.id, true);
+    sStatus(y.status === 'aligned' ? 'The video is on the session clock.' : 'Marked, but the time is uncertain.', y.status === 'aligned' ? 'success' : '');
+  }
+  const sesTry = fn => fn().catch(e => { sStatus(e.message, 'error'); console.error(e); });
+  $('atlas-connect-body')?.addEventListener('click', e => { if (e.target.closest('[data-ses-open]')) { const aid = cx.aid; $('atlas-connect-dialog').close(); sesTry(() => openSessions(aid)); } });
+  $('ses-close')?.addEventListener('click', () => sesDialog.close());
+  sesDialog?.addEventListener('close', () => { clearTimeout(ses.poll); $('ses-player')?.pause(); sesBody.innerHTML = ''; ses.t = null; });
+  sesBody?.addEventListener('click', e => {
+    const what = e.target.closest('[data-ses]')?.dataset.ses, v = ses.t && sesVideo(), sid = ses.t?.session.id;
+    const zoom = (a, b) => { ses.from = a; ses.to = b; const w = $('ses-player')?.currentTime; renderSession(); if (w) $('ses-player').currentTime = w; setMoment(Math.min(b, Math.max(a, ses.at))); };
+    if (what === 'all') zoom(0, ses.t.session.duration_s * 1000);
+    if (what === 'film') { const [a, b] = videoSpan(v); zoom(Math.max(0, a), b); }
+    if (what === 'mark' || what === 'again') sesTry(() => markMoment(what === 'again'));
+    if (what === 'pose') sesTry(async () => { const at = $('ses-player').currentTime; await post(sesUrl(`videos/${encodeURIComponent(v.id)}/pose`), {start_s: at > v.duration_s - 5 ? Math.max(0, v.duration_s - 20) : at}); await loadSession(sid, true); });
+    if (what === 'delete' && e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = 'Press again to delete for good'; return; }
+    if (what === 'delete') sesTry(async () => { await api(sesUrl(`videos/${encodeURIComponent(v.id)}`), {method: 'DELETE'}); await loadSession(sid, true); });
+    if (what === 'weather') sesTry(async () => { sStatus('Looking up the weather…'); await post(sesUrl(`sessions/${encodeURIComponent(sid)}/weather`), {}); await loadSession(sid, true); });
+  });
+  sesBody?.addEventListener('input', e => { if (e.target.id === 'ses-range') setMoment(+e.target.value); });
+  sesBody?.addEventListener('change', e => {
+    if (e.target.id === 'ses-pick') sesTry(() => loadSession(e.target.value));
+    if (e.target.id === 'ses-vid') { ses.vid = e.target.value; renderSession(); setMoment(ses.at); }
+    if (e.target.id === 'ses-ev') $('ses-ev-time-box').hidden = e.target.value !== 'time';
+    if (e.target.id === 'ses-file' && e.target.files[0]) sesTry(async () => {
+      const f = e.target.files[0], d = new FormData(); d.append('upload', f); d.append('view', $('ses-view').value); d.append('note', $('ses-note').value);
+      sStatus(`Storing ${f.name}…`); const r = await api(sesUrl(`sessions/${encodeURIComponent(ses.t.session.id)}/videos`), {method: 'POST', body: d});
+      ses.vid = r.id; await loadSession(ses.t.session.id, true); sStatus(r.new ? 'The video is stored, encrypted.' : 'This video was already here.', 'success');
+    });
+  });
+  const sesDrag = e => { const box = e.target.closest('.ses-plot'); if (!box || !(e.buttons & 1) && e.type !== 'pointerdown') return; const r = box.getBoundingClientRect(); setMoment(ses.from + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (ses.to - ses.from)); };
+  sesBody?.addEventListener('pointerdown', sesDrag); sesBody?.addEventListener('pointermove', sesDrag);
 
   window.Atlas = {showEEG, eegReports, openReportWindow};
   // Start on the Atlas unless an EEG workspace hash was requested (app.js handles those).

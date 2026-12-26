@@ -25,5 +25,7 @@ inflate64>=1.0,<2
 cryptography>=43
 sqlcipher3-binary>=0.6,<1   # SQLCipher (AES-256) for the encrypted database (ATLAS_DB_ENCRYPTION=1), security plan item 13
 fitdecode>=0.10,<1          # MIT; FIT activity files in connector exports
+pyxdf>=1.18,<2              # BSD-2; Lab Streaming Layer recordings (.xdf) in the wearable store
+fastavro>=1.14,<2           # MIT; Empatica raw data files (.avro)
 # neurokit2 imports pkg_resources-era setuptools; keep it past the 2026 advisories (pip-audit PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w)
 setuptools>=84.1

@@ -54,12 +54,13 @@ from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, expo
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
-from .base import ConnectorError, Item, TokenSet
+from .base import ConnectorError, Item, RateLimited, TokenSet, suspended
+from . import gateway, labfiles, wearables
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
 
 STATE_TTL_MIN = 15
-CONSENT_VERSION = 'atlas-connector-consent/2'      # /2 (2026-12-24): who runs the app, the policy, codes instead of names
+CONSENT_VERSION = 'atlas-connector-consent/3'      # /3 (2026-12-25): encrypted originals are kept, and coaches see new wearable data only when shared
 PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
                 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
                 'X-Content-Type-Options': 'nosniff'}
@@ -299,6 +300,11 @@ def install(app, router, ctx):
         cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
         if 'via' not in cols:
             db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
+    gw = gateway.Gateway(database=database, lock=LOCK, now=ctx.now, root=ctx.data_root, held=age_gate.held)
+    # a restart can leave an unsealed upload behind; nothing waits here longer than a day
+    for left in (ctx.data_root / '_export_tmp').glob('*'):
+        if left.is_file() and time.time() - left.stat().st_mtime > 86400:
+            left.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ helpers
     def utc():
@@ -439,6 +445,9 @@ def install(app, router, ctx):
 
 
     # ------------------------------------------------------------------ coach side
+    STRAVA_OWN = ('The athlete connects Strava from their own Atlas (Connect your apps). Strava allows an app to show the data only to '
+                  'the athlete it belongs to, so nothing from Strava appears here.')
+
     @router.get('/connectors')
     def list_providers():
         out = []
@@ -471,6 +480,8 @@ def install(app, router, ctx):
         if pid == 'googlehealth':
             raise HTTPException(422, 'The athlete connects Google Health from their own Atlas (Connect your apps); their food '
                                      'days then arrive on the P07 shelf by themselves.')
+        if pid == 'strava':
+            raise HTTPException(422, STRAVA_OWN)
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet: FloLabs needs a {p.name} developer app '
                                      f'({", ".join(p.describe()["env"])}).')
@@ -490,6 +501,8 @@ def install(app, router, ctx):
                                      'where they pick their health system and sign in to their patient portal.')
         if pid == 'googlehealth':
             raise HTTPException(422, 'The athlete connects Google Health from their own Atlas (Connect your apps).')
+        if pid == 'strava':
+            raise HTTPException(422, STRAVA_OWN)
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet.')
         email = (body.email or '').strip() or None
@@ -535,13 +548,14 @@ def install(app, router, ctx):
                 if pid == 'withings' and a.get('notify'):      # stop the notifications first (needs the key)
                     p.unsubscribe(t, vault.open_(a['notify'], f'notify:{a["id"]}')['callback'])
                 p.revoke(t)
-                notified = pid in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox')
+                notified = pid in pages.TOLD
             except (ConnectorError, Exception) as exc:   # never keep the tokens because the provider call failed
                 note = f'{p.name} could not be told ({exc}); the Atlas deleted its key anyway.'
         if pid in ('withings', 'concept2'):
             note = f'The Atlas deleted its key. The athlete can also remove the Atlas in their {p.name} account settings.'
         with LOCK, database() as db:
             db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+            db.execute('DELETE FROM connector_backoff WHERE account_id=?', (a['id'],))
             db.execute('DELETE FROM connector_accounts WHERE id=?', (a['id'],))
         return {'disconnected': True, 'provider_notified': notified, 'note': note, 'shelves_kept': True}
 
@@ -616,7 +630,8 @@ def install(app, router, ctx):
         return {i['id']: Item(**i) for i in vault.open_(r['items'], r['id'])}
 
     def ingest(aid, stream, name, tz, via='coach', ttl_h=EXPORT_TTL_H, max_bytes=None):
-        """Read a whole-account export once; keep only the sessions it holds (sealed), never the file."""
+        """Read a whole-account export: its sessions wait (sealed) for a person to file them, and the gateway keeps the
+        original file encrypted with every value read from it."""
         tmp_dir = ctx.data_root / '_export_tmp'
         tmp_dir.mkdir(parents=True, exist_ok=True)
         tmp = tmp_dir / f'{uuid4()}.upload'
@@ -630,11 +645,26 @@ def install(app, router, ctx):
                         raise HTTPException(413, f'The file is larger than {max_bytes // 1024 ** 2} MB.')
                     fh.write(chunk)
             try:
-                res = exports.read(tmp, name, tz[:64])
+                try:
+                    res = exports.read(tmp, name, tz[:64])
+                except exports.ExportError:
+                    if not labfiles.is_lab(tmp, name):
+                        raise
+                    res = labfiles.listing(name)
             except exports.ExportError as exc:
-                raise HTTPException(422, str(exc)) from None
+                gw.quarantine(aid, 'activity_file', str(exc), name=name, sha=file_sha(tmp))
+                more = ' A CSV or TXT table from another device can be added under WEARABLES, where you say what each column is.' if name.lower().endswith(('.csv', '.txt', '.tsv')) else ''
+                raise HTTPException(422, str(exc) + more) from None
             except Exception as exc:  # noqa: BLE001 - malformed archives must not 500
+                gw.quarantine(aid, 'activity_file', f'Could not be read ({type(exc).__name__}).', name=name, sha=file_sha(tmp))
                 raise HTTPException(422, f'Could not read this file: {type(exc).__name__}.') from None
+            with database() as db:
+                held = age_gate.held(db, aid)
+            if not held:
+                store = tmp.with_suffix('.store')
+                os.replace(tmp, store)
+                # a season of FIT files takes minutes: the upload answers first
+                background(keep_original, aid, store, name, res, via, name='atlas-connector-original')
         finally:
             tmp.unlink(missing_ok=True)
         eid = str(uuid4())
@@ -657,6 +687,25 @@ def install(app, router, ctx):
                 'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
                 'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
                 'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
+
+    def file_sha(path):
+        h = hashlib.sha256()
+        with open(path, 'rb') as fh:
+            while block := fh.read(4 * 1024 * 1024):
+                h.update(block)
+        return h.hexdigest()
+
+    def keep_original(aid, path, name, res, via):
+        """The gateway's part of an upload. Whatever goes wrong here never loses the sessions the import window lists."""
+        run = gw.run_start(aid, 'file', None, f'file from the {via}')
+        try:
+            got = gw.take_file(aid, path, name, res, via)
+            gw.run_end(run, 'partial' if got.get('quarantined') else 'ok', got)
+        except Exception as exc:  # noqa: BLE001
+            gw.run_end(run, 'failed', error=f'{type(exc).__name__}: {exc}')
+            print(f'[atlas connectors] keeping an original: {type(exc).__name__}: {exc}', flush=True)
+        finally:
+            path.unlink(missing_ok=True)
 
     @router.post('/connectors/athletes/{aid}/exports', status_code=201)
     def upload_export(aid: str, upload: UploadFile = File(...), tz: str = Form('UTC')):
@@ -2609,7 +2658,7 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')  # garmin: only when set up
+    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava')  # garmin: only when set up
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export
@@ -2657,6 +2706,13 @@ def install(app, router, ctx):
             k = secrets.token_urlsafe(24)
             set_setting('garmin_push_key', k)
         return k
+
+    def strava_key():
+        key = setting('strava_verify_token')
+        if not key:
+            key = secrets.token_urlsafe(24)
+            set_setting('strava_verify_token', key)
+        return key
 
     def concept2_key():
         k = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip() or setting('concept2_webhook_key')
@@ -2725,7 +2781,30 @@ def install(app, router, ctx):
         if not lock.acquire(blocking=False):
             return {'skipped': 'a check is already running'}
         try:
-            return _sync(acc_id, why, min_gap_s)
+            with database() as db:
+                a = db.execute('SELECT athlete_id, provider FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
+            wait = gw.waiting(acc_id)
+            if wait and (wait['rate_limited'] or why == 'hourly check'):       # a person may try again before the pause ends, unless the provider asked for it
+                return {'skipped': f'waiting until {wait["next_try_at"][:16]} UTC after an error', 'new': 0}
+            if a and suspended(a['provider']):
+                return {'skipped': 'this connector is switched off for now', 'new': 0}
+            run = gw.run_start(a['athlete_id'], a['provider'], acc_id, why) if a else None
+            try:
+                res = _sync(acc_id, why, min_gap_s)
+            except BaseException as exc:
+                if run:
+                    gw.run_end(run, 'failed', error=type(exc).__name__)
+                raise
+            errors = res.get('errors') or ([res['error']] if res.get('error') else [])
+            failed = bool(res.get('error')) or res.get('failed', False)
+            if run:
+                gw.run_end(run, 'skipped' if 'skipped' in res else 'failed' if failed else 'partial' if errors else 'ok',
+                           {**(res.get('counts') or {}), **({'gateway': res['gateway']} if res.get('gateway') else {})}, res.get('skipped') or '; '.join(errors[:3]))
+            if failed or res.get('retry_after') is not None:
+                gw.failed(acc_id, res.get('retry_after'))
+            elif 'skipped' not in res:
+                gw.worked(acc_id)
+            return res
         finally:
             lock.release()
 
@@ -2752,19 +2831,22 @@ def install(app, router, ctx):
             return sync_labs(a, p, t, why, now)
         if getattr(p, 'nutrition_source', False):
             return sync_nutrition(a, p, t, why, now)
-        # A push-only app keeps everything it sent here: a watch or scale synced a week late must not fall out of the window.
-        start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] or p.push_only else
+        if getattr(p, 'activity_source', False):
+            return sync_strava(a, p, t, why, now)
+
+        def stored(kind):
+            with database() as db:
+                return cached(db, a['id'], kind)
+        # last_sync_at is the cursor: it moves only after something was read
+        got = p.fetch_incremental(t, a['last_sync_at'], now.date(), SYNC_BACKFILL_DAYS, SYNC_OVERLAP_DAYS, stored)
+        found, errors = got.items, got.errors
+        start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
                  dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
-        found, errors = [], []
-        for kind in p.kinds:
-            try:
-                with database() as db:
-                    rec = cached(db, a['id'], kind) if p.push_only else None
-                found += p.list_items(t, kind, start, now.date(), rec)
-            except ConnectorError as exc:
-                errors.append(str(exc))
-            except Exception as exc:  # noqa: BLE001 - one odd record must not stop the other kinds
-                errors.append(f'{p.name} {kind}: {type(exc).__name__}')
+        kept = {}
+        try:
+            kept = gw.take_items(a['athlete_id'], p, a['id'], found)
+        except Exception as exc:  # noqa: BLE001 - the shelves go on even if the gateway cannot store
+            errors.append(f'Originals were not kept this time ({type(exc).__name__}).')
         key = f'{a["athlete_id"]}:{p.id}'
         with database() as db:
             seen = {(x['kind'], x['item_id']) for x in db.execute('SELECT kind, item_id FROM connector_synced WHERE account_id=?', (key,))}
@@ -2819,7 +2901,43 @@ def install(app, router, ctx):
             else:
                 db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), acc_id))
-        return {'new': len(fresh) + counts.get('nutrition', 0), 'counts': counts, 'errors': errors}
+        return {'new': len(fresh) + counts.get('nutrition', 0), 'counts': counts, 'errors': errors, 'gateway': kept,
+                'failed': bool(errors) and not found, 'retry_after': got.retry_after}
+
+    def sync_strava(a, p, t, why, now):
+        """Strava: only the athlete's own list, replaced at every check, never older than 7 days (strava.py says why)."""
+        from . import strava
+        strava_expire()
+        errors, rows, wait = [], [], None
+        on = strava.workflows()['athlete_list']['enabled']
+        if on:
+            try:
+                rows = p.activities(t)
+            except ConnectorError as exc:
+                errors.append(str(exc))
+                wait = getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
+        note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {}, 'errors': errors})
+        with LOCK, database() as db:
+            if not errors:
+                db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+                for r in rows:
+                    key = f'{a["id"]}:strava:{r["id"]}'
+                    db.execute('INSERT OR REPLACE INTO connector_cache VALUES(?,?,?,?,?)', (key, a['id'], 'strava', vault.seal(r, key), ctx.now()))
+            db.execute('UPDATE connector_accounts SET last_sync_at=COALESCE(?, last_sync_at), last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                       (None if errors else now.isoformat(), '; '.join(errors) or None, note, ctx.now(), a['id']))
+        return {'new': 0, 'counts': {'listed_for_athlete': len(rows)} if on else {}, 'errors': errors, 'failed': bool(errors), 'retry_after': wait}
+
+    def strava_expire():
+        from .strava import KEEP_DAYS
+        with LOCK, database() as db:
+            db.execute("DELETE FROM connector_cache WHERE kind='strava' AND received_at<?", ((utc() - dt.timedelta(days=KEEP_DAYS)).isoformat(),))
+
+    def strava_list(aid) -> list[dict]:
+        strava_expire()
+        with database() as db:
+            a = account(db, aid, 'strava')
+            rows = cached(db, a['id'], 'strava') if a and a['status'] == 'connected' else []
+        return sorted(rows, key=lambda r: str(r.get('start_date_local')), reverse=True)
 
     class _Upload:          # what auto_file expects from an upload: .file
         def __init__(self, fh):
@@ -3052,6 +3170,8 @@ def install(app, router, ctx):
                     if not x['last_sync_at'] or x['last_sync_at'] < cutoff:
                         sync_account(x['id'], 'hourly check')
                 weather.fill_due()
+                strava_expire()
+                sessions.sweep()                            # videos whose time is over
             except Exception as exc:  # noqa: BLE001
                 print(f'[atlas connectors] hourly check: {type(exc).__name__}: {exc}', flush=True)
             time.sleep(max(60.0, min(300.0, POLL_MIN * 60 / 4)))
@@ -3240,6 +3360,51 @@ def install(app, router, ctx):
             kick(acc)
         return {'ok': True}
 
+    @router.get('/connectors/strava/webhook', include_in_schema=False)
+    def strava_webhook_check(request: Request):
+        """Strava asks once, when the subscription is made, whether this address is ours."""
+        q = request.query_params
+        if q.get('hub.mode') != 'subscribe' or not secrets.compare_digest((q.get('hub.verify_token') or '').encode(), strava_key().encode()):
+            raise HTTPException(403, 'Not the expected token.')
+        return {'hub.challenge': (q.get('hub.challenge') or '')[:200]}
+
+    @router.post('/connectors/strava/webhook', include_in_schema=False)
+    async def strava_webhook(request: Request):
+        """Strava does not sign its events, so nothing in one is believed: it only says whose account to look at again."""
+        try:
+            d = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        d = d if isinstance(d, dict) else {}
+        want = os.environ.get('ATLAS_STRAVA_SUBSCRIPTION_ID', '').strip()
+        if want and str(d.get('subscription_id')) != want:
+            raise HTTPException(401, 'Not our subscription.')
+        acc = account_by_ext('strava', d.get('owner_id'))
+        if acc and d.get('object_type') == 'athlete':
+            background(strava_gone, acc, name='atlas-strava-deauthorization')
+        elif acc:
+            kick(acc)
+        return {'ok': True}
+
+    def strava_gone(acc_id):
+        """Ask Strava itself whether the athlete removed the Atlas. If so, the key and the list go at once (policy 7.4: within 30 days)."""
+        p = provider('strava')
+        with database() as db:
+            a = db.execute('SELECT * FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
+        if a is None or a['status'] != 'connected':
+            return
+        try:
+            if p.grant_active(tokens_of(p, dict(a))):
+                return
+        except RateLimited:
+            return
+        except HTTPException:
+            pass
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_cache WHERE account_id=?', (acc_id,))
+            db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, last_error='The athlete removed the Atlas in Strava.' WHERE id=?",
+                       (ctx.now(), acc_id))
+
     @router.api_route('/connectors/withings/notify', methods=['GET', 'HEAD', 'POST'], include_in_schema=False)
     async def withings_notify(request: Request, k: str = ''):
         if request.method != 'POST':
@@ -3341,7 +3506,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir'):
+        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -3357,6 +3522,9 @@ def install(app, router, ctx):
                                        'put the same webhook token in ATLAS_WAHOO_WEBHOOK_TOKEN)')
         out['dropbox']['webhook_url'] = f'{base}/api/v3/connectors/dropbox/webhook (paste in the Dropbox app console; signed with the app secret)'
         out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read.'
+        out['strava']['webhook_url'] = f'{base}/api/v3/connectors/strava/webhook'
+        out['strava']['note'] = (f'Subscribe once (Strava API, push_subscriptions) with this callback_url and verify_token {strava_key()}, then put the answer\'s id '
+                                 'in ATLAS_STRAVA_SUBSCRIPTION_ID. ATLAS_STRAVA_WORKFLOWS=athlete_list switches on the athlete\'s own list.')
         out['fhir']['jwks_url'] = f'{base}/api/v3/connectors/fhir/jwks.json (fhir.epic.com: Non-Production and Production JWK Set URL)'
         out['fhir']['auth'] = fhir.SmartFhir.client('epic')['auth']
         out['fhir']['sandbox'] = fhir.sandbox_on()
@@ -3416,6 +3584,9 @@ def install(app, router, ctx):
                 for key, kind in (('sleeps', 'sleep'), ('activities', 'activity'), ('bodyComps', 'weight')):
                     for rec in payload[key]:
                         store_cache(db, acc_id, kind, rec)
+        domains = wearables.domains_of(p)
+        if domains:
+            gw.set_consent(row['athlete_id'], pid, domains, 'collect', True, row['via'], CONSENT_VERSION)
         background(after_connected, acc_id, pid, base_url(request), name='atlas-connector-first-check')
         back = drop_back(row['invite_token'])
         if back:      # connected from the athlete's own Atlas: back there (a page of this site, so the face-scan cookie goes along)
@@ -3721,3 +3892,8 @@ def install(app, router, ctx):
         with LOCK, database() as db:
             state, challenge = new_state(db, r['athlete_id'], r['provider'], 'athlete_link', token)
         return RedirectResponse(auth_url(request, r['provider'], state, challenge), status_code=303)
+
+    # ------------------------------------------------------------------ wearables: devices, status, unified data, phones (wearables.py)
+    sessions = wearables.install(app, router, ctx, wearables.Hooks(
+        gw=gw, provider=provider, account=account, tokens_of=tokens_of, drop_gate=drop_gate, age_stop=age_stop,
+        strava_list=strava_list))

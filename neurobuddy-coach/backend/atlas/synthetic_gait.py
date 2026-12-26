@@ -67,8 +67,8 @@ def _periodic(keys):
     return CubicSpline(xs, ys, bc_type='periodic')
 
 
-def session(pid: str, k: int) -> dict:
-    """Session k (1-based) of runner pid: landmark tracks + metadata."""
+def session(pid: str, k: int, seconds: float | None = None) -> dict:
+    """Session k (1-based) of runner pid: landmark tracks + metadata. seconds: longer or shorter than usual."""
     a = RUNNERS.get(pid) or REFERENCE.get(pid) or EXTRA[pid]
     rnd = random.Random(f'{pid}-{k}')
     test = k == len(a['cadence']) and pid not in REFERENCE and len(a['cadence']) > 1
@@ -84,7 +84,7 @@ def session(pid: str, k: int) -> dict:
             'left': _periodic(knee_keys(knee_pk + (a['test_left_knee'] if test else 0.0)))}
     # foot angle vs horizontal (toes up +): contact angle, flat in mid stance, toes down at push-off, swing
     foot = _periodic([(0.0, foot0), (0.12, 0.0), (0.3, -25.0), (0.45, -40.0), (0.7, -5.0), (0.9, foot0 + 4.0)])
-    n = int(fps * a.get('seconds', SECONDS))
+    n = int(fps * (seconds or a.get('seconds', SECONDS)))
     t = np.arange(n) / fps
     lth, lsh = LEG * 0.52, LEG * 0.48
     out = {name: np.zeros((n, 2)) for name in LM}

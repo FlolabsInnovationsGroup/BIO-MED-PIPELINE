@@ -16,6 +16,14 @@ class ConnectorError(RuntimeError):
     """A provider call failed. The message is shown to the coach, so it never contains tokens."""
 
 
+class RateLimited(ConnectorError):
+    """The provider asked for a pause. retry_after: seconds, when it said how long."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 @dataclass
 class TokenSet:
     access_token: str
@@ -80,6 +88,51 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+# ---------------------------------------------------------------- what every connector can say about itself
+FAMILIES = {'A': 'Cloud API / OAuth', 'B': 'Mobile health platform', 'C': 'Bluetooth / live sensor gateway', 'D': 'File ingestion',
+            'E': 'Cloud object ingestion', 'F': 'Partner / enterprise API'}
+OPERATIONS = ('authorization', 'credential_refresh', 'connection_test', 'device_discovery', 'historical_sync', 'incremental_sync',
+              'live_streaming', 'disconnect', 'health_check')
+# The stages of a connector or a device (the person's list, 25 Dec 2026). Set by hand after the evidence exists, never computed.
+STATUSES = ('Research-listed', 'Access pending', 'In development', 'Sandbox tested', 'Device tested', 'Production ready',
+            'Degraded / suspended')
+
+
+@dataclass
+class Device:
+    """A physical device as the source names it. `key` is the maker's identifier; a display name alone is never one."""
+    name: str
+    key: str | None = None
+    manufacturer: str | None = None
+    model: str | None = None
+    hardware: str | None = None
+    product: str | None = None                # the FIT product name, for the 72-device registry
+    row: int | None = None                    # the registry row, when a person named the device
+
+
+@dataclass
+class FetchResult:
+    items: list[Item]
+    errors: list[str]
+    cursor: str | None                        # where the next incremental check starts; saved only after a success
+    retry_after: float | None = None          # the provider asked to wait (0: without saying how long)
+
+
+def error_kind(text: str | None) -> str:
+    """Which of our own error messages this is: 'rate_limit', 'sign_in' (key or permission) or 'request'. See Provider._check."""
+    t = (text or '').lower()
+    if 'rate limit' in t:
+        return 'rate_limit'
+    if any(x in t for x in ('refused the access key', 'did not allow', 'connect again', 'sign in again')):
+        return 'sign_in'
+    return 'request'
+
+
+def suspended(connector_id: str) -> bool:
+    """ATLAS_CONNECTOR_SUSPEND=garmin,polar stops new data from those connectors without a deploy."""
+    return connector_id in {x.strip() for x in os.environ.get('ATLAS_CONNECTOR_SUSPEND', '').split(',') if x.strip()}
+
+
 def utc_now() -> float:
     return dt.datetime.now(dt.timezone.utc).timestamp()
 
@@ -99,6 +152,12 @@ class Provider:
     athlete_title = ''                        # heading on the athlete's page when the name alone does not say enough
     connect_label = ''                        # words on the Connect button (default: Connect <name>)
     athlete_steps = ''                        # what the athlete does on the provider's site first
+    families: tuple[str, ...] = ('A',)
+    status = 'In development'                 # one of STATUSES
+    waiting_for = 'A developer app at the provider (client keys), then a test with a real account.'
+    unsupported: dict[str, str] = {}          # operation -> why it does not exist here
+    limits: tuple[str, ...] = ()              # documented limitations
+    raw_signals = ()                          # sample by sample signals the connector can keep today
 
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self._transport = transport
@@ -151,6 +210,92 @@ class Provider:
     def list_items(self, tokens: TokenSet, kind: str, start: dt.date, end: dt.date) -> list[Item]:
         raise NotImplementedError
 
+    # ---- what the registry says about this connector (architecture section 4)
+    def sign_in(self) -> str:
+        return 'OAuth 2.0 on the provider\'s own page'
+
+    def sync_pattern(self) -> str:
+        return 'The provider sends new data' if self.push_only else 'Checked by the Atlas on a schedule, and by the provider\'s message where it sends one'
+
+    # ---- one interface for every connector (operations that do not exist are declared, not faked)
+    def operations(self) -> dict[str, dict]:
+        out = {}
+        for op in OPERATIONS:
+            why = self.unsupported.get(op)
+            if op == 'live_streaming' and why is None and not getattr(self, 'streams', False):
+                why = f'{self.name} gives finished recordings, not a live signal.'
+            if op == 'historical_sync' and why is None and self.push_only:
+                why = self.history_note or f'{self.name} only sends new data.'
+            out[op] = {'supported': why is None, **({'why': why} if why else {})}
+        return out
+
+    def manifest(self) -> dict:
+        return {'id': self.id, 'name': self.name, 'families': {f: FAMILIES[f] for f in self.families},
+                'status': 'Degraded / suspended' if suspended(self.id) else self.status, 'configured': self.configured(),
+                'waiting_for': self.waiting_for, 'authentication': self.sign_in(), 'sync': self.sync_pattern(),
+                'raw_signals': list(self.raw_signals), 'operations': self.operations(), 'kinds': list(self.kinds),
+                'ai_allowed': self.ai_allowed, 'terms_note': self.terms_note, 'limits': list(self.limits), 'docs_url': self.docs_url}
+
+    def fetch(self, tokens: TokenSet, start: dt.date, end: dt.date, stored=None) -> FetchResult:
+        """Every kind between two dates. One kind that fails does not stop the others. `stored(kind)` gives what a
+        push-only provider has sent so far."""
+        items, errors, wait = [], [], None
+        for kind in self.kinds:
+            try:
+                items += self.list_items(tokens, kind, start, end, stored(kind) if self.push_only and stored else None)
+            except RateLimited as exc:
+                errors.append(str(exc))
+                wait = max(wait or 0, exc.retry_after or 0)
+                break                                 # the next kind would be refused too
+            except ConnectorError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - one odd record must not stop the other kinds
+                errors.append(f'{self.name} {kind}: {type(exc).__name__}')
+        return FetchResult(items, errors, end.isoformat() if items or not errors else None, wait)
+
+    def fetch_historical(self, tokens: TokenSet, start: dt.date, end: dt.date, stored=None) -> FetchResult:
+        why = self.operations()['historical_sync'].get('why')
+        if why:
+            raise ConnectorError(why)
+        return self.fetch(tokens, start, end, stored)
+
+    def fetch_incremental(self, tokens: TokenSet, cursor: str | None, today: dt.date, backfill_days: int, overlap_days: int,
+                          stored=None) -> FetchResult:
+        """From the saved cursor, minus an overlap for sessions that a watch synced late; without one, the backfill."""
+        # A push-only app keeps everything it sent here: a watch or scale synced a week late must not fall out of the window.
+        start = (today - dt.timedelta(days=backfill_days) if not cursor or self.push_only else
+                 dt.date.fromisoformat(cursor[:10]) - dt.timedelta(days=overlap_days))
+        return self.fetch(tokens, start, today, stored)
+
+    def test_connection(self, tokens: TokenSet) -> dict:
+        """Ask the provider for one day of the first kind: proves that the key works and the permission is there."""
+        if hasattr(self, 'grant_active'):
+            ok = self.grant_active(tokens)
+            return {'ok': ok, 'detail': 'The key works.' if ok else f'{self.name} did not accept the key.'}
+        if not self.kinds:
+            return {'ok': None, 'detail': f'{self.name} has no test of its own.'}
+        today = dt.datetime.now(dt.timezone.utc).date()
+        try:
+            self.list_items(tokens, self.kinds[0], today - dt.timedelta(days=1), today)
+        except ConnectorError as exc:
+            return {'ok': False, 'detail': str(exc)}
+        except Exception as exc:  # noqa: BLE001 - some connectors have their own reading routine
+            return {'ok': None, 'detail': f'{self.name} could not be tested this way ({type(exc).__name__}).'}
+        return {'ok': True, 'detail': 'The key works.'}
+
+    def device_of(self, item: Item) -> Device | None:
+        """The device behind one session. Without an identifier from the maker, only the name is known."""
+        name = item.summary.get('device')
+        return Device(str(name), manufacturer=self.name) if name else None
+
+    def discover_devices(self, items: list[Item]) -> list[Device]:
+        out = {}
+        for i in items:
+            d = self.device_of(i)
+            if d:
+                out.setdefault((d.key, d.name), d)
+        return list(out.values())
+
     # ---- helpers
     @staticmethod
     def _q(base: str, params: dict) -> str:
@@ -162,7 +307,8 @@ class Provider:
         if r.status_code == 403:
             raise ConnectorError(f'{self.name} did not allow {what}. Check the permissions the athlete granted.')
         if r.status_code == 429:
-            raise ConnectorError(f'{self.name} rate limit reached while reading {what}. Try again in a few minutes.')
+            wait = r.headers.get('retry-after', '')
+            raise RateLimited(f'{self.name} rate limit reached while reading {what}. Try again in a few minutes.', float(wait) if wait.isdigit() else None)
         if r.status_code >= 400:
             raise ConnectorError(f'{self.name} answered {r.status_code} for {what}.')
         return r

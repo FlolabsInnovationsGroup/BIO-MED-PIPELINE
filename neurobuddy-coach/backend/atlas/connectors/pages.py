@@ -19,6 +19,24 @@ WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
                 'is kept')}
 
 
+TOLD = ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox', 'strava')      # the provider is told when the athlete disconnects
+ORIGINALS = ('The original records and every value read from them are also kept, encrypted, so a calculation can be traced back. They stay after you '
+             'disconnect, until you delete them on your page under My wearable data. Your coach sees them only if you share them there.')
+
+
+def originals(provider) -> list[str]:
+    return [ORIGINALS] if {'sleep', 'activity', 'weight', 'hrv'} & set(provider.kinds) else []
+
+
+def strava_text() -> list[str]:
+    return [privacy.who_text(), 'The Atlas asks Strava for permission to see your activities.',
+            'If the list is switched on, the Atlas shows you, and only you, the name, sport, date, distance and time of your activities of the last 7 days. '
+            'Your coach does not see them and they are not used in any calculation: Strava does not allow that.',
+            'To use a workout in your training analysis, add its original FIT, GPX or TCX file on your page.',
+            'The Atlas never sees your password. It keeps an access key, stored encrypted, until you disconnect. Disconnecting deletes the key and the list, and tells Strava.',
+            'Strava data is never sent to the AI analysis.', f'Questions, a copy or deletion: {privacy.CONTACT}.', FREE]
+
+
 def ai_line(provider, ai_off: bool = False) -> str:
     return privacy.ai_text(ai_off) if provider.ai_allowed else f'{provider.name} data is never sent to the AI analysis.'
 
@@ -27,6 +45,8 @@ def data_text(provider) -> str:
     """What is read from this app, in words (the same sentence on every connect screen)."""
     if provider.id == 'fhir':
         return WHAT['lab']
+    if provider.id == 'strava':
+        return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     if hasattr(provider, 'nutrition_days') and 'nutrition' not in provider.kinds:
         kinds += "; the day's energy, carbohydrate, protein and fat, if you or an app log them there"
@@ -43,13 +63,15 @@ BRANDS = ('Some of this data comes from devices made by other companies, such as
 
 
 def consent_text(provider, ai_off: bool = False) -> list[str]:
+    if provider.id == 'strava':
+        return strava_text()
     return [privacy.who_text(),
             f'The Atlas reads {data_text(provider)} from your {provider.name} account.',
             SEEN,
             *([BRANDS] if provider.id == 'intervals' else []),
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
-            'disconnect. Disconnecting deletes the key' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox') else '') + '.',
-            ai_line(provider, ai_off), privacy.keep_text(), FREE]
+            'disconnect. Disconnecting deletes the key' + (' and tells ' + provider.name if provider.id in TOLD else '') + '.',
+            ai_line(provider, ai_off), privacy.keep_text(), *originals(provider), FREE]
 
 
 def landing(provider, athlete_first: str, go_url: str, expires: str, ai_off: bool = False) -> str:
@@ -84,6 +106,8 @@ def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str
     auto = ('each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
     if provider.id == 'fhir':
         return fhir_text(backfill_days, ai_off)
+    if provider.id == 'strava':
+        return strava_text()
     history = ('Polar only gives sessions recorded after you connect.' if provider.id == 'polar' else
                'The first time, the Atlas also takes what is already in the folder.' if provider.id == 'dropbox' else
                'The first time, the Atlas also takes your last 14 days.' if 'nutrition' in provider.kinds else
@@ -97,8 +121,8 @@ def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str
             SEEN,
             *([BRANDS] if provider.id == 'intervals' else []),
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
-            'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox') else '') + '.',
-            ai_line(provider, ai_off), privacy.keep_text(), FREE]
+            'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in TOLD else '') + '.',
+            ai_line(provider, ai_off), privacy.keep_text(), *originals(provider), FREE]
 
 
 def athlete_connect(provider, athlete_first: str, go_url: str, back_url: str, backfill_days: int,

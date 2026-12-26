@@ -131,7 +131,7 @@ def test_polar_skips_sessions_with_no_p11_sport():
 def test_provider_list_and_consent_text(dcli):
     body = dcli.get('/api/v3/connectors').json()
     ids = {p['id']: p for p in body['providers']}
-    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'fhir'} and body['demo']
+    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'fhir', 'strava'} and body['demo']
     assert all(p['configured'] for p in ids.values())
     assert any('password' in line.lower() for line in ids['polar']['consent'])
 
@@ -182,7 +182,7 @@ def test_tokens_are_stored_encrypted_and_never_returned(dcli):
         row = dict(con.execute('SELECT * FROM connector_accounts').fetchone())
     assert row['tokens'].startswith('v1:') and 'SYNTHETIC' not in row['tokens']
     consent = json.loads(row['consent'])
-    assert consent['version'] == 'atlas-connector-consent/2' and consent['text'] and consent['demo']
+    assert consent['version'] == 'atlas-connector-consent/3' and consent['text'] and consent['demo']
 
 
 def test_import_sleep_baselines_then_testing_runs_the_p05_comparison(dcli):
@@ -307,7 +307,8 @@ def test_athlete_invite_link(dcli):
 
 def test_unknown_provider_and_athlete(dcli):
     aid = _athlete(dcli)
-    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/strava/start', json={'consent': True}).status_code == 404
+    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/nosuchapp/start', json={'consent': True}).status_code == 404
+    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/strava/start', json={'consent': True}).status_code == 422     # only from the athlete's own page
     assert dcli.get('/api/v3/connectors/athletes/00000000-0000-0000-0000-000000000000').status_code == 404
 
 
