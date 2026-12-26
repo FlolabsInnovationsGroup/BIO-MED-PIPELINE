@@ -255,6 +255,9 @@ def world(cli, monkeypatch):  # noqa: F811
         def heart(self, pid):
             return cli.get(f'/api/v3/connectors/athletes/{aid}/pairs/{pid}/heart-rate')
 
+        def trials(self):
+            return cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['trials']
+
         def inbox(self):
             return [f for f in cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['files'] if f['filename'].endswith(('.mov', '.mp4'))]
     W.aid, W.rows, W.clips = aid, rows, clips
@@ -278,6 +281,19 @@ def test_garmin_workout_and_dropbox_video_in_any_order(world, order):
     # SYNTHETIC heart rate is 100 + t // 30: from 600 s to 630 s (both ends) that is 30 x 120 and one 121
     assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': True, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
     assert h['workout'] == {'samples': 1500, 'mean': 124.5, 'low': 100, 'high': 149}
+
+
+def test_the_label_names_the_condition_the_clip_is_stored_under(world):
+    trial = lambda n: next(t for t in world.trials() if t['files'][0]['filename'].endswith(n))  # noqa: E731
+    start = world.run('i1')
+    world.run('i2', hour=15, title='Evening', kind='WeightTraining', description='Training - Trial 1 - Lift - Back squat')
+    world.run('i3', hour=18, title='Morning run')
+    for n, h in (('a.mov', 0), ('b.mov', 3), ('c.mov', 6)):
+        world.clip(n, start + dt.timedelta(hours=h, seconds=60))
+    world.connect('intervals', 'dropbox')
+    assert [trial(n)['condition'] for n in ('a.mov', 'b.mov', 'c.mov')] == ['sprint', 'lift_back_squat', None]
+    world.answer(world.pairs()['a.mov']['id'], 'no_workout')
+    assert trial('a.mov')['condition'] is None
 
 
 def test_only_workouts_with_a_label_or_a_video_have_their_samples_fetched(world):

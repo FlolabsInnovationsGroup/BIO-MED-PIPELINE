@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Literal
@@ -314,6 +315,19 @@ class Pairing:
         lab = w['label']
         return {'id': w['id'], 'title': w['title'], 'sport': w['sport'], 'local_date': w['local_date'], 'start_local': w['start_local'], 'length_s': w['length_s'],
                 'label': activity_label.text(lab), 'label_status': lab['status'] if lab else None, 'missing': lab.get('missing') if lab else None, 'synthetic': bool(w['synthetic'])}
+
+    def conditions(self, aid) -> dict[str, str]:
+        """{file: the condition its workout's label names}, such as "sprint" or "lift_squat". Clips are compared only within one
+        condition, so a sprint is not stored under the default of its part (an easy treadmill run). Without a complete label: absent."""
+        with self.database() as db:
+            workouts = self.workouts(db, aid)
+            pairs = db.execute("SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ('matched', 'confirmed')", (aid,)).fetchall()
+        out = {}
+        for p in pairs:
+            lab = next((w['label'] for w in workouts if p['session_id'] in w['members']), None)
+            if lab and lab['status'] == 'complete':
+                out[p['inbox_id']] = re.sub(r'[^a-z0-9]+', '_', f"{lab['category']} {lab.get('exercise') or ''}".lower()).strip('_')[:40]
+        return out
 
     def decide(self, aid, pid, body: PairBody) -> dict:
         with self.busy:

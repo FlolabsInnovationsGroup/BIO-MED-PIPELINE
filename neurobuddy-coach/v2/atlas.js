@@ -1235,7 +1235,7 @@
   async function importTrial(t, role) {
     cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
     const files = await trialFiles(cx.aid, t);
-    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date);
+    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date, t.condition);
     if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
     if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
   }
@@ -1253,7 +1253,7 @@
       return 'filed';
     } catch (e) { cStatus(e.message, 'error'); return false; }
   }
-  async function cxFiles(files, role, date = null) {
+  async function cxFiles(files, role, date = null, condition = null) {
     if (!files.length) return false;
     const m = cxMod(), ef = m.adapter?.entry_form;
     if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) { cStatus('A testing round is one session: add its file(s) one session at a time.', 'error'); return false; }
@@ -1268,7 +1268,7 @@
     if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) { handOver('ent-file', files.slice(0, 1), role); return 'handed'; }
     if (ef && video) { handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role); return 'handed'; }
     const d = date || files.map(f => dateInName(f.name)).find(Boolean) || null;
-    const protocol = String(protocolFor(m.id) || 'default').slice(0, 40);
+    const protocol = String(condition || protocolFor(m.id) || 'default').slice(0, 40);
     const label = files[0].name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : '');
     let shelf = null;
     cStatus('Uploading and checking…');
@@ -3039,9 +3039,10 @@
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
-        chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'Match exercise videos', value: 'pairs'}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
+      if (how === 'pairs') { prTry(() => openPairs(aid)); continue; }
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
       if (how === 'age') { await ageStep(aid, name); continue; }
@@ -3255,7 +3256,7 @@
         try {
           const files = await trialFiles(aid, t);
           const ok = isFormTrial(t) ? await formEntry(aid, p, m, role, files)
-            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
+            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date, t.condition);
           if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role, batch}); if (p.id === 'P02') eeg = true; }
         } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
       }
@@ -3795,7 +3796,7 @@ Thanks,
         const now = (await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`)).trials.find(x => x.trial_id === t.trial_id);
         if (!now || now.imported_at) { say('bot', `${trialName(t)}: already imported${now?.imported_at ? ` on ${now.imported_at.slice(0, 10)}` : ''}, skipped.`); continue; }
         const files = await trialFiles(st.intake.athlete_id, t);
-        const ok = await chatImport(p, m, role, files, t.date);
+        const ok = await chatImport(p, m, role, files, t.date, t.condition);
         if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${t.files[0].id}/imported`, {role}); }
       } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${trialName(t)}: not imported. ${e.message}`); }
     }
@@ -3826,7 +3827,7 @@ Thanks,
       throw e;
     }
   }
-  async function chatImport(p, m, role, files, date = null) {
+  async function chatImport(p, m, role, files, date = null, condition = null) {
     const f = files[0], names = files.map(x => x.name).join(', ');
     if (files.some(x => FORM_ENTRY.test(x.name))) {
       say('bot', `Importing ${m.name} from the athlete's form${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
@@ -3845,7 +3846,7 @@ Thanks,
     }
     let shelf = null;
     try {
-      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: protocolFor(m.id),
+      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: condition || protocolFor(m.id),
         label: f.name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : ''), measurement_date: date || dateInName(f.name)});
       const fd = new FormData(); files.forEach(x => fd.append('uploads', x));
       const r = await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
@@ -4460,16 +4461,17 @@ Thanks,
     const others = v.options.filter(o => !w || o.id !== w.id), r = v.rhythm;
     const heart = !w ? '' : v.heart_rate === 'ready' ? (pr.heart[v.id] ? prHeart(pr.heart[v.id]) : `<button type="button" class="secondary-button small-btn" data-pr="heart" data-id="${id}">Show heart rate</button>`)
       : `<p class="helper">${v.heart_rate === 'not_shared' ? 'The athlete has not shared their heart rate with you. They can do that on their page, under My wearable data.' : 'This workout has no heart rate sample by sample here yet.'}</p>`;
-    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'Imported.' : 'Import it and run its analysis; after that the digital twin can show the movement.'}</p>` : '';
+    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'Imported. For the digital twin its analysis must have run: on that page press Select next to the clip, then Run.' : 'Import it with Connector. Its analysis has to run before the digital twin can show the movement.'}</p>` : '';
+    const choose = `<div class="actions">${w && ask ? `<button type="button" class="primary-button small-btn" data-pr="confirm" data-id="${id}" data-w="${esc(w.id)}">Yes, this workout</button>` : ''}
+      ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
+      ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
+      ${others.length && v.status !== 'rejected' ? `<div class="pr-pick"><label class="field"><span>${w ? 'Or another workout' : 'Workout'}</span><select data-pick="${id}">${others.map(o => `<option value="${esc(o.id)}">${esc(prWorkout(o))}</option>`).join('')}</select></label><button type="button" class="${w ? 'secondary' : 'primary'}-button small-btn" data-pr="pick" data-id="${id}">Use this workout</button></div>` : ''}`;
     return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status ${tone}">${word}</span></div>
       <p class="helper">${prWhen(v)}${v.duration_s ? `, ${Math.round(v.duration_s)} s long` : ''}</p>
       ${w ? `<p>${esc(prWorkout(w))}</p>${prMissing(w) ? `<p class="helper">${prMissing(w)}</p>` : ''}` : ''}
       ${v.status !== 'rejected' && v.status !== 'confirmed' && v.reasons.length ? `<p class="helper">${v.reasons.map(esc).join(' ')}</p>` : ''}
       ${r ? `<p class="helper">Step rhythm: ${r.video_spm} per minute in the video, ${r.watch_spm} on the watch. ${r.agrees ? 'They agree.' : `They differ by more than ${r.limit_spm}, so check this pair.`}</p>` : ''}
-      <div class="actions">${w && ask ? `<button type="button" class="primary-button small-btn" data-pr="confirm" data-id="${id}" data-w="${esc(w.id)}">Yes, this workout</button>` : ''}
-      ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
-      ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
-      ${others.length && v.status !== 'rejected' ? `<div class="pr-pick"><label class="field"><span>${w ? 'Or another workout' : 'Workout'}</span><select data-pick="${id}">${others.map(o => `<option value="${esc(o.id)}">${esc(prWorkout(o))}</option>`).join('')}</select></label><button type="button" class="${w ? 'secondary' : 'primary'}-button small-btn" data-pr="pick" data-id="${id}">Use this workout</button></div>` : ''}
+      ${v.status === 'matched' ? `<details class="pr-change"><summary>Change this match</summary>${choose}</details>` : choose}
       ${heart}${part}</section>`;
   }
   function renderPairs(d) {

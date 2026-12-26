@@ -2552,7 +2552,10 @@ def install(app, router, ctx):
                 n = sum(e['counts'].get(k, 0) for k in kinds if k != 'hrv')
                 if n:
                     sessions.append({**e, 'fits_here': n})
-        return {'files': files, 'trials': trials_of([x for x in rows if x['kind'] == 'file']), 'exports': sessions, 'waiting': counts,
+        trials, named = trials_of([x for x in rows if x['kind'] == 'file']), pairs.conditions(aid)
+        for t in trials:                               # what the paired workout says was done; the coach's import stores it with the clip
+            t['condition'] = next((named[f['id']] for f in t['files'] if f['id'] in named), None) if t['pipeline_id'] == 'P03' else None
+        return {'files': files, 'trials': trials, 'exports': sessions, 'waiting': counts,
                 'waiting_total': sum(counts.values()) + sum(1 for e in sessions if not e['filed'])}
 
     def inbox_row(db, aid, iid):

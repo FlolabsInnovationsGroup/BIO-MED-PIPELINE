@@ -38,6 +38,9 @@ every other signal, under the athlete's consent; a coach sees them only when the
 A video from a connected app whose sport the watch recorded moves to P03 running, lifting, cycling or swimming, unless somebody moved
 or imported it. Several clips of one day count as one occasion, so none becomes the test against the others. The coach
 imports it and runs its analysis; that pose track is what the digital twin replays. The video is not copied or sent anywhere.
+The clip is stored under the condition the label names (`sprint`, `endurance`, `lift_back_squat`), because clips are compared only within one
+condition. The coach opens the pairs with "Match exercise videos" in the athlete's conversation, or from "From an app or file" on a pipeline page.
+A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
 
 ## Not checked
 No real Garmin, Intervals.icu or Dropbox account and no real phone video was used. Garmin through Intervals.icu may be blocked by April 2027.
