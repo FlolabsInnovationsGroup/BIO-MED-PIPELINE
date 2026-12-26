@@ -14,6 +14,14 @@ PHONE_PAIRING = 'The athlete pairs the phone with a code from their own page ins
 class FileConnector(Provider):
     families = ('D',)
     waiting_for = 'A test with an original file from a real device.'
+    raw_signals = ('heart rate', 'power', 'cadence', 'speed', 'position', 'altitude', 'beat intervals (FIT only, when the watch saved them)')
+
+    def sign_in(self):
+        return 'None: the data comes as a file'
+
+    def sync_pattern(self):
+        return 'On demand, when a person adds a file'
+
     unsupported = {'credential_refresh': NO_SIGN_IN, 'connection_test': NO_SIGN_IN,
                    'incremental_sync': 'Each file is added by a person (or arrives through the Dropbox folder).'}
 
@@ -50,12 +58,20 @@ class ActivityFile(FileConnector):
 class AccountExport(FileConnector):
     id, name = 'account_export', 'Account export (WHOOP, Oura, Fitbit, Concept2)'
     kinds = ('sleep', 'activity', 'weight', 'hrv')
+    raw_signals = ()
     limits = ('Only the values the reader lists are normalized; the whole file is kept as the original.',)
 
 
 class PhoneConnector(Provider):
     """Data an own phone app sends in batches (phone.py). The server side is here; the app is a source draft in mobile/ios."""
     phone = True
+
+    def sign_in(self):
+        return 'A pairing code from the athlete\'s page, then a key kept on the phone'
+
+    def sync_pattern(self):
+        return 'The phone sends batches'
+
     unsupported = {'credential_refresh': 'The phone key works until the athlete unpairs the phone.'}
 
     def configured(self):
@@ -86,6 +102,7 @@ class PolarH10(PhoneConnector):
     kinds = ()
     families = ('C',)
     streams = True
+    raw_signals = ('ECG 130 Hz', 'beat intervals', 'heart rate', 'acceleration')
     docs_url = 'https://github.com/polarofficial/polar-ble-sdk'
     waiting_for = 'A build of the iOS app on a Mac with the Polar BLE SDK, and a test with a real H10 strap.'
     unsupported = {**PhoneConnector.unsupported,

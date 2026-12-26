@@ -265,6 +265,8 @@ and data isolation are validated.
 | FIT / GPX / TCX full reader (`recordings.py`): Garmin, COROS, Polar, Suunto and other makers, independent of Strava | implemented/tested on SYNTHETIC files |
 | Garmin API (push), Polar AccessLink into the gateway | fixture-only (Garmin approval, Polar client) |
 | COROS PACE 3 | file import only; COROS Partner API blocked until approved |
+| Connector monitoring (`GET /connectors/status`): success rate, sign-in failures, rate limits, stored / rejected / repeated records, missing samples, median time; alerts for expired sign-in, three failures in a row, 48 h without a check. Shown by the API only, no screen or email yet | implemented/tested |
+| Audit log of who opened raw signals, retention periods | deferred: they need the login first |
 | Phone gateway (`phone.py`): pairing code, phone key, Apple Health samples, Polar H10 pieces, missing pieces | implemented/tested with SYNTHETIC messages |
 | iPhone app (`mobile/ios/`) | source draft, never compiled or run (needs Xcode, Apple account, devices) |
 | Strava (`strava.py`): sign-in, test, disconnect; the athlete's own 7-day list behind a switch | fixture-only. Coach view, analysis, AI and longer storage blocked by Strava's API policy |

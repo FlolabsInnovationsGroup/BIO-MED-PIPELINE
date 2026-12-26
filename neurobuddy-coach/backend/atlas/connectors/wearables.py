@@ -26,7 +26,7 @@ from . import canonical, device_registry
 from .base import FAMILIES, OPERATIONS, STATUSES, ConnectorError, RateLimited, suspended
 from .canonical import DOMAINS
 from .phone import MAX_BATCH_BYTES, Batch, PairBody, Phones
-from .registry import CONNECTORS, LOCAL
+from .registry import CONNECTORS, LOCAL, PROVIDERS
 
 Day = Query(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$')
 DomainName = Literal['performance', 'biomedical', 'neuro']
@@ -61,6 +61,9 @@ class OrderBody(BaseModel):
     connector_id: str | None = Field(default=None, max_length=40)
 
 
+STALE_H = 48                                  # a connection that is polled every hour and was not checked for this long
+
+
 def install(app, router, ctx, h: Hooks) -> Phones:
     gw, database, must = h.gw, ctx.database, ctx.must
     phones, tries = Phones(gw), Limiter()
@@ -82,7 +85,10 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         out = []
         for cid in CONNECTORS:
             m = connector(cid).manifest()
-            m['device_rows'] = [d['row'] for d in rows if d['connector_id'] == cid and d['connector_coded']]
+            mine = [d for d in rows if d['connector_id'] == cid and d['connector_coded']]
+            m['device_rows'] = [d['row'] for d in mine]
+            m['devices'] = [{k: d[k] for k in ('row', 'manufacturer', 'model', 'evidence')} for d in mine]
+            m['metrics'] = sorted({x['code'] for d in mine for x in d['supported_metrics']})
             if cid == 'strava':
                 from .strava import workflows
                 m['workflows'] = workflows()
@@ -114,6 +120,20 @@ def install(app, router, ctx, h: Hooks) -> Phones:
             f'SELECT connector_id, mode, started_at, finished_at, status, counts, error FROM connector_sync_runs WHERE {where} ORDER BY started_at DESC, rowid DESC LIMIT ?',
             (*args, limit))]
 
+    def alerts(rows) -> list[dict]:
+        """Connections a person should look at."""
+        out, now = [], dt.datetime.now(dt.timezone.utc)
+        for r in rows:
+            say = lambda kind, text: out.append({'athlete_id': r['athlete_id'], 'connector_id': r['provider'], 'kind': kind, 'text': text})  # noqa: E731, B023
+            push = getattr(PROVIDERS.get(r['provider']), 'push_only', False)
+            if r['status'] == 'expired':
+                say('sign_in_again', 'The athlete has to sign in again.')
+            if (r['failures'] or 0) >= 3:
+                say('repeated_failures', f'{r["failures"]} checks in a row failed.')
+            if r['status'] == 'connected' and not push and r['last_sync_at'] and now - dt.datetime.fromisoformat(r['last_sync_at']) > dt.timedelta(hours=STALE_H):
+                say('stale', f'Nothing was checked for more than {STALE_H} hours.')
+        return out
+
     @router.get('/connectors/status')
     def sync_status():
         """All connections, without any health value: who is connected to what, and whether it works."""
@@ -129,7 +149,7 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         for r in rows:
             r['next_try_at'] = r['next_try_at'] if r['next_try_at'] and r['next_try_at'] > now else None
             r['suspended'] = suspended(r['provider'])
-        return {'connections': rows, 'failed_last_24h': failed, 'quarantined': waiting}
+        return {'connections': rows, 'failed_last_24h': failed, 'quarantined': waiting, 'monitor': gw.monitor(), 'alerts': alerts(rows)}
 
     @router.get('/connectors/athletes/{aid}/{pid}/health')
     def health(aid: str, pid: str):
@@ -415,7 +435,7 @@ phone sends your training and your body and health data here, where it is kept e
         except Exception as exc:
             gw.run_end(run, 'failed', error=type(exc).__name__)
             raise
-        gw.run_end(run, 'partial' if got.get('refused') else 'ok', {k: v for k, v in got.items() if isinstance(v, int)})
+        gw.run_end(run, 'partial' if got.get('refused') else 'ok', {**{k: v for k, v in got.items() if isinstance(v, int)}, 'refused': len(got.get('refused') or [])})
         return got
 
     @router.delete('/connectors/phone')

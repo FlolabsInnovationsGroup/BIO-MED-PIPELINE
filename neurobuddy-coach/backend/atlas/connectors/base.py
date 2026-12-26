@@ -117,6 +117,16 @@ class FetchResult:
     retry_after: float | None = None          # the provider asked to wait (0: without saying how long)
 
 
+def error_kind(text: str | None) -> str:
+    """Which of our own error messages this is: 'rate_limit', 'sign_in' (key or permission) or 'request'. See Provider._check."""
+    t = (text or '').lower()
+    if 'rate limit' in t:
+        return 'rate_limit'
+    if any(x in t for x in ('refused the access key', 'did not allow', 'connect again', 'sign in again')):
+        return 'sign_in'
+    return 'request'
+
+
 def suspended(connector_id: str) -> bool:
     """ATLAS_CONNECTOR_SUSPEND=garmin,polar stops new data from those connectors without a deploy."""
     return connector_id in {x.strip() for x in os.environ.get('ATLAS_CONNECTOR_SUSPEND', '').split(',') if x.strip()}
@@ -146,6 +156,7 @@ class Provider:
     waiting_for = 'A developer app at the provider (client keys), then a test with a real account.'
     unsupported: dict[str, str] = {}          # operation -> why it does not exist here
     limits: tuple[str, ...] = ()              # documented limitations
+    raw_signals = ()                          # sample by sample signals the connector can keep today
 
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self._transport = transport
@@ -198,6 +209,13 @@ class Provider:
     def list_items(self, tokens: TokenSet, kind: str, start: dt.date, end: dt.date) -> list[Item]:
         raise NotImplementedError
 
+    # ---- what the registry says about this connector (architecture section 4)
+    def sign_in(self) -> str:
+        return 'OAuth 2.0 on the provider\'s own page'
+
+    def sync_pattern(self) -> str:
+        return 'The provider sends new data' if self.push_only else 'Checked by the Atlas on a schedule, and by the provider\'s message where it sends one'
+
     # ---- one interface for every connector (operations that do not exist are declared, not faked)
     def operations(self) -> dict[str, dict]:
         out = {}
@@ -213,7 +231,8 @@ class Provider:
     def manifest(self) -> dict:
         return {'id': self.id, 'name': self.name, 'families': {f: FAMILIES[f] for f in self.families},
                 'status': 'Degraded / suspended' if suspended(self.id) else self.status, 'configured': self.configured(),
-                'waiting_for': self.waiting_for, 'operations': self.operations(), 'kinds': list(self.kinds),
+                'waiting_for': self.waiting_for, 'authentication': self.sign_in(), 'sync': self.sync_pattern(),
+                'raw_signals': list(self.raw_signals), 'operations': self.operations(), 'kinds': list(self.kinds),
                 'ai_allowed': self.ai_allowed, 'terms_note': self.terms_note, 'limits': list(self.limits), 'docs_url': self.docs_url}
 
     def fetch(self, tokens: TokenSet, start: dt.date, end: dt.date, stored=None) -> FetchResult:

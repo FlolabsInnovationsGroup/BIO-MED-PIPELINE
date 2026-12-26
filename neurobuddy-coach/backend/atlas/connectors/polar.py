@@ -43,6 +43,7 @@ class Polar(Provider):
                   'when the athlete disconnects.')
     history_note = 'Polar keeps exercises for 30 days and sleep for 28 days in the API.'
     families = ('A', 'D')
+    raw_signals = ('heart rate, power, speed and position from an original FIT file',)
     waiting_for = 'A Polar AccessLink client (admin.polaraccesslink.com), then a test with a real Polar Flow account and a Vantage V3.'
     unsupported = {'credential_refresh': 'Polar keys do not need renewing until they expire; then the athlete signs in again.'}
     limits = (history_note, 'Raw ECG and PPG do not come through AccessLink.', 'Nightly Recharge HRV is Polar\'s own value over about 4 hours.')

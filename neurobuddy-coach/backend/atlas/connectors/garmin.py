@@ -50,6 +50,7 @@ class Garmin(Provider):
     athlete_steps = ('On Garmin\'s page, leave the health and activity switches on. With a Garmin Index scale, your weight and '
                      'body fat come in too.')
     families = ('A', 'D')
+    raw_signals = ('heart rate, power, speed and position from an original FIT file',)
     waiting_for = 'Garmin has to accept the developer application; then a test with a real Forerunner 965, fēnix 8 or vívoactive 5.'
     limits = ('The push names the watch model, not its serial number; the FIT file has the serial number.', 'No raw heart signal.')
     history_note = 'Garmin sends data after each sync from the moment the athlete connects; earlier days are not available on the Startup tier.'

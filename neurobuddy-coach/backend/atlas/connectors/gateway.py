@@ -27,7 +27,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import canonical, device_registry, exports, recordings, vault
-from .base import Device, Item
+from .base import Device, Item, error_kind
 from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Session, Value
 from .recordings import Series
 
@@ -464,6 +464,44 @@ class Gateway:
                        (self.now(), status, json.dumps(counts or {}), (error or '')[:400] or None, rid))
             db.execute('DELETE FROM connector_sync_runs WHERE id IN (SELECT id FROM connector_sync_runs WHERE (athlete_id, connector_id)='
                        '(SELECT athlete_id, connector_id FROM connector_sync_runs WHERE id=?) ORDER BY started_at DESC LIMIT -1 OFFSET 200)', (rid,))
+
+    def monitor(self, days: int = 7) -> list[dict]:
+        """The working numbers of each connector, counted from its runs. No health value in it. The last 200 runs of each
+        athlete and connector are kept, so a very busy connection can cover fewer days than asked."""
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
+        with self.database() as db:
+            runs = [dict(r) for r in db.execute('SELECT * FROM connector_sync_runs WHERE started_at>? ORDER BY started_at', (since,))]
+            signals = [dict(r) for r in db.execute('SELECT connector_id, samples, gaps FROM connector_signals WHERE received_at>? AND superseded_at IS NULL', (since,))]
+        out = {}
+        for r in runs:
+            m = out.setdefault(r['connector_id'], {'runs': 0, 'ok': 0, 'partial': 0, 'failed': 0, 'interrupted': 0, 'sign_in_failures': 0, 'rate_limits': 0,
+                                                   'request_failures': 0, 'records_stored': 0, 'records_rejected': 0, 'duplicates': 0,
+                                                   'last_success_at': None, '_took': []})
+            if r['status'] in ('skipped', 'running'):
+                continue
+            m['runs'] += 1
+            m[r['status']] += 1
+            if r['status'] in ('ok', 'partial'):
+                m['last_success_at'] = r['finished_at']
+            if r['error'] and r['status'] in ('failed', 'partial'):
+                m[{'rate_limit': 'rate_limits', 'sign_in': 'sign_in_failures', 'request': 'request_failures'}[error_kind(r['error'])]] += 1
+            c = json.loads(r['counts'] or '{}')
+            c = c.get('gateway') if isinstance(c.get('gateway'), dict) else c
+            n = lambda *keys: sum(c[k] for k in keys if isinstance(c.get(k), int))  # noqa: E731
+            m['records_stored'] += n('measurements', 'signals', 'stored', 'pieces')
+            m['records_rejected'] += n('rejected', 'quarantined', 'refused', 'out_of_range')
+            m['duplicates'] += n('duplicates', 'repeated')
+            if r['finished_at'] and r['status'] != 'interrupted':
+                m['_took'].append((dt.datetime.fromisoformat(r['finished_at']) - dt.datetime.fromisoformat(r['started_at'])).total_seconds())
+        for cid, m in out.items():
+            done, took = m['ok'] + m['partial'] + m['failed'], sorted(m.pop('_took'))
+            m['success_rate_pct'] = round(100 * (m['ok'] + m['partial']) / done, 1) if done else None
+            m['median_seconds'] = round((took[(len(took) - 1) // 2] + took[len(took) // 2]) / 2, 2) if took else None
+        for cid in {s['connector_id'] for s in signals}:
+            mine = [s for s in signals if s['connector_id'] == cid]
+            lost, have = sum(g['missing'] for s in mine for g in json.loads(s['gaps'])), sum(s['samples'] for s in mine)
+            out.setdefault(cid, {})['missing_samples_pct'] = round(100 * lost / (lost + have), 2) if lost + have else None
+        return [{'connector_id': k, 'days': days, **out[k]} for k in sorted(out)]
 
     def failed(self, account_id, retry_after: float | None = None):
         """Wait longer after each failure (5 min doubling to 6 h, spread by chance); a provider's own waiting time comes first."""

@@ -75,6 +75,7 @@ def test_every_connector_declares_every_operation(cli):  # noqa: F811
     for c in body['connectors']:
         assert set(c['operations']) == set(base.OPERATIONS) and c['status'] in base.STATUSES and c['waiting_for']
         assert all(o['supported'] or o['why'] for o in c['operations'].values())
+        assert c['authentication'] and c['sync'] and isinstance(c['raw_signals'], list) and [d['row'] for d in c['devices']] == c['device_rows']
         assert c['status'] in ('In development', 'Degraded / suspended')          # nothing was tested on a sandbox or a device
     assert [c['id'] for c in body['connectors'] if c['operations']['live_streaming']['supported']] == ['polar_h10']
 
@@ -288,6 +289,63 @@ def test_backoff_and_rate_limit(dcli, monkeypatch):  # noqa: F811
     assert con.execute("SELECT status FROM connector_sync_runs ORDER BY started_at DESC, rowid DESC").fetchone()[0] == 'failed'
     st = dcli.get(f'{API}/status').json()
     assert st['connections'][0]['next_try_at'] and st['failed_last_24h'] == {'polar': 1}
+
+
+def test_error_kinds_match_the_messages_the_connectors_write():
+    import httpx
+    p, kinds = PROVIDERS['polar'](), {}
+    for code in (401, 403, 429, 500):
+        with pytest.raises(base.ConnectorError) as e:
+            p._check(httpx.Response(code), 'exercises')
+        kinds[code] = base.error_kind(str(e.value))
+    assert kinds == {401: 'sign_in', 403: 'sign_in', 429: 'rate_limit', 500: 'request'} and base.error_kind(None) == 'request'
+
+
+def test_monitor_known_answers(cli):  # noqa: F811
+    """Four finished runs, one skipped: 3 of 4 worked = 75 %; 2, 4, 6 and 8 seconds = median 5."""
+    aid, con = _athlete(cli), _db(cli)
+    now = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    rows = [(2, 'ok', {'gateway': {'measurements': 5, 'duplicates': 1}, 'sleep': 9}, None), (4, 'partial', {'stored': 3, 'refused': 2}, 'Polar answered 500 for sleep.'),
+            (6, 'ok', {'measurements': 1, 'signals': 1, 'rejected': 1}, None), (8, 'failed', {}, 'Polar rate limit reached while reading sleep.'),
+            (99, 'skipped', {}, 'waiting')]
+    for i, (secs, status, counts, err) in enumerate(rows):
+        a = now + dt.timedelta(minutes=i)
+        con.execute('INSERT INTO connector_sync_runs VALUES(?,?,?,?,?,?,?,?,?,?)', (f'r{i}', aid, 'polar', None, 'poll', a.isoformat(),
+                                                                                (a + dt.timedelta(seconds=secs)).isoformat(), status, json.dumps(counts), err))
+    con.commit()
+    m, = cli.get(f'{API}/status').json()['monitor']
+    assert (m['runs'], m['success_rate_pct'], m['median_seconds']) == (4, 75.0, 5.0)
+    assert (m['records_stored'], m['records_rejected'], m['duplicates']) == (10, 3, 1)              # "sleep": 9 is the shelf count, not a stored record
+    assert (m['rate_limits'], m['request_failures'], m['sign_in_failures']) == (1, 1, 0)
+    assert m['last_success_at'] == (now + dt.timedelta(minutes=2, seconds=6)).isoformat()
+
+
+def test_monitor_counts_missing_samples(cli):  # noqa: F811
+    aid = _athlete(cli)
+    upload(cli, aid, ride(100, skip=range(50, 60)))                   # 10 of 100 seconds are missing in every signal
+    import time
+    for _ in range(50):
+        got = [m for m in cli.get(f'{API}/status').json()['monitor'] if m.get('missing_samples_pct') is not None]
+        if got:
+            break
+        time.sleep(0.1)
+    assert [m['missing_samples_pct'] for m in got] == [10.0]
+
+
+def test_alerts_name_what_a_person_should_look_at(dcli):  # noqa: F811
+    aid = _athlete(dcli)
+    _connect(dcli, aid, 'polar')
+    assert dcli.get(f'{API}/status').json()['alerts'] == []
+    con = _db(dcli)
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=49)).isoformat()
+    acc = con.execute('SELECT id FROM connector_accounts').fetchone()[0]
+    con.execute('UPDATE connector_accounts SET last_sync_at=?', (old,))
+    con.execute("INSERT OR REPLACE INTO connector_backoff VALUES(?,3,?,0)", (acc, old))
+    con.commit()
+    assert [a['kind'] for a in dcli.get(f'{API}/status').json()['alerts']] == ['repeated_failures', 'stale']
+    con.execute("UPDATE connector_accounts SET status='expired'")
+    con.commit()
+    assert [a['kind'] for a in dcli.get(f'{API}/status').json()['alerts']] == ['sign_in_again', 'repeated_failures']
 
 
 def test_suspended_connector_takes_nothing(dcli, monkeypatch):  # noqa: F811
