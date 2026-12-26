@@ -36,7 +36,9 @@ def summary(d: dict) -> dict:
 
 
 def match(d: Device) -> int | None:
-    """The registry row of a real device, only when its product code or full model name says so."""
+    """The registry row of a real device, only when its product code or full model name says so, or a person did."""
+    if d.row:
+        return d.row
     for row in load()['devices']:
         m = row['match']
         if d.product and d.product in m.get('garmin_product', ()):

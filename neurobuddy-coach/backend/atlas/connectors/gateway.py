@@ -26,16 +26,16 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from . import canonical, device_registry, exports, recordings, vault
+from . import canonical, device_registry, exports, labfiles, recordings, tables, vault
 from .base import Device, Item, error_kind
 from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Session, Value
 from .recordings import Series
 
 CONSENT_TEXT = 'atlas-wearables/1'
-FILE_CONNECTORS = ('activity_file', 'account_export', 'garmin', 'coros', 'polar', 'wahoo')      # a file someone chose to add
+FILE_CONNECTORS = ('activity_file', 'account_export', 'lab_file', 'table_file', 'garmin', 'coros', 'polar', 'wahoo')      # a file someone chose to add
 TABLES = ('connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
           'connector_devices', 'connector_quarantine', 'connector_consents', 'connector_source_order', 'connector_sync_runs',
-          'connector_phones', 'connector_phone_codes')
+          'connector_phones', 'connector_phone_codes', 'connector_table_files')
 SAME_START_S, SAME_NIGHT_S = 90, 45 * 60
 IN_DB_BYTES = 256 * 1024                      # smaller originals live sealed in the database, larger ones as sealed files
 
@@ -72,9 +72,9 @@ CREATE TABLE IF NOT EXISTS connector_signals (
 CREATE INDEX IF NOT EXISTS ix_connector_signals ON connector_signals(athlete_id, session_id);
 CREATE TABLE IF NOT EXISTS connector_streams (
   id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, recording_id TEXT NOT NULL,
-  metric TEXT NOT NULL, unit TEXT NOT NULL, hz REAL, start_utc TEXT NOT NULL, utc_offset_min INTEGER, device_id TEXT,
+  signal TEXT NOT NULL, unit TEXT NOT NULL, hz REAL, start_utc TEXT NOT NULL, utc_offset_min INTEGER, device_id TEXT,
   synthetic INTEGER NOT NULL, opened_at TEXT NOT NULL, last_at TEXT NOT NULL, closed_at TEXT, expected INTEGER,
-  UNIQUE(athlete_id, connector_id, recording_id, metric));
+  UNIQUE(athlete_id, connector_id, recording_id, signal));
 CREATE TABLE IF NOT EXISTS connector_chunks (
   stream_id TEXT NOT NULL, athlete_id TEXT NOT NULL, seq INTEGER NOT NULL, start_ms REAL, samples INTEGER NOT NULL, sha256 TEXT NOT NULL,
   body TEXT NOT NULL, received_at TEXT NOT NULL, PRIMARY KEY(stream_id, seq));
@@ -127,7 +127,7 @@ class Gateway:
         self.database, self.lock, self.now, self.held = database, lock, now, held
         self.root = Path(root) / '_connector_originals'
         with lock, database() as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + tables.SCHEMA)
             db.execute("UPDATE connector_sync_runs SET status='interrupted', finished_at=? WHERE status='running'", (now(),))      # the server stopped meanwhile
 
     # ------------------------------------------------------------------ consent and sharing
@@ -369,16 +369,15 @@ class Gateway:
         total: dict = {'connectors': []}
         synthetic = 'synthetic' in name.lower()
         single = recordings.is_recording(name)
-        parsed = []
-        for member, data in recordings.members(path, name):
+        for reader, member, data in ((r, m, d) for r in (recordings, labfiles) for m, d in r.members(path, name)):
             sha = digest(data)
             try:
-                f = recordings.read(data, member, synthetic)
+                f = reader.read(data, member, synthetic)
             except (exports.ExportError, canonical.UnitError) as exc:
-                self.quarantine(aid, 'activity_file', str(exc), name=member, sha=sha)
+                self.quarantine(aid, labfiles.CONNECTOR if reader is labfiles else 'activity_file', str(exc), name=member, sha=sha)
                 total['quarantined'] = total.get('quarantined', 0) + 1
                 continue
-            parsed.append((member, data, f))
+            total['notes'] = [*total.get('notes', []), *f.notes][:20]
             self._take_recording(aid, member, data, f, via, total)
         rest = [i for i in (listed or {}).get('items', []) if not (i.kind == 'activity' and i.id.startswith(('fit:', 'tcx:', 'gpx:')))]
         if rest and not single:
@@ -426,14 +425,54 @@ class Gateway:
             self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors))
         self._set_mapped(oid)
 
+    # ---- tables: a person said what each column is
+    def take_table(self, aid, data: bytes, name: str, layout: tables.Layout, tz: str, start: dt.datetime | None, via: str) -> dict:
+        synthetic = 'synthetic' in name.lower()
+        f, seen = tables.read(data, name, layout, tz, start, synthetic)
+        header = tables.header_of(data, name, layout)
+        domains = {METRICS[x.metric].domain for r in f.recordings for x in (*r.values, *r.series)}
+        total: dict = {'not_read': seen}
+        with self.lock, self.database() as db:
+            total['layout_id'] = lid = tables.save(db, layout, header, self.now())
+        oid, use = None, (lid, tz, start.isoformat() if start else None)
+        if self._all_allowed(aid, f.connector, domains, True):
+            oid, new = self.keep(aid, f.connector, data=data, kind='table', name=name, media='text/csv', via=via, domains=domains, synthetic=synthetic)
+            with self.lock, self.database() as db:
+                old = db.execute('SELECT * FROM connector_table_files WHERE original_id=?', (oid,)).fetchone()
+                if old and (old['layout_id'], old['tz'], old['start_at']) == use and self._mapped(oid):
+                    return {**total, 'duplicates': 1}
+                if not new:               # the same file read in another way: what the earlier reading gave is marked, not mixed in
+                    for t in ('connector_measurements', 'connector_signals'):
+                        db.execute(f'UPDATE {t} SET superseded_at=? WHERE athlete_id=? AND original_id=? AND superseded_at IS NULL', (self.now(), aid, oid))
+                    db.execute('UPDATE connector_originals SET domains=? WHERE id=?', (json.dumps(sorted(domains)), oid))
+                db.execute('INSERT OR REPLACE INTO connector_table_files VALUES(?,?,?,?,?)', (oid, aid, *use))
+        for r in f.recordings:
+            self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True))
+        self._set_mapped(oid)
+        return total
+
+    def _table_again(self, row, data):
+        with self.database() as db:
+            use = db.execute('SELECT * FROM connector_table_files WHERE original_id=?', (row['id'],)).fetchone()
+            layout = tables.one(db, use['layout_id']) if use else None
+        if layout is None:
+            raise ValueError('The layout of this table is not known any more. Add the file again.')
+        return tables.read(data, row['name'], layout, use['tz'], dt.datetime.fromisoformat(use['start_at']) if use['start_at'] else None, bool(row['synthetic']))[0]
+
     def reprocess(self, aid, oid, provider=None) -> dict:
         """Read an original again with today's rules. The original does not change; values that differ replace the older ones."""
         row = self.original(aid, oid)
         if row is None:
             raise KeyError(oid)
         data, total = self.read_original(row), {'connectors': []}
-        if row['kind'] == 'file' and recordings.is_recording(row['name'] or ''):
-            f = recordings.read(data, row['name'], bool(row['synthetic']))
+        reader = recordings if recordings.is_recording(row['name'] or '') else labfiles if labfiles.kind_of(row['name'] or '', data[:64]) else None
+        if row['kind'] == 'table':
+            f = self._table_again(row, data)
+        elif row['kind'] == 'file' and reader:
+            f = reader.read(data, row['name'], bool(row['synthetic']))
+        else:
+            f = None
+        if f:
             for r in f.recordings:
                 self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors))
         elif row['kind'].startswith('record:') and provider is not None:
@@ -596,6 +635,7 @@ class Gateway:
         only, args = (' AND connector_id=?', (aid, connector)) if connector else ('', (aid,))
         with self.lock, self.database() as db:
             files = [r['id'] for t in ('connector_originals', 'connector_signals') for r in db.execute(f'SELECT id FROM {t} WHERE athlete_id=?{only}', args)]
+            db.execute(f'DELETE FROM connector_table_files WHERE original_id IN (SELECT id FROM connector_originals WHERE athlete_id=?{only})', args)
             db.execute(f'DELETE FROM connector_chunks WHERE stream_id IN (SELECT id FROM connector_streams WHERE athlete_id=?{only})', args)
             n = {}
             for t in ('connector_measurements', 'connector_signals', 'connector_streams', 'connector_sessions', 'connector_originals', 'connector_devices',

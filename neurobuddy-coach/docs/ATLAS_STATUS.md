@@ -253,16 +253,20 @@ Protocol = sport + event. Adapter `competition.py` (`atlas-competition/1.0.0`), 
 
 Extends `connectors/`, no second backend and no second set of routes. Source -> connector -> gateway -> check -> sealed
 original -> standard value -> Performance / Biomedical / Neuro. **No connector was tested with a real device, account or
-provider sandbox.** Tests: `tests/atlas/test_wearables.py`, all SYNTHETIC. No real athlete data before login, permissions
+provider sandbox.** Tests: `tests/atlas/test_wearables.py` and `test_wearable_files.py`, all SYNTHETIC. No real athlete data before login, permissions
 and data isolation are validated.
 
 | Feature | Status |
 |---|---|
-| Device registry: the 72 rows as written, with metrics, permissions, connector and stage (`data/device_registry.json`, made by `tools/build_device_registry.py`; `GET /connectors/devices`) | implemented/tested. 19 In development, 53 Research-listed |
+| Device registry: the 72 rows as written, with metrics, permissions, connector and stage (`data/device_registry.json`, made by `tools/build_device_registry.py`; `GET /connectors/devices`) | implemented/tested. 55 In development, 17 Research-listed (12 need a maker's key or contract, 5 are not planned, manual or not needed) |
 | Connector interface: six families, nine operations, each supported or refused with a reason (`base.py`; `GET /connectors/registry`) | implemented/tested |
 | Gateway (`gateway.py`): consent per source, domain and purpose; originals sealed with sha256; athlete and device identity by serial number; same record twice, corrected record, same workout from two sources; refused files; sync runs, waiting time after errors, suspension | implemented/tested (SYNTHETIC) |
 | Standard units (`canonical.py`): the source value and unit stay beside the standard value. Nothing is filled in, gaps are listed | implemented/tested, known-answer tests |
 | FIT / GPX / TCX full reader (`recordings.py`): Garmin, COROS, Polar, Suunto and other makers, independent of Strava | implemented/tested on SYNTHETIC files |
+| Sensors inside the watch's FIT file: Stryd, CORE, Moxy and other apps, by the standard field number the app declares, else by the name CORE and Stryd use. Unknown fields are named, not guessed. Also fixed: a session whose own time equals its start kept only its first sample | implemented/tested (SYNTHETIC). Read by hand against public sample files of other people (not in the repository): CORE on a Garmin FR55 and a Karoo, Stryd, Moxy |
+| Laboratory files (`labfiles.py`): EDF/BDF, XDF (Lab Streaming Layer), OpenSignals text, OpenBCI text, Empatica Avro. Lost samples from the device's counter, raw counts stay counts | implemented/tested (SYNTHETIC; EDF compared with MNE). Also read: a PLUX and an OpenBCI sample file their makers publish. No real Hexoskin, Faros, Shimmer, Zephyr, Crown, Vernier or Empatica file seen |
+| Table import (`tables.py`; `POST /connectors/athletes/{id}/tables/look` and `/tables`, `GET /connectors/table-layouts`): a person names each column, its measurement and unit once per device; screen under WEARABLES | implemented/tested (SYNTHETIC). 16 devices rely on it; no real export of any of them seen |
+| Android Health Connect, Polar Verity Sense, Movesense in the phone gateway | server side only, implemented/tested with SYNTHETIC messages. **No Android app exists**; the iPhone draft does not talk to these two sensors yet |
 | Garmin API (push), Polar AccessLink into the gateway | fixture-only (Garmin approval, Polar client) |
 | COROS PACE 3 | file import only; COROS Partner API blocked until approved |
 | Connector monitoring (`GET /connectors/status`): success rate, sign-in failures, rate limits, stored / rejected / repeated records, missing samples, median time; alerts for expired sign-in, three failures in a row, 48 h without a check. Shown by the API only, no screen or email yet | implemented/tested |
@@ -274,7 +278,7 @@ and data isolation are validated.
 | Cloud object family: Dropbox only. S3 reader, partner platforms (family F) | deferred |
 
 Known limits: a sample deleted in Apple Health leaves the values but stays inside the sealed batch until the athlete deletes
-the source; reading an original again works for activity files, Garmin and Polar only; until login exists, whoever holds the
+the source; reading an original again works for activity, laboratory and table files, Garmin and Polar only; one laboratory file holds up to 12 million samples; until login exists, whoever holds the
 athlete's link and PIN acts as the athlete.
 
 ## Connectors: data from the athlete's apps (owner request 2026-12-08)

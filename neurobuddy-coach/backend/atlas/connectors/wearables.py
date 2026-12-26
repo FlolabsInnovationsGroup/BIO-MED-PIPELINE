@@ -15,17 +15,17 @@ from html import escape
 from typing import Callable, Literal
 from urllib.parse import quote
 
-from fastapi import HTTPException, Query, Request
+from fastapi import File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from ..checkin_page import _shell
 from ..security import Limiter, client_ip
-from . import canonical, device_registry
+from . import canonical, device_registry, exports, labfiles, recordings, tables
 from .base import FAMILIES, OPERATIONS, STATUSES, ConnectorError, RateLimited, suspended
 from .canonical import DOMAINS
-from .phone import MAX_BATCH_BYTES, Batch, PairBody, Phones
+from .phone import MAX_BATCH_BYTES, PHONE_CONNECTORS, Batch, PairBody, Phones
 from .registry import CONNECTORS, LOCAL, PROVIDERS
 
 Day = Query(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$')
@@ -237,7 +237,7 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         with database() as db:
             rows = [dict(r) for r in db.execute(
                 'SELECT g.id, g.connector_id, g.session_id, g.domain, g.metric, g.unit, g.source_metric, g.source_unit, g.nominal_hz, g.samples, g.gaps, g.note, '
-                'g.synthetic, g.ai_allowed, s.start_utc, s.local_date, s.duration_s, s.label FROM connector_signals g JOIN connector_sessions s ON s.id=g.session_id '
+                'g.synthetic, g.ai_allowed, s.start_utc, s.start_local, s.local_date, s.duration_s, s.label FROM connector_signals g JOIN connector_sessions s ON s.id=g.session_id '
                 'WHERE g.athlete_id=? AND g.superseded_at IS NULL AND s.local_date>=? AND s.local_date<=? ORDER BY s.local_date DESC, s.start_utc DESC, g.metric',
                 (aid, start or '0', end or '9'))]
         return {'signals': [{**r, 'gaps': json.loads(r['gaps'])} for r in rows if r['domain'] in yes], 'not_shared': no}
@@ -255,7 +255,8 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         t, v, gaps = data['t_ms'], data['values'], json.loads(r['gaps'])
         name = 'ecg_uv' if r['metric'] == 'ecg' else r['metric'].replace('.', '_')
         to = lambda x: canonical.convert(x, r['source_unit'], r['unit'])  # noqa: E731
-        head = [f'# {"SYNTHETIC " if r["synthetic"] else ""}{r["connector_id"]} {r["metric"]}', f'# start_utc: {r["start_utc"]}', f'# unit: {r["unit"]}',
+        head = [f'# {"SYNTHETIC " if r["synthetic"] else ""}{r["connector_id"]} {r["metric"]}',
+                f'# start_utc: {r["start_utc"]}' if r['start_utc'] else f'# start_local: {r["start_local"]} (the file names no time zone)', f'# unit: {r["unit"]}',
                 f'# recorded as: {r["source_metric"]} in {r["source_unit"]}',
                 *(['# synthetic: true'] if r['synthetic'] else []), *([f'# note: {r["note"]}'] if r['note'] else [])]
         if r['nominal_hz'] and r['metric'] != 'heart_rate':
@@ -273,7 +274,7 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         else:
             body = ['rr_ms' if r['metric'] == 'rr_interval' else name] + [f'{to(x):.10g}' for x in v]
         return Response('\n'.join(head + body) + '\n', media_type='text/csv; charset=utf-8',
-                        headers={'Content-Disposition': f'attachment; filename="{name}_{(r["start_utc"] or "")[:10]}.csv"', 'Cache-Control': 'no-store'})
+                        headers={'Content-Disposition': f'attachment; filename="{name}_{(r["start_utc"] or r["start_local"] or "")[:10]}.csv"', 'Cache-Control': 'no-store'})
 
     ORIGINAL = ('id', 'connector_id', 'kind', 'name', 'media_type', 'sha256', 'size', 'received_at', 'via', 'mapping_version', 'ai_allowed', 'synthetic')
 
@@ -324,6 +325,62 @@ def install(app, router, ctx, h: Hooks) -> Phones:
                 db.execute('INSERT INTO connector_source_order VALUES(?,?,?,?)', (aid, body.domain, body.connector_id, ctx.now()))
         return {'domain': body.domain, 'connector_id': body.connector_id}
 
+    # ------------------------------------------------------------------ tables: a person says what each column is
+    def table_bytes(upload):
+        data = upload.file.read(tables.MAX_BYTES + 1)
+        if len(data) > tables.MAX_BYTES:
+            raise HTTPException(413, f'The file is larger than {tables.MAX_BYTES // 1024 ** 2} MB.')
+        return data, (upload.filename or 'table.csv')[:200]
+
+    @router.get('/connectors/table-layouts')
+    def table_layouts():
+        """The measurements a column can be, with their units, and the layouts people saved."""
+        with database() as db:
+            return {'metrics': tables.metric_choices(), 'time_formats': tables.FORMATS, 'layouts': tables.saved(db)}
+
+    @router.post('/connectors/athletes/{aid}/tables/look')
+    def table_look(aid: str, upload: UploadFile = File(...)):
+        """The columns and first rows of a file. Nothing is stored. `reader`: this file has a reader of its own."""
+        athlete(aid)
+        data, name = table_bytes(upload)
+        if labfiles.kind_of(name, data[:64]) or recordings.is_recording(name) or data[:2] == b'PK':
+            return {'reader': 'export'}
+        try:
+            if name.lower().endswith('.csv') and exports._kind_of_csv(name, tables.text_of(data, name)):
+                return {'reader': 'export'}
+            got = tables.look(data, name)
+        except exports.ExportError as exc:
+            raise HTTPException(422, str(exc)) from None
+        with database() as db:
+            return {'reader': None, **got, 'saved': tables.saved(db, got['columns_key'])}
+
+    @router.post('/connectors/athletes/{aid}/tables', status_code=201)
+    def table_add(aid: str, upload: UploadFile = File(...), layout: str = Form(max_length=20_000), tz: str = Form('UTC', max_length=64),
+                  start: str | None = Form(default=None, max_length=40)):
+        athlete(aid)
+        with database() as db:
+            h.age_stop(db, aid)
+        if suspended(tables.CONNECTOR):
+            raise HTTPException(503, 'The table import is switched off for now.')
+        data, name = table_bytes(upload)
+        try:
+            lay, began = tables.Layout.model_validate_json(layout), dt.datetime.fromisoformat(start) if start else None
+        except ValidationError as exc:
+            raise HTTPException(422, '; '.join(e['msg'].removeprefix('Value error, ') for e in exc.errors(include_input=False, include_url=False)[:4])) from None
+        except ValueError:
+            raise HTTPException(422, 'The start needs a date and a time.') from None
+        run = gw.run_start(aid, tables.CONNECTOR, None, 'table from the coach')
+        try:
+            got = gw.take_table(aid, data, name, lay, tz, began, 'coach')
+        except exports.ExportError as exc:
+            gw.run_end(run, 'failed', error=str(exc))
+            raise HTTPException(422, str(exc)) from None
+        except Exception as exc:
+            gw.run_end(run, 'failed', error=type(exc).__name__)
+            raise
+        gw.run_end(run, 'ok', {k: v for k, v in got.items() if isinstance(v, int)})
+        return got
+
     # ------------------------------------------------------------------ the athlete's own page
     def athlete_page(r, token, code=None, done=''):
         aid, base = r['athlete_id'], f'/drop/{escape(token)}/wearables'
@@ -337,7 +394,9 @@ def install(app, router, ctx, h: Hooks) -> Phones:
             return f'<form method="post" action="{base}/{action}/set" style="display:inline">{hidden}<button type="submit">{escape(label)}</button></form> '
         names = {c: CONNECTORS[c].name for c in CONNECTORS}
         counts = ''.join(f'<li>{escape(names.get(c["connector_id"], c["connector_id"]))}, {escape(c["domain"])}: {c["measurements"]} values, {escape(c["first"])} to {escape(c["last"])}</li>'
-                         for c in o['counts']) or '<li>Nothing yet.</li>'
+                         for c in o['counts'])
+        counts += ''.join(f'<li>{escape(names.get(c["connector_id"], c["connector_id"]))}, {escape(c["domain"])}: {c["n"]} signals, sample by sample</li>' for c in o['signals'])
+        counts = counts or '<li>Nothing yet.</li>'
         share = ''.join(f'<p><b>{escape(WORDS[d])}</b><br><span class="small">{"Your coach can see it." if d in shared else "Your coach cannot see it."} '
                         f'{"New data is not stored." if d in stopped else "New data is stored."}</span><br>'
                         + button('share', 'Stop sharing' if d in shared else 'Share with my coach', domain=d, allow=int(d not in shared))
@@ -358,7 +417,7 @@ def install(app, router, ctx, h: Hooks) -> Phones:
 <section class="card"><h2>What is stored</h2><ul>{counts}</ul></section>
 <section class="card"><h2>What your coach sees</h2><p class="small">Values from your watch, strap, phone and app files. Sessions your coach has already filed for a comparison are separate.</p>{share}</section>
 {rides}
-<section class="card"><h2>Your phone</h2><p class="small">For the Atlas phone app (Apple Health and the Polar H10 strap). The app is not in the App Store yet. Making a code means you agree that the
+<section class="card"><h2>Your phone</h2><p class="small">For the Atlas phone app (Apple Health or Android Health Connect, and Bluetooth sensors from Polar and Movesense). The app is not in any store yet. Making a code means you agree that the
 phone sends your training and your body and health data here, where it is kept encrypted until you delete it.</p>{shown}<ul>{phone}</ul>{button('phone', 'I agree, make a code')}</section>
 <section class="card"><h2>Delete</h2><p class="small">This deletes the originals and the values read from them. It cannot be undone. Sessions already filed by your coach stay.</p>{wipe or '<p>Nothing to delete.</p>'}</section>
 <p><a href="/drop/{escape(token)}#apps">Back to my Atlas</a></p>"""),
@@ -386,7 +445,7 @@ phone sends your training and your body and health data here, where it is kept e
         elif what == 'phone':
             with database() as db:
                 h.age_stop(db, aid)
-            for cid in ('applehealth', 'polar_h10'):
+            for cid in PHONE_CONNECTORS:
                 gw.set_consent(aid, cid, ['biomedical', 'performance'], 'collect', True, 'athlete_page')
             return athlete_page(r, token, phones.new_code(aid))
         elif what == 'unpair':

@@ -27,7 +27,8 @@ public final class HealthBridge {
         (.bodyMass, .gramUnit(with: .kilo), "kg"),
         (.bodyFatPercentage, .percent(), "fraction"),
         (.stepCount, .count(), "count"),
-        (.activeEnergyBurned, .kilocalorie(), "kcal")
+        (.activeEnergyBurned, .kilocalorie(), "kcal"),
+        (.dietaryWater, .literUnit(with: .milli), "mL")
     ]
 
     private var types: [HKSampleType] {

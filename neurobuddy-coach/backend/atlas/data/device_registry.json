@@ -2,7 +2,7 @@
  "schema": "atlas-device-registry/1",
  "source_file": "Wearable-Integration-Matrix-72.xlsx",
  "source_sha256": "4c7c91860d90050fdbefb89e2d585ac82a4e80893d49b8ecb1501c52f1db7e0f",
- "built_on": "2026-12-25",
+ "built_on": "2026-12-26",
  "columns": [
   "No",
   "Manufacturer",
@@ -348,10 +348,10 @@
    "open_questions": [
     "Partner approval time; units per sensor"
    ],
-   "connector_id": "samsung_health",
-   "connector_coded": false,
+   "connector_id": "health_connect",
+   "connector_coded": true,
    "families": [
-    "C"
+    "B"
    ],
    "supported_metrics": [
     {
@@ -384,15 +384,15 @@
    "required_permissions": {
     "provider_scopes": null,
     "phone": [
-     "Samsung Health data permissions, type by type"
+     "Health Connect read permissions, type by type"
     ],
     "note": null,
     "athlete_consent": [
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Server side only, for what Samsung Health writes to Health Connect. No raw PPG, ECG or skin conductance. The Android app is not written.",
    "match": {},
    "original": {
     "No": 4,
@@ -628,10 +628,10 @@
    "open_questions": [
     "Whether Suunto still accepts applications"
    ],
-   "connector_id": "suunto",
-   "connector_coded": false,
+   "connector_id": "activity_file",
+   "connector_coded": true,
    "families": [
-    "A"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -662,9 +662,11 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "FIT files are read now. The Suunto Cloud API needs an approval from Suunto.",
+   "match": {
+    "name": "suunto race$"
+   },
    "original": {
     "No": 7,
     "Manufacturer": "Suunto",
@@ -983,7 +985,7 @@
     "Ask Zepp Health for a data API"
    ],
    "connector_id": "health_connect",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
     "B"
    ],
@@ -1018,8 +1020,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Server side only. The Android app is not written.",
    "match": {},
    "original": {
     "No": 11,
@@ -1334,10 +1336,10 @@
    "open_questions": [
     "Which ring data the SDK returns"
    ],
-   "connector_id": "samsung_health",
-   "connector_coded": false,
+   "connector_id": "health_connect",
+   "connector_coded": true,
    "families": [
-    "C"
+    "B"
    ],
    "supported_metrics": [
     {
@@ -1362,7 +1364,7 @@
    "required_permissions": {
     "provider_scopes": null,
     "phone": [
-     "Samsung Health data permissions, type by type"
+     "Health Connect read permissions, type by type"
     ],
     "note": null,
     "athlete_consent": [
@@ -1370,8 +1372,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Server side only, as for row 4. The Android app is not written.",
    "match": {},
    "original": {
     "No": 15,
@@ -1504,8 +1506,8 @@
    "priority": "3 Later",
    "evidence": "Verified",
    "open_questions": [],
-   "connector_id": "polar_ble",
-   "connector_coded": false,
+   "connector_id": "polar_sense",
+   "connector_coded": true,
    "families": [
     "C"
    ],
@@ -1540,8 +1542,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Server side only, tested with a simulated stream. The phone side for this sensor is not written.",
    "match": {
     "name": "verity sense"
    },
@@ -1747,7 +1749,7 @@
     "IMU rates; how HR2 and Medical differ for ECG"
    ],
    "connector_id": "movesense",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
     "C"
    ],
@@ -1786,9 +1788,11 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "Server side only, tested with a simulated stream. The phone side for this sensor is not written.",
+   "match": {
+    "name": "^movesense\\b"
+   },
    "original": {
     "No": 20,
     "Manufacturer": "Movesense",
@@ -1836,10 +1840,10 @@
    "open_questions": [
     "Current sales status and sampling rates"
    ],
-   "connector_id": "lsl",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
-    "C"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -1866,8 +1870,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "An LSL recording (.xdf) is read. No live connection to LSL.",
    "match": {},
    "original": {
     "No": 21,
@@ -1914,8 +1918,8 @@
    "open_questions": [
     "Licence price"
    ],
-   "connector_id": "edf_file",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -1948,8 +1952,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "EDF is read; the channel names of a real Hexoskin export were not checked. OneAPI is not coded.",
    "match": {},
    "original": {
     "No": 22,
@@ -1997,8 +2001,8 @@
    "open_questions": [
     "Price"
    ],
-   "connector_id": "edf_file",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -2023,8 +2027,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "EDF is read; not checked with a real Faros file.",
    "match": {},
    "original": {
     "No": 23,
@@ -2071,10 +2075,10 @@
    "open_questions": [
     "Per-sensor rates sit behind the login"
    ],
-   "connector_id": "cloud_object_s3",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
-    "A"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -2105,9 +2109,11 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "The Avro raw files are read when someone adds them. Fetching them from the S3 bucket is not coded.",
+   "match": {
+    "name": "^empatica embraceplus\\b"
+   },
    "original": {
     "No": 24,
     "Manufacturer": "Empatica",
@@ -2303,8 +2309,8 @@
    "open_questions": [
     "Exact CSV columns"
    ],
-   "connector_id": "catapult_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -2328,8 +2334,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 27,
@@ -2527,8 +2533,8 @@
    "open_questions": [
     "Ask STATSports about export"
    ],
-   "connector_id": "activity_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -2552,8 +2558,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 30,
@@ -2894,8 +2900,8 @@
    "open_questions": [
     "Price"
    ],
-   "connector_id": "imu_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -2919,8 +2925,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 35,
@@ -3035,8 +3041,8 @@
    "open_questions": [
     "File format of the export"
    ],
-   "connector_id": "imu_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3064,8 +3070,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 37,
@@ -3113,10 +3119,10 @@
    "open_questions": [
     "GSR sampling rate"
    ],
-   "connector_id": "lsl",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
-    "C"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -3147,8 +3153,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "An LSL recording (.xdf) is read. A Consensys CSV goes through the table import.",
    "match": {},
    "original": {
     "No": 38,
@@ -3198,7 +3204,7 @@
     "PowerCenter export format"
    ],
    "connector_id": "activity_file",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3226,9 +3232,11 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "Power, cadence, ground contact, oscillation, form power and leg stiffness are read from FIT, also when the Stryd app adds them to the file of another watch.",
+   "match": {
+    "name": "^stryd\\b"
+   },
    "original": {
     "No": 39,
     "Manufacturer": "Stryd",
@@ -3350,8 +3358,8 @@
    "open_questions": [
     "Source is a third-party guide"
    ],
-   "connector_id": "runscribe_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3375,8 +3383,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 41,
@@ -3423,8 +3431,8 @@
    "open_questions": [
     "Sampling rates"
    ],
-   "connector_id": "moticon_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3452,8 +3460,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 42,
@@ -3580,9 +3588,10 @@
     "Product and app status"
    ],
    "connector_id": "applehealth",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
-    "C"
+    "B",
+    "D"
    ],
    "supported_metrics": [
     {
@@ -3607,8 +3616,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Only workouts that the FINIS app writes to Apple Health. Laps and strokes are not read.",
    "match": {},
    "original": {
     "No": 44,
@@ -3724,8 +3733,8 @@
    "open_questions": [
     "Which bat sensor the team meant"
    ],
-   "connector_id": "blast_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3749,8 +3758,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 46,
@@ -3935,8 +3944,8 @@
    "open_questions": [
     "Sampling rate by sensor"
    ],
-   "connector_id": "emg_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -3961,8 +3970,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 49,
@@ -4009,8 +4018,8 @@
    "open_questions": [
     "Export format and SDK terms"
    ],
-   "connector_id": "emg_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4035,8 +4044,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 50,
@@ -4081,8 +4090,8 @@
    "priority": "3 Later",
    "evidence": "Verified",
    "open_questions": [],
-   "connector_id": "opensignals_file",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4114,9 +4123,11 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "OpenSignals text files are read, in converter counts.",
+   "match": {
+    "name": "^(biosignalsplux|bitalino)\\b"
+   },
    "original": {
     "No": 51,
     "Manufacturer": "PLUX",
@@ -4230,8 +4241,8 @@
    "open_questions": [
     "Export formats and SDK"
    ],
-   "connector_id": "emg_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4256,8 +4267,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 53,
@@ -4461,8 +4472,8 @@
    "priority": "3 Later",
    "evidence": "Verified",
    "open_questions": [],
-   "connector_id": "eeg_file",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4491,9 +4502,11 @@
      "collect:neuro"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "The text files of the OpenBCI GUI are read. BrainFlow live is not coded.",
+   "match": {
+    "name": "^openbci cyton\\b"
+   },
    "original": {
     "No": 56,
     "Manufacturer": "OpenBCI",
@@ -4540,10 +4553,10 @@
    "open_questions": [
     "Units are not stated"
    ],
-   "connector_id": "lsl",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
-    "C"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -4561,8 +4574,8 @@
      "collect:neuro"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "An LSL recording (.xdf) is read. No live connection.",
    "match": {},
    "original": {
     "No": 57,
@@ -4682,8 +4695,8 @@
    "open_questions": [
     "Whether the MW75 kit is still sold"
    ],
-   "connector_id": "eeg_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4703,8 +4716,8 @@
      "collect:neuro"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 59,
@@ -4752,7 +4765,7 @@
     "Field names in our real files"
    ],
    "connector_id": "activity_file",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4776,8 +4789,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Core and skin temperature are read from FIT under the field names that CORE documents. Data from CORE 2 itself was not checked.",
    "match": {},
    "original": {
     "No": 60,
@@ -4825,8 +4838,8 @@
    "open_questions": [
     "Recorder export format"
    ],
-   "connector_id": "cortemp_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4846,8 +4859,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 61,
@@ -4894,8 +4907,8 @@
    "open_questions": [
     "API access terms and export format"
    ],
-   "connector_id": "nix_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -4919,8 +4932,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 62,
@@ -5039,7 +5052,7 @@
     "Export route and rate"
    ],
    "connector_id": "activity_file",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -5063,9 +5076,11 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
-   "match": {},
+   "implementation_status": "In development",
+   "status_note": "Muscle oxygen and total haemoglobin are read from FIT.",
+   "match": {
+    "name": "^moxy\\b"
+   },
    "original": {
     "No": 64,
     "Manufacturer": "Moxy",
@@ -5111,8 +5126,8 @@
    "open_questions": [
     "Export columns"
    ],
-   "connector_id": "cpet_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -5140,8 +5155,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 65,
@@ -5188,8 +5203,8 @@
    "open_questions": [
     "Export format and rate"
    ],
-   "connector_id": "cpet_file",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -5213,8 +5228,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 66,
@@ -5261,10 +5276,10 @@
    "open_questions": [
     "Sampling rate and units"
    ],
-   "connector_id": "lsl",
-   "connector_coded": false,
+   "connector_id": "lab_file",
+   "connector_coded": true,
    "families": [
-    "C"
+    "D"
    ],
    "supported_metrics": [
     {
@@ -5291,8 +5306,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "An LSL recording (.xdf) is read; a CSV goes through the table import.",
    "match": {},
    "original": {
     "No": 67,
@@ -5565,9 +5580,9 @@
    "evidence": "Verified",
    "open_questions": [],
    "connector_id": "health_connect",
-   "connector_coded": false,
+   "connector_coded": true,
    "families": [
-    "C"
+    "B"
    ],
    "supported_metrics": [
     {
@@ -5587,8 +5602,8 @@
      "collect:biomedical"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "Water intake, server side only. The Apple Health route is in the iOS source draft, which was never built.",
    "match": {},
    "original": {
     "No": 71,
@@ -5635,8 +5650,8 @@
    "open_questions": [
     "CSV columns"
    ],
-   "connector_id": "kestrel_csv",
-   "connector_coded": false,
+   "connector_id": "table_file",
+   "connector_coded": true,
    "families": [
     "D"
    ],
@@ -5672,8 +5687,8 @@
      "collect:performance"
     ]
    },
-   "implementation_status": "Research-listed",
-   "status_note": "No code yet.",
+   "implementation_status": "In development",
+   "status_note": "No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.",
    "match": {},
    "original": {
     "No": 72,

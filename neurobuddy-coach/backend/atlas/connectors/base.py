@@ -107,6 +107,7 @@ class Device:
     model: str | None = None
     hardware: str | None = None
     product: str | None = None                # the FIT product name, for the 72-device registry
+    row: int | None = None                    # the registry row, when a person named the device
 
 
 @dataclass

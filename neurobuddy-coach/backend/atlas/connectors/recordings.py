@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .base import Device
-from .canonical import Session, Value, standardize
+from .canonical import METRICS, Session, UnitError, Value, convert, standardize
 from .exports import ExportError, _gunzip, _local_tag, _utc, _xml_root
 
 EXT = ('.fit', '.tcx', '.gpx')
@@ -24,7 +24,18 @@ UTC = dt.timezone.utc
 # FIT field -> metric. Units come from the file's own profile; these are what each is expected to be.
 FIT_RECORD = {'heart_rate': 'heart_rate', 'power': 'power', 'cadence': 'cadence', 'distance': 'activity.distance', 'enhanced_speed': 'speed',
               'speed': 'speed', 'enhanced_altitude': 'altitude', 'altitude': 'altitude', 'temperature': 'temperature.device',
-              'position_lat': 'position.latitude', 'position_long': 'position.longitude'}
+              'position_lat': 'position.latitude', 'position_long': 'position.longitude',
+              'stance_time': 'ground_contact_time', 'stance_time_balance': 'ground_contact_balance', 'vertical_oscillation': 'vertical_oscillation',
+              'vertical_ratio': 'vertical_ratio', 'step_length': 'step_length', 'saturated_hemoglobin_percent': 'smo2',
+              'total_hemoglobin_conc': 'total_haemoglobin', 'core_temperature': 'temperature.core', 'enhanced_respiration_rate': 'respiratory_rate'}
+# Fields a sensor's own app adds to the watch's file. The maker writes which standard field it is (native_field_num); that is
+# used first. These are the documented names without such a number: CORE ("the exact names should be used") and Stryd.
+FIT_NATIVE = {3: 'heart_rate', 4: 'cadence', 7: 'power', 39: 'vertical_oscillation', 41: 'ground_contact_time', 54: 'total_haemoglobin', 57: 'smo2',
+              83: 'vertical_ratio', 84: 'ground_contact_balance', 85: 'step_length', 139: 'temperature.core'}
+FIT_APP = {'skin_temperature': 'temperature.skin', 'core_temperature': 'temperature.core', 'heat_strain_index': 'vendor.heat_strain_index',
+           'core_data_quality': 'vendor.core_quality', 'form power': 'power.form', 'air power': 'power.air', 'leg spring stiffness': 'leg_spring_stiffness'}
+FIT_UNIT = {'°c': 'C', '°f': 'F', 'watts': 'W', 'milliseconds': 'ms', 'centimeters': 'cm', 'millimeters': 'mm', 'percent': '%', 'breaths/min': '1/min', 'kn/m': 'kN/m',
+            'q': 'code', 'rpm': 'rpm', 'bpm': 'bpm', 'g/dl': 'g/dL', 'm/s': 'm/s', 'meters': 'm'}
 FIT_SESSION = {'total_timer_time': 'activity.duration', 'total_elapsed_time': 'activity.elapsed', 'total_distance': 'activity.distance',
                'avg_heart_rate': 'heart_rate.mean', 'max_heart_rate': 'heart_rate.max', 'avg_power': 'power.mean',
                'normalized_power': 'power.weighted', 'total_calories': 'activity.energy', 'total_ascent': 'activity.elevation_gain',
@@ -79,9 +90,28 @@ def _series(rows, start, end, names, units) -> list[Series]:
     return list(out.values())
 
 
+def _unit(u) -> str:
+    return FIT_UNIT.get(str(u or '').strip().lower(), str(u or ''))
+
+
+def _app_field(x) -> tuple[str, str, str] | None:
+    """(metric, name, unit) of a field that a sensor's app added, or None when neither its number nor its name is known."""
+    d = x.field_def
+    metric = FIT_NATIVE.get(getattr(x.field, 'native_field_num', None)) or FIT_APP.get(str(x.name).lower())
+    if metric is None:
+        return None
+    unit = _unit(x.units)
+    try:
+        convert(0, unit, METRICS[metric].unit)
+    except UnitError:
+        return None                                           # a unit nobody knows: the field stays in the original only
+    return metric, f'{x.name} (sensor app {d.dev_data_index})', unit
+
+
 def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
     import fitdecode
     ids, infos, sessions, rows, beats, units, offset = {}, [], [], [], [], {}, None
+    names, unread = dict(FIT_RECORD), set()
     # 'deg' for positions: semicircles are FIT's way to write degrees in 32 bits (180 / 2**31)
     semi = 180 / 2 ** 31
     try:
@@ -103,9 +133,15 @@ def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
                 elif f.name == 'record':
                     t, row = _aware(g('timestamp')), {}
                     for x in f.fields:
-                        if x.name in FIT_RECORD and isinstance(x.value, (int, float)) and x.name not in row:
+                        if getattr(x.field_def, 'is_dev', False):
+                            got = _app_field(x)
+                            if got is None:
+                                unread.add(str(x.name))
+                            elif isinstance(x.value, (int, float)):
+                                names[got[1]], units[got[1]], row[got[1]] = got[0], got[2], x.value
+                        elif x.name in FIT_RECORD and isinstance(x.value, (int, float)) and x.name not in row:
                             row[x.name] = x.value * semi if x.units == 'semicircles' else x.value
-                            units[x.name] = 'deg' if x.units == 'semicircles' else x.units
+                            units[x.name] = 'deg' if x.units == 'semicircles' else _unit(x.units)
                     if isinstance(t, dt.datetime) and row:
                         rows.append((t, row))
                 elif f.name == 'hrv':
@@ -143,18 +179,21 @@ def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
             continue
         durations = {k: v for k, v, _ in s['v']}
         secs = durations.get('total_timer_time') or durations.get('total_elapsed_time')
-        end = s['end'] if isinstance(s['end'], dt.datetime) and s['end'] >= s['start'] else \
-            s['start'] + dt.timedelta(seconds=durations.get('total_elapsed_time') or secs or 0)
+        # some watches write the start again as the session's own time, so the elapsed time counts too
+        end = max([s['start'] + dt.timedelta(seconds=durations.get('total_elapsed_time') or secs or 0),
+                   *([s['end']] if isinstance(s['end'], dt.datetime) else [])])
         ses = Session(f'fit:{s["start"].isoformat()}', 'activity', (s['start'] + dt.timedelta(minutes=offset or 0)).date().isoformat(),
                       s['start'].isoformat(), (s['start'] + dt.timedelta(minutes=offset)).replace(tzinfo=None).isoformat() if offset is not None else None,
                       offset, secs, f'{s["sport"] or ""} {s["sub_sport"] or ""}'.replace('generic', '').strip(), synthetic)
         vals = [standardize(Value(FIT_SESSION[k], f'session.{k}', v, 'TSS' if k == 'training_stress_score' else u)) for k, v, u in s['v']]
-        series = _series(rows, s['start'], end, FIT_RECORD, units)
+        series = _series(rows, s['start'], end, names, units)
         if beats and len(sessions) == 1:
             series.append(Series('rr_interval', 'hrv.time', 's', [], beats, 'The file gives the order of the beats, not the time of each one.'))
         recs.append(Recording(ses, vals, series))
         if n == 0 and beats and len(sessions) > 1:
             notes.append(f'{name}: beat intervals were left out because the file has several sessions and does not say which beats belong to which.')
+    if unread:
+        notes.append(f'{name}: these fields of a sensor app are kept in the original but not read: {", ".join(sorted(unread))}.')
     if not recs:
         notes.append(f'{name}: no session in this FIT file (type {ids.get("type") or "not stated"}).')
     return ParsedFile(connector, main, recs, list(sensors.values()), notes)

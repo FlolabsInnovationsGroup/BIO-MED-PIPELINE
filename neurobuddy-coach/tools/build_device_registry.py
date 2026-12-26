@@ -72,29 +72,52 @@ BUILT = {
     54: ('eeg_file', ['D'], 'Mind Monitor CSV goes to the existing EEG pipeline (P02).'),
     55: ('eeg_file', ['D'], 'EDF goes to the existing EEG pipeline (P02); not checked with an EPOC X file.'),
     58: ('eeg_file', ['D'], 'BrainVision files go to the existing EEG pipeline (P02); not checked with a LiveAmp file.'),
+    # sensors inside the file of the paired watch
+    7: ('activity_file', ['D'], 'FIT files are read now. The Suunto Cloud API needs an approval from Suunto.'),
+    39: ('activity_file', ['D'], 'Power, cadence, ground contact, oscillation, form power and leg stiffness are read from FIT, also when the Stryd app adds them to the file of another watch.'),
+    60: ('activity_file', ['D'], 'Core and skin temperature are read from FIT under the field names that CORE documents. Data from CORE 2 itself was not checked.'),
+    64: ('activity_file', ['D'], 'Muscle oxygen and total haemoglobin are read from FIT.'),
+    # laboratory formats
+    21: ('lab_file', ['D'], 'An LSL recording (.xdf) is read. No live connection to LSL.'),
+    22: ('lab_file', ['D'], 'EDF is read; the channel names of a real Hexoskin export were not checked. OneAPI is not coded.'),
+    23: ('lab_file', ['D'], 'EDF is read; not checked with a real Faros file.'),
+    24: ('lab_file', ['D'], 'The Avro raw files are read when someone adds them. Fetching them from the S3 bucket is not coded.'),
+    38: ('lab_file', ['D'], 'An LSL recording (.xdf) is read. A Consensys CSV goes through the table import.'),
+    51: ('lab_file', ['D'], 'OpenSignals text files are read, in converter counts.'),
+    56: ('lab_file', ['D'], 'The text files of the OpenBCI GUI are read. BrainFlow live is not coded.'),
+    57: ('lab_file', ['D'], 'An LSL recording (.xdf) is read. No live connection.'),
+    67: ('lab_file', ['D'], 'An LSL recording (.xdf) is read; a CSV goes through the table import.'),
+    # phone
+    4: ('health_connect', ['B'], 'Server side only, for what Samsung Health writes to Health Connect. No raw PPG, ECG or skin conductance. The Android app is not written.'),
+    11: ('health_connect', ['B'], 'Server side only. The Android app is not written.'),
+    15: ('health_connect', ['B'], 'Server side only, as for row 4. The Android app is not written.'),
+    17: ('polar_sense', ['C'], 'Server side only, tested with a simulated stream. The phone side for this sensor is not written.'),
+    20: ('movesense', ['C'], 'Server side only, tested with a simulated stream. The phone side for this sensor is not written.'),
+    44: ('applehealth', ['B', 'D'], 'Only workouts that the FINIS app writes to Apple Health. Laps and strokes are not read.'),
+    71: ('health_connect', ['B'], 'Water intake, server side only. The Apple Health route is in the iOS source draft, which was never built.'),
     69: ('withings', ['A'], 'Same connector as row 12.'),
     70: ('withings', ['A'], 'Same connector as row 12.'),
 }
+# devices whose maker documents no file format: a person says once what each column is
+TABLE = 'No reader of its own: the table import reads its CSV or TXT after a person names each column and unit. No real export was checked.'
+BUILT |= {n: ('table_file', ['D'], TABLE) for n in (27, 30, 35, 37, 41, 42, 46, 49, 50, 53, 59, 61, 62, 65, 66, 72)}
 # connectors the plan names but nobody has coded: row -> connector id
-PLANNED = {4: 'samsung_health', 7: 'suunto', 11: 'health_connect', 14: 'ultrahuman', 15: 'samsung_health', 17: 'polar_ble', 20: 'movesense',
-           21: 'lsl', 22: 'edf_file', 23: 'edf_file', 24: 'cloud_object_s3', 25: 'kardia', 26: 'catapult', 27: 'catapult_csv', 28: 'catapult',
-           29: 'statsports', 30: 'activity_file', 31: 'polar_team_pro', 32: 'kinexon', 33: 'zebra', 34: 'shottracker', 35: 'imu_csv',
-           37: 'imu_csv', 38: 'lsl', 39: 'activity_file', 41: 'runscribe_csv', 42: 'moticon_file', 44: 'applehealth', 45: 'prevent',
-           46: 'blast_csv', 47: 'hawkin', 48: 'vald', 49: 'emg_file', 50: 'emg_file', 51: 'opensignals_file', 53: 'emg_file', 56: 'eeg_file',
-           57: 'lsl', 59: 'eeg_file', 60: 'activity_file', 61: 'cortemp_file', 62: 'nix_file', 64: 'activity_file', 65: 'cpet_file',
-           66: 'cpet_file', 67: 'lsl', 68: 'dexcom', 71: 'health_connect', 72: 'kestrel_csv'}
+PLANNED = {14: 'ultrahuman', 25: 'kardia', 26: 'catapult', 28: 'catapult', 29: 'statsports', 31: 'polar_team_pro', 32: 'kinexon', 33: 'zebra',
+           34: 'shottracker', 45: 'prevent', 47: 'hawkin', 48: 'vald', 68: 'dexcom'}
 # permissions known from the makers' documentation; everything else says that it has not been checked
 SCOPES = {'garmin': ['HEALTH_EXPORT', 'ACTIVITY_EXPORT'], 'polar': ['accesslink.read_all'], 'withings': ['user.metrics', 'user.activity'],
           'intervals': ['ACTIVITY:READ', 'WELLNESS:READ']}
 PHONE = {'applehealth': ['HealthKit read access, type by type', 'HealthKit background delivery'], 'polar_h10': ['Bluetooth', 'Bluetooth in the background'],
-         'samsung_health': ['Samsung Health data permissions, type by type'], 'health_connect': ['Health Connect read permissions, type by type'],
-         'polar_ble': ['Bluetooth'], 'movesense': ['Bluetooth']}
+         'health_connect': ['Health Connect read permissions, type by type'],
+         'polar_sense': ['Bluetooth'], 'movesense': ['Bluetooth']}
 # how a FIT file or a provider names the device: used to link a real device to its row, never to guess
 MATCH = {1: {'garmin_product': ['fr965'], 'name': r'forerunner 965'},
          2: {'garmin_product': ['fenix8', 'fenix8_small', 'fenix8_solar', 'fenix8_solar_large', 'vivoactive5'], 'name': r'(f[eē]nix 8|v[ií]voactive 5)\b'},
          3: {'name': r'^apple watch', 'hardware': r'^Watch\d'}, 6: {'name': r'coros pace 3\b'}, 8: {'name': r'(polar )?vantage v3\b'},
          9: {'name': r'^polar loop\b'}, 16: {'name': r'^polar h10\b'}, 17: {'name': r'verity sense'},
-         18: {'garmin_product': ['hrm_pro_plus'], 'name': r'hrm-pro plus'}}
+         18: {'garmin_product': ['hrm_pro_plus'], 'name': r'hrm-pro plus'},
+         7: {'name': r'suunto race$'}, 20: {'name': r'^movesense\b'}, 24: {'name': r'^empatica embraceplus\b'}, 39: {'name': r'^stryd\b'},
+         51: {'name': r'^(biosignalsplux|bitalino)\b'}, 56: {'name': r'^openbci cyton\b'}, 64: {'name': r'^moxy\b'}}
 
 
 def slug(s: str) -> str:

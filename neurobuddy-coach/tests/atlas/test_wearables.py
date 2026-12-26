@@ -77,7 +77,7 @@ def test_every_connector_declares_every_operation(cli):  # noqa: F811
         assert all(o['supported'] or o['why'] for o in c['operations'].values())
         assert c['authentication'] and c['sync'] and isinstance(c['raw_signals'], list) and [d['row'] for d in c['devices']] == c['device_rows']
         assert c['status'] in ('In development', 'Degraded / suspended')          # nothing was tested on a sandbox or a device
-    assert [c['id'] for c in body['connectors'] if c['operations']['live_streaming']['supported']] == ['polar_h10']
+    assert [c['id'] for c in body['connectors'] if c['operations']['live_streaming']['supported']] == ['polar_h10', 'polar_sense', 'movesense']
 
 
 def test_a_real_device_is_linked_to_its_row_only_by_product_or_model():
@@ -92,8 +92,9 @@ def test_unit_conversion_known_answers():
     c = canonical.convert
     assert c(72500, 'g', 'kg') == 72.5 and c(36, 'km/h', 'm/s') == pytest.approx(10) and c(1.5, 'mV', 'uV') == 1500
     assert c(98.6, 'F', 'degC') == pytest.approx(37.0) and c(100, 'lb', 'kg') == pytest.approx(45.359237) and c(0.97, 'fraction', '%') == 97
+    assert c(5.5, 'mmol/L', 'mg/dL') == pytest.approx(99.0858) and c(9.80665, 'm/s2', 'g') == pytest.approx(1) and c(6.5, 'cm', 'mm') == 65
     with pytest.raises(canonical.UnitError):
-        c(5, 'mmol/L', 'mg/dL')
+        c(5, 'mmol/L', 'kg')
     assert canonical.iso_seconds('PT1H2M3.5S') == 3723.5 and canonical.iso_seconds('rubbish') is None
 
 

@@ -52,7 +52,9 @@ class ActivityFile(FileConnector):
     id, name = 'activity_file', 'Activity file (FIT, TCX, GPX)'
     kinds = ('activity',)
     docs_url = 'https://developer.garmin.com/fit/protocol/'
-    limits = ('GPX files give no sport totals: only the recorded points are kept.', 'TCX and GPX have no beat-to-beat intervals.')
+    raw_signals = (*FileConnector.raw_signals, 'running dynamics (Stryd or watch)', 'core and skin temperature (CORE)', 'muscle oxygen (Moxy and others)')
+    limits = ('A sensor that writes no field number and has a name this reader does not know stays in the original only.',
+              'GPX files give no sport totals: only the recorded points are kept.', 'TCX and GPX have no beat-to-beat intervals.')
 
 
 class AccountExport(FileConnector):
@@ -60,6 +62,27 @@ class AccountExport(FileConnector):
     kinds = ('sleep', 'activity', 'weight', 'hrv')
     raw_signals = ()
     limits = ('Only the values the reader lists are normalized; the whole file is kept as the original.',)
+
+
+class LabFile(FileConnector):
+    id, name = 'lab_file', 'Laboratory or medical recording (EDF, XDF, OpenSignals, OpenBCI, Empatica)'
+    kinds = ()
+    docs_url = 'https://www.edfplus.info/specs/edf.html'
+    raw_signals = ('ECG', 'EEG', 'EMG', 'skin conductance', 'breathing', 'PPG', 'acceleration', 'rotation')
+    waiting_for = 'A test with an original file from each real device.'
+    limits = ('Channels are recognised by the name and unit in the file; others stay in the original only.',
+              'EDF+ files with pauses inside (EDF+D) are refused.', 'OpenSignals and unscaled channels stay in converter counts.',
+              'One file holds up to 12 million samples.', 'Empatica: the files are read when someone adds them; fetching them from the S3 bucket is not coded.')
+
+
+class TableFile(FileConnector):
+    id, name = 'table_file', 'Table from any device (CSV, TXT)'
+    kinds = ()
+    docs_url = ''
+    raw_signals = ('any column a person confirms with a measurement and a unit',)
+    waiting_for = 'A test with a real export from each device.'
+    limits = ('A person says what each column is; the Atlas does not guess.', 'A saved layout is offered only for files with the same column names.',
+              'No pictures, PDFs or Excel files: save the sheet as CSV first.')
 
 
 class PhoneConnector(Provider):
@@ -97,6 +120,19 @@ class AppleHealth(PhoneConnector):
               'Background delivery cannot be tested in the simulator.', 'export.zip works today without the app.')
 
 
+NO_ANDROID = 'The Android app does not exist yet: it has to be written, built and tested on a real phone. Only the server side is here.'
+
+
+class HealthConnect(PhoneConnector):
+    id, name = 'health_connect', 'Android Health Connect'
+    kinds = ('sleep', 'activity', 'weight', 'hrv')
+    families = ('B',)
+    docs_url = 'https://developer.android.com/health-and-fitness/health-connect/data-types'
+    waiting_for = NO_ANDROID
+    limits = ('A watch or ring reaches this only when its own app writes to Health Connect.', 'No raw ECG or PPG: Health Connect has none.',
+              'Skin temperature is not read: the record holds changes from a baseline.')
+
+
 class PolarH10(PhoneConnector):
     id, name = 'polar_h10', 'Polar H10'
     kinds = ()
@@ -108,3 +144,27 @@ class PolarH10(PhoneConnector):
     unsupported = {**PhoneConnector.unsupported,
                    'historical_sync': 'The strap keeps one recording with one heart-rate value per second and no ECG; reading it is not coded.'}
     limits = ('Seconds lost on the Bluetooth link stay missing and are listed as gaps.', 'Tested with a SYNTHETIC stream only.')
+
+
+class PolarSense(PhoneConnector):
+    id, name = 'polar_sense', 'Polar Verity Sense'
+    kinds = ()
+    families = ('C',)
+    streams = True
+    raw_signals = ('PPG', 'pulse intervals', 'heart rate', 'acceleration', 'rotation')
+    docs_url = 'https://github.com/polarofficial/polar-ble-sdk'
+    waiting_for = 'The phone side for this sensor is not written yet; then a build with the Polar BLE SDK and a test with a real sensor.'
+    unsupported = {**PhoneConnector.unsupported, 'historical_sync': 'Reading recordings from the sensor\'s own memory is not coded.'}
+    limits = ('Pulse intervals from light are kept apart from ECG beat intervals.', 'Tested with a SYNTHETIC stream only.')
+
+
+class Movesense(PhoneConnector):
+    id, name = 'movesense', 'Movesense'
+    kinds = ()
+    families = ('C',)
+    streams = True
+    raw_signals = ('ECG', 'beat intervals', 'heart rate', 'acceleration', 'rotation')
+    docs_url = 'https://www.movesense.com/docs/'
+    waiting_for = 'The phone side for this sensor is not written yet; then a test with a real sensor.'
+    unsupported = {**PhoneConnector.unsupported, 'historical_sync': 'Reading recordings from the sensor\'s own memory is not coded.'}
+    limits = ('The app has to send ECG in µV or mV, not in the sensor\'s own counts.', 'Tested with a SYNTHETIC stream only.')

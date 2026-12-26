@@ -890,7 +890,7 @@
   // Route 3, for typed parts: open the app next to the form and read the values. The Atlas never sees a password.
   const EEG_ACCEPT = '.edf,.bdf,.set,.fdt,.vhdr,.eeg,.vmrk,.fif';
   const VIDEO_RE = /\.(mp4|mov|avi|m4v|webm)$/i;
-  const cx = {sec: 0, wear: null, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
+  const cx = {sec: 0, wear: null, table: null, export: null, drop: null, incoming: [], inbox: [], aid: null, pid: null, mid: null, p: null, kind: null, providers: [], accounts: [], routes: null, view: null, items: null, poll: null, filed: 0, intake: false, onClose: null};
   const cxMod = () => cx.p.modules.find(x => x.id === cx.mid);
   const cxParts = () => cx.p.modules.filter(x => ['implemented', 'existing'].includes(x.status) && x.id !== 'ai_analysis');
   function cStatus(msg, type) { const el = $('atlas-connect-status'); el.textContent = msg || ''; el.className = 'import-status' + (type ? ' ' + type : ''); }
@@ -1062,17 +1062,89 @@
     const w = cx.wear, reg = cx.meta.devices;
     if (!w || !reg) return '';
     const name = Object.fromEntries(reg.connectors.map(c => [c.id, c.name]));
-    const got = w.counts.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.measurements} ${esc(c.domain)} values, ${esc(c.first)} to ${esc(c.last)}</li>`).join('');
+    const got = w.counts.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.measurements} ${esc(c.domain)} values, ${esc(c.first)} to ${esc(c.last)}</li>`).join('')
+      + w.signals.map(c => `<li>${esc(name[c.connector_id] || c.connector_id)}: ${c.n} ${esc(c.domain)} signals, sample by sample</li>`).join('');
     const devs = w.devices.map(d => `<li>${esc(d.name)}${d.identified ? '' : ' (name only, no serial number)'}, last seen ${esc(d.last_seen.slice(0, 10))}</li>`).join('');
     const bad = w.quarantine.map(q => `<li>${esc(q.name || '')}: ${esc(q.reason)}</li>`).join('');
     const word = w.shared.length ? `The athlete shares: ${esc(w.shared.join(', '))}.` : 'The athlete has not shared the values with you, so only the numbers of records show here.';
     const rows = reg.devices.map(d => `<tr><td>${d.row}</td><td>${esc(d.manufacturer)} ${esc(d.model)}</td><td>${esc(d.recommended_connection)}</td><td>${esc(d.priority.replace(/^\d /, ''))}</td><td title="${esc(d.status_note)}">${esc(d.implementation_status)}</td></tr>`).join('');
     const stage = Object.entries(reg.by_status).map(([k, n]) => `${n} ${k}`).join(', ');
-    return `${H('WEARABLES')}<p class="helper">${word}</p>${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
+    return `${H('WEARABLES')}<p class="helper">${word}</p>
+      <div class="atlas-connect-drop"><label class="intake-plus"><input type="file" id="cx-wear-file" accept=".fit,.tcx,.gpx,.gz,.zip,.edf,.bdf,.xdf,.avro,.csv,.txt,.tsv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add a file from any device (watch, lab recording, or a CSV/TXT table)</span></label></div>
+      ${cx.table ? tableHTML() : ''}${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
       ${devs ? `<details class="atlas-connect-planned"><summary>Devices seen (${w.devices.length})</summary><ul>${devs}</ul></details>` : ''}
       ${bad ? `<details class="atlas-connect-planned"><summary>Files that could not be read (${w.quarantine.length})</summary><ul>${bad}</ul></details>` : ''}
-      <details class="atlas-connect-planned"><summary>All ${reg.total} devices: ${esc(stage)}</summary><p class="helper">No device was tested with real hardware or a real account yet.</p>
+      <details class="atlas-connect-planned"><summary>All ${reg.total} devices: ${esc(stage)}</summary><p class="helper">“In development” means that code exists. No device was tested with real hardware or a real account yet.</p>
       <div class="atlas-wear-table"><table class="atlas-connect-items"><thead><tr><th>#</th><th>Device</th><th>Planned route</th><th>Priority</th><th>Stage</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  }
+  // A table no maker documents: the person says what each column is. Nothing is filled in for them except how the text is cut.
+  const cellNum = (s, d) => d === ',' ? /^-?\d+(,\d+)?$/.test(s) : /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(s);
+  const options = (list, now) => list.map(([v, t]) => `<option value="${esc(String(v))}"${String(v) === String(now ?? '') ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  async function wearFile(f) {
+    cStatus(`Reading ${f.name}…`); cx.table = null;
+    const fd = () => { const d = new FormData(); d.append('upload', f); return d; };
+    let look = null;
+    if (/\.(csv|txt|tsv)$/i.test(f.name)) look = await api(`/v3/connectors/athletes/${cx.aid}/tables/look`, {method: 'POST', body: fd()});
+    if (look && !look.reader) {
+      const meta = await api('/v3/connectors/table-layouts'), cells = look.rows.flat();
+      const decimal = look.delimiter !== ',' && cells.filter(c => /^-?\d+,\d+$/.test(c)).length > cells.filter(c => /^-?\d+\.\d+$/.test(c)).length ? ',' : '.';
+      const skip = look.rows.findIndex(r => r.some(c => cellNum(c, decimal)));
+      cx.table = {file: f, look, meta, cols: {}, v: {shape: 'signal', header_line: look.header_line, skip_after: Math.max(0, skip), delimiter: look.delimiter, decimal,
+        time_format: '', time_column: '', clock_column: '', hz: '', device_row: '', name: '', start: ''}};
+      cStatus('Say what each column is, then store the file.');
+    } else {
+      const d = fd(); d.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      const r = await api(`/v3/connectors/athletes/${cx.aid}/exports`, {method: 'POST', body: d});
+      const n = Object.values(r.counts).reduce((a, b) => a + b, 0);
+      cStatus(`${f.name} was read as: ${r.source_name}. It is being stored under WEARABLES${n ? `; ${n} sessions can also be filed for a comparison` : ''}.`, 'success');
+      await new Promise(ok => setTimeout(ok, 1200)); await loadConnectors();
+    }
+    renderConnectors();
+  }
+  function tableHTML() {
+    const {file, look, meta, cols, v} = cx.table, names = look.columns.map((c, i) => [i, c || `column ${i + 1}`]);
+    const sel = (key, label, list, hint) => `<label class="field">${label}<select data-tb="${key}">${options(list, v[key])}</select>${hint ? `<small class="secondary-text">${hint}</small>` : ''}</label>`;
+    const words = m => m.metric.replace(/[._]/g, ' ');
+    const groups = now => ['performance', 'biomedical', 'neuro'].map(d => `<optgroup label="${d}">${options(meta.metrics.filter(m => m.domain === d).map(m => [m.metric, words(m)]), now)}</optgroup>`).join('');
+    const rel = /^(elapsed|none)/.test(v.time_format);
+    const rows = names.map(([i, n]) => {
+      const c = cols[i] || {}, m = meta.metrics.find(x => x.metric === c.metric), t = String(i) === String(v.time_column) || String(i) === String(v.clock_column);
+      const eg = look.rows.slice(v.skip_after, v.skip_after + 3).map(r => r[i]).filter(Boolean).join(', ');
+      return `<tr><td>${esc(n)}<br><span class="helper">${esc(eg)}</span></td><td>${t ? 'Time' : `<select data-tb-metric="${i}" aria-label="What ${esc(n)} is"><option value="">Not read</option>${groups(c.metric)}</select>`}</td>
+        <td>${m && !t ? `<select data-tb-unit="${i}" aria-label="Unit of ${esc(n)}">${options([['', 'Unit?'], ...m.units.map(u => [u, u])], c.unit)}</select>` : ''}</td></tr>`;
+    }).join('');
+    const same = look.saved.map(l => `<button type="button" class="secondary-button small-btn" data-tb-use="${esc(l.id)}">Use the layout “${esc(l.name)}”</button>`).join(' ');
+    return `<div class="atlas-table-map"><strong>${esc(file.name)}</strong>
+      <p class="helper">The Atlas does not guess what a column is. Columns marked “Not read” stay in the original file only.</p>${same ? `<p>${same}</p>` : ''}
+      <div class="atlas-table-fields">
+        ${sel('shape', 'Each row is', [['signal', 'one sample of a recording'], ['rows', 'one test, swing or session']])}
+        ${sel('time_format', 'How time is written', [['', 'Choose…'], ...Object.entries(meta.time_formats)])}
+        ${v.time_format === 'none' ? `<label class="field">Samples per second<input data-tb="hz" type="number" min="0" step="any" value="${esc(v.hz)}"></label>` : sel('time_column', 'Time column', [['', 'Choose…'], ...names])}
+        ${/^(iso|dmy|mdy)$/.test(v.time_format) ? sel('clock_column', 'Clock in another column', [['', 'No, date and time stand together'], ...names]) : ''}
+        ${rel ? `<label class="field">When the recording started<input data-tb="start" type="datetime-local" step="1" value="${esc(v.start)}"></label>` : ''}
+        ${sel('decimal', 'Decimals are written with', [['.', 'a point (1.5)'], [',', 'a comma (1,5)']])}
+        <label class="field">Lines under the names without data<input data-tb="skip_after" type="number" min="0" max="20" value="${esc(v.skip_after)}"></label>
+        ${sel('device_row', 'Device', [['', 'Another device'], ...cx.meta.devices.devices.map(d => [d.row, `${d.manufacturer} ${d.model}`])])}
+        <label class="field">Name of this layout<input data-tb="name" type="text" maxlength="80" value="${esc(v.name)}" placeholder="for example: insoles, left foot"></label>
+      </div>
+      <div class="atlas-table-cols"><table class="atlas-connect-items"><thead><tr><th>Column</th><th>What it is</th><th>Unit</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="helper">Times without a zone are read as ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')}.</p>
+      <button type="button" class="primary-button small-btn" id="tb-store">Store this file</button> <button type="button" class="secondary-button small-btn" id="tb-cancel">Cancel</button></div>`;
+  }
+  async function storeTable() {
+    const {file, cols, v} = cx.table, num = x => x === '' || x == null ? null : Number(x);
+    const columns = Object.entries(cols).filter(([i, c]) => c.metric && i !== String(v.time_column) && i !== String(v.clock_column)).map(([i, c]) => ({column: +i, metric: c.metric, unit: c.unit || ''}));
+    const lack = !v.time_format ? 'Choose how time is written.' : !columns.length ? 'Name at least one column.' : columns.some(c => !c.unit) ? 'Choose the unit of each column.' : !v.name.trim() ? 'Give this layout a name.'
+      : v.time_format === 'none' && !v.hz ? 'Give the samples per second.' : v.time_format !== 'none' && v.time_column === '' ? 'Choose the time column.' : /^(elapsed|none)/.test(v.time_format) && !v.start ? 'Say when the recording started.' : '';
+    if (lack) { cStatus(lack, 'error'); return; }
+    const none = v.time_format === 'none', layout = {shape: v.shape, header_line: +v.header_line, skip_after: +v.skip_after || 0, delimiter: v.delimiter, decimal: v.decimal, time_format: v.time_format,
+      time_column: none ? null : num(v.time_column), clock_column: /^(iso|dmy|mdy)$/.test(v.time_format) ? num(v.clock_column) : null, hz: none ? num(v.hz) : null, columns, device_row: num(v.device_row), name: v.name.trim()};
+    const fd = new FormData(); fd.append('upload', file); fd.append('layout', JSON.stringify(layout)); fd.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    if (/^(elapsed|none)/.test(v.time_format)) fd.append('start', v.start);
+    const r = await api(`/v3/connectors/athletes/${cx.aid}/tables`, {method: 'POST', body: fd}), n = r.not_read;
+    cx.table = null; await loadConnectors(); renderConnectors();
+    const odd = [[n.empty, 'empty cells'], [n.not_a_number, 'cells that are not numbers'], [n.rows_without_time, 'rows without a time'], [n.out_of_range, 'values outside the possible range']].filter(x => x[0]).map(x => `${x[0]} ${x[1]}`).join(', ');
+    cStatus(r.duplicates ? 'This file was stored before with the same layout. Nothing changed.' : `Stored: ${r.measurements || 0} values and ${r.signals || 0} signals from ${n.rows} rows.${r.not_permitted ? ' The athlete does not allow some of this data, so it was left out.' : ''}${odd ? ` Found: ${odd}.` : ''}`, 'success');
   }
   function itemsHTML() {
     const data = cx.items, srcName = cx.view === 'export' ? (cx.export?.source_name || 'Export') : cx.providers.find(x => x.id === cx.view)?.name || '';
@@ -1241,6 +1313,13 @@
     });
     if (b.dataset.cxType) { const role = b.dataset.cxType; $('atlas-connect-dialog').close(); openEntry(cx.aid, cx.mid, role); }
     if (b.id === 'cx-import') safe(importTicked);
+    if (b.id === 'tb-store') safe(async () => { try { await storeTable(); } catch (x) { cStatus(x.message, 'error'); } });
+    if (b.id === 'tb-cancel') { cx.table = null; cStatus(''); renderConnectors(); }
+    if (b.dataset.tbUse) {
+      const {columns, header, ...l} = cx.table.look.saved.find(x => x.id === b.dataset.tbUse).layout;
+      Object.assign(cx.table.v, Object.fromEntries(Object.entries(l).map(([k, x]) => [k, x ?? '']))); cx.table.cols = Object.fromEntries(columns.map(c => [c.column, {metric: c.metric, unit: c.unit}]));
+      renderConnectors();
+    }
     if (b.dataset.cxDrop) safe(() => dropAction(b.dataset.cxDrop));
     if (b.dataset.cxInbox) safe(() => importInbox(b.dataset.cxInbox, b.dataset.role));
     if (b.dataset.cxInboxDel) safe(async () => {
@@ -1259,6 +1338,12 @@
   });
   cxBody?.addEventListener('change', e => {
     if (e.target.id === 'cx-part') { cx.mid = e.target.value; const keep = cx.view === 'export' && cx.export; cx.view = null; cStatus(''); safe(async () => { await loadConnectors(); if (keep && cx.routes.export_kind) await showItems('export'); }); }
+    if (e.target.id === 'cx-wear-file') { const f = e.target.files[0]; e.target.value = ''; if (f) safe(async () => { try { await wearFile(f); } catch (x) { cStatus(x.message, 'error'); renderConnectors(); } }); }
+    const d = e.target.dataset;
+    if (cx.table && (d.tb || d.tbMetric || d.tbUnit)) cStatus('');
+    if (cx.table && d.tb) { cx.table.v[d.tb] = e.target.value; if (e.target.tagName === 'SELECT' || d.tb === 'skip_after') renderConnectors(); }
+    if (cx.table && d.tbMetric) { const m = cx.table.meta.metrics.find(x => x.metric === e.target.value); cx.table.cols[d.tbMetric] = m ? {metric: m.metric, unit: m.units.length === 1 ? m.unit : ''} : {}; renderConnectors(); }
+    if (cx.table && d.tbUnit) cx.table.cols[d.tbUnit].unit = e.target.value;
     if (e.target.id === 'cx-exp-file') { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => cxExport(f)); }
     if (e.target.id === 'cx-file') { const files = [...e.target.files]; e.target.value = ''; safe(() => cxFiles(files, $('cx-file-role').value)); }
   });

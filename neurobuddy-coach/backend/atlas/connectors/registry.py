@@ -7,7 +7,7 @@ from .fhir import SmartFhir
 from .garmin import Garmin
 from .googlehealth import GoogleHealth
 from .intervals import Intervals
-from .local import AccountExport, ActivityFile, AppleHealth, Coros, PolarH10
+from .local import AccountExport, ActivityFile, AppleHealth, Coros, HealthConnect, LabFile, Movesense, PolarH10, PolarSense, TableFile
 from .polar import Polar
 from .strava import Strava
 from .wahoo import Wahoo
@@ -15,7 +15,7 @@ from .withings import Withings
 
 PROVIDERS = {p.id: p for p in (Garmin, Polar, Withings, Concept2, Intervals, Wahoo, Dropbox, GoogleHealth, SmartFhir, Strava)}
 # files and the phone: the same interface, no sign-in at a provider
-LOCAL = {p.id: p for p in (AppleHealth, Coros, PolarH10, ActivityFile, AccountExport)}
+LOCAL = {p.id: p for p in (AppleHealth, HealthConnect, Coros, PolarH10, PolarSense, Movesense, ActivityFile, AccountExport, LabFile, TableFile)}
 CONNECTORS = {**PROVIDERS, **LOCAL}
 
 

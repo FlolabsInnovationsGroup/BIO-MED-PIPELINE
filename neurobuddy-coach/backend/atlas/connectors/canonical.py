@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from .base import Item
 
-MAPPING_VERSION = 'atlas-mapping/1'
+MAPPING_VERSION = 'atlas-mapping/2'          # 2: running dynamics, muscle oxygen, core temperature and lab signals are read too
 DOMAINS = ('performance', 'biomedical', 'neuro')
 # where a domain's data belongs in the Atlas (which pipelines may read it)
 ROUTES = {'performance': ('P03', 'P04', 'P08', 'P11'), 'biomedical': ('P01', 'P05', 'P07', 'P09'), 'neuro': ('P02', 'P06')}
@@ -46,7 +46,35 @@ METRICS = {
     'sleep.duration': Metric('biomedical', 's', 60, 24 * 3600), 'sleep.in_bed': Metric('biomedical', 's', 60, 24 * 3600),
     'sleep.deep': Metric('biomedical', 's', 0, 24 * 3600), 'sleep.light': Metric('biomedical', 's', 0, 24 * 3600),
     'sleep.rem': Metric('biomedical', 's', 0, 24 * 3600), 'sleep.awake': Metric('biomedical', 's', 0, 24 * 3600),
-    'body.mass': Metric('biomedical', 'kg', 20, 350), 'body.fat': Metric('biomedical', '%', 1, 75)}
+    'body.mass': Metric('biomedical', 'kg', 20, 350), 'body.fat': Metric('biomedical', '%', 1, 75),
+    # running pods and watches
+    'ground_contact_time': Metric('performance', 'ms', 0, 2000), 'ground_contact_balance': Metric('performance', '%', 0, 100),
+    'vertical_oscillation': Metric('performance', 'mm', 0, 400), 'vertical_ratio': Metric('performance', '%', 0, 60),
+    'step_length': Metric('performance', 'mm', 0, 4000), 'power.form': Metric('performance', 'W', 0, 1000),
+    'power.air': Metric('performance', 'W', 0, 3500), 'leg_spring_stiffness': Metric('performance', 'kN/m', 0, 100),
+    # motion and force
+    'angular_velocity.x': Metric('performance', 'deg/s', -10_000, 10_000), 'angular_velocity.y': Metric('performance', 'deg/s', -10_000, 10_000),
+    'angular_velocity.z': Metric('performance', 'deg/s', -10_000, 10_000), 'force': Metric('performance', 'N', -20_000, 20_000),
+    'plantar_pressure': Metric('performance', 'kPa', 0, 3000), 'impact': Metric('performance', 'g', 0, 1000),
+    'pronation': Metric('performance', 'deg', -90, 90), 'joint_angle': Metric('performance', 'deg', -360, 360),
+    'bat_speed': Metric('performance', 'm/s', 0, 70), 'jump_height': Metric('performance', 'm', 0, 2), 'stroke_count': Metric('performance', 'count', 0, 100_000),
+    # body
+    'ppi_interval': Metric('biomedical', 'ms', 200, 3000), 'temperature.core': Metric('biomedical', 'degC', 30, 45),
+    'temperature.skin': Metric('biomedical', 'degC', 0, 50), 'temperature.body': Metric('biomedical', 'degC', 30, 45),
+    'vendor.heat_strain_index': Metric('biomedical', 'a.u.', 0, 25), 'vendor.core_quality': Metric('biomedical', 'code', 0, 255),
+    'smo2': Metric('biomedical', '%', 0, 100), 'total_haemoglobin': Metric('biomedical', 'g/dL', 0, 40), 'emg': Metric('biomedical', 'uV', -50_000, 50_000),
+    'eda': Metric('biomedical', 'uS', 0, 200), 'glucose': Metric('biomedical', 'mg/dL', 10, 800), 'water_intake': Metric('biomedical', 'mL', 0, 20_000),
+    'vo2': Metric('biomedical', 'mL/min', 0, 9000), 'vo2.relative': Metric('biomedical', 'mL/kg/min', 0, 110), 'vco2': Metric('biomedical', 'mL/min', 0, 12_000),
+    'ventilation': Metric('biomedical', 'L/min', 0, 350), 'sweat_rate': Metric('biomedical', 'L/h', 0, 6), 'sweat_sodium': Metric('biomedical', 'mmol/L', 0, 250),
+    # signals in the device's own scale (ADC counts, optical power): the source unit says which scale, and nothing is converted
+    'ppg': Metric('biomedical', 'raw', -1e12, 1e12), 'respiration': Metric('biomedical', 'raw', -1e12, 1e12), 'ecg.raw': Metric('biomedical', 'raw', -1e12, 1e12),
+    'emg.raw': Metric('biomedical', 'raw', -1e12, 1e12), 'eda.raw': Metric('biomedical', 'raw', -1e12, 1e12),
+    # brain. 'exg': electrodes whose place on the body the file does not say, so it is held back like brain data
+    'eeg': Metric('neuro', 'uV', -100_000, 100_000), 'exg': Metric('neuro', 'uV', -500_000, 500_000), 'eeg.raw': Metric('neuro', 'raw', -1e12, 1e12),
+    # surroundings of a training session
+    'environment.temperature': Metric('performance', 'degC', -50, 60), 'environment.wbgt': Metric('performance', 'degC', -30, 50),
+    'environment.humidity': Metric('performance', '%', 0, 100), 'environment.wind': Metric('performance', 'm/s', 0, 80),
+    'environment.pressure': Metric('performance', 'hPa', 300, 1100)}
 
 # (source unit, standard unit) -> (factor, offset). Same unit: no entry needed.
 UNITS = {('min', 's'): (60, 0), ('h', 's'): (3600, 0), ('ms', 's'): (0.001, 0), ('km', 'm'): (1000, 0), ('mi', 'm'): (1609.344, 0),
@@ -54,7 +82,14 @@ UNITS = {('min', 's'): (60, 0), ('h', 's'): (3600, 0), ('ms', 's'): (0.001, 0), 
          ('bpm', '1/min'): (1, 0), ('count/min', '1/min'): (1, 0), ('rpm', '1/min'): (1, 0), ('count/s', '1/min'): (60, 0),
          ('km/h', 'm/s'): (1 / 3.6, 0), ('kJ', 'kcal'): (1 / 4.184, 0), ('Cal', 'kcal'): (1, 0), ('watts', 'W'): (1, 0),
          ('mV', 'uV'): (1000, 0), ('V', 'uV'): (1_000_000, 0), ('fraction', '%'): (100, 0), ('mg', 'g'): (0.001, 0),
-         ('C', 'degC'): (1, 0), ('F', 'degC'): (5 / 9, -160 / 9), ('steps', 'count'): (1, 0)}
+         ('C', 'degC'): (1, 0), ('F', 'degC'): (5 / 9, -160 / 9), ('steps', 'count'): (1, 0), ('cm', 'mm'): (10, 0), ('m', 'mm'): (1000, 0),
+         ('cm', 'm'): (0.01, 0), ('m/s2', 'g'): (1 / 9.80665, 0), ('rad/s', 'deg/s'): (57.29577951308232, 0), ('kN', 'N'): (1000, 0),
+         ('nV', 'uV'): (0.001, 0), ('mph', 'm/s'): (0.44704, 0), ('kn', 'm/s'): (1852 / 3600, 0), ('in', 'm'): (0.0254, 0), ('ft', 'm'): (0.3048, 0),
+         ('L', 'mL'): (1000, 0), ('L/min', 'mL/min'): (1000, 0), ('mL/min', 'L/min'): (0.001, 0), ('mL/h', 'L/h'): (0.001, 0),
+         ('mEq/L', 'mmol/L'): (1, 0), ('kPa', 'hPa'): (10, 0), ('mbar', 'hPa'): (1, 0), ('inHg', 'hPa'): (33.8638866667, 0), ('N/cm2', 'kPa'): (10, 0),
+         ('S', 'uS'): (1_000_000, 0)}
+# glucose: 1 mmol/L is 18.0156 mg/dL (molar mass 180.156 g/mol). Not in the table above because sodium uses mmol/L too.
+UNITS[('mmol/L', 'mg/dL')] = (18.0156, 0)
 
 
 class UnitError(ValueError):
@@ -62,7 +97,7 @@ class UnitError(ValueError):
 
 
 def convert(value: float, unit: str, target: str) -> float:
-    if unit == target:
+    if unit == target or target == 'raw':          # raw: the device's own scale, named by the source unit
         return float(value)
     rule = UNITS.get((unit, target))
     if rule is None:

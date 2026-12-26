@@ -55,7 +55,7 @@ from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
 from .base import ConnectorError, Item, RateLimited, TokenSet, suspended
-from . import gateway, wearables
+from . import gateway, labfiles, wearables
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
 
@@ -645,10 +645,16 @@ def install(app, router, ctx):
                         raise HTTPException(413, f'The file is larger than {max_bytes // 1024 ** 2} MB.')
                     fh.write(chunk)
             try:
-                res = exports.read(tmp, name, tz[:64])
+                try:
+                    res = exports.read(tmp, name, tz[:64])
+                except exports.ExportError:
+                    if not labfiles.is_lab(tmp, name):
+                        raise
+                    res = labfiles.listing(name)
             except exports.ExportError as exc:
                 gw.quarantine(aid, 'activity_file', str(exc), name=name, sha=file_sha(tmp))
-                raise HTTPException(422, str(exc)) from None
+                more = ' A CSV or TXT table from another device can be added under WEARABLES, where you say what each column is.' if name.lower().endswith(('.csv', '.txt', '.tsv')) else ''
+                raise HTTPException(422, str(exc) + more) from None
             except Exception as exc:  # noqa: BLE001 - malformed archives must not 500
                 gw.quarantine(aid, 'activity_file', f'Could not be read ({type(exc).__name__}).', name=name, sha=file_sha(tmp))
                 raise HTTPException(422, f'Could not read this file: {type(exc).__name__}.') from None
