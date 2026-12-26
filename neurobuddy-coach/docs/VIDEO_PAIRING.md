@@ -45,3 +45,7 @@ A first clip has nothing to compare with, so Import alone does not analyse it: p
 ## Not checked
 No real Garmin, Intervals.icu or Dropbox account and no real phone video was used. Garmin through Intervals.icu may be blocked by April 2027.
 Strava workouts are left out (its terms). Which exercise a video shows is not recognised from the picture.
+
+Consent: the workouts (titles, times, step rhythm) are shown to the coach only while the athlete shares their training data, and the heart rate
+only while they share their body and health data. Pairing itself runs either way. A heart rate that was not ready, or not allowed yet, is asked for
+again (at most 5 times). A correction by the coach also moves a clip that is not imported yet to the part of the right sport.

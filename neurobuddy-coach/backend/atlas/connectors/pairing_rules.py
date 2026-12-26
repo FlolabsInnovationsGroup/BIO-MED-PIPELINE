@@ -90,7 +90,7 @@ def decide(v: dict, workouts: list[dict]) -> dict:
                 'options': [w['id'] for w in options], 'reasons': reasons, 'rules': RULES_VERSION}
     left = []
     for w in workouts:
-        if w['id'] in v['rejected']:
+        if {w['id'], *w.get('members', ())} & set(v['rejected']):         # also when another source of it leads now
             continue
         if v['uploaded_utc'] and w['start_utc'] and _t(w['start_utc']) > _t(v['uploaded_utc']):
             continue                                                 # filmed before the workout began

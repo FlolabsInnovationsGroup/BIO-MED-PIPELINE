@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
@@ -105,10 +106,11 @@ class Pairing:
     def missing_samples(self, aid, connector) -> list[dict]:
         """Workouts of this connector that carry a label or fall on the day of a video, and whose samples are not here yet."""
         with self.database() as db:
+            heart = self.gw.may_collect(db, aid, connector, 'biomedical')      # allowed later than the rest: ask once more
             days = {d for r in db.execute('SELECT facts FROM connector_pairs WHERE athlete_id=?', (aid,)) for d in self._days(json.loads(r['facts']))}
             return [dict(r) for r in db.execute(
                 "SELECT s.*, w.label AS workout_label, w.elapsed_s FROM connector_workouts w JOIN connector_sessions s ON s.id=w.session_id WHERE w.athlete_id=? AND w.connector_id=? "
-                "AND w.samples='waiting' AND w.tries<? ORDER BY s.local_date DESC", (aid, connector, MAX_TRIES)) if r['workout_label'] or r['local_date'] in days][:MAX_STREAMS]
+                "AND w.tries<? AND (w.samples='waiting' OR (w.samples='no_heart' AND ?)) ORDER BY s.local_date DESC", (aid, connector, MAX_TRIES, int(heart))) if r['workout_label'] or r['local_date'] in days][:MAX_STREAMS]
 
     @staticmethod
     def _days(facts) -> set[str]:
@@ -118,9 +120,9 @@ class Pairing:
         d = dt.date.fromisoformat(facts['day'])
         return {(d + dt.timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
 
-    def fetch_samples(self, aid, provider, tokens) -> tuple[int, list[str]]:
-        """Heart rate, speed and cadence of the workouts that need them, as the provider holds them."""
-        got, errors = 0, []
+    def fetch_samples(self, aid, provider, tokens) -> tuple[int, list[str], float | None]:
+        """Heart rate, speed and cadence of the workouts that need them, as the provider holds them. -> (workouts, problems, pause asked in s)"""
+        got, errors, wait = 0, [], None
         for s in self.missing_samples(aid, provider.id):
             with self.database() as db:
                 may = [d for d in ('biomedical', 'performance') if self.gw.may_collect(db, aid, provider.id, d)]
@@ -136,15 +138,18 @@ class Pairing:
                                                 s['duration_s'], s['label'], bool(s['synthetic']))
                     self.gw.record(aid, provider.id, session, [], series, None, original_id=oid, ai_allowed=provider.ai_allowed)
                     got += 1
-                state = 'stored' if series else 'none'
+                    state = 'stored' if 'biomedical' in may else 'no_heart'
             except RateLimited as exc:
                 errors.append(str(exc))
+                wait = exc.retry_after or 0
                 break
             except (ConnectorError, canonical.UnitError) as exc:
                 errors.append(f'Heart rate of {s["local_date"]}: {exc}')
+            except httpx.HTTPError as exc:
+                errors.append(f'Heart rate of {s["local_date"]}: no answer ({type(exc).__name__}). It is tried again.')
             with self.lock, self.database() as db:
                 db.execute('UPDATE connector_workouts SET samples=?, tries=tries+1 WHERE session_id=?', (state, s['id']))
-        return got, errors
+        return got, errors, wait
 
     def workouts(self, db, aid) -> list[dict]:
         """One row per workout. The same workout from two sources is one: the row with a label, then with samples, comes first."""
@@ -220,11 +225,12 @@ class Pairing:
                     v = self._video(p)
                     near = [w | {'movement': self._movement(aid, v, w)} for w in workouts if w['local_date'] in self._days(v)]
                     got = rules.decide(v, near)
+                    routed = p['routed'] if p['session_id'] == got['workout'] else 0        # another workout: file it again
                     if (p['status'], p['session_id'], p['answer']) != (got['status'], got['workout'], json.dumps(got)):
                         with self.lock, self.database() as db:
-                            db.execute("UPDATE connector_pairs SET status=?, session_id=?, answer=?, updated_at=? WHERE id=? AND status NOT IN ('confirmed', 'rejected')",
-                                       (got['status'], got['workout'], json.dumps(got), self.now(), p['id']))
-                    p.update(status=got['status'], session_id=got['workout'])
+                            db.execute("UPDATE connector_pairs SET status=?, session_id=?, answer=?, routed=?, updated_at=? WHERE id=? AND status NOT IN ('confirmed', 'rejected')",
+                                       (got['status'], got['workout'], json.dumps(got), routed, self.now(), p['id']))
+                    p.update(status=got['status'], session_id=got['workout'], routed=routed)
                 counts[p['status']] = counts.get(p['status'], 0) + 1
                 if p['status'] in ('matched', 'confirmed'):
                     self._route(aid, p, next((w for w in workouts if p['session_id'] in w['members']), None))
@@ -245,23 +251,27 @@ class Pairing:
         with self.lock, self.database() as db:
             db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=?, trial_date=? WHERE id=? AND imported_at IS NULL',
                        (*key.split('/'), role, w['local_date'], p['inbox_id']))
-            db.execute('UPDATE connector_pairs SET routed=1 WHERE id=?', (p['id'],))
+            db.execute('UPDATE connector_pairs SET routed=1, first_part=? WHERE id=?', (key, p['id']))     # where the Atlas put it, so a later correction can move it
 
     # ---------------------------------------------------------------- what the watch recorded
-    def _signal(self, aid, members, metric) -> tuple[list[float], list[float], str | None]:
-        """(ms after the session's start, values in the standard unit, session it is from); impossible values left out."""
-        q = ','.join('?' * len(members))
+    def _signal(self, aid, w, metric) -> tuple[list[float], list[float], str | None]:
+        """(ms after the start of workout w, values in the standard unit, session it is from); impossible values left out."""
+        q = ','.join('?' * len(w['members']))
         with self.database() as db:
-            r = db.execute(f'SELECT id, session_id FROM connector_signals WHERE athlete_id=? AND metric=? AND superseded_at IS NULL AND session_id IN ({q}) ORDER BY samples DESC LIMIT 1',
-                           (aid, metric, *members)).fetchone()
+            r = db.execute(f'SELECT g.id, g.session_id, s.start_utc FROM connector_signals g JOIN connector_sessions s ON s.id=g.session_id WHERE g.athlete_id=? AND g.metric=? '
+                           f'AND g.superseded_at IS NULL AND g.session_id IN ({q}) ORDER BY g.samples DESC LIMIT 1',
+                           (aid, metric, *w['members'])).fetchone()
         if r is None:
             return [], [], None
         row, data = self.gw.signal(aid, r['id'])
+        shift = 0                                            # two sources of one workout can start up to 90 s apart
+        if r['start_utc'] and w['start_utc']:
+            shift = round((dt.datetime.fromisoformat(r['start_utc']) - dt.datetime.fromisoformat(w['start_utc'])).total_seconds() * 1000)
         m, t, v = METRICS[metric], [], []
         for a, x in zip(data['t_ms'], data['values']):
             y = canonical.convert(x, row['source_unit'], m.unit)
             if m.low <= y <= m.high:
-                t.append(a)
+                t.append(a + shift)
                 v.append(y)
         return t, v, r['session_id']
 
@@ -269,7 +279,7 @@ class Pairing:
         win = rules.window_ms(v, w)
         if win is None:
             return []
-        t, x, _ = self._signal(aid, w['members'], metric)
+        t, x, _ = self._signal(aid, w, metric)
         return [b for a, b in zip(t, x) if win[0] <= a <= win[1]]
 
     def _movement(self, aid, v, w) -> str:
@@ -303,12 +313,15 @@ class Pairing:
             out.append({'id': p['id'], 'filename': p['filename'], 'status': p['status'], 'decided_by': p['decided_by'], 'reasons': answer.get('reasons', []), 'by': answer.get('by'),
                         'recorded_utc': v['recorded_utc'], 'time_is': v['stamp'], 'duration_s': v['duration_s'], 'day': v['day'], 'day_from': v['day_from'],
                         'label': activity_label.text(v['label']), 'received_at': p['received_at'], 'workout': self.public(w) if w else None,
-                        'options': [self.public(x) for x in workouts if x['local_date'] in self._days(v) and x['id'] not in v['rejected']],
+                        'options': [self.public(x) for x in workouts if x['local_date'] in self._days(v) and not set(x['members']) & set(v['rejected'])],
                         'part': {'key': f'{i.get("pipeline_id")}/{i.get("module_id")}', 'name': part.get('name'), 'imported': bool(i.get('imported_at')), 'role': i.get('imported_role') or i.get('role')},
                         'rhythm': self.rhythm(aid, p, v, w) if w and 'performance' in shared else None,
                         'heart_rate': 'not_shared' if 'biomedical' not in shared else 'none' if not w or not w['has_heart_rate'] else 'ready'})
+        if 'performance' not in shared:                      # the workouts are the athlete's training data: not shown until they share it
+            for x in out:
+                x.update(status='not_shared', decided_by=None, reasons=[], by=None, workout=None, options=[], rhythm=None, heart_rate='none')
         ask = sum(x['status'] in ('pending', 'ambiguous') for x in out)
-        return {'videos': out, 'to_answer': ask, 'rules': rules.RULES_VERSION}
+        return {'videos': out, 'to_answer': ask, 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
 
     @staticmethod
     def public(w) -> dict:
@@ -319,6 +332,8 @@ class Pairing:
     def conditions(self, aid) -> dict[str, str]:
         """{file: the condition its workout's label names}, such as "sprint" or "lift_squat". Clips are compared only within one
         condition, so a sprint is not stored under the default of its part (an easy treadmill run). Without a complete label: absent."""
+        if 'performance' not in self.gw.shared(aid):
+            return {}
         with self.database() as db:
             workouts = self.workouts(db, aid)
             pairs = db.execute("SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ('matched', 'confirmed')", (aid,)).fetchall()
@@ -330,10 +345,12 @@ class Pairing:
         return out
 
     def decide(self, aid, pid, body: PairBody) -> dict:
+        if 'performance' not in self.gw.shared(aid):
+            raise HTTPException(403, 'The athlete does not share their training data, so their workouts are not shown.')
         with self.busy:
             with self.database() as db:
                 p = db.execute('SELECT * FROM connector_pairs WHERE id=? AND athlete_id=?', (pid, aid)).fetchone()
-                ids = {w['id'] for w in self.workouts(db, aid)}
+                ids = {w['id']: w['members'] for w in self.workouts(db, aid)}
             if p is None:
                 raise HTTPException(404, 'This video is no longer here.')
             if body.action in ('confirm', 'not_this') and body.session_id not in ids:
@@ -345,7 +362,7 @@ class Pairing:
             elif body.action == 'reopen':
                 rejected = []
             else:
-                rejected = [x for x in rejected if x != session]
+                rejected = [x for x in rejected if x not in ids.get(session, ())]
             with self.lock, self.database() as db:
                 db.execute('UPDATE connector_pairs SET status=?, session_id=?, decided_by=?, rejected=?, routed=CASE WHEN session_id IS ? THEN routed ELSE 0 END, updated_at=? WHERE id=?',
                            (status, session, by, json.dumps(rejected), session, self.now(), pid))
@@ -361,7 +378,7 @@ class Pairing:
         if p is None or w is None:
             raise HTTPException(404, 'This video has no workout yet.')
         v = self._video(p)
-        t, x, sid = self._signal(aid, w['members'], 'heart_rate')
+        t, x, sid = self._signal(aid, w, 'heart_rate')
         if not t:
             raise HTTPException(404, 'This workout has no heart rate sample by sample.')
         out = {'unit': METRICS['heart_rate'].unit, 'samples': len(t), 'length_ms': (w['length_s'] or 0) * 1000, 'workout': _stats(x), 'clip': None, 'why': None,

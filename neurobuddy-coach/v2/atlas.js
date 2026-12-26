@@ -4437,7 +4437,7 @@ Thanks,
   const prStatus = (m, type = '') => { const el = $('pr-status'); if (el) { el.textContent = m; el.className = 'import-status' + (type ? ' ' + type : ''); } };
   const prUrl = rest => `/v3/connectors/athletes/${encodeURIComponent(pr.aid)}/pairs${rest}`;
   const PR_STATE = {matched: ['Matched', 'ready'], confirmed: ['Confirmed by you', 'ready'], pending: ['Please check', 'warn'], ambiguous: ['Choose the workout', 'warn'],
-    unmatched: ['No workout yet', ''], rejected: ['Kept without a workout', '']};
+    unmatched: ['No workout yet', ''], rejected: ['Kept without a workout', ''], not_shared: ['Waiting for sharing', '']};
   const PR_SPORT = {strength: 'weight training', other_timed: 'other sport'};
   const prWorkout = w => [w.synthetic ? 'SYNTHETIC' : '', w.label || w.title || 'Workout without a title', PR_SPORT[w.sport] || w.sport || '', w.local_date + (w.start_local ? ' ' + w.start_local.slice(11, 16) : ''),
     w.length_s ? `${Math.max(1, Math.round(w.length_s / 60))} min` : ''].filter(Boolean).join(' · ');
@@ -4466,6 +4466,7 @@ Thanks,
       ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
       ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
       ${others.length && v.status !== 'rejected' ? `<div class="pr-pick"><label class="field"><span>${w ? 'Or another workout' : 'Workout'}</span><select data-pick="${id}">${others.map(o => `<option value="${esc(o.id)}">${esc(prWorkout(o))}</option>`).join('')}</select></label><button type="button" class="${w ? 'secondary' : 'primary'}-button small-btn" data-pr="pick" data-id="${id}">Use this workout</button></div>` : ''}`;
+    if (v.status === 'not_shared') return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status">${word}</span></div><p class="helper">${prWhen(v)}</p>${part}</section>`;
     return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status ${tone}">${word}</span></div>
       <p class="helper">${prWhen(v)}${v.duration_s ? `, ${Math.round(v.duration_s)} s long` : ''}</p>
       ${w ? `<p>${esc(prWorkout(w))}</p>${prMissing(w) ? `<p class="helper">${prMissing(w)}</p>` : ''}` : ''}
@@ -4477,7 +4478,8 @@ Thanks,
   function renderPairs(d) {
     pr.list = d.videos;
     const order = v => ['ambiguous', 'pending'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
-    prBody.innerHTML = d.videos.length ? `<p class="helper">${d.to_answer ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing needs your answer.'} A video is matched by itself only when its own filming time or its label settles it.</p>`
+    prBody.innerHTML = d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
+      : d.videos.length ? `<p class="helper">${d.to_answer ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing needs your answer.'} A video is matched by itself only when its own filming time or its label settles it.</p>`
       + [...d.videos].sort((a, b) => order(a) - order(b)).map(prRow).join('')
       : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>';
   }

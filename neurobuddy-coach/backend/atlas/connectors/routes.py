@@ -43,6 +43,7 @@ from xml.etree import ElementTree as ET
 from email.message import EmailMessage
 from uuid import uuid4
 
+import httpx
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
@@ -2906,17 +2907,21 @@ def install(app, router, ctx):
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
                 errors.append(f'{p.name} lifts: {type(exc).__name__}')
+        wait = got.retry_after
         if hasattr(p, 'workouts'):                 # titles, notes and samples, for the videos of these workouts (pairing.py)
             try:
                 pairs.take_workouts(aid, p, a['id'], p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date()))
                 pairs.refresh(aid)                 # first: which days have a video
-                n_samples, problems = pairs.fetch_samples(aid, p, t)
+                n_samples, problems, pause = pairs.fetch_samples(aid, p, t)
                 errors += problems
+                wait = pause if pause is not None else wait
                 if n_samples:
                     counts['heart_rate'] = n_samples
                     pairs.refresh(aid)             # what the watch recorded can stop an automatic match
             except ConnectorError as exc:
                 errors.append(str(exc))
+                if isinstance(exc, RateLimited):
+                    wait = exc.retry_after or 0
             except Exception as exc:  # noqa: BLE001 - one odd workout must not stop the sync
                 errors.append(f'{p.name} titles: {type(exc).__name__}')
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
@@ -2930,7 +2935,7 @@ def install(app, router, ctx):
                 db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), acc_id))
         return {'new': len(fresh) + counts.get('nutrition', 0), 'counts': counts, 'errors': errors, 'gateway': kept,
-                'failed': bool(errors) and not found, 'retry_after': got.retry_after}
+                'failed': bool(errors) and not found, 'retry_after': wait}
 
     def sync_strava(a, p, t, why, now):
         """Strava: only the athlete's own list, replaced at every check, never older than 7 days (strava.py says why)."""
@@ -2999,8 +3004,8 @@ def install(app, router, ctx):
                     res = auto_file(dict(link), _Upload(fh), name, p.name)
             except (FileRefused, HTTPException) as exc:
                 res = {'error': str(getattr(exc, 'detail', exc))}
-            except ConnectorError as exc:         # the download failed, not the file: it stays new and is fetched at the next check
-                errors.append(f'{name}: {exc} It is tried again.')
+            except (ConnectorError, httpx.HTTPError) as exc:         # the download failed, not the file: it stays new and is fetched at the next check
+                errors.append(f'{name}: {exc if isinstance(exc, ConnectorError) else "no answer in time."} It is tried again.')
                 if isinstance(exc, RateLimited):
                     wait = exc.retry_after or 0
                     break

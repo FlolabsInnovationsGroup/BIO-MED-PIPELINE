@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 
+import httpx
 import pytest
 
 from backend.atlas.connectors import activity_label as lab
@@ -158,7 +159,7 @@ def test_an_edited_copy_a_long_clip_a_rejected_workout_and_no_workout():
 
 
 def test_the_day_is_the_day_where_the_workout_was():
-    # 02:10 UTC on the 21st is 21:10 on the 20th at UTC-5
+    # 03:00 UTC on the 21st is 22:00 on the 20th at UTC-5; the workout ran 20:00 to 20:30
     w = workout('a', '2026-12-21T01:00:00+00:00', local_date='2026-12-20', utc_offset_min=-300)
     got = rules.decide(video('2026-12-21T03:00:00+00:00', day='2026-12-21'), [w])
     assert (got['status'], got['by']) == ('pending', 'day')
@@ -232,6 +233,7 @@ def world(cli, monkeypatch):  # noqa: F811
         def connect(self, *apps):
             for a in apps:
                 connect(cli, self.drop, a)
+            self.share('performance')
 
         def share(self, *domains):
             for d in domains:
@@ -257,6 +259,9 @@ def world(cli, monkeypatch):  # noqa: F811
 
         def trials(self):
             return cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['trials']
+
+        def condition(self):
+            return next(t['condition'] for t in self.trials() if t['files'][0]['filename'].endswith('.mov'))
 
         def inbox(self):
             return [f for f in cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['files'] if f['filename'].endswith(('.mov', '.mp4'))]
@@ -436,9 +441,12 @@ def test_one_athlete_never_reaches_the_pairs_of_another(world):
     got = world.pairs()['IMG_9.mov']
     team = world.c.post('/api/v3/teams', json={'name': 'Other (SYNTHETIC)'}).json()['id']
     other = world.c.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Athlete'}).json()['id']      # the same name on purpose
+    link = world.c.post(f'/api/v3/connectors/athletes/{other}/instructions', json={'items': [{'pipeline_id': 'P03', 'module_id': 'gait', 'baselines': 2}], 'note': ''}).json()['link']
+    for d in ('biomedical', 'performance'):
+        world.c.post(f"{link[link.index('/drop/'):]}/wearables/share/set", data={'domain': d, 'allow': '1'}, follow_redirects=False)
     assert world.c.get(f'/api/v3/connectors/athletes/{other}/pairs').json()['videos'] == []
     assert world.c.post(f'/api/v3/connectors/athletes/{other}/pairs/{got["id"]}', json={'action': 'no_workout'}).status_code == 404
-    assert world.c.get(f'/api/v3/connectors/athletes/{other}/pairs/{got["id"]}/heart-rate').status_code in (403, 404)
+    assert world.c.get(f'/api/v3/connectors/athletes/{other}/pairs/{got["id"]}/heart-rate').status_code == 404
 
 
 def test_a_video_somebody_put_on_a_shelf_is_not_moved(world):
@@ -449,3 +457,116 @@ def test_a_video_somebody_put_on_a_shelf_is_not_moved(world):
     assert r.status_code == 201
     got = world.pairs()['mine.mov']
     assert got['status'] == 'matched' and got['part']['key'] == 'P03/gait', got
+
+
+# ---------------------------------------------------------------- found by the independent review, 2026-12-26
+def _watch_file(world, start, seconds=1560, bpm=lambda t: 100 + t // 30):
+    """The same run from a second source: a SYNTHETIC .tcx file, one sample per second."""
+    at = lambda s: (start + dt.timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%SZ')  # noqa: E731
+    pts = ''.join(f'<Trackpoint><Time>{at(s)}</Time><DistanceMeters>{3 * s}</DistanceMeters><HeartRateBpm><Value>{bpm(s)}</Value></HeartRateBpm></Trackpoint>' for s in range(seconds))
+    doc = (f'<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Running"><Id>{at(0)}</Id>'
+           f'<Lap StartTime="{at(0)}"><TotalTimeSeconds>{seconds}</TotalTimeSeconds><DistanceMeters>{3 * seconds}</DistanceMeters><Track>{pts}</Track></Lap></Activity></Activities></TrainingCenterDatabase>')
+    r = world.c.post(f'/api/v3/connectors/athletes/{world.aid}/exports', files={'upload': ('SYNTHETIC w.tcx', doc.encode())})
+    assert r.status_code == 201, r.text
+
+
+def test_nothing_of_a_workout_is_shown_before_the_athlete_shares_training_data(world):
+    start = world.run('i1')
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    pid = world.pairs()['IMG_1.mov']['id']
+    assert world.condition() == 'sprint'
+    world.c.post(f'{world.drop}/wearables/share/set', data={'domain': 'performance', 'allow': '0'}, follow_redirects=False)
+    r = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs')
+    got = r.json()['videos'][0]
+    assert (got['status'], got['workout'], got['options'], got['reasons']) == ('not_shared', None, [], []) and 'Trial 1' not in r.text
+    assert 'performance' in r.json()['not_shared'] and world.answer(pid, 'no_workout').status_code == 403 and world.condition() is None
+
+
+def test_heart_rate_of_a_second_source_is_read_at_the_same_moment(world):
+    """The file started 80 s after the watch and has more samples. At 600 s after the watch's start the truth is 100 + 600 // 30 = 120."""
+    start = world.run('i1')
+    _watch_file(world, start + dt.timedelta(seconds=80), bpm=lambda t: 100 + (t + 80) // 30, seconds=1540)
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=600), 20)
+    world.connect('intervals', 'dropbox')
+    world.share('biomedical')
+    clip = world.heart(world.pairs()['IMG_1.mov']['id']).json()['clip']
+    assert (clip['samples'], clip['low'], clip['high'], clip['mean']) == (21, 120, 120, 120.0)
+
+
+def test_a_corrected_match_moves_the_clip_to_the_right_part(world):
+    ride = world.run('i1', kind='Ride', title='x')
+    world.run('i2', hour=15, kind='WeightTraining', title='Training - Trial 1 - Lift - Squat')
+    world.clip('IMG_1.mov', ride + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()['IMG_1.mov']
+    assert got['part']['key'] == 'P03/cycling'
+    world.answer(got['id'], 'confirm', next(o['id'] for o in got['options'] if o['sport'] == 'strength'))
+    assert world.pairs()['IMG_1.mov']['part']['key'] == 'P03/lifting' and world.condition() == 'lift_squat'
+
+
+def test_a_rejected_workout_stays_rejected_when_a_second_source_brings_it(world):
+    start = world.run('i1')
+    _watch_file(world, start)
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    world.connect('dropbox')
+    got = world.pairs()['IMG_1.mov']
+    world.answer(got['id'], 'not_this', got['workout']['id'])
+    world.connect('intervals')
+    got = world.pairs()['IMG_1.mov']
+    assert got['status'] == 'unmatched' and got['options'] == []
+
+
+def test_heart_rate_is_fetched_once_it_may_be_and_once_it_is_ready(world, monkeypatch):
+    start = world.run('i1')
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    real = demo.intervals_streams
+    monkeypatch.setattr(demo, 'intervals_streams', lambda *a, **k: [])                        # not processed yet
+    allow = lambda v: world.c.post(f'{world.drop}/wearables/collect/set', data={'domain': 'biomedical', 'allow': v}, follow_redirects=False)  # noqa: E731
+    allow('0')
+    world.connect('intervals', 'dropbox')
+    world.share('biomedical')
+    monkeypatch.setattr(demo, 'intervals_streams', real)
+    world.check('intervals')
+    assert world.pairs()['IMG_1.mov']['heart_rate'] == 'none'                                 # the athlete does not let it be stored
+    allow('1')
+    world.check('intervals')
+    assert world.pairs()['IMG_1.mov']['heart_rate'] == 'ready'
+
+
+def test_no_answer_for_one_video_does_not_hold_up_the_others(world, monkeypatch):
+    world.clip('a.mov', None)
+    world.clip('b.mov', None)
+    real = Dropbox.download
+
+    def download(self, tokens, file_id, fh):
+        if 'a.mov' in file_id:
+            raise httpx.ReadTimeout('timed out')
+        return real(self, tokens, file_id, fh)
+    monkeypatch.setattr(Dropbox, 'download', download)
+    world.connect('dropbox')
+    assert [f['filename'] for f in world.inbox()] == ['SYNTHETIC b.mov']
+
+
+def test_a_pause_asked_for_heart_rate_is_kept(world, monkeypatch):
+    world.run('i1')
+    calls = []
+
+    def samples(self, *a):
+        calls.append(1)
+        raise RateLimited('Intervals.icu rate limit reached.', 3600)
+    monkeypatch.setattr(Intervals, 'samples', samples)
+    world.connect('intervals')
+    world.check('intervals')
+    assert len(calls) == 1
+
+
+def test_a_file_of_endless_small_boxes_is_given_up():
+    class Counted(io.BytesIO):
+        reads = 0
+
+        def read(self, *a):
+            self.reads += 1
+            return super().read(*a)
+    fh = Counted(b'\0\0\0\x08free' * 50_000)
+    assert video_time.facts(fh)['recorded_utc'] is None and fh.reads <= video_time.MAX_BOXES + 1

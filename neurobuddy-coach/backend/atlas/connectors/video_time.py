@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 EPOCH = dt.datetime(1904, 1, 1, tzinfo=dt.timezone.utc)
 FIRST = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
 MAX_MOOV = 64 * 1024 * 1024
+MAX_BOXES = 10_000                                           # a real file has a handful at the top level
 _APPLE = re.compile(rb'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})([+-]\d{2}):?(\d{2})')
 _NAME_DAY = re.compile(r'(?<!\d)(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)')
 
@@ -23,7 +24,9 @@ def _moov(fh) -> bytes:
     """The movie header box of an MP4 or MOV, or b'' when the file has none (WebM, a damaged file)."""
     fh.seek(0, 2)
     total, at = fh.tell(), 0
-    while at + 8 <= total:
+    for _ in range(MAX_BOXES):
+        if at + 8 > total:
+            break
         fh.seek(at)
         size, kind = struct.unpack('>I4s', fh.read(8))
         if size == 1:
