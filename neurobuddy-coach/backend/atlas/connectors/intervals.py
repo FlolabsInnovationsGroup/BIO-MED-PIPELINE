@@ -20,20 +20,29 @@ or wake time, which the P05 sleep form needs, and the Atlas computes HRV from a 
 Weight training activities -> P04 lifts (owner 2026-12-23): the weight and reps come from the description the athlete
 types, or from the sets Intervals.icu keeps itself since 18 Dec 2026 (Hevy link, field `strength`), see lift_text.py and
 lifts.py. The activity list is expected to carry `description` and `strength`; not yet seen on a real account.
+
+Pairing videos with workouts (owner 2026-12-26, pairing.py): workouts() gives every workout with its title and notes, and
+samples() its heart rate, speed and cadence over time from /activity/{id}/streams.json (named by Intervals.icu's developer in its
+API forum thread; not yet read from a real account). The positions of the route are not asked for.
 """
 from __future__ import annotations
 
 import datetime as dt
 import os
+from urllib.parse import quote
 
 from .. import nutrition_apps as na
 from .base import ConnectorError, Item, Provider, TokenSet
+from .recordings import Series
 from .sports import p11_sport
 from .timeutil import clock, from_iso_local, hhmm
 
 SCOPE = 'ACTIVITY:READ,WELLNESS:READ'
 LIFT_TYPE = 'WEIGHTTRAINING'
 LIFT_MAYBE = ('WORKOUT', 'CROSSFIT', 'HIGHINTENSITYINTERVALTRAINING', 'OTHER')     # only when a lift can be read in it
+# stream name -> (domain, standard metric, unit it is written in)
+STREAMS = {'heartrate': ('biomedical', 'heart_rate', 'bpm'), 'velocity_smooth': ('performance', 'speed', 'm/s'),
+           'cadence': ('performance', 'cadence', 'rpm')}
 EVENTS = ('ACTIVITY_UPLOADED', 'ACTIVITY_UPDATED', 'ACTIVITY_ANALYZED', 'WELLNESS_UPDATED')
 
 
@@ -43,6 +52,14 @@ def _base() -> str:
 
 def _num(v, lo, hi):
     return float(v) if isinstance(v, (int, float)) and lo <= v <= hi else None
+
+
+def _utc_iso(utc_text) -> str | None:
+    """start_date is UTC; None when the list does not carry it, so no time zone is assumed."""
+    try:
+        return from_iso_local(utc_text).replace(tzinfo=dt.timezone.utc).isoformat()
+    except (TypeError, ValueError):
+        return None
 
 
 def _offset_min(utc_text, local: dt.datetime) -> int | None:
@@ -99,6 +116,46 @@ class Intervals(Provider):
             rows = self._check(c.get(f'{_base()}/api/v1/athlete/0/activities', params={'oldest': start.isoformat(), 'newest': end.isoformat()},
                                      headers=self._auth(tokens)), 'weight training').json() or []
         return [s for s in map(self._lifts, rows) if s and start.isoformat() <= s['date'] <= end.isoformat()]
+
+    def workouts(self, tokens, start: dt.date, end: dt.date) -> list[dict]:
+        """Every workout, weight training too, with its title and notes: [{item, title, notes, elapsed_s}]. Not the Strava ones (terms)."""
+        with self.http() as c:
+            rows = self._check(c.get(f'{_base()}/api/v1/athlete/0/activities', params={'oldest': start.isoformat(), 'newest': end.isoformat()},
+                                     headers=self._auth(tokens)), 'workout titles').json() or []
+        out = []
+        for x in rows:
+            item = self._activity(x, any_sport=True)
+            if item and start.isoformat() <= item.date <= end.isoformat():
+                out.append({'item': item, 'title': str(x.get('name') or ''), 'notes': x['description'][:6000] if isinstance(x.get('description'), str) else '',
+                            'elapsed_s': _num(x.get('elapsed_time'), 1, 30 * 86400)})
+        return out
+
+    def samples(self, tokens, activity_id: str, domains, length_s: float) -> tuple[list, list[Series]]:
+        """-> (what Intervals.icu sent, the signals in it). `time` is seconds after the start; a pause is a jump in it."""
+        want = [k for k, (domain, _, _) in STREAMS.items() if domain in domains]
+        with self.http() as c:
+            r = c.get(f'{_base()}/api/v1/activity/{quote(activity_id, safe="")}/streams.json', params={'types': ','.join(['time', *want])}, headers=self._auth(tokens))
+        if r.status_code == 404:
+            return [], []
+        raw = self._check(r, 'heart rate').json() or []
+        got = {str(x.get('type')): x['data'] for x in raw if isinstance(x, dict) and isinstance(x.get('data'), list)} if isinstance(raw, list) else {}
+        t = got.get('time') or []
+        if not t:
+            return raw, []
+        # a clock that runs backwards, or past the end of the workout, would put the heart rate at the wrong moment
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in t) or t[0] < 0 or any(b <= a for a, b in zip(t, t[1:])) \
+                or (length_s and t[-1] > length_s + 120):
+            raise ConnectorError('the times of the samples do not fit the workout, so they were not used.')
+        out = []
+        for k in want:
+            if len(got.get(k) or []) != len(t):
+                continue
+            rows = [(round(a * 1000), float(v)) for a, v in zip(t, got[k]) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if k == 'heartrate':
+                rows = [x for x in rows if x[1] > 0]                      # 0 is how a lost strap is written, not a heart rate
+            if rows:
+                out.append(Series(STREAMS[k][1], k, STREAMS[k][2], [a for a, _ in rows], [v for _, v in rows], 'As Intervals.icu holds it, not the original file of the watch.'))
+        return raw, out
 
     @staticmethod
     def _lifts(x: dict) -> dict | None:
@@ -161,7 +218,7 @@ class Intervals(Provider):
         return [i for i in items if i and start.isoformat() <= i.date <= end.isoformat()]
 
     # ---- records
-    def _activity(self, x: dict) -> Item | None:
+    def _activity(self, x: dict, any_sport=False) -> Item | None:
         if str(x.get('source') or '').upper() == 'STRAVA':
             return None           # API terms: Strava-derived data is excluded (the record is a stub)
         sport = p11_sport(x.get('type'))
@@ -170,7 +227,7 @@ class Intervals(Provider):
             start = from_iso_local(x['start_date_local'])
         except (KeyError, ValueError, TypeError):
             return None
-        if not sport or not isinstance(secs, (int, float)) or secs <= 0:
+        if not (sport or any_sport) or not isinstance(secs, (int, float)) or secs <= 0:
             return None
         dist = _num(x.get('distance'), 1, 1_000_000)
         dev = str(x.get('device_name') or '').strip() or 'device not named'
@@ -181,7 +238,8 @@ class Intervals(Provider):
                    'icu_load': _num(x.get('icu_training_load'), 0.1, 2000),
                    'name': str(x.get('name') or x.get('type')),
                    'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu', 'source_sport': str(x.get('type') or ''),
-                   'utc_offset_min': _offset_min(x.get('start_date'), start), 'indoor': x.get('trainer') is True,
+                   'start_utc': _utc_iso(x.get('start_date')), 'utc_offset_min': _offset_min(x.get('start_date'), start),
+                   'indoor': x.get('trainer') is True,
                    'source': str(x.get('source') or '')}
         km = f'{dist / 1000:.2f} km · ' if dist else ''
         return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{summary["name"]} {km}{clock(secs)}', summary,

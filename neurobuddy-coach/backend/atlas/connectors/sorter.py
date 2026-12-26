@@ -244,6 +244,11 @@ def choose(parts: list[str], asked: dict, counts: dict) -> str:
     return (open_ or wanted or parts)[0]
 
 
-def role_for(key: str, asked: dict, counts: dict) -> str:
+def role_for(key: str, asked: dict, counts: dict, day: str | None = None) -> str:
+    """Baselines first, then the test. For a video (`day` given) days are counted, not clips: several clips of one workout are
+    one occasion, so a clip is never the test against clips of the same day."""
     need = (asked.get(key) or {}).get('baselines') or 2
+    if day is not None:
+        days = counts.get(key, {}).get('days', set())
+        return 'baseline' if day in days or len(days) < need else 'testing'
     return 'baseline' if counts.get(key, {}).get('baseline', 0) < need else 'testing'

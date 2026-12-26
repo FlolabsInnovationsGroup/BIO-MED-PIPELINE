@@ -50,11 +50,11 @@ from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
 from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, exports, face_lock, fhir, pin_lock,
-               lifts as lift_mod, mapping, mindmonitor, pages, sorter, vault)
+               lifts as lift_mod, mapping, mindmonitor, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
-from .base import ConnectorError, Item, RateLimited, TokenSet, suspended
+from .base import ConnectorError, FileRefused, Item, RateLimited, TokenSet, suspended
 from . import gateway, labfiles, wearables
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
@@ -701,6 +701,7 @@ def install(app, router, ctx):
         try:
             got = gw.take_file(aid, path, name, res, via)
             gw.run_end(run, 'partial' if got.get('quarantined') else 'ok', got)
+            look_at_pairs(aid)
         except Exception as exc:  # noqa: BLE001
             gw.run_end(run, 'failed', error=f'{type(exc).__name__}: {exc}')
             print(f'[atlas connectors] keeping an original: {type(exc).__name__}: {exc}', flush=True)
@@ -1559,8 +1560,10 @@ def install(app, router, ctx):
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}, 'iid': iid}
 
     # ---- the box for any file (owner 2026-12-10): sorter.py says what it is; it goes on the right shelf by itself
-    def shelf_counts(aid):
+    def shelf_counts(aid, leave_out=None):
         with database() as db:
+            days = db.execute("SELECT DISTINCT pipeline_id, module_id, trial_date FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL "
+                              "AND trial_date IS NOT NULL AND COALESCE(role, 'baseline')<>'testing' AND id IS NOT ?", (aid, leave_out)).fetchall()
             rows = db.execute("SELECT pipeline_id, module_id, role, COUNT(DISTINCT COALESCE(trial_id, id)) n, "
                               "SUM(CASE WHEN imported_at IS NULL THEN 1 ELSE 0 END) waiting FROM athlete_inbox "
                               "WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL GROUP BY pipeline_id, module_id, role", (aid,)).fetchall()
@@ -1569,6 +1572,8 @@ def install(app, router, ctx):
         for x in rows:
             c = counts.setdefault(f"{x['pipeline_id']}/{x['module_id']}", {})
             c[x['role'] or 'baseline'] = x['n'] if x['role'] != 'testing' else x['waiting']
+        for x in days:
+            counts.setdefault(f"{x['pipeline_id']}/{x['module_id']}", {}).setdefault('days', set()).add(x['trial_date'])
         asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
         return counts, asked
 
@@ -1634,8 +1639,13 @@ def install(app, router, ctx):
         aid = r['athlete_id']
         counts, asked = shelf_counts(aid)
         key = sorter.choose(parts, asked, counts)
-        role = sorter.role_for(key, asked, counts)
-        date = c['date'] or dt.date.today().isoformat()
+        film = athlete_folder.is_video(name)
+        if film:                                  # the day where the athlete was, not the UTC day (video_time.py)
+            fh.seek(0)
+            c['date'] = video_time.filmed_day(name, video_time.facts(fh), r['tz'])[0]
+        date = c['date'] or (video_time.local_day(utc().isoformat(), None, r['tz']) if film else dt.date.today().isoformat())
+        role = sorter.role_for(key, asked, counts, date if film else None)
+        fh.seek(0)
         part = fits(key, name)
         if mm and source:
             source = f'{source} (Muse)'
@@ -1783,6 +1793,8 @@ def install(app, router, ctx):
                         db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
         finally:
             await form.close()
+        if any(x.get('ok') and athlete_folder.is_video(x['filename']) for x in results):
+            await run_in_threadpool(look_at_pairs, r['athlete_id'])
         code = 201 if any(x.get('ok') for x in results) else 422
         back = 'form' if str(form.get('back') or '') == 'form' else ''
         return HTMLResponse(drop_page.received(token, results, back), status_code=code, headers=PAGE_HEADERS)
@@ -1814,7 +1826,7 @@ def install(app, router, ctx):
             return page(drop_page.received(token, [{'filename': row['filename'] if row else 'file', 'error':
                         'This file cannot be moved there (your coach may have imported it already).'}]), 409)
         counts, asked = shelf_counts(aid)
-        role = sorter.role_for(to, asked, counts)
+        role = sorter.role_for(to, asked, counts, row['trial_date'] if athlete_folder.is_video(row['filename']) else None)
         with LOCK, database() as db:
             db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=?', (part['pipeline_id'], part['module_id'], role, iid))
         return RedirectResponse(f"/drop/{token}#{part['pipeline_id']}-{part['module_id']}", status_code=303)
@@ -2891,6 +2903,19 @@ def install(app, router, ctx):
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
                 errors.append(f'{p.name} lifts: {type(exc).__name__}')
+        if hasattr(p, 'workouts'):                 # titles, notes and samples, for the videos of these workouts (pairing.py)
+            try:
+                pairs.take_workouts(aid, p, a['id'], p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date()))
+                pairs.refresh(aid)                 # first: which days have a video
+                n_samples, problems = pairs.fetch_samples(aid, p, t)
+                errors += problems
+                if n_samples:
+                    counts['heart_rate'] = n_samples
+                    pairs.refresh(aid)             # what the watch recorded can stop an automatic match
+            except ConnectorError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - one odd workout must not stop the sync
+                errors.append(f'{p.name} titles: {type(exc).__name__}')
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
         with LOCK, database() as db:
             for i in new:
@@ -2947,7 +2972,7 @@ def install(app, router, ctx):
         """A file app (Dropbox): each new file in the athlete's Atlas folder goes through the any-file sorter, like a file
         the athlete drops on their page. Sent once per version (file id + content hash)."""
         key = f'{a["athlete_id"]}:{p.id}'
-        errors, sent = [], 0
+        errors, sent, wait = [], 0, None
         with database() as db:
             link = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
                               (a['athlete_id'],)).fetchone()
@@ -2957,7 +2982,7 @@ def install(app, router, ctx):
             if not link:
                 errors.append('The athlete has no Atlas link: files wait in Dropbox until the coach makes one.')
         except ConnectorError as exc:
-            files, errors = [], [str(exc)]
+            files, errors, wait = [], [str(exc)], getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
         for f in files:
             fid = f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}'
             if fid in seen:
@@ -2969,8 +2994,14 @@ def install(app, router, ctx):
                     p.download(t, str(f.get('id')), fh)
                     fh.seek(0)
                     res = auto_file(dict(link), _Upload(fh), name, p.name)
-            except (ConnectorError, HTTPException) as exc:
+            except (FileRefused, HTTPException) as exc:
                 res = {'error': str(getattr(exc, 'detail', exc))}
+            except ConnectorError as exc:         # the download failed, not the file: it stays new and is fetched at the next check
+                errors.append(f'{name}: {exc} It is tried again.')
+                if isinstance(exc, RateLimited):
+                    wait = exc.retry_after or 0
+                    break
+                continue
             if res.get('ok'):
                 sent += 1
             elif res.get('error'):
@@ -2982,7 +3013,8 @@ def install(app, router, ctx):
         with LOCK, database() as db:
             db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                        (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
-        return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors}
+        look_at_pairs(a['athlete_id'])
+        return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors, 'retry_after': wait}
 
     BLOOD_SHELVES = ('P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood')
 
@@ -3146,7 +3178,7 @@ def install(app, router, ctx):
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
         return {'new': sent, 'counts': {'nutrition': sent} if sent else {}, 'errors': errors, 'notes': notes}
 
-    def kick(acc_id):
+    def kick(acc_id, why='webhook'):
         """A webhook said there is something new: check this account once, a few seconds later (bursts collapse)."""
         with sync_guard:
             if acc_id in pending:
@@ -3156,8 +3188,54 @@ def install(app, router, ctx):
         def run():
             with sync_guard:
                 pending.discard(acc_id)
-            sync_account(acc_id, 'webhook')
+            sync_account(acc_id, why)
         background(run, delay=0 if INLINE else KICK_S, name='atlas-connector-webhook')
+
+    # ---- videos and their workouts (owner 2026-12-26), pairing.py
+    def video_role(aid, key, day, iid):
+        counts, asked = shelf_counts(aid, leave_out=iid)
+        return sorter.role_for(key, asked, counts, day)
+
+    def drop_tz(aid):
+        with database() as db:
+            row = db.execute('SELECT tz FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC', (aid,)).fetchone()
+        return row['tz'] if row else None
+
+    def video_cadence(sha):
+        """Steps per minute the running analysis measured in this video, from its own report."""
+        with database() as db:
+            rows = [r['id'] for r in db.execute(
+                "SELECT r.id FROM atlas_reports r JOIN atlas_files f ON f.shelf_id=json_extract(r.inputs, '$.test_shelf_id') "
+                "WHERE f.sha256=? AND r.pipeline_id='P03' AND r.module_id='gait' ORDER BY r.created_at DESC LIMIT 3", (sha,))]
+        for rid in rows:
+            try:
+                doc = json.loads((ctx.report_dir(rid) / 'evidence.json').read_text(encoding='utf-8'))
+                got = [s['values'].get('gait.cadence_spm.pose2d') for s in doc['sessions']]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if len(got) == 1 and got[0]:
+                return float(got[0])
+        return None
+
+    pairs = pairing.Pairing(ctx, gw, inbox_dir=inbox_dir, role_for=video_role, tz_of=drop_tz, video_cadence=video_cadence)
+
+    def fetch_missing(aid):
+        """A video of a day whose workout has no samples here yet: check that connected app now."""
+        with database() as db:
+            acc = [dict(x) for x in db.execute("SELECT id, provider FROM connector_accounts WHERE athlete_id=? AND status='connected'", (aid,))]
+        for x in acc:
+            if pairs.missing_samples(aid, x['provider']):
+                kick(x['id'], 'heart rate for a video')
+
+    def look_at_pairs(aid):
+        """After new files or recordings. A problem here never loses a file."""
+        try:
+            pairs.refresh(aid)
+            fetch_missing(aid)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[atlas connectors] pairing videos: {type(exc).__name__}: {exc}', flush=True)
+
+    pairing.install(router, ctx, pairs, fetch_missing)
 
     def poller():
         time.sleep(90)

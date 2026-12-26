@@ -15,7 +15,7 @@ import hashlib
 import hmac
 import json
 
-from .base import ConnectorError, Provider, TokenSet, utc_now
+from .base import ConnectorError, FileRefused, Provider, TokenSet, utc_now
 
 AUTH = 'https://www.dropbox.com/oauth2/authorize'
 API = 'https://api.dropboxapi.com'
@@ -109,6 +109,6 @@ class Dropbox(Provider):
                 for chunk in r.iter_bytes(8 * 1024 * 1024):
                     size += len(chunk)
                     if size > MAX_FILE:
-                        raise ConnectorError('A file in the Atlas folder is larger than 2 GB; it was skipped.')
+                        raise FileRefused('A file in the Atlas folder is larger than 2 GB; it was skipped.')
                     fh.write(chunk)
         return size
