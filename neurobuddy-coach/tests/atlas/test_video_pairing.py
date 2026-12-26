@@ -1,0 +1,572 @@
+"""Exercise videos from Dropbox paired with watch workouts (owner 2026-12-26). All data SYNTHETIC: made-up workouts, sample values
+that can be checked by hand, and video headers without a picture."""
+import datetime as dt
+import io
+import json
+
+import httpx
+import pytest
+
+from backend.atlas.connectors import activity_label as lab
+from backend.atlas.connectors import demo, pairing, video_time
+from backend.atlas.connectors import pairing_rules as rules
+from backend.atlas.connectors.base import ConnectorError, FileRefused, RateLimited
+from backend.atlas.connectors.dropbox import Dropbox
+from backend.atlas.connectors.intervals import Intervals
+from test_connector_autosync import _demo_env, connect, db  # noqa: F401
+from test_atlas_api import cli  # noqa: F401
+
+UTC = dt.timezone.utc
+CONSENT = ('biomedical', 'performance')
+
+
+# ---------------------------------------------------------------- the label
+@pytest.mark.parametrize('text, want', [
+    ('Training - Trial 1 - Sprint', ('training', 1, 'sprint')),
+    ('competition – trial #2 – ENDURANCE', ('competition', 2, 'endurance')),
+    ('Training-Trial 3-Lift', ('training', 3, 'lift')),
+    ('Training, trial 12, sprints', ('training', 12, 'sprint')),
+    ('  Training  |  Trial No. 4 | Strength ', ('training', 4, 'lift')),
+    ('Training Trial 5 Endurance', ('training', 5, 'endurance')),
+])
+def test_label_read_as_written(text, want):
+    got = lab.read(text)
+    assert got['status'] == 'complete' and lab.key(got) == want
+
+
+def test_label_with_sport_or_exercise():
+    got = lab.read('Training - Trial 1 - Running - Sprint')
+    assert (lab.key(got), got['sport'], got['exercise']) == (('training', 1, 'sprint'), 'running', None)
+    got = lab.read('Training - Trial 3 - Strength - Squat')
+    assert (lab.key(got), got['exercise']) == (('training', 3, 'lift'), 'Squat')
+    assert lab.text(got) == 'Training - Trial 3 - Lift'
+
+
+def test_label_on_the_first_line_of_the_notes_with_lifts_below():
+    got = lab.read('Morning lift', 'Training - Trial 1 - Lift\nSquat 100 kg x 5\nBlood work: 2026-12-20')
+    assert got['status'] == 'complete' and lab.key(got) == ('training', 1, 'lift')
+
+
+def test_labels_that_are_not_complete_or_not_labels():
+    assert lab.read('Morning run', 'felt good') is None and lab.read(None, None) is None
+    assert lab.read('Training in the park') is None                    # a title, not a label
+    got = lab.read('Training - Sprint')
+    assert got['status'] == 'incomplete' and got['missing'] == ['trial']
+    assert lab.read('Training - Trial 1')['missing'] == ['category']
+    assert lab.read('Training - Trial 0 - Sprint')['missing'] == ['trial']
+    got = lab.read('Training - Trial 1 - Sprint', 'Training - Trial 2 - Sprint')
+    assert got['status'] == 'several' and len(got['lines']) == 2 and not lab.complete(got)
+    assert lab.read('Training - Trial 1 - Sprint', 'training - trial 1 - sprint')['status'] == 'complete'
+
+
+def test_label_and_sport_from_a_file_name():
+    assert lab.key(lab.from_file_name('Training_-_Trial_2_-_Sprint (1).mp4')) == ('training', 2, 'sprint')
+    assert lab.key(lab.from_file_name('SYNTHETIC Training - Trial 1 - Lift 2026-12-26.mov')) == ('training', 1, 'lift')
+    assert lab.from_file_name('IMG_1234.MOV') is None
+    assert lab.shown_sport('back squat 100kg.mp4') == 'strength' and lab.shown_sport('IMG_1.mov') is None
+    assert lab.shown_sport('run then squat.mp4') is None and lab.shown_sport('Training - Trial 1 - Sprint.mp4') is None
+
+
+# ---------------------------------------------------------------- the time in the file
+def test_video_time_known_answers():
+    at = dt.datetime(2026, 12, 20, 2, 30, tzinfo=UTC)
+    f = video_time.facts(io.BytesIO(demo.timed_mp4(at, 12.5)))
+    assert f == {'recorded_utc': at.isoformat(), 'stamp': 'unknown', 'offset_min': None, 'duration_s': 12.5}
+    # 02:30 UTC is still the evening before in New York
+    assert video_time.filmed_day('a.mp4', f, 'America/New_York') == ('2026-12-19', 'video')
+    assert video_time.filmed_day('a.mp4', f, 'UTC') == ('2026-12-20', 'video')
+    f = video_time.facts(io.BytesIO(demo.timed_mp4(at, 8, '-0530')))
+    assert (f['stamp'], f['offset_min'], f['recorded_utc']) == ('start', -330, at.isoformat())
+    assert video_time.filmed_day('a.mov', f, 'UTC') == ('2026-12-19', 'video')          # the phone's own zone wins
+    f = video_time.facts(io.BytesIO(demo.timed_mp4(None, 8)))
+    assert f['recorded_utc'] is None and video_time.filmed_day('VID_20261220_143000.mp4', f, None) == ('2026-12-20', 'name')
+    assert video_time.filmed_day('IMG_1.mp4', f, None) == (None, None)
+
+
+@pytest.mark.parametrize('data', [b'', b'\x00' * 7, b'\x00\x00\x00\x08moov', b'\xff' * 300, b'\x00\x00\x00\x10moovmvhd\x00\x00\x00\x00', b'\x1aE\xdf\xa3 webm'])
+def test_video_time_of_a_damaged_file(data):
+    assert video_time.facts(io.BytesIO(data))['recorded_utc'] is None
+
+
+# ---------------------------------------------------------------- the rules
+def workout(i, start='2026-12-20T07:00:00+00:00', minutes=30, **k):
+    return {'id': i, 'start_utc': start, 'length_s': minutes * 60, 'local_date': start[:10], 'utc_offset_min': 0, 'sport': 'running', 'label': None} | k
+
+
+def video(at='2026-12-20T07:10:00+00:00', seconds=10, **k):
+    return {'recorded_utc': at, 'stamp': 'start', 'duration_s': seconds, 'day': (at or '2026-12-20')[:10], 'day_from': 'video',
+            'uploaded_utc': '2026-12-23T09:00:00+00:00', 'label': None, 'shows': None, 'rejected': []} | k
+
+
+L1, L2 = lab.read('Training - Trial 1 - Sprint'), lab.read('Training - Trial 2 - Sprint')
+
+
+def test_filmed_inside_one_workout_is_matched_even_when_uploaded_days_later():
+    got = rules.decide(video(), [workout('a'), workout('b', '2026-12-20T17:00:00+00:00'), workout('c', '2026-12-22T07:00:00+00:00')])
+    assert (got['status'], got['workout'], got['by']) == ('matched', 'a', 'clock')
+
+
+def test_edges_of_a_workout():
+    a = [workout('a')]                                                  # 07:00:00 to 07:30:00, 60 s of slack
+    assert rules.decide(video('2026-12-20T06:59:05+00:00'), a)['status'] == 'matched'
+    assert rules.decide(video('2026-12-20T07:30:45+00:00'), a)['status'] == 'matched'
+    assert rules.decide(video('2026-12-20T07:31:30+00:00'), a)['by'] == 'day'
+    # a phone whose time may be the end of the clip: 07:00:30 minus 120 s is before the workout, so a person decides
+    got = rules.decide(video('2026-12-20T07:00:30+00:00', 120, stamp='unknown'), a)
+    assert (got['status'], got['workout'], got['by']) == ('pending', 'a', 'clock')
+    assert rules.window_ms(video('2026-12-20T07:10:00+00:00', 20, stamp='unknown'), a[0]) == (580_000, 620_000)
+    assert rules.window_ms(video('2026-12-20T07:10:00+00:00', 20), a[0]) == (600_000, 620_000)
+
+
+def test_doubts_stop_an_automatic_match():
+    for w, v in ((workout('a', label=L1), video(label=L2)), (workout('a'), video(shows='strength')), (workout('a', movement='still'), video()),
+                 (workout('a', label=lab.read('Training - Trial 1 - Lift')), video()),
+                 (workout('a', label=lab.read('Training - Trial 1 - Sprint', 'Training - Trial 2 - Sprint')), video())):
+        got = rules.decide(v, [w])
+        assert (got['status'], got['workout']) == ('pending', 'a') and len(got['reasons']) == 2
+    assert rules.decide(video(label=L1), [workout('a', label=L1, movement='moving')])['status'] == 'matched'
+
+
+def test_two_recordings_at_once():
+    both = [workout('a', label=L1), workout('b', label=L2)]
+    got = rules.decide(video(), both)
+    assert got['status'] == 'ambiguous' and got['workout'] is None and got['options'] == ['a', 'b']
+    assert rules.decide(video(label=L2), both)['workout'] == 'b'
+
+
+def test_without_a_time_the_day_only_suggests_and_the_label_decides():
+    none = {'at': None, 'day_from': 'name'}
+    a, b = workout('a', label=L1), workout('b', '2026-12-20T17:00:00+00:00', label=L2)
+    assert rules.decide(video(**none), [a])['status'] == 'pending'
+    assert rules.decide(video(**none), [a, b])['status'] == 'ambiguous'
+    got = rules.decide(video(**none, label=L2), [a, b])
+    assert (got['status'], got['workout'], got['by']) == ('matched', 'b', 'label')
+    # the upload day alone never matches by itself, also not with the right label
+    up = {'at': None, 'day_from': 'upload', 'uploaded_utc': '2026-12-20T20:00:00+00:00'}
+    assert rules.decide(video(**up, label=L2), [a, b])['status'] == 'pending'
+    assert rules.decide(video(**up), [a])['by'] == 'upload_day'
+    # uploaded at 12:00: the workout of 17:00 had not begun
+    assert rules.decide(video(**{**up, 'uploaded_utc': '2026-12-20T12:00:00+00:00'}), [a, b])['options'] == ['a']
+
+
+def test_an_edited_copy_a_long_clip_a_rejected_workout_and_no_workout():
+    got = rules.decide(video('2026-12-20T09:00:00+00:00', label=L1), [workout('a', label=L1)])
+    assert got['status'] == 'pending' and 'outside every workout' in got['reasons'][0]
+    assert rules.decide(video(seconds=3600), [workout('a')])['status'] == 'unmatched'
+    assert rules.decide(video(rejected=['a']), [workout('a')])['status'] == 'unmatched'
+    got = rules.decide(video(), [])
+    assert (got['status'], got['workout'], got['options']) == ('unmatched', None, [])
+
+
+def test_the_day_is_the_day_where_the_workout_was():
+    # 03:00 UTC on the 21st is 22:00 on the 20th at UTC-5; the workout ran 20:00 to 20:30
+    w = workout('a', '2026-12-21T01:00:00+00:00', local_date='2026-12-20', utc_offset_min=-300)
+    got = rules.decide(video('2026-12-21T03:00:00+00:00', day='2026-12-21'), [w])
+    assert (got['status'], got['by']) == ('pending', 'day')
+
+
+def test_movement_and_step_rhythm():
+    assert rules.movement([0.0, 3.1], []) == 'moving' and rules.movement([0.1, 0.0, 0.2], [0, 0]) == 'still'
+    assert rules.movement([0.1, 0.0, 0.2], [80]) == 'no_data' and rules.movement([], []) == 'no_data' and rules.movement([], [80]) == 'moving'
+    assert pairing.steps_per_min([84, 86, 0]) == 170 and pairing.steps_per_min([168, 172]) == 170
+    assert pairing.steps_per_min([117]) is None and pairing.steps_per_min([0]) is None
+    assert [pairing.sport_of(x) for x in ('Run', 'WeightTraining', 'training strength_training', 'running track', 'Yoga', None)] == [
+        'running', 'strength', 'strength', 'running', None, None]
+
+
+# ---------------------------------------------------------------- samples from Intervals.icu
+def _samples(monkeypatch, body, domains=CONSENT, length=100, status=200):
+    import httpx
+    from backend.atlas.connectors.base import TokenSet
+    p, asked = Intervals(), []
+
+    def answer(request):
+        asked.append(request)
+        return httpx.Response(status, json=body)
+    monkeypatch.setattr(p, 'http', lambda: httpx.Client(transport=httpx.MockTransport(answer)))
+    return p.samples(TokenSet('t', None, None, 'i1', ''), 'i5', domains, length), asked[0]
+
+
+def test_samples_keep_pauses_drop_gaps_and_ask_only_for_what_is_allowed(monkeypatch):
+    body = [{'type': 'time', 'data': [0, 1, 60, 61]}, {'type': 'heartrate', 'data': [100, None, 0, 130]}, {'type': 'velocity_smooth', 'data': [0, 1.5, 2, 2.5]}]
+    (raw, got), request = _samples(monkeypatch, body)
+    hr = next(s for s in got if s.metric == 'heart_rate')
+    assert (hr.t_ms, hr.values, raw) == ([0, 61000], [100, 130], body)
+    assert request.url.params['types'] == 'time,heartrate,velocity_smooth,cadence' and 'latlng' not in str(request.url)
+    (_, got), request = _samples(monkeypatch, body, ('performance',))
+    assert [s.metric for s in got] == ['speed'] and 'heartrate' not in request.url.params['types']
+    assert _samples(monkeypatch, [], status=404)[0] == ([], [])
+
+
+@pytest.mark.parametrize('t', [[0, 2, 1], [0, 0, 1], [-5, 0, 1], [0, 1, 500], [0, None, 2]])
+def test_samples_with_impossible_times_are_refused(monkeypatch, t):
+    with pytest.raises(ConnectorError, match='do not fit'):
+        _samples(monkeypatch, [{'type': 'time', 'data': t}, {'type': 'heartrate', 'data': [100, 101, 102]}])
+
+
+# ---------------------------------------------------------------- the whole route
+@pytest.fixture()
+def world(cli, monkeypatch):  # noqa: F811
+    """An athlete, and lists of SYNTHETIC workouts and Dropbox clips the tests fill in."""
+    team = cli.post('/api/v3/teams', json={'name': 'Pairing (SYNTHETIC)'}).json()['id']
+    aid = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Athlete'}).json()['id']
+    link = cli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json={'items': [{'pipeline_id': 'P03', 'module_id': 'gait', 'baselines': 2}], 'note': ''}).json()['link']
+    rows, clips = [], []
+    monkeypatch.setattr(demo, 'intervals_activities', lambda today=None: list(rows))
+    monkeypatch.setattr(demo, 'intervals_lifts', lambda today=None: [])
+    monkeypatch.setattr(demo, 'dropbox_files', lambda today=None: list(clips))
+
+    class W:
+        c, drop, day = cli, link[link.index('/drop/'):], dt.date.today() - dt.timedelta(days=3)
+
+        def run(self, i, hour=12, title='Training - Trial 1 - Sprint', kind='Run', days=0, **k):
+            """Local time is 5 hours behind UTC."""
+            local = dt.datetime.combine(self.day + dt.timedelta(days=days), dt.time(hour))
+            rows.append({'id': i, 'start_date_local': local.isoformat(), 'start_date': (local + dt.timedelta(hours=5)).isoformat() + 'Z', 'type': kind, 'name': title,
+                         'moving_time': 1500, 'elapsed_time': 1560, 'average_heartrate': 125, 'source': 'GARMIN_CONNECT', 'device_name': 'SYNTHETIC Garmin', 'synthetic': True} | k)
+            return local.replace(tzinfo=UTC) + dt.timedelta(hours=5)
+
+        def clip(self, name, when, seconds=10, apple='-0500'):
+            clips.append({'.tag': 'file', 'id': f'id:{name}', 'name': f'SYNTHETIC {name}', 'content_hash': name, 'client_modified': '2026-01-01T00:00:00Z',
+                          '_bytes': demo.timed_mp4(when, seconds, apple if when else None, name)})
+
+        def connect(self, *apps):
+            for a in apps:
+                connect(cli, self.drop, a)
+            self.share('performance')
+
+        def share(self, *domains):
+            for d in domains:
+                assert cli.post(f'{self.drop}/wearables/share/set', data={'domain': d, 'allow': '1'}, follow_redirects=False).status_code == 303
+
+        def check(self, *apps):
+            with db() as con:                                              # as if the last check was a while ago
+                con.execute("UPDATE connector_accounts SET last_sync_at=datetime('now', '-1 hour') || '+00:00'")
+                con.commit()
+            for a in apps:
+                cli.post(f'{self.drop}/apps/{a}/sync', follow_redirects=False)
+
+        def pairs(self):
+            r = cli.get(f'/api/v3/connectors/athletes/{aid}/pairs')
+            assert r.status_code == 200, r.text
+            return {v['filename'].removeprefix('SYNTHETIC '): v for v in r.json()['videos']}
+
+        def answer(self, pid, action, session=None):
+            return cli.post(f'/api/v3/connectors/athletes/{aid}/pairs/{pid}', json={'action': action, 'session_id': session})
+
+        def heart(self, pid):
+            return cli.get(f'/api/v3/connectors/athletes/{aid}/pairs/{pid}/heart-rate')
+
+        def trials(self):
+            return cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['trials']
+
+        def condition(self):
+            return next(t['condition'] for t in self.trials() if t['files'][0]['filename'].endswith('.mov'))
+
+        def inbox(self):
+            return [f for f in cli.get(f'/api/v3/connectors/athletes/{aid}/inbox').json()['files'] if f['filename'].endswith(('.mov', '.mp4'))]
+    W.aid, W.rows, W.clips = aid, rows, clips
+    return W()
+
+
+@pytest.mark.parametrize('order', [('intervals', 'dropbox'), ('dropbox', 'intervals')])
+def test_garmin_workout_and_dropbox_video_in_any_order(world, order):
+    start = world.run('i1')
+    world.run('i2', hour=18, title='Training - Trial 2 - Sprint')
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=600), 30)
+    world.connect(*order)
+    got = world.pairs()['IMG_1.mov']
+    assert got['status'] == 'matched' and got['by'] == 'clock' and got['workout']['label'] == 'Training - Trial 1 - Sprint'
+    # a sprint video goes to the running part, where the digital twin reads it, on the day the athlete lived
+    assert got['part']['key'] == 'P03/gait' and world.inbox()[0]['trial_date'] == world.day.isoformat()
+    # the coach sees a heart rate only after the athlete shares it
+    assert got['heart_rate'] == 'not_shared' and world.heart(got['id']).status_code == 403
+    world.share('biomedical')
+    h = world.heart(got['id']).json()
+    # SYNTHETIC heart rate is 100 + t // 30: from 600 s to 630 s (both ends) that is 30 x 120 and one 121
+    assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': True, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
+    assert h['workout'] == {'samples': 1500, 'mean': 124.5, 'low': 100, 'high': 149}
+
+
+def test_the_label_names_the_condition_the_clip_is_stored_under(world):
+    trial = lambda n: next(t for t in world.trials() if t['files'][0]['filename'].endswith(n))  # noqa: E731
+    start = world.run('i1')
+    world.run('i2', hour=15, title='Evening', kind='WeightTraining', description='Training - Trial 1 - Lift - Back squat')
+    world.run('i3', hour=18, title='Morning run')
+    for n, h in (('a.mov', 0), ('b.mov', 3), ('c.mov', 6)):
+        world.clip(n, start + dt.timedelta(hours=h, seconds=60))
+    world.connect('intervals', 'dropbox')
+    assert [trial(n)['condition'] for n in ('a.mov', 'b.mov', 'c.mov')] == ['sprint', 'lift_back_squat', None]
+    world.answer(world.pairs()['a.mov']['id'], 'no_workout')
+    assert trial('a.mov')['condition'] is None
+
+
+def test_only_workouts_with_a_label_or_a_video_have_their_samples_fetched(world):
+    world.run('i1')
+    world.run('i2', hour=8, title='Morning run', days=-4)
+    world.connect('intervals')
+    with db() as con:
+        assert dict(con.execute('SELECT title, samples FROM connector_workouts').fetchall()) == {'Training - Trial 1 - Sprint': 'stored', 'Morning run': 'waiting'}
+    world.clip('IMG_2.mov', dt.datetime.combine(world.day - dt.timedelta(days=4), dt.time(13, 5), UTC))
+    world.connect('dropbox')                                               # the video asks for that workout's samples at once
+    with db() as con:
+        assert {r[0] for r in con.execute('SELECT samples FROM connector_workouts')} == {'stored'}
+    assert world.pairs()['IMG_2.mov']['workout']['title'] == 'Morning run'
+
+
+def test_weight_training_is_paired_and_goes_to_the_lifting_part(world):
+    start = world.run('i1', title='Lift', kind='WeightTraining', description='Training - Trial 1 - Lift\nSquat 100 kg x 5')
+    world.clip('IMG_3.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()['IMG_3.mov']
+    assert (got['status'], got['part']['key'], got['workout']['label']) == ('matched', 'P03/lifting', 'Training - Trial 1 - Lift')
+    # it is not offered as a race or timed session
+    shown = [e for e in world.c.get(f'/api/v3/connectors/athletes/{world.aid}/incoming').json()['incoming']]
+    assert not any(e['counts'].get('activity') for e in shown)
+
+
+def test_a_person_decides_and_the_choice_stays(world):
+    world.run('i1', hour=8)
+    world.run('i2', hour=12, title='Training - Trial 2 - Sprint')
+    day = world.day.isoformat()
+    world.clip(f'{day} a.mp4', None)
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()[f'{day} a.mp4']
+    assert got['status'] == 'ambiguous' and got['workout'] is None and len(got['options']) == 2
+    pick = next(o for o in got['options'] if o['label'].startswith('Training - Trial 2'))
+    assert world.answer(got['id'], 'confirm', 'nobody').status_code == 422
+    assert world.answer(got['id'], 'confirm', pick['id']).status_code == 200
+    world.run('i3', hour=15, title='Training - Trial 3 - Sprint')
+    world.check('intervals')
+    got = world.pairs()[f'{day} a.mp4']
+    assert (got['status'], got['workout']['id'], got['decided_by']) == ('confirmed', pick['id'], 'coach')
+    world.share('biomedical')
+    h = world.heart(got['id']).json()                                       # only the day is known: no second of the workout is claimed
+    assert h['clip'] is None and 'does not say when' in h['why'] and h['workout']['samples'] == 1500
+    assert world.answer(got['id'], 'no_workout').status_code == 200
+    got = world.pairs()[f'{day} a.mp4']
+    assert got['status'] == 'rejected' and got['workout'] is None and world.heart(got['id']).status_code == 404
+    world.answer(got['id'], 'reopen')
+    assert world.pairs()[f'{day} a.mp4']['status'] in ('ambiguous', 'pending')
+
+
+def test_not_this_workout_is_not_offered_again(world):
+    start = world.run('i1')
+    world.clip('IMG_4.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()['IMG_4.mov']
+    world.answer(got['id'], 'not_this', got['workout']['id'])
+    got = world.pairs()['IMG_4.mov']
+    assert got['status'] == 'unmatched' and got['options'] == []
+
+
+def test_a_corrected_title_changes_the_label(world):
+    start = world.run('i1', title='Lunch run')
+    world.clip('IMG_5.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    assert world.pairs()['IMG_5.mov']['workout']['label'] is None
+    world.rows[0]['name'] = 'Competition - Trial 1 - Endurance'
+    world.check('intervals')
+    got = world.pairs()['IMG_5.mov']
+    assert got['status'] == 'matched' and got['workout']['label'] == 'Competition - Trial 1 - Endurance'
+
+
+def test_clips_of_one_workout_are_never_baseline_and_test(world):
+    start = world.run('i1')
+    for k in range(4):
+        world.clip(f'IMG_1{k}.mov', start + dt.timedelta(seconds=60 * (k + 1)))
+    world.connect('intervals', 'dropbox')
+    assert [f['role'] for f in world.inbox()] == ['baseline'] * 4
+    for n, role in ((1, 'baseline'), (2, 'testing')):
+        start = world.run(f'j{n}', days=n)
+        world.clip(f'IMG_2{n}.mov', start + dt.timedelta(seconds=60))
+        world.check('intervals', 'dropbox')
+        assert next(f for f in world.inbox() if f['filename'].endswith(f'IMG_2{n}.mov'))['role'] == role
+
+
+def test_a_failed_download_is_tried_again_and_a_refused_file_is_not(world, monkeypatch):
+    start = world.run('i1')
+    world.clip('IMG_6.mov', start + dt.timedelta(seconds=60))
+    world.clip('IMG_7.mov', start + dt.timedelta(seconds=90))
+    real, calls = Dropbox.download, []
+
+    def download(self, tokens, file_id, fh):
+        calls.append(file_id)
+        if 'IMG_7' in file_id:
+            raise FileRefused('A file in the Atlas folder is larger than 2 GB; it was skipped.')
+        if len([c for c in calls if 'IMG_6' in c]) == 1:
+            raise ConnectorError('Dropbox answered 500 for a file.')
+        return real(self, tokens, file_id, fh)
+    monkeypatch.setattr(Dropbox, 'download', download)
+    world.connect('intervals', 'dropbox')
+    assert world.inbox() == [] and 'tried again' in world.c.get(f'/api/v3/connectors/athletes/{world.aid}').text
+    for _ in range(2):
+        world.check('dropbox')
+    assert [f['filename'] for f in world.inbox()] == ['SYNTHETIC IMG_6.mov']
+    assert calls.count('id:IMG_6.mov') == 2 and calls.count('id:IMG_7.mov') == 1
+
+
+def test_a_pause_asked_by_dropbox_stops_the_round(world, monkeypatch):
+    world.clip('a.mov', None)
+    world.clip('b.mov', None)
+    calls = []
+
+    def download(self, tokens, file_id, fh):
+        calls.append(file_id)
+        raise RateLimited('Dropbox rate limit reached.', 60)
+    monkeypatch.setattr(Dropbox, 'download', download)
+    world.connect('dropbox')
+    assert calls == ['id:a.mov']
+
+
+def test_deleting_the_watch_data_or_the_athlete_leaves_no_pair_behind(world):
+    start = world.run('i1')
+    world.clip('IMG_8.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    pid = world.pairs()['IMG_8.mov']['id']
+    world.answer(pid, 'confirm', world.pairs()['IMG_8.mov']['workout']['id'])
+    world.c.post(f'{world.drop}/wearables/forget/set', data={'connector': 'intervals'}, follow_redirects=False)
+    assert world.pairs()['IMG_8.mov']['status'] == 'unmatched'
+    with db() as con:
+        assert con.execute('SELECT COUNT(*) FROM connector_workouts').fetchone()[0] == 0
+    assert world.c.delete(f'/api/v3/athletes/{world.aid}').status_code in (200, 204)
+    with db() as con:
+        assert con.execute('SELECT COUNT(*) FROM connector_pairs').fetchone()[0] == 0
+
+
+def test_one_athlete_never_reaches_the_pairs_of_another(world):
+    start = world.run('i1')
+    world.clip('IMG_9.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()['IMG_9.mov']
+    team = world.c.post('/api/v3/teams', json={'name': 'Other (SYNTHETIC)'}).json()['id']
+    other = world.c.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Athlete'}).json()['id']      # the same name on purpose
+    link = world.c.post(f'/api/v3/connectors/athletes/{other}/instructions', json={'items': [{'pipeline_id': 'P03', 'module_id': 'gait', 'baselines': 2}], 'note': ''}).json()['link']
+    for d in ('biomedical', 'performance'):
+        world.c.post(f"{link[link.index('/drop/'):]}/wearables/share/set", data={'domain': d, 'allow': '1'}, follow_redirects=False)
+    assert world.c.get(f'/api/v3/connectors/athletes/{other}/pairs').json()['videos'] == []
+    assert world.c.post(f'/api/v3/connectors/athletes/{other}/pairs/{got["id"]}', json={'action': 'no_workout'}).status_code == 404
+    assert world.c.get(f'/api/v3/connectors/athletes/{other}/pairs/{got["id"]}/heart-rate').status_code == 404
+
+
+def test_a_video_somebody_put_on_a_shelf_is_not_moved(world):
+    start = world.run('i1', kind='Ride')
+    world.connect('intervals')
+    r = world.c.post(f'{world.drop}/P03/gait', files={'upload': ('SYNTHETIC mine.mov', demo.timed_mp4(start + dt.timedelta(seconds=60), 10, '-0500'))},
+                     data={'role': 'baseline', 'date': world.day.isoformat()})
+    assert r.status_code == 201
+    got = world.pairs()['mine.mov']
+    assert got['status'] == 'matched' and got['part']['key'] == 'P03/gait', got
+
+
+# ---------------------------------------------------------------- found by the independent review, 2026-12-26
+def _watch_file(world, start, seconds=1560, bpm=lambda t: 100 + t // 30):
+    """The same run from a second source: a SYNTHETIC .tcx file, one sample per second."""
+    at = lambda s: (start + dt.timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%SZ')  # noqa: E731
+    pts = ''.join(f'<Trackpoint><Time>{at(s)}</Time><DistanceMeters>{3 * s}</DistanceMeters><HeartRateBpm><Value>{bpm(s)}</Value></HeartRateBpm></Trackpoint>' for s in range(seconds))
+    doc = (f'<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Running"><Id>{at(0)}</Id>'
+           f'<Lap StartTime="{at(0)}"><TotalTimeSeconds>{seconds}</TotalTimeSeconds><DistanceMeters>{3 * seconds}</DistanceMeters><Track>{pts}</Track></Lap></Activity></Activities></TrainingCenterDatabase>')
+    r = world.c.post(f'/api/v3/connectors/athletes/{world.aid}/exports', files={'upload': ('SYNTHETIC w.tcx', doc.encode())})
+    assert r.status_code == 201, r.text
+
+
+def test_nothing_of_a_workout_is_shown_before_the_athlete_shares_training_data(world):
+    start = world.run('i1')
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    pid = world.pairs()['IMG_1.mov']['id']
+    assert world.condition() == 'sprint'
+    world.c.post(f'{world.drop}/wearables/share/set', data={'domain': 'performance', 'allow': '0'}, follow_redirects=False)
+    r = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs')
+    got = r.json()['videos'][0]
+    assert (got['status'], got['workout'], got['options'], got['reasons']) == ('not_shared', None, [], []) and 'Trial 1' not in r.text
+    assert 'performance' in r.json()['not_shared'] and world.answer(pid, 'no_workout').status_code == 403 and world.condition() is None
+
+
+def test_heart_rate_of_a_second_source_is_read_at_the_same_moment(world):
+    """The file started 80 s after the watch and has more samples. At 600 s after the watch's start the truth is 100 + 600 // 30 = 120."""
+    start = world.run('i1')
+    _watch_file(world, start + dt.timedelta(seconds=80), bpm=lambda t: 100 + (t + 80) // 30, seconds=1540)
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=600), 20)
+    world.connect('intervals', 'dropbox')
+    world.share('biomedical')
+    clip = world.heart(world.pairs()['IMG_1.mov']['id']).json()['clip']
+    assert (clip['samples'], clip['low'], clip['high'], clip['mean']) == (21, 120, 120, 120.0)
+
+
+def test_a_corrected_match_moves_the_clip_to_the_right_part(world):
+    ride = world.run('i1', kind='Ride', title='x')
+    world.run('i2', hour=15, kind='WeightTraining', title='Training - Trial 1 - Lift - Squat')
+    world.clip('IMG_1.mov', ride + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()['IMG_1.mov']
+    assert got['part']['key'] == 'P03/cycling'
+    world.answer(got['id'], 'confirm', next(o['id'] for o in got['options'] if o['sport'] == 'strength'))
+    assert world.pairs()['IMG_1.mov']['part']['key'] == 'P03/lifting' and world.condition() == 'lift_squat'
+
+
+def test_a_rejected_workout_stays_rejected_when_a_second_source_brings_it(world):
+    start = world.run('i1')
+    _watch_file(world, start)
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    world.connect('dropbox')
+    got = world.pairs()['IMG_1.mov']
+    world.answer(got['id'], 'not_this', got['workout']['id'])
+    world.connect('intervals')
+    got = world.pairs()['IMG_1.mov']
+    assert got['status'] == 'unmatched' and got['options'] == []
+
+
+def test_heart_rate_is_fetched_once_it_may_be_and_once_it_is_ready(world, monkeypatch):
+    start = world.run('i1')
+    world.clip('IMG_1.mov', start + dt.timedelta(seconds=60))
+    real = demo.intervals_streams
+    monkeypatch.setattr(demo, 'intervals_streams', lambda *a, **k: [])                        # not processed yet
+    allow = lambda v: world.c.post(f'{world.drop}/wearables/collect/set', data={'domain': 'biomedical', 'allow': v}, follow_redirects=False)  # noqa: E731
+    allow('0')
+    world.connect('intervals', 'dropbox')
+    world.share('biomedical')
+    monkeypatch.setattr(demo, 'intervals_streams', real)
+    world.check('intervals')
+    assert world.pairs()['IMG_1.mov']['heart_rate'] == 'none'                                 # the athlete does not let it be stored
+    allow('1')
+    world.check('intervals')
+    assert world.pairs()['IMG_1.mov']['heart_rate'] == 'ready'
+
+
+def test_no_answer_for_one_video_does_not_hold_up_the_others(world, monkeypatch):
+    world.clip('a.mov', None)
+    world.clip('b.mov', None)
+    real = Dropbox.download
+
+    def download(self, tokens, file_id, fh):
+        if 'a.mov' in file_id:
+            raise httpx.ReadTimeout('timed out')
+        return real(self, tokens, file_id, fh)
+    monkeypatch.setattr(Dropbox, 'download', download)
+    world.connect('dropbox')
+    assert [f['filename'] for f in world.inbox()] == ['SYNTHETIC b.mov']
+
+
+def test_a_pause_asked_for_heart_rate_is_kept(world, monkeypatch):
+    world.run('i1')
+    calls = []
+
+    def samples(self, *a):
+        calls.append(1)
+        raise RateLimited('Intervals.icu rate limit reached.', 3600)
+    monkeypatch.setattr(Intervals, 'samples', samples)
+    world.connect('intervals')
+    world.check('intervals')
+    assert len(calls) == 1
+
+
+def test_a_file_of_endless_small_boxes_is_given_up():
+    class Counted(io.BytesIO):
+        reads = 0
+
+        def read(self, *a):
+            self.reads += 1
+            return super().read(*a)
+    fh = Counted(b'\0\0\0\x08free' * 50_000)
+    assert video_time.facts(fh)['recorded_utc'] is None and fh.reads <= video_time.MAX_BOXES + 1

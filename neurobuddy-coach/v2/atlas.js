@@ -1070,7 +1070,7 @@
     const rows = reg.devices.map(d => `<tr><td>${d.row}</td><td>${esc(d.manufacturer)} ${esc(d.model)}</td><td>${esc(d.recommended_connection)}</td><td>${esc(d.priority.replace(/^\d /, ''))}</td><td title="${esc(d.status_note)}">${esc(d.implementation_status)}</td></tr>`).join('');
     const stage = Object.entries(reg.by_status).map(([k, n]) => `${n} ${k}`).join(', ');
     const open = w.shared.includes('performance') && w.signals.length ? '<p><button type="button" class="secondary-button small-btn" data-ses-open>Open the training sessions: watch, video and weather on one clock</button></p>' : '';
-    return `${H('WEARABLES')}<p class="helper">${word}</p>${open}
+    return `${H('WEARABLES')}<p class="helper">${word}</p>${open}<p><button type="button" class="secondary-button small-btn" data-pr-open>Match exercise videos with workouts</button></p>
       <div class="atlas-connect-drop"><label class="intake-plus"><input type="file" id="cx-wear-file" accept=".fit,.tcx,.gpx,.gz,.zip,.edf,.bdf,.xdf,.avro,.csv,.txt,.tsv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add a file from any device (watch, lab recording, or a CSV/TXT table)</span></label></div>
       ${cx.table ? tableHTML() : ''}${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
       ${devs ? `<details class="atlas-connect-planned"><summary>Devices seen (${w.devices.length})</summary><ul>${devs}</ul></details>` : ''}
@@ -1235,7 +1235,7 @@
   async function importTrial(t, role) {
     cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
     const files = await trialFiles(cx.aid, t);
-    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date);
+    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date, t.condition);
     if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
     if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
   }
@@ -1253,7 +1253,7 @@
       return 'filed';
     } catch (e) { cStatus(e.message, 'error'); return false; }
   }
-  async function cxFiles(files, role, date = null) {
+  async function cxFiles(files, role, date = null, condition = null) {
     if (!files.length) return false;
     const m = cxMod(), ef = m.adapter?.entry_form;
     if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) { cStatus('A testing round is one session: add its file(s) one session at a time.', 'error'); return false; }
@@ -1268,7 +1268,7 @@
     if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) { handOver('ent-file', files.slice(0, 1), role); return 'handed'; }
     if (ef && video) { handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role); return 'handed'; }
     const d = date || files.map(f => dateInName(f.name)).find(Boolean) || null;
-    const protocol = String(protocolFor(m.id) || 'default').slice(0, 40);
+    const protocol = String(condition || protocolFor(m.id) || 'default').slice(0, 40);
     const label = files[0].name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : '');
     let shelf = null;
     cStatus('Uploading and checking…');
@@ -3039,9 +3039,10 @@
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
       const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
                                            : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
-        chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'Match exercise videos', value: 'pairs'}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
+      if (how === 'pairs') { prTry(() => openPairs(aid)); continue; }
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
       if (how === 'age') { await ageStep(aid, name); continue; }
@@ -3255,7 +3256,7 @@
         try {
           const files = await trialFiles(aid, t);
           const ok = isFormTrial(t) ? await formEntry(aid, p, m, role, files)
-            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
+            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date, t.condition);
           if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role, batch}); if (p.id === 'P02') eeg = true; }
         } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
       }
@@ -3795,7 +3796,7 @@ Thanks,
         const now = (await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`)).trials.find(x => x.trial_id === t.trial_id);
         if (!now || now.imported_at) { say('bot', `${trialName(t)}: already imported${now?.imported_at ? ` on ${now.imported_at.slice(0, 10)}` : ''}, skipped.`); continue; }
         const files = await trialFiles(st.intake.athlete_id, t);
-        const ok = await chatImport(p, m, role, files, t.date);
+        const ok = await chatImport(p, m, role, files, t.date, t.condition);
         if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${t.files[0].id}/imported`, {role}); }
       } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${trialName(t)}: not imported. ${e.message}`); }
     }
@@ -3826,7 +3827,7 @@ Thanks,
       throw e;
     }
   }
-  async function chatImport(p, m, role, files, date = null) {
+  async function chatImport(p, m, role, files, date = null, condition = null) {
     const f = files[0], names = files.map(x => x.name).join(', ');
     if (files.some(x => FORM_ENTRY.test(x.name))) {
       say('bot', `Importing ${m.name} from the athlete's form${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
@@ -3845,7 +3846,7 @@ Thanks,
     }
     let shelf = null;
     try {
-      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: protocolFor(m.id),
+      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: condition || protocolFor(m.id),
         label: f.name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : ''), measurement_date: date || dateInName(f.name)});
       const fd = new FormData(); files.forEach(x => fd.append('uploads', x));
       const r = await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
@@ -4429,6 +4430,83 @@ Thanks,
     if (e.key === 'ArrowRight') { e.preventDefault(); showRW(RW.i + 1); }
   });
   new MutationObserver(() => document.body.classList.toggle('rw-open', $('report-window').open)).observe($('report-window'), {attributes: true, attributeFilter: ['open']});
+
+  // ---- Exercise videos and the workouts they belong to (owner 2026-12-26). The server pairs by its rules; a person settles the rest.
+  const pr = {aid: null, list: [], heart: {}};
+  const prBody = $('pr-body'), prDialog = $('atlas-pairs-dialog');
+  const prStatus = (m, type = '') => { const el = $('pr-status'); if (el) { el.textContent = m; el.className = 'import-status' + (type ? ' ' + type : ''); } };
+  const prUrl = rest => `/v3/connectors/athletes/${encodeURIComponent(pr.aid)}/pairs${rest}`;
+  const PR_STATE = {matched: ['Matched', 'ready'], confirmed: ['Confirmed by you', 'ready'], pending: ['Please check', 'warn'], ambiguous: ['Choose the workout', 'warn'],
+    unmatched: ['No workout yet', ''], rejected: ['Kept without a workout', ''], not_shared: ['Waiting for sharing', '']};
+  const PR_SPORT = {strength: 'weight training', other_timed: 'other sport'};
+  const prWorkout = w => [w.synthetic ? 'SYNTHETIC' : '', w.label || w.title || 'Workout without a title', PR_SPORT[w.sport] || w.sport || '', w.local_date + (w.start_local ? ' ' + w.start_local.slice(11, 16) : ''),
+    w.length_s ? `${Math.max(1, Math.round(w.length_s / 60))} min` : ''].filter(Boolean).join(' · ');
+  const prMissing = w => w.label_status === 'incomplete' ? `The label on this workout has no ${esc((w.missing || []).map(k => ({trial: 'trial number', category: 'Sprint, Endurance or Lift', purpose: 'Training or Competition'})[k] || k).join(' and no '))}.`
+    : w.label_status ? '' : 'This workout has no label like “Training - Trial 1 - Sprint” in its title or notes.';
+  const prWhen = v => v.recorded_utc ? `filmed ${esc(v.day)}` : v.day_from === 'name' ? `${esc(v.day)}, from the file name` : `filming time not in the file, arrived ${esc(v.day)}`;
+
+  function prHeart(h) {
+    const L = h.line, W = 1000, HH = 120, end = Math.max(h.length_ms, L.t_ms[L.t_ms.length - 1], 1), lo = h.workout.low - 5, hi = h.workout.high + 5;
+    const x = t => (Math.min(end, Math.max(0, t)) / end * W).toFixed(1), y = v => ((hi - v) / (hi - lo) * HH).toFixed(1);
+    let d = '', last = null; const step = L.t_ms.length > 1 ? L.t_ms.slice(1).map((t, i) => t - L.t_ms[i]).sort((a, b) => a - b)[Math.floor((L.t_ms.length - 1) / 2)] : 1000;
+    L.t_ms.forEach((t, i) => { const gap = last === null || t - last > Math.max(10000, 3 * step); d += `${gap ? 'M' : 'L'}${x(t)} ${y(L.high[i])}` + (L.low[i] !== L.high[i] ? `L${x(t)} ${y(L.low[i])}` : ''); last = t; });
+    const c = h.clip, band = c ? `<rect x="${x(c.from_ms)}" y="0" width="${Math.max(3, x(c.to_ms) - x(c.from_ms))}" height="${HH}"/>` : '';
+    const during = c && c.samples ? `<p><strong>While filming: ${c.mean} per minute on average, ${c.low} to ${c.high}.</strong>${c.exact ? '' : ' The file does not say if its time is the start or the end of the clip, so a slightly longer stretch is used.'}</p>` : '';
+    return `<div class="pr-heart">${during}<p class="helper">Whole workout: ${h.workout.mean} on average, ${h.workout.low} to ${h.workout.high}, ${h.workout.samples} samples.${h.why ? ' ' + esc(h.why) : ''} Heart rate follows the effort with a delay, so a short sprint peaks after it ends.</p>
+      <svg viewBox="0 0 ${W} ${HH}" preserveAspectRatio="none" role="img" aria-label="Heart rate during the workout${c ? ', with the filmed part marked' : ''}">${band}<path d="${d}"/></svg>
+      <div class="pr-axis"><span>0:00</span><span>${hi - 5} high, ${lo + 5} low, per minute</span><span>${clock(end)}</span></div></div>`;
+  }
+  function prRow(v) {
+    const [word, tone] = PR_STATE[v.status] || [v.status, ''], w = v.workout, ask = ['pending', 'ambiguous'].includes(v.status), id = esc(v.id);
+    const others = v.options.filter(o => !w || o.id !== w.id), r = v.rhythm;
+    const heart = !w ? '' : v.heart_rate === 'ready' ? (pr.heart[v.id] ? prHeart(pr.heart[v.id]) : `<button type="button" class="secondary-button small-btn" data-pr="heart" data-id="${id}">Show heart rate</button>`)
+      : `<p class="helper">${v.heart_rate === 'not_shared' ? 'The athlete has not shared their heart rate with you. They can do that on their page, under My wearable data.' : 'This workout has no heart rate sample by sample here yet.'}</p>`;
+    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'Imported. For the digital twin its analysis must have run: on that page press Select next to the clip, then Run.' : 'Import it with Connector. Its analysis has to run before the digital twin can show the movement.'}</p>` : '';
+    const choose = `<div class="actions">${w && ask ? `<button type="button" class="primary-button small-btn" data-pr="confirm" data-id="${id}" data-w="${esc(w.id)}">Yes, this workout</button>` : ''}
+      ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
+      ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
+      ${others.length && v.status !== 'rejected' ? `<div class="pr-pick"><label class="field"><span>${w ? 'Or another workout' : 'Workout'}</span><select data-pick="${id}">${others.map(o => `<option value="${esc(o.id)}">${esc(prWorkout(o))}</option>`).join('')}</select></label><button type="button" class="${w ? 'secondary' : 'primary'}-button small-btn" data-pr="pick" data-id="${id}">Use this workout</button></div>` : ''}`;
+    if (v.status === 'not_shared') return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status">${word}</span></div><p class="helper">${prWhen(v)}</p>${part}</section>`;
+    return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status ${tone}">${word}</span></div>
+      <p class="helper">${prWhen(v)}${v.duration_s ? `, ${Math.round(v.duration_s)} s long` : ''}</p>
+      ${w ? `<p>${esc(prWorkout(w))}</p>${prMissing(w) ? `<p class="helper">${prMissing(w)}</p>` : ''}` : ''}
+      ${v.status !== 'rejected' && v.status !== 'confirmed' && v.reasons.length ? `<p class="helper">${v.reasons.map(esc).join(' ')}</p>` : ''}
+      ${r ? `<p class="helper">Step rhythm: ${r.video_spm} per minute in the video, ${r.watch_spm} on the watch. ${r.agrees ? 'They agree.' : `They differ by more than ${r.limit_spm}, so check this pair.`}</p>` : ''}
+      ${v.status === 'matched' ? `<details class="pr-change"><summary>Change this match</summary>${choose}</details>` : choose}
+      ${heart}${part}</section>`;
+  }
+  function renderPairs(d) {
+    pr.list = d.videos;
+    const order = v => ['ambiguous', 'pending'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
+    prBody.innerHTML = d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
+      : d.videos.length ? `<p class="helper">${d.to_answer ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing needs your answer.'} A video is matched by itself only when its own filming time or its label settles it.</p>`
+      + [...d.videos].sort((a, b) => order(a) - order(b)).map(prRow).join('')
+      : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>';
+  }
+  const prTry = fn => fn().catch(e => { prStatus(e.message, 'error'); console.error(e); });
+  async function openPairs(aid) {
+    Object.assign(pr, {aid, heart: {}}); prBody.innerHTML = ''; prStatus('Looking for videos and workouts…');
+    if (!prDialog.open) prDialog.showModal();
+    renderPairs(await api(prUrl(''))); prStatus('');
+  }
+  $('atlas-connect-body')?.addEventListener('click', e => { if (e.target.closest('[data-pr-open]')) { const aid = cx.aid; $('atlas-connect-dialog').close(); prTry(() => openPairs(aid)); } });
+  $('pr-close')?.addEventListener('click', () => prDialog.close());
+  prBody?.addEventListener('click', e => {
+    const b = e.target.closest('[data-pr]');
+    if (!b) return;
+    const {pr: what, id} = b.dataset;
+    b.disabled = true;
+    prTry(async () => {
+      try {
+        if (what === 'heart') pr.heart[id] = await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`));
+        const d = what === 'heart' ? await api(prUrl('')) : await post(prUrl(`/${encodeURIComponent(id)}`),
+          {action: what === 'pick' ? 'confirm' : what, session_id: what === 'pick' ? prBody.querySelector(`[data-pick="${CSS.escape(id)}"]`).value : b.dataset.w || null});
+        if (what !== 'heart') delete pr.heart[id];
+        renderPairs(d); prStatus(what === 'heart' ? '' : 'Saved.', what === 'heart' ? '' : 'success');
+        prBody.querySelector(`[data-row="${CSS.escape(id)}"] button`)?.focus();
+      } finally { b.disabled = false; }
+    });
+  });
 
   // ---- One training session on one clock (person's request 2026-12-26): what the watch recorded, what was calculated, what the
   // video estimates and the weather, with the video itself. The server finds the value of a moment; nothing is filled in here.

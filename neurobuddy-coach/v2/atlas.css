@@ -550,3 +550,8 @@ html.picking .rc-tab,html.picking .rc-side,html.picking .pick-overlay{display:no
 .ses-scrub{display:grid;grid-template-columns:150px minmax(0,1fr) 92px;align-items:center;margin:8px 0}.ses-scrub input{grid-column:2;width:100%;margin:0}.ses-zoom{grid-column:2/4;display:flex;gap:8px;margin-top:6px}
 .ses-table th{text-align:left;padding:4px 6px}.atlas-session-dialog .atlas-connect-items td:first-child{width:auto}
 @media (max-width:760px){.ses-top{grid-template-columns:minmax(0,1fr)}.ses-charts{--name:92px;--ends:66px}.ses-axis{margin:2px 66px 0 92px}.ses-scrub{grid-template-columns:92px minmax(0,1fr) 66px}.ses-zoom{grid-column:1/4}}
+.pr-row{border-top:1px solid var(--outline);padding:12px 0}.pr-row p{margin:4px 0}
+.pr-pick{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin:6px 0}.pr-pick .field{margin:0;width:min(420px,100%)}.pr-pick select{width:100%;min-width:0}.pr-change summary{cursor:pointer;color:var(--muted);font-size:12px;margin:6px 0}
+#pr-status:empty{display:none}
+.pr-heart svg{display:block;width:100%;height:120px;background:var(--surface);border-radius:10px;margin-top:6px}.pr-heart path{fill:none;stroke:#e5484d;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.pr-heart rect{fill:#00a888;fill-opacity:.35}
+.pr-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:2px}

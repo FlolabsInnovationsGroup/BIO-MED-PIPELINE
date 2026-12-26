@@ -33,7 +33,7 @@ from .recordings import Series
 
 CONSENT_TEXT = 'atlas-wearables/1'
 FILE_CONNECTORS = ('activity_file', 'account_export', 'lab_file', 'table_file', 'garmin', 'coros', 'polar', 'wahoo')      # a file someone chose to add
-TABLES = ('connector_syncs', 'connector_videos', 'connector_context', 'connector_marks', 'connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
+TABLES = ('connector_pairs', 'connector_workouts', 'connector_syncs', 'connector_videos', 'connector_context', 'connector_marks', 'connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
           'connector_devices', 'connector_quarantine', 'connector_consents', 'connector_source_order', 'connector_sync_runs',
           'connector_phones', 'connector_phone_codes', 'connector_table_files')
 SAME_START_S, SAME_NIGHT_S = 90, 45 * 60

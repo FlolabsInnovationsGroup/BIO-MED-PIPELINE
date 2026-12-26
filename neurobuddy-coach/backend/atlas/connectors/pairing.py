@@ -1,0 +1,432 @@
+"""Exercise videos paired with the watch workout they belong to (owner 2026-12-26: "Heart rate data from garmin to be matched
+with videos from dropbox based on the titles of the activities, the dates of the uploads, and the actual data patterns").
+
+    Dropbox video  -> athlete_inbox (as before)  -> connector_pairs     what the file says about itself, and its workout
+    watch workout  -> connector_sessions         -> connector_workouts  its title and label
+                      connector_signals                                 heart rate sample by sample
+
+Nothing is stored twice: the video stays in the athlete's folder, the workout and its signals in the gateway. refresh() looks at
+everything again, so the order in which the watch and the video arrive does not matter. What a person decided is never changed
+by it. The rules are in pairing_rules.py.
+
+A paired video whose sport the watch recorded goes to the matching movement part of P03, where the digital twin reads it.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import threading
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from . import activity_label, athlete_folder, canonical, video_time
+from . import movement_calc as calc
+from . import pairing_rules as rules
+from .base import ConnectorError, RateLimited
+from .canonical import METRICS
+from .gateway import plain
+from .sports import p11_sport
+
+LOOKBACK_DAYS = 14                 # a title or note can be corrected this long after the workout and still be read
+MAX_STREAMS = 10                   # workouts whose samples are fetched in one check
+MAX_TRIES = 5
+PERSON = ('confirmed', 'rejected')
+PART_OF = {'running': 'P03/gait', 'strength': 'P03/lifting', 'cycling': 'P03/cycling', 'swimming': 'P03/swimming'}
+VIDEO_PARTS = ('P03', 'P04')       # a video already on another shelf (P11 event) stays there
+ON_FOOT_ONE_LEG, ON_FOOT_STEPS = (50, 115), (120, 240)      # per minute: strides of one leg, or steps
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS connector_workouts (
+  session_id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, title TEXT, label TEXT,
+  elapsed_s REAL, samples TEXT NOT NULL, tries INTEGER NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS connector_pairs (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), inbox_id TEXT NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL,
+  first_part TEXT NOT NULL, from_app INTEGER NOT NULL, facts TEXT NOT NULL, status TEXT NOT NULL, session_id TEXT, decided_by TEXT, answer TEXT NOT NULL,
+  rejected TEXT NOT NULL, routed INTEGER NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(athlete_id, inbox_id));
+'''
+
+
+class PairBody(BaseModel):
+    action: Literal['confirm', 'not_this', 'no_workout', 'reopen']
+    session_id: str | None = Field(default=None, max_length=64)
+
+
+def sport_of(label: str | None) -> str | None:
+    """The sport of a session from the word its source uses ("Run", "WeightTraining", "training strength_training")."""
+    s = str(label or '').lower()
+    if 'weight' in s or 'strength' in s or 'crossfit' in s:
+        return 'strength'
+    return p11_sport(label) or next((x for w in s.split() if (x := p11_sport(w))), None)
+
+
+def steps_per_min(values: list[float]) -> float | None:
+    """Watches write running cadence as strides of one leg or as steps. The two ranges do not overlap, so the size tells which."""
+    v = [x for x in values if x > 0]
+    if not v:
+        return None
+    mean = sum(v) / len(v)
+    if ON_FOOT_ONE_LEG[0] <= mean <= ON_FOOT_ONE_LEG[1]:
+        return 2 * mean
+    return mean if ON_FOOT_STEPS[0] <= mean <= ON_FOOT_STEPS[1] else None
+
+
+class Pairing:
+    def __init__(self, ctx, gw, *, inbox_dir, role_for, tz_of, video_cadence=lambda sha: None):
+        self.gw, self.database, self.lock, self.now = gw, ctx.database, ctx.LOCK, ctx.now
+        self.inbox_dir, self.role_for, self.tz_of, self.video_cadence = inbox_dir, role_for, tz_of, video_cadence
+        self.busy = threading.RLock()                    # two checks at once would each decide on half of the news
+        gw.on_forget.append(self.forget)
+        with self.lock, self.database() as db:
+            db.executescript(SCHEMA)
+
+    # ---------------------------------------------------------------- workouts
+    def take_workouts(self, aid, provider, account_id, rows: list[dict]) -> int:
+        """rows: provider.workouts(). A workout the import list does not offer (weight training) still becomes a session here."""
+        extra = [r['item'] for r in rows if r['item'].summary.get('sport') is None]
+        if extra:
+            self.gw.take_items(aid, provider, account_id, extra)
+        n = 0
+        with self.lock, self.database() as db:
+            for r in rows:
+                s = db.execute('SELECT id FROM connector_sessions WHERE athlete_id=? AND connector_id=? AND external_id=?', (aid, provider.id, r['item'].id)).fetchone()
+                if s is None:
+                    continue                             # the athlete does not allow this kind of data, or it was not readable
+                label = activity_label.read(r['title'], r['notes'])
+                db.execute('INSERT INTO connector_workouts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, label=excluded.label, '
+                           'elapsed_s=excluded.elapsed_s, updated_at=excluded.updated_at',
+                           (s['id'], aid, provider.id, (r['title'] or '')[:120] or None, json.dumps(label) if label else None, r['elapsed_s'], 'waiting', 0, self.now()))
+                n += 1
+        return n
+
+    def missing_samples(self, aid, connector) -> list[dict]:
+        """Workouts of this connector that carry a label or fall on the day of a video, and whose samples are not here yet."""
+        with self.database() as db:
+            heart = self.gw.may_collect(db, aid, connector, 'biomedical')      # allowed later than the rest: ask once more
+            days = {d for r in db.execute('SELECT facts FROM connector_pairs WHERE athlete_id=?', (aid,)) for d in self._days(json.loads(r['facts']))}
+            return [dict(r) for r in db.execute(
+                "SELECT s.*, w.label AS workout_label, w.elapsed_s FROM connector_workouts w JOIN connector_sessions s ON s.id=w.session_id WHERE w.athlete_id=? AND w.connector_id=? "
+                "AND w.tries<? AND (w.samples='waiting' OR (w.samples='no_heart' AND ?)) ORDER BY s.local_date DESC", (aid, connector, MAX_TRIES, int(heart))) if r['workout_label'] or r['local_date'] in days][:MAX_STREAMS]
+
+    @staticmethod
+    def _days(facts) -> set[str]:
+        """The day of the clip and its neighbours: the exact local day is only known once the workout is."""
+        if not facts['day']:
+            return set()
+        d = dt.date.fromisoformat(facts['day'])
+        return {(d + dt.timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
+
+    def fetch_samples(self, aid, provider, tokens) -> tuple[int, list[str], float | None]:
+        """Heart rate, speed and cadence of the workouts that need them, as the provider holds them. -> (workouts, problems, pause asked in s)"""
+        got, errors, wait = 0, [], None
+        for s in self.missing_samples(aid, provider.id):
+            with self.database() as db:
+                may = [d for d in ('biomedical', 'performance') if self.gw.may_collect(db, aid, provider.id, d)]
+            if not may:
+                break
+            state = 'waiting'
+            try:
+                raw, series = provider.samples(tokens, s['external_id'], may, max(s['elapsed_s'] or 0, s['duration_s'] or 0))
+                if series:
+                    oid, _ = self.gw.keep(aid, provider.id, data=plain(raw), kind='record:samples', name=s['external_id'], media='application/json', via='sync',
+                                          domains={METRICS[x.metric].domain for x in series}, ai_allowed=provider.ai_allowed, synthetic=bool(s['synthetic']))
+                    session = canonical.Session(s['external_id'], s['kind'], s['local_date'], s['start_utc'], s['start_local'], s['utc_offset_min'],
+                                                s['duration_s'], s['label'], bool(s['synthetic']))
+                    self.gw.record(aid, provider.id, session, [], series, None, original_id=oid, ai_allowed=provider.ai_allowed)
+                    got += 1
+                    state = 'stored' if 'biomedical' in may else 'no_heart'
+            except RateLimited as exc:
+                errors.append(str(exc))
+                wait = exc.retry_after or 0
+                break
+            except (ConnectorError, canonical.UnitError) as exc:
+                errors.append(f'Heart rate of {s["local_date"]}: {exc}')
+            except httpx.HTTPError as exc:
+                errors.append(f'Heart rate of {s["local_date"]}: no answer ({type(exc).__name__}). It is tried again.')
+            with self.lock, self.database() as db:
+                db.execute('UPDATE connector_workouts SET samples=?, tries=tries+1 WHERE session_id=?', (state, s['id']))
+        return got, errors, wait
+
+    def workouts(self, db, aid) -> list[dict]:
+        """One row per workout. The same workout from two sources is one: the row with a label, then with samples, comes first."""
+        rows = [dict(r) for r in db.execute(
+            "SELECT s.id, s.group_id, s.connector_id, s.label AS source_sport, s.local_date, s.start_utc, s.start_local, s.utc_offset_min, s.duration_s, s.detail, s.synthetic, "
+            "w.title, w.label, w.elapsed_s, (SELECT COALESCE(SUM(m.end_ms - m.start_ms), 0) FROM connector_marks m WHERE m.session_id=s.id AND m.kind='pause' AND m.superseded_at IS NULL) AS paused_ms, "
+            "EXISTS (SELECT 1 FROM connector_signals g WHERE g.session_id=s.id AND g.metric='heart_rate' AND g.superseded_at IS NULL) AS heart "
+            "FROM connector_sessions s LEFT JOIN connector_workouts w ON w.session_id=s.id WHERE s.athlete_id=? AND s.kind='activity' ORDER BY s.start_utc, s.received_at", (aid,))]
+        groups: dict = {}
+        for r in rows:
+            r['label'] = json.loads(r['label']) if r['label'] else None
+            r['sport'] = sport_of(r['source_sport'])
+            r['length_s'] = max(r['elapsed_s'] or 0, (r['duration_s'] or 0) + r['paused_ms'] / 1000) or None
+            groups.setdefault(r['group_id'], []).append(r)
+        out = []
+        for g in groups.values():
+            g.sort(key=lambda r: (r['label'] is None, r['title'] is None, not r['detail']))
+            first = g[0] | {'members': [r['id'] for r in g], 'sport': next((r['sport'] for r in g if r['sport']), None)}
+            first['length_s'] = max((r['length_s'] or 0) for r in g) or None
+            first['has_samples'] = any(r['detail'] for r in g)
+            first['has_heart_rate'] = any(r['heart'] for r in g)
+            for k in ('start_utc', 'utc_offset_min'):
+                first[k] = first[k] if first[k] is not None else next((r[k] for r in g if r[k] is not None), None)
+            out.append(first)
+        return out
+
+    # ---------------------------------------------------------------- videos
+    def _register(self, aid):
+        """Every video in the athlete's folder gets a row with what its file says about itself."""
+        with self.database() as db:
+            rows = [dict(r) for r in db.execute(
+                "SELECT i.* FROM athlete_inbox i WHERE i.athlete_id=? AND i.kind='file' AND i.deleted_at IS NULL AND NOT EXISTS "
+                '(SELECT 1 FROM connector_pairs p WHERE p.athlete_id=i.athlete_id AND p.inbox_id=i.id)', (aid,))]
+        for r in rows:
+            path = Path(self.inbox_dir()) / r['id'] / (r['stored_name'] or '')
+            if not athlete_folder.is_video(r['filename']) or not path.is_file():
+                continue
+            with open(path, 'rb') as fh:
+                facts = video_time.facts(fh)
+            day, day_from = video_time.filmed_day(r['filename'], facts, self.tz_of(aid))
+            if not day:
+                day, day_from = video_time.local_day(r['received_at'], None, self.tz_of(aid)), 'upload'
+            facts |= {'day': day, 'day_from': day_from}
+            with self.lock, self.database() as db:
+                db.execute('INSERT OR IGNORE INTO connector_pairs VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,0,?,?)',
+                           (str(uuid4()), aid, r['id'], r['sha256'], r['filename'], f'{r["pipeline_id"]}/{r["module_id"]}', int(bool(r.get('source'))), json.dumps(facts), 'unmatched',
+                            '{}', '[]', r['received_at'], self.now()))
+
+    @staticmethod
+    def _video(p) -> dict:
+        return {**json.loads(p['facts']), 'uploaded_utc': p['received_at'], 'label': activity_label.from_file_name(p['filename']),
+                'shows': activity_label.shown_sport(p['filename']), 'rejected': json.loads(p['rejected'])}
+
+    def refresh(self, aid) -> dict:
+        """Look at every video again. -> {status: number of videos}"""
+        with self.busy:
+            with self.database() as db:
+                if self.gw.held(db, aid):
+                    return {}
+            self._register(aid)
+            with self.database() as db:
+                # a video someone removed from the folder before importing it is gone here too
+                gone = [r['id'] for r in db.execute('SELECT p.id FROM connector_pairs p LEFT JOIN athlete_inbox i ON i.id=p.inbox_id WHERE p.athlete_id=? '
+                                                    'AND (i.id IS NULL OR (i.deleted_at IS NOT NULL AND i.imported_at IS NULL))', (aid,))]
+                pairs = [dict(r) for r in db.execute('SELECT * FROM connector_pairs WHERE athlete_id=? ORDER BY received_at', (aid,)) if r['id'] not in gone]
+                workouts = self.workouts(db, aid)
+            if gone:
+                with self.lock, self.database() as db:
+                    db.executemany('DELETE FROM connector_pairs WHERE id=?', [(x,) for x in gone])
+            counts: dict = {}
+            for p in pairs:
+                if p['status'] not in PERSON:
+                    v = self._video(p)
+                    near = [w | {'movement': self._movement(aid, v, w)} for w in workouts if w['local_date'] in self._days(v)]
+                    got = rules.decide(v, near)
+                    routed = p['routed'] if p['session_id'] == got['workout'] else 0        # another workout: file it again
+                    if (p['status'], p['session_id'], p['answer']) != (got['status'], got['workout'], json.dumps(got)):
+                        with self.lock, self.database() as db:
+                            db.execute("UPDATE connector_pairs SET status=?, session_id=?, answer=?, routed=?, updated_at=? WHERE id=? AND status NOT IN ('confirmed', 'rejected')",
+                                       (got['status'], got['workout'], json.dumps(got), routed, self.now(), p['id']))
+                    p.update(status=got['status'], session_id=got['workout'], routed=routed)
+                counts[p['status']] = counts.get(p['status'], 0) + 1
+                if p['status'] in ('matched', 'confirmed'):
+                    self._route(aid, p, next((w for w in workouts if p['session_id'] in w['members']), None))
+            return counts
+
+    def _route(self, aid, p, w):
+        """The movement part of the paired sport, and the day the workout says. Only for a file an app sent, once, and not when
+        somebody has moved or imported it."""
+        if w is None or not p['from_app'] or p['routed']:
+            return
+        to = PART_OF.get(w['sport'] or '')
+        with self.database() as db:
+            i = db.execute('SELECT * FROM athlete_inbox WHERE id=? AND deleted_at IS NULL AND imported_at IS NULL', (p['inbox_id'],)).fetchone()
+        if i is None or f'{i["pipeline_id"]}/{i["module_id"]}' != p['first_part'] or i['pipeline_id'] not in VIDEO_PARTS:
+            return
+        key = to if to and athlete_folder.part(*to.split('/')) else p['first_part']
+        role = self.role_for(aid, key, w['local_date'], p['inbox_id'])
+        with self.lock, self.database() as db:
+            db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=?, trial_date=? WHERE id=? AND imported_at IS NULL',
+                       (*key.split('/'), role, w['local_date'], p['inbox_id']))
+            db.execute('UPDATE connector_pairs SET routed=1, first_part=? WHERE id=?', (key, p['id']))     # where the Atlas put it, so a later correction can move it
+
+    # ---------------------------------------------------------------- what the watch recorded
+    def _signal(self, aid, w, metric) -> tuple[list[float], list[float], str | None]:
+        """(ms after the start of workout w, values in the standard unit, session it is from); impossible values left out."""
+        q = ','.join('?' * len(w['members']))
+        with self.database() as db:
+            r = db.execute(f'SELECT g.id, g.session_id, s.start_utc FROM connector_signals g JOIN connector_sessions s ON s.id=g.session_id WHERE g.athlete_id=? AND g.metric=? '
+                           f'AND g.superseded_at IS NULL AND g.session_id IN ({q}) ORDER BY g.samples DESC LIMIT 1',
+                           (aid, metric, *w['members'])).fetchone()
+        if r is None:
+            return [], [], None
+        row, data = self.gw.signal(aid, r['id'])
+        shift = 0                                            # two sources of one workout can start up to 90 s apart
+        if r['start_utc'] and w['start_utc']:
+            shift = round((dt.datetime.fromisoformat(r['start_utc']) - dt.datetime.fromisoformat(w['start_utc'])).total_seconds() * 1000)
+        m, t, v = METRICS[metric], [], []
+        for a, x in zip(data['t_ms'], data['values']):
+            y = canonical.convert(x, row['source_unit'], m.unit)
+            if m.low <= y <= m.high:
+                t.append(a + shift)
+                v.append(y)
+        return t, v, r['session_id']
+
+    def _during(self, aid, v, w, metric) -> list[float]:
+        win = rules.window_ms(v, w)
+        if win is None:
+            return []
+        t, x, _ = self._signal(aid, w, metric)
+        return [b for a, b in zip(t, x) if win[0] <= a <= win[1]]
+
+    def _movement(self, aid, v, w) -> str:
+        if w['sport'] not in rules.NEEDS_MOVING or not w['has_samples'] or not v['recorded_utc'] or rules.inside(v, w) != 'yes':
+            return 'no_data'
+        return rules.movement(self._during(aid, v, w, 'speed'), self._during(aid, v, w, 'cadence'))
+
+    def rhythm(self, aid, p, v, w) -> dict | None:
+        """Step rhythm: the video analysis against the watch, when both exist. Supporting evidence only."""
+        if w['sport'] != 'running':
+            return None
+        video, watch = self.video_cadence(p['sha256']), steps_per_min(self._during(aid, v, w, 'cadence'))
+        if not video or not watch:
+            return None
+        limit = calc.CRITERIA['cadence_difference_spm']
+        return {'video_spm': round(video, 1), 'watch_spm': round(watch, 1), 'limit_spm': limit, 'agrees': abs(video - watch) <= limit}
+
+    # ---------------------------------------------------------------- the coach's screen
+    def listing(self, aid) -> dict:
+        self.refresh(aid)
+        shared = self.gw.shared(aid)
+        with self.database() as db:
+            workouts = self.workouts(db, aid)
+            pairs = [dict(r) for r in db.execute('SELECT * FROM connector_pairs WHERE athlete_id=? ORDER BY received_at DESC', (aid,))]
+            inbox = {r['id']: dict(r) for r in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file'", (aid,))}
+        out = []
+        for p in pairs:
+            v, i, answer = self._video(p), inbox.get(p['inbox_id']) or {}, json.loads(p['answer'])
+            w = next((x for x in workouts if p['session_id'] and p['session_id'] in x['members']), None)
+            part = athlete_folder.part(i.get('pipeline_id') or '', i.get('module_id') or '') or {}
+            out.append({'id': p['id'], 'filename': p['filename'], 'status': p['status'], 'decided_by': p['decided_by'], 'reasons': answer.get('reasons', []), 'by': answer.get('by'),
+                        'recorded_utc': v['recorded_utc'], 'time_is': v['stamp'], 'duration_s': v['duration_s'], 'day': v['day'], 'day_from': v['day_from'],
+                        'label': activity_label.text(v['label']), 'received_at': p['received_at'], 'workout': self.public(w) if w else None,
+                        'options': [self.public(x) for x in workouts if x['local_date'] in self._days(v) and not set(x['members']) & set(v['rejected'])],
+                        'part': {'key': f'{i.get("pipeline_id")}/{i.get("module_id")}', 'name': part.get('name'), 'imported': bool(i.get('imported_at')), 'role': i.get('imported_role') or i.get('role')},
+                        'rhythm': self.rhythm(aid, p, v, w) if w and 'performance' in shared else None,
+                        'heart_rate': 'not_shared' if 'biomedical' not in shared else 'none' if not w or not w['has_heart_rate'] else 'ready'})
+        if 'performance' not in shared:                      # the workouts are the athlete's training data: not shown until they share it
+            for x in out:
+                x.update(status='not_shared', decided_by=None, reasons=[], by=None, workout=None, options=[], rhythm=None, heart_rate='none')
+        ask = sum(x['status'] in ('pending', 'ambiguous') for x in out)
+        return {'videos': out, 'to_answer': ask, 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
+
+    @staticmethod
+    def public(w) -> dict:
+        lab = w['label']
+        return {'id': w['id'], 'title': w['title'], 'sport': w['sport'], 'local_date': w['local_date'], 'start_local': w['start_local'], 'length_s': w['length_s'],
+                'label': activity_label.text(lab), 'label_status': lab['status'] if lab else None, 'missing': lab.get('missing') if lab else None, 'synthetic': bool(w['synthetic'])}
+
+    def conditions(self, aid) -> dict[str, str]:
+        """{file: the condition its workout's label names}, such as "sprint" or "lift_squat". Clips are compared only within one
+        condition, so a sprint is not stored under the default of its part (an easy treadmill run). Without a complete label: absent."""
+        if 'performance' not in self.gw.shared(aid):
+            return {}
+        with self.database() as db:
+            workouts = self.workouts(db, aid)
+            pairs = db.execute("SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ('matched', 'confirmed')", (aid,)).fetchall()
+        out = {}
+        for p in pairs:
+            lab = next((w['label'] for w in workouts if p['session_id'] in w['members']), None)
+            if lab and lab['status'] == 'complete':
+                out[p['inbox_id']] = re.sub(r'[^a-z0-9]+', '_', f"{lab['category']} {lab.get('exercise') or ''}".lower()).strip('_')[:40]
+        return out
+
+    def decide(self, aid, pid, body: PairBody) -> dict:
+        if 'performance' not in self.gw.shared(aid):
+            raise HTTPException(403, 'The athlete does not share their training data, so their workouts are not shown.')
+        with self.busy:
+            with self.database() as db:
+                p = db.execute('SELECT * FROM connector_pairs WHERE id=? AND athlete_id=?', (pid, aid)).fetchone()
+                ids = {w['id']: w['members'] for w in self.workouts(db, aid)}
+            if p is None:
+                raise HTTPException(404, 'This video is no longer here.')
+            if body.action in ('confirm', 'not_this') and body.session_id not in ids:
+                raise HTTPException(422, 'Choose one of this athlete\'s workouts.')
+            rejected = json.loads(p['rejected'])
+            status, session, by = {'confirm': ('confirmed', body.session_id, 'coach'), 'no_workout': ('rejected', None, 'coach')}.get(body.action, ('unmatched', None, None))
+            if body.action == 'not_this':
+                rejected = sorted({*rejected, body.session_id})
+            elif body.action == 'reopen':
+                rejected = []
+            else:
+                rejected = [x for x in rejected if x not in ids.get(session, ())]
+            with self.lock, self.database() as db:
+                db.execute('UPDATE connector_pairs SET status=?, session_id=?, decided_by=?, rejected=?, routed=CASE WHEN session_id IS ? THEN routed ELSE 0 END, updated_at=? WHERE id=?',
+                           (status, session, by, json.dumps(rejected), session, self.now(), pid))
+            return self.listing(aid)
+
+    def heart(self, aid, pid) -> dict:
+        """Heart rate of the paired workout, and of the part in which the video was filmed."""
+        if 'biomedical' not in self.gw.shared(aid):
+            raise HTTPException(403, 'The athlete does not share their body and health data, so the heart rate is not shown.')
+        with self.database() as db:
+            p = db.execute('SELECT * FROM connector_pairs WHERE id=? AND athlete_id=?', (pid, aid)).fetchone()
+            w = next((x for x in self.workouts(db, aid) if p and p['session_id'] in x['members']), None)
+        if p is None or w is None:
+            raise HTTPException(404, 'This video has no workout yet.')
+        v = self._video(p)
+        t, x, sid = self._signal(aid, w, 'heart_rate')
+        if not t:
+            raise HTTPException(404, 'This workout has no heart rate sample by sample.')
+        out = {'unit': METRICS['heart_rate'].unit, 'samples': len(t), 'length_ms': (w['length_s'] or 0) * 1000, 'workout': _stats(x), 'clip': None, 'why': None,
+               'line': calc.envelope(t, x, 600) if len(t) > 1200 else {'t_ms': t, 'low': x, 'high': x}}
+        win = rules.window_ms(v, w) if v['recorded_utc'] and rules.inside(v, w) in ('yes', 'maybe') else None
+        if win is None:
+            out['why'] = 'The video does not say when it was filmed within this workout, so only the whole workout is shown.'
+            return out
+        during = [b for a, b in zip(t, x) if win[0] <= a <= win[1]]
+        out['clip'] = {'from_ms': win[0], 'to_ms': win[1], 'exact': v['stamp'] == 'start', **(_stats(during) if during else {'samples': 0})}
+        if not during:
+            out['why'] = 'The watch recorded no heart rate while this video was filmed.'
+        return out
+
+    # ---------------------------------------------------------------- deleting
+    def forget(self, aid, connector=None):
+        """The workouts of a deleted connector go; its videos wait for another workout, also when a person had paired them."""
+        with self.lock, self.database() as db:
+            only, args = (' AND connector_id=?', (aid, connector)) if connector else ('', (aid,))
+            db.execute(f"UPDATE connector_pairs SET status='unmatched', session_id=NULL, decided_by=NULL, answer='{{}}' WHERE session_id IN "
+                       f'(SELECT id FROM connector_sessions WHERE athlete_id=?{only})', args)
+            db.execute(f'DELETE FROM connector_workouts WHERE athlete_id=?{only}', args)
+
+
+def _stats(x: list[float]) -> dict:
+    return {'samples': len(x), 'mean': round(sum(x) / len(x), 1), 'low': round(min(x)), 'high': round(max(x))}
+
+
+def install(router, ctx, pairs: Pairing, wanted) -> None:
+    """wanted(athlete): called after a look that found a workout without its samples, so they are fetched."""
+    def athlete(aid):
+        with ctx.database() as db:
+            ctx.must(db, 'athletes', aid, 'Athlete')
+
+    @router.get('/connectors/athletes/{aid}/pairs')
+    def listing(aid: str):
+        """Every video of the athlete with its workout, or the workouts to choose from."""
+        athlete(aid)
+        return pairs.listing(aid)
+
+    @router.post('/connectors/athletes/{aid}/pairs/{pid}')
+    def decide(aid: str, pid: str, body: PairBody):
+        athlete(aid)
+        out = pairs.decide(aid, pid, body)
+        wanted(aid)
+        return out
+
+    @router.get('/connectors/athletes/{aid}/pairs/{pid}/heart-rate')
+    def heart(aid: str, pid: str):
+        athlete(aid)
+        return pairs.heart(aid, pid)

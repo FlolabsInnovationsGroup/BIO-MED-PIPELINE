@@ -1,0 +1,51 @@
+# Exercise videos paired with watch workouts
+
+Owner 2026-12-26: "Heart rate data from garmin to be matched with videos from dropbox based on the titles of the activities, the
+dates of the uploads, and the actual data patterns." Exercise videos and Garmin workouts only; blood work and EEG come later.
+
+    Garmin -> Intervals.icu -> workout, title, notes, heart rate  \
+                                                                    pair -> P03 movement part -> analysis -> digital twin (PR 32)
+    phone  -> Dropbox folder -> video, its own filming time        /
+
+## What the athlete writes
+`Training - Trial 1 - Sprint` as the title of the workout, or on a line of its notes: Training or Competition, the trial number
+of that day, then Sprint, Endurance or Lift. Lifts go on the lines below. One watch recording per trial. The video needs no name;
+a video named with the same label can also be paired when its filming time was lost.
+
+## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/1`)
+| What is known | Result |
+|---|---|
+| Filmed while exactly one workout was recorded (60 s of slack) | matched |
+| The same, but the label, sport or movement on the watch contradicts it | a person checks |
+| Filmed at the edge of a workout, or while two were recorded | a person checks or chooses |
+| No filming time; day in the file name and the same label on exactly one workout that day | matched |
+| Only the day, one workout / several | suggested / a person chooses |
+| Only the upload day | suggested at most, never matched by itself |
+| Nothing that day | waits, and is tried again when a workout or video arrives |
+
+- Workouts that began after the video arrived are left out, and so is a workout shorter than the clip.
+- Watch data only stops an automatic match (standing still while a run was filmed). Heart rate is not used to pair: it lags.
+- Step rhythm of the analysed video against the watch is shown as supporting information (limit 3 per minute, as in MOVEMENT_SESSIONS.md).
+- A person's choice is never changed by a later check. No confidence percentage is given, because nothing here was tested on enough real videos.
+- iPhone videos state their start. Other phones state one UTC time without saying whether it is the start or the end, so both are considered.
+
+## Heart rate
+`Intervals.samples()` asks for time, heart rate, speed and cadence of workouts that carry a label or fall on the day of a video
+(10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
+every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
+
+## Where the video goes
+A video from a connected app whose sport the watch recorded moves to P03 running, lifting, cycling or swimming, unless somebody moved
+or imported it. Several clips of one day count as one occasion, so none becomes the test against the others. The coach
+imports it and runs its analysis; that pose track is what the digital twin replays. The video is not copied or sent anywhere.
+The clip is stored under the condition the label names (`sprint`, `endurance`, `lift_back_squat`), because clips are compared only within one
+condition. The coach opens the pairs with "Match exercise videos" in the athlete's conversation, or from "From an app or file" on a pipeline page.
+A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
+
+## Not checked
+No real Garmin, Intervals.icu or Dropbox account and no real phone video was used. Garmin through Intervals.icu may be blocked by April 2027.
+Strava workouts are left out (its terms). Which exercise a video shows is not recognised from the picture.
+
+Consent: the workouts (titles, times, step rhythm) are shown to the coach only while the athlete shares their training data, and the heart rate
+only while they share their body and health data. Pairing itself runs either way. A heart rate that was not ready, or not allowed yet, is asked for
+again (at most 5 times). A correction by the coach also moves a clip that is not imported yet to the part of the right sport.
