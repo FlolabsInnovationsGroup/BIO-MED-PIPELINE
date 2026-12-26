@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from .base import Item
 
-MAPPING_VERSION = 'atlas-mapping/2'          # 2: running dynamics, muscle oxygen, core temperature and lab signals are read too
+MAPPING_VERSION = 'atlas-mapping/3'          # 2: running dynamics, muscle oxygen, core temperature, lab signals. 3: laps, pauses, the decimals of the cadence
 DOMAINS = ('performance', 'biomedical', 'neuro')
 # where a domain's data belongs in the Atlas (which pipelines may read it)
 ROUTES = {'performance': ('P03', 'P04', 'P08', 'P11'), 'biomedical': ('P01', 'P05', 'P07', 'P09'), 'neuro': ('P02', 'P06')}
@@ -30,7 +30,7 @@ METRICS = {
     'activity.duration': Metric('performance', 's', 1, 60 * 86400), 'activity.elapsed': Metric('performance', 's', 1, 60 * 86400),
     'activity.distance': Metric('performance', 'm', 0, 2_000_000), 'activity.elevation_gain': Metric('performance', 'm', 0, 50_000),
     'activity.energy': Metric('performance', 'kcal', 0, 50_000), 'speed': Metric('performance', 'm/s', 0, 60),
-    'cadence': Metric('performance', '1/min', 0, 300), 'power': Metric('performance', 'W', 0, 3500),
+    'cadence': Metric('performance', '1/min', 0, 300), 'cadence.fraction': Metric('performance', '1/min', 0, 1), 'power': Metric('performance', 'W', 0, 3500),
     'power.mean': Metric('performance', 'W', 0, 3500), 'power.weighted': Metric('performance', 'W', 0, 3500),
     'training.tss': Metric('performance', 'TSS', 0, 5000), 'training.icu_load': Metric('performance', 'icu_load', 0, 5000),
     'steps': Metric('performance', 'count', 0, 200_000), 'altitude': Metric('performance', 'm', -500, 10_000),
@@ -74,7 +74,7 @@ METRICS = {
     # surroundings of a training session
     'environment.temperature': Metric('performance', 'degC', -50, 60), 'environment.wbgt': Metric('performance', 'degC', -30, 50),
     'environment.humidity': Metric('performance', '%', 0, 100), 'environment.wind': Metric('performance', 'm/s', 0, 80),
-    'environment.pressure': Metric('performance', 'hPa', 300, 1100)}
+    'environment.pressure': Metric('performance', 'hPa', 300, 1100), 'environment.solar_radiation': Metric('performance', 'W/m2', 0, 1500)}
 
 # (source unit, standard unit) -> (factor, offset). Same unit: no entry needed.
 UNITS = {('min', 's'): (60, 0), ('h', 's'): (3600, 0), ('ms', 's'): (0.001, 0), ('km', 'm'): (1000, 0), ('mi', 'm'): (1609.344, 0),
@@ -130,6 +130,16 @@ class Value:
     flags: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
     measured_at: str | None = None            # only when it differs from the session's start
+
+
+@dataclass
+class Mark:
+    """A lap or a pause: a stretch of the session's own clock, as the device wrote it."""
+    kind: str                                 # lap | pause
+    start_ms: int                             # after the session's start
+    end_ms: int
+    source: str                               # the message or element it was read from
+    detail: dict = field(default_factory=dict)
 
 
 def standardize(v: Value) -> Value:

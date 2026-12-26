@@ -281,6 +281,22 @@ Known limits: a sample deleted in Apple Health leaves the values but stays insid
 the source; reading an original again works for activity, laboratory and table files, Garmin and Polar only; one laboratory file holds up to 12 million samples; until login exists, whoever holds the
 athlete's link and PIN acts as the athlete.
 
+### One session on one clock: watch, video, weather (person's request 2026-12-26)
+
+Details, limits and the pilot: `docs/MOVEMENT_SESSIONS.md`. Tests: `tests/atlas/test_movement.py`, all SYNTHETIC.
+
+| Feature | Status |
+|---|---|
+| Laps, pauses and cadence decimals from FIT; laps from TCX | implemented/tested with SYNTHETIC files |
+| Sync of a video with a session: marked moments, uncertainty, drift, refused slow motion (`movement_calc.py`) | implemented/tested, known answers |
+| Session video: own consent, encrypted, played in pieces, deleted after 90 days (`movement.py`) | implemented/tested; only SYNTHETIC videos until `ATLAS_MOVEMENT_REAL_DATA=1` |
+| Route with its own consent: signals, original files, time line | implemented/tested |
+| Pose on the session clock | step timing held up on a drawn runner; angles, contact time and left/right were clearly off |
+| Slope parts, cadence watch against video, unified rows (JSON, CSV) | implemented/tested, known answers |
+| Weather of the session's hours, sunlight from NASA POWER | tested with made-up answers; the services were not called |
+| Coach screen "training sessions" | implemented, tried in Chromium |
+| Pilot with a person; MMPose; step events from raw foot sensors | not done |
+
 ## Connectors: data from the athlete's apps (owner request 2026-12-08)
 
 The athlete signs in on the provider's own page (OAuth 2.0 in a popup, PKCE for Garmin); the Atlas never sees the

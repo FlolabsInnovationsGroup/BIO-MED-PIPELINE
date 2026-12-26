@@ -3171,6 +3171,7 @@ def install(app, router, ctx):
                         sync_account(x['id'], 'hourly check')
                 weather.fill_due()
                 strava_expire()
+                sessions.sweep()                            # videos whose time is over
             except Exception as exc:  # noqa: BLE001
                 print(f'[atlas connectors] hourly check: {type(exc).__name__}: {exc}', flush=True)
             time.sleep(max(60.0, min(300.0, POLL_MIN * 60 / 4)))
@@ -3893,6 +3894,6 @@ def install(app, router, ctx):
         return RedirectResponse(auth_url(request, r['provider'], state, challenge), status_code=303)
 
     # ------------------------------------------------------------------ wearables: devices, status, unified data, phones (wearables.py)
-    wearables.install(app, router, ctx, wearables.Hooks(
+    sessions = wearables.install(app, router, ctx, wearables.Hooks(
         gw=gw, provider=provider, account=account, tokens_of=tokens_of, drop_gate=drop_gate, age_stop=age_stop,
         strava_list=strava_list))

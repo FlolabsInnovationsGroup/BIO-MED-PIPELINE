@@ -199,3 +199,22 @@ def open_file(path: Path, aad: str):
 
 def read_file(path: Path, aad: str) -> bytes:
     return b''.join(open_file(path, aad))
+
+
+def read_range(path: Path, aad: str, size: int, start: int, end: int):
+    """Yield the plain bytes start..end (both included) of a sealed file of `size` plain bytes, opening only the blocks
+    that hold them. For video playback, where a browser asks for one piece at a time."""
+    if _KEY is None:
+        raise RuntimeError('Connector vault not initialised.')
+    if not 0 <= start <= end < size:
+        raise ValueError('Range outside the file.')
+    gcm, last = AESGCM(_KEY), (size - 1) // FILE_BLOCK
+    with open(path, 'rb') as fh:
+        head = fh.read(len(FILE_MAGIC) + 8)
+        if head[:len(FILE_MAGIC)] != FILE_MAGIC:
+            raise ValueError('Not a sealed file.')
+        for n in range(start // FILE_BLOCK, end // FILE_BLOCK + 1):
+            fh.seek(len(head) + n * (4 + FILE_BLOCK + 16))
+            ct = fh.read(int.from_bytes(fh.read(4), 'big'))
+            block = gcm.decrypt(head[len(FILE_MAGIC):] + n.to_bytes(4, 'big'), ct, _block_aad(aad, n, n == last))
+            yield block[max(0, start - n * FILE_BLOCK):end - n * FILE_BLOCK + 1]

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .base import Device
-from .canonical import METRICS, Session, UnitError, Value, convert, standardize
+from .canonical import METRICS, Mark, Session, UnitError, Value, convert, standardize
 from .exports import ExportError, _gunzip, _local_tag, _utc, _xml_root
 
 EXT = ('.fit', '.tcx', '.gpx')
@@ -22,7 +22,8 @@ MAX_FILES = 3000
 UTC = dt.timezone.utc
 
 # FIT field -> metric. Units come from the file's own profile; these are what each is expected to be.
-FIT_RECORD = {'heart_rate': 'heart_rate', 'power': 'power', 'cadence': 'cadence', 'distance': 'activity.distance', 'enhanced_speed': 'speed',
+FIT_RECORD = {'heart_rate': 'heart_rate', 'power': 'power', 'cadence': 'cadence', 'fractional_cadence': 'cadence.fraction',
+              'distance': 'activity.distance', 'enhanced_speed': 'speed',
               'speed': 'speed', 'enhanced_altitude': 'altitude', 'altitude': 'altitude', 'temperature': 'temperature.device',
               'position_lat': 'position.latitude', 'position_long': 'position.longitude',
               'stance_time': 'ground_contact_time', 'stance_time_balance': 'ground_contact_balance', 'vertical_oscillation': 'vertical_oscillation',
@@ -60,6 +61,7 @@ class Recording:
     session: Session
     values: list[Value]
     series: list[Series]
+    marks: list[Mark] = field(default_factory=list)      # laps and pauses
 
 
 @dataclass
@@ -90,6 +92,30 @@ def _series(rows, start, end, names, units) -> list[Series]:
     return list(out.values())
 
 
+def _ms(t, start) -> int:
+    return round((t - start).total_seconds() * 1000)
+
+
+def _fit_marks(laps, stops, start, end) -> list[Mark]:
+    """The laps and pauses of one session. A lap ends when the button was pressed (trigger "manual") or when the watch
+    split by itself. A pause runs from the timer's stop to its next start; one that never starts again is the end."""
+    out = []
+    for x in laps:
+        if isinstance(x['start'], dt.datetime) and isinstance(x['end'], dt.datetime) and start <= x['start'] <= x['end'] and x['start'] < end:
+            out.append(Mark('lap', _ms(x['start'], start), _ms(x['end'], start), 'lap', {k: v for k, v in x.items() if k not in ('start', 'end') and v is not None}))
+    since = None
+    for t, kind in sorted(stops, key=lambda p: p[0]):
+        if not start <= t <= end:
+            continue
+        if kind.startswith('stop'):
+            since = since or t
+        elif kind == 'start' and since:
+            if t > since:
+                out.append(Mark('pause', _ms(since, start), _ms(t, start), 'event.timer'))
+            since = None
+    return out
+
+
 def _unit(u) -> str:
     return FIT_UNIT.get(str(u or '').strip().lower(), str(u or ''))
 
@@ -110,7 +136,7 @@ def _app_field(x) -> tuple[str, str, str] | None:
 
 def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
     import fitdecode
-    ids, infos, sessions, rows, beats, units, offset = {}, [], [], [], [], {}, None
+    ids, infos, sessions, rows, beats, units, offset, laps, stops = {}, [], [], [], [], {}, None, [], []
     names, unread = dict(FIT_RECORD), set()
     # 'deg' for positions: semicircles are FIT's way to write degrees in 32 bits (180 / 2**31)
     semi = 180 / 2 ** 31
@@ -144,6 +170,11 @@ def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
                             units[x.name] = 'deg' if x.units == 'semicircles' else _unit(x.units)
                     if isinstance(t, dt.datetime) and row:
                         rows.append((t, row))
+                elif f.name == 'lap':
+                    laps.append({'start': _aware(g('start_time')), 'end': _aware(g('timestamp')), 'trigger': str(g('lap_trigger')) if g('lap_trigger') is not None else None,
+                                 'distance_m': g('total_distance'), 'timer_s': g('total_timer_time')})
+                elif f.name == 'event' and g('event') == 'timer' and isinstance(g('timestamp'), dt.datetime):
+                    stops.append((_aware(g('timestamp')), str(g('event_type'))))
                 elif f.name == 'hrv':
                     for x in f.fields:
                         if x.name == 'time':
@@ -189,7 +220,7 @@ def read_fit(data: bytes, name: str, synthetic=False) -> ParsedFile:
         series = _series(rows, s['start'], end, names, units)
         if beats and len(sessions) == 1:
             series.append(Series('rr_interval', 'hrv.time', 's', [], beats, 'The file gives the order of the beats, not the time of each one.'))
-        recs.append(Recording(ses, vals, series))
+        recs.append(Recording(ses, vals, series, _fit_marks(laps, stops, s['start'], end)))
         if n == 0 and beats and len(sessions) > 1:
             notes.append(f'{name}: beat intervals were left out because the file has several sessions and does not say which beats belong to which.')
     if unread:
@@ -258,6 +289,14 @@ def read_tcx(data: bytes, name: str, synthetic=False) -> ParsedFile:
         if rec:
             if secs:
                 rec.session.duration_s = secs
+            began = dt.datetime.fromisoformat(rec.session.start_utc)
+            for lap in (e for e in act if _local_tag(e.tag) == 'Lap'):
+                a, c = _utc(lap.get('StartTime') or ''), {_local_tag(x.tag): x for x in lap}
+                took = _num(c['TotalTimeSeconds']) if 'TotalTimeSeconds' in c else None
+                if a and took and a + dt.timedelta(seconds=took) > began:                 # the first point can come just after the lap began
+                    trigger = (c['TriggerMethod'].text or '').strip().lower() if 'TriggerMethod' in c else None
+                    d = {'trigger': trigger, 'distance_m': _num(c['DistanceMeters']) if 'DistanceMeters' in c else None, 'timer_s': took}
+                    rec.marks.append(Mark('lap', max(0, _ms(a, began)), _ms(a, began) + round(took * 1000), 'Lap', {k: v for k, v in d.items() if v is not None}))
             recs.append(rec)
         for c in (e for e in act if _local_tag(e.tag) == 'Creator'):
             f = {_local_tag(x.tag): (x.text or '').strip() for x in c}

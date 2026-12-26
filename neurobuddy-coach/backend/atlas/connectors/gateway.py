@@ -28,12 +28,12 @@ from uuid import uuid4
 
 from . import canonical, device_registry, exports, labfiles, recordings, tables, vault
 from .base import Device, Item, error_kind
-from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Session, Value
+from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Mark, Session, Value
 from .recordings import Series
 
 CONSENT_TEXT = 'atlas-wearables/1'
 FILE_CONNECTORS = ('activity_file', 'account_export', 'lab_file', 'table_file', 'garmin', 'coros', 'polar', 'wahoo')      # a file someone chose to add
-TABLES = ('connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
+TABLES = ('connector_syncs', 'connector_videos', 'connector_context', 'connector_marks', 'connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
           'connector_devices', 'connector_quarantine', 'connector_consents', 'connector_source_order', 'connector_sync_runs',
           'connector_phones', 'connector_phone_codes', 'connector_table_files')
 SAME_START_S, SAME_NIGHT_S = 90, 45 * 60
@@ -70,6 +70,23 @@ CREATE TABLE IF NOT EXISTS connector_signals (
   source_unit TEXT NOT NULL, nominal_hz REAL, samples INTEGER NOT NULL, gaps TEXT NOT NULL, note TEXT, mapping_version TEXT NOT NULL,
   ai_allowed INTEGER NOT NULL, synthetic INTEGER NOT NULL, received_at TEXT NOT NULL, superseded_at TEXT);
 CREATE INDEX IF NOT EXISTS ix_connector_signals ON connector_signals(athlete_id, session_id);
+CREATE TABLE IF NOT EXISTS connector_marks (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, session_id TEXT NOT NULL, original_id TEXT,
+  kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, source TEXT NOT NULL, detail TEXT NOT NULL, mapping_version TEXT NOT NULL,
+  received_at TEXT NOT NULL, superseded_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_connector_marks ON connector_marks(session_id);
+CREATE TABLE IF NOT EXISTS connector_videos (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), session_id TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL, view TEXT NOT NULL, note TEXT, fps REAL NOT NULL, frames INTEGER, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  duration_s REAL NOT NULL, header_utc TEXT, synthetic INTEGER NOT NULL, received_at TEXT NOT NULL, delete_after TEXT NOT NULL,
+  pose_id TEXT, pose_status TEXT NOT NULL, pose TEXT, UNIQUE(athlete_id, session_id, sha256));
+CREATE TABLE IF NOT EXISTS connector_syncs (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), video_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  events TEXT NOT NULL, result TEXT NOT NULL, note TEXT, at TEXT NOT NULL, superseded_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_connector_syncs ON connector_syncs(video_id, at);
+CREATE TABLE IF NOT EXISTS connector_context (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), session_id TEXT NOT NULL, place TEXT NOT NULL, place_from TEXT NOT NULL,
+  rows TEXT NOT NULL, notes TEXT NOT NULL, at TEXT NOT NULL, superseded_at TEXT);
 CREATE TABLE IF NOT EXISTS connector_streams (
   id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, recording_id TEXT NOT NULL,
   signal TEXT NOT NULL, unit TEXT NOT NULL, hz REAL, start_utc TEXT NOT NULL, utc_offset_min INTEGER, device_id TEXT,
@@ -126,6 +143,7 @@ class Gateway:
     def __init__(self, *, database, lock, now, root: Path, held=lambda db, aid: None):
         self.database, self.lock, self.now, self.held = database, lock, now, held
         self.root = Path(root) / '_connector_originals'
+        self.on_forget = []                    # called with (athlete, connector or None) before sessions are deleted
         with lock, database() as db:
             db.executescript(SCHEMA + tables.SCHEMA)
             db.execute("UPDATE connector_sync_runs SET status='interrupted', finished_at=? WHERE status='running'", (now(),))      # the server stopped meanwhile
@@ -260,7 +278,7 @@ class Gateway:
         return None
 
     def record(self, aid, connector, s: Session, values: list[Value], series: list[Series], device: Device | None, *, original_id=None,
-               ai_allowed=True, by_file=False, extra_devices=()) -> dict:
+               ai_allowed=True, by_file=False, extra_devices=(), marks: list[Mark] = ()) -> dict:
         """Write one session with its values and signals. Recording the same session again changes nothing; a corrected
         value marks the older one as superseded."""
         out = {'sessions': 0, 'measurements': 0, 'signals': 0, 'rejected': 0, 'not_permitted': 0}
@@ -288,6 +306,11 @@ class Gateway:
                            (sid, aid, connector, s.external_id, original_id, did, s.kind, s.label, s.local_date, s.start_utc, s.start_local,
                             s.utc_offset_min, s.duration_s, group, int(bool(keep_s)), int(s.synthetic), self.now()))
                 out['sessions'] = 1
+            if marks and ok['performance']:
+                db.execute('UPDATE connector_marks SET superseded_at=? WHERE session_id=? AND superseded_at IS NULL', (self.now(), sid))
+                db.executemany('INSERT INTO connector_marks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
+                               [(str(uuid4()), aid, connector, sid, original_id, m.kind, m.start_ms, m.end_ms, m.source, json.dumps(m.detail), MAPPING_VERSION, self.now())
+                                for m in marks])
             for v in keep_v:
                 out['measurements'] += self._measure(db, aid, connector, sid, did, original_id, s.external_id, s.local_date,
                                                      v.measured_at or s.start_utc, None, v, ai_allowed, s.synthetic)
@@ -422,7 +445,8 @@ class Gateway:
             total['duplicates'] = total.get('duplicates', 0) + 1
             return
         for r in f.recordings:
-            self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors))
+            self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors,
+                                         marks=getattr(r, 'marks', ())))
         self._set_mapped(oid)
 
     # ---- tables: a person said what each column is
@@ -474,7 +498,8 @@ class Gateway:
             f = None
         if f:
             for r in f.recordings:
-                self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors))
+                self._add(total, self.record(aid, f.connector, r.session, r.values, r.series, f.device, original_id=oid, by_file=True, extra_devices=f.sensors,
+                                             marks=getattr(r, 'marks', ())))
         elif row['kind'].startswith('record:') and provider is not None:
             kind, raw = row['kind'].split(':', 1)[1], json.loads(data)
             made = {'sleep': '_sleep', 'activity': '_activity', 'weight': '_weight', 'hrv': '_recharge'}
@@ -632,13 +657,15 @@ class Gateway:
     # ------------------------------------------------------------------ deleting
     def forget(self, aid, connector=None) -> dict:
         """Delete what this store holds for the athlete (from one connector, or everything). Shelves are not touched."""
+        for f in self.on_forget:
+            f(aid, connector)
         only, args = (' AND connector_id=?', (aid, connector)) if connector else ('', (aid,))
         with self.lock, self.database() as db:
             files = [r['id'] for t in ('connector_originals', 'connector_signals') for r in db.execute(f'SELECT id FROM {t} WHERE athlete_id=?{only}', args)]
             db.execute(f'DELETE FROM connector_table_files WHERE original_id IN (SELECT id FROM connector_originals WHERE athlete_id=?{only})', args)
             db.execute(f'DELETE FROM connector_chunks WHERE stream_id IN (SELECT id FROM connector_streams WHERE athlete_id=?{only})', args)
             n = {}
-            for t in ('connector_measurements', 'connector_signals', 'connector_streams', 'connector_sessions', 'connector_originals', 'connector_devices',
+            for t in ('connector_marks', 'connector_measurements', 'connector_signals', 'connector_streams', 'connector_sessions', 'connector_originals', 'connector_devices',
                       'connector_quarantine'):
                 n[t.removeprefix('connector_')] = db.execute(f'DELETE FROM {t} WHERE athlete_id=?{only}', args).rowcount
         for f in files:

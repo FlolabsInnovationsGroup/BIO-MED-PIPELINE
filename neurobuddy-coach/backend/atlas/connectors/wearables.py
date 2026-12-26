@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..checkin_page import _shell
 from ..security import Limiter, client_ip
-from . import canonical, device_registry, exports, labfiles, recordings, tables
+from . import canonical, device_registry, exports, labfiles, movement, recordings, tables
 from .base import FAMILIES, OPERATIONS, STATUSES, ConnectorError, RateLimited, suspended
 from .canonical import DOMAINS
 from .phone import MAX_BATCH_BYTES, PHONE_CONNECTORS, Batch, PairBody, Phones
@@ -64,9 +64,10 @@ class OrderBody(BaseModel):
 STALE_H = 48                                  # a connection that is polled every hour and was not checked for this long
 
 
-def install(app, router, ctx, h: Hooks) -> Phones:
+def install(app, router, ctx, h: Hooks) -> movement.Movement:
     gw, database, must = h.gw, ctx.database, ctx.must
     phones, tries = Phones(gw), Limiter()
+    mv = movement.install(router, ctx, gw)
 
     def athlete(aid):
         with database() as db:
@@ -234,13 +235,16 @@ def install(app, router, ctx, h: Hooks) -> Phones:
     def signals(aid: str, start: str | None = Day, end: str | None = Day):
         athlete(aid)
         yes, no = may_see(aid)
+        route = mv.route_shared(aid)
         with database() as db:
             rows = [dict(r) for r in db.execute(
                 'SELECT g.id, g.connector_id, g.session_id, g.domain, g.metric, g.unit, g.source_metric, g.source_unit, g.nominal_hz, g.samples, g.gaps, g.note, '
                 'g.synthetic, g.ai_allowed, s.start_utc, s.start_local, s.local_date, s.duration_s, s.label FROM connector_signals g JOIN connector_sessions s ON s.id=g.session_id '
                 'WHERE g.athlete_id=? AND g.superseded_at IS NULL AND s.local_date>=? AND s.local_date<=? ORDER BY s.local_date DESC, s.start_utc DESC, g.metric',
                 (aid, start or '0', end or '9'))]
-        return {'signals': [{**r, 'gaps': json.loads(r['gaps'])} for r in rows if r['domain'] in yes], 'not_shared': no}
+        rows = [r for r in rows if r['domain'] in yes]
+        shown = [r for r in rows if route or r['metric'] not in movement.POSITION]
+        return {'signals': [{**r, 'gaps': json.loads(r['gaps'])} for r in shown], 'not_shared': no, 'route_not_shared': len(shown) < len(rows)}
 
     @router.get('/connectors/athletes/{aid}/signals/{gid}')
     def signal_csv(aid: str, gid: str, part: int | None = Query(default=None, ge=0)):
@@ -252,6 +256,8 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         r, data = got
         if r['domain'] not in gw.shared(aid):
             raise HTTPException(403, f'The athlete does not share their {r["domain"]} data.')
+        if r['metric'] in movement.POSITION and not mv.route_shared(aid):
+            raise HTTPException(403, 'The athlete does not share their routes.')
         t, v, gaps = data['t_ms'], data['values'], json.loads(r['gaps'])
         name = 'ecg_uv' if r['metric'] == 'ecg' else r['metric'].replace('.', '_')
         to = lambda x: canonical.convert(x, r['source_unit'], r['unit'])  # noqa: E731
@@ -289,6 +295,11 @@ def install(app, router, ctx, h: Hooks) -> Phones:
         ok = [r for r in rows if set(json.loads(r['domains'])) <= shared]
         return {'originals': [{**{k: r[k] for k in ORIGINAL}, 'domains': json.loads(r['domains'])} for r in ok[:limit]], 'not_shared': len(rows) - len(ok)}
 
+    def has_route(aid, oid) -> bool:
+        with database() as db:
+            return bool(db.execute(f'SELECT 1 FROM connector_signals WHERE athlete_id=? AND original_id=? AND metric IN ({",".join("?" * len(movement.POSITION))})',
+                                   (aid, oid, *movement.POSITION)).fetchone())
+
     def one_original(aid, oid):
         r = gw.original(aid, oid)
         if r is None:
@@ -300,6 +311,8 @@ def install(app, router, ctx, h: Hooks) -> Phones:
     @router.get('/connectors/athletes/{aid}/originals/{oid}')
     def original_file(aid: str, oid: str):
         r = one_original(aid, oid)
+        if has_route(aid, oid) and not mv.route_shared(aid):
+            raise HTTPException(403, 'This file holds the exact route, which the athlete does not share.')
         name = re.sub(r'[^\w.\-]+', '_', r['name'] or oid)[:120] + ('.json' if r['media_type'] == 'application/json' else '')
         return Response(gw.read_original(r), media_type='application/octet-stream',
                         headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}", 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
@@ -402,6 +415,17 @@ def install(app, router, ctx, h: Hooks) -> Phones:
                         + button('share', 'Stop sharing' if d in shared else 'Share with my coach', domain=d, allow=int(d not in shared))
                         + button('collect', 'Store it again' if d in stopped else 'Stop storing it', domain=d, allow=int(d in stopped)) + '</p>' for d in DOMAINS)
         phone = ''.join(f'<li>{escape(x["label"])}, paired {escape(x["paired_at"][:10])} {button("unpair", "Remove", phone=x["id"])}</li>' for x in phones.of_athlete(aid))
+        yes = lambda what, purpose: mv.allowed(aid, what, purpose)  # noqa: E731
+        with database() as db:
+            films = db.execute('SELECT COUNT(*) FROM connector_videos WHERE athlete_id=?', (aid,)).fetchone()[0]
+        film = (f'<p><b>Videos of your training</b><br><span class="small">{"Your coach may add videos of your sessions." if yes(movement.VIDEO, "collect") else "No video of you is stored without your yes."} '
+                f'Stored now: {films}. A video shows you, so this is asked apart from your other data. Videos are kept encrypted and deleted after {movement.keep_days()} days. The computer finds body points '
+                'in the picture to estimate angles and step timing.</span><br>'
+                + button('video_collect', 'Stop storing videos and delete them' if yes(movement.VIDEO, 'collect') else 'I agree that videos of me are stored', allow=int(not yes(movement.VIDEO, 'collect')))
+                + button('video_share', 'Stop showing my videos' if yes(movement.VIDEO, 'share_coach') else 'Show my videos to my coach', allow=int(not yes(movement.VIDEO, 'share_coach'))) + '</p>'
+                f'<p><b>Your route</b><br><span class="small">{"Your coach can see where you trained." if yes(movement.ROUTE, "share_coach") else "Your coach cannot see where you trained."} '
+                'A route can show where you live. Distance, speed and climbs stay visible with your training data.</span><br>'
+                + button('route_share', 'Stop sharing my route' if yes(movement.ROUTE, 'share_coach') else 'Share my route', allow=int(not yes(movement.ROUTE, 'share_coach'))) + '</p>')
         shown = (f'<p>Type this code in the app within 10 minutes: <b style="font-size:1.4em">{escape(code["code"])}</b></p>' if code else '')
         held = [c['connector_id'] for c in o['originals']] + [c['connector_id'] for c in o['counts']]
         wipe = ''.join(button('forget', f'Delete all {names.get(c, c)} data here', connector=c) for c in dict.fromkeys(held))
@@ -416,10 +440,11 @@ def install(app, router, ctx, h: Hooks) -> Phones:
 <h1>My wearable data</h1>{f'<p><b>{escape(done)}</b></p>' if done else ''}
 <section class="card"><h2>What is stored</h2><ul>{counts}</ul></section>
 <section class="card"><h2>What your coach sees</h2><p class="small">Values from your watch, strap, phone and app files. Sessions your coach has already filed for a comparison are separate.</p>{share}</section>
+<section class="card"><h2>Videos and routes</h2>{film}</section>
 {rides}
 <section class="card"><h2>Your phone</h2><p class="small">For the Atlas phone app (Apple Health or Android Health Connect, and Bluetooth sensors from Polar and Movesense). The app is not in any store yet. Making a code means you agree that the
 phone sends your training and your body and health data here, where it is kept encrypted until you delete it.</p>{shown}<ul>{phone}</ul>{button('phone', 'I agree, make a code')}</section>
-<section class="card"><h2>Delete</h2><p class="small">This deletes the originals and the values read from them. It cannot be undone. Sessions already filed by your coach stay.</p>{wipe or '<p>Nothing to delete.</p>'}</section>
+<section class="card"><h2>Delete</h2><p class="small">This deletes the originals, the values read from them and the videos of those sessions. It cannot be undone. Sessions already filed by your coach stay.</p>{wipe or '<p>Nothing to delete.</p>'}</section>
 <p><a href="/drop/{escape(token)}#apps">Back to my Atlas</a></p>"""),
                             headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
                                      'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow'})
@@ -442,6 +467,14 @@ phone sends your training and your body and health data here, where it is kept e
         aid = r['athlete_id']
         if what in ('share', 'collect') and g('domain') in DOMAINS:
             gw.set_consent(aid, '*', [g('domain')], 'share_coach' if what == 'share' else 'collect', g('allow') == '1', 'athlete_page')
+        elif what in ('video_collect', 'video_share', 'route_share'):
+            allow, thing = g('allow') == '1', movement.ROUTE if what == 'route_share' else movement.VIDEO
+            if allow:
+                with database() as db:
+                    h.age_stop(db, aid)
+            gw.set_consent(aid, thing, ['performance'], 'collect' if what == 'video_collect' else 'share_coach', allow, 'athlete_page')
+            if what == 'video_collect' and not allow:
+                return athlete_page(r, token, done=f'Deleted: {mv.forget_videos(aid)} videos.')
         elif what == 'phone':
             with database() as db:
                 h.age_stop(db, aid)
@@ -502,4 +535,4 @@ phone sends your training and your body and health data here, where it is kept e
         phone = phones.of_key(request.headers.get('authorization'))
         return {'unpaired': phones.unpair(phone['athlete_id'], phone['id'])}
 
-    return phones
+    return mv
