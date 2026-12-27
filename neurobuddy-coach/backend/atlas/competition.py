@@ -21,6 +21,7 @@ Video (optional, side view, camera still, whole body in frame): pose tracking wi
   Pendergast 1979), so a change in stroke rate at a similar time is a change in stroke length.
 The movement analysis lives in sport_form.py and is shared with P03 training form (owner 2026-12-11), so a
 competition clip and a training clip are measured the same way.
+Arms, trunk and legs are read for every sport, each from the frames in which it was seen (body_motion.py).
 The "standard" each video is compared with is the athlete's own baseline videos of the same event (same as every
 other pipeline), plus the published reference where one exists.
 """
@@ -29,7 +30,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import gait, render, sport_form
+from . import body_motion, gait, render, sport_form
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .perf_common import VIDEO_DEFAULTS, date as _date, num as _num, read_entry, split_files, truthy  # noqa: F401
@@ -107,7 +108,7 @@ def slug(s: str) -> str:
 class CompetitionAdapter(_TypedAdapter):
     pipeline_id = 'P11'
     module_id, name, part, noun = 'event', 'Sport and event performance', 'event', 'performance'
-    engine_version = 'atlas-competition/1.2.0'
+    engine_version = 'atlas-competition/1.3.0'
     metrics = METRICS
     suffixes = ('.json', '.csv') + gait.VIDEO_SUFFIXES   # pose CSV only for SYNTHETIC athletes (as in P04)
     entry_form = 'event'
@@ -224,7 +225,7 @@ class CompetitionAdapter(_TypedAdapter):
                         track = gait.parse_pose_csv((folder / vids[0]).read_text(encoding='utf-8', errors='replace'))
                         video['form'] = 'pose landmark CSV (SYNTHETIC)'
                     video['fps'] = float(track['fps'])
-                    vals, n2, extra = sport_form.movement(track, sport)   # same engine as P03 training form
+                    vals, n2, extra = sport_form.movement(track, sport, e['event'])   # same engine as P03 training form
                     v.update(vals)
                     notes += n2
                     video.update(extra)
@@ -256,7 +257,8 @@ class CompetitionAdapter(_TypedAdapter):
             e = sess['detail']['entry']
             out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {esc(SPORT_LABEL[e["sport"]])} · {esc(e["event"])}</h3>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"][m.metric_id])} {esc(m.unit)}']
-                                                         for m in METRICS if sess['values'].get(m.metric_id) is not None]))
+                                                         for m in METRICS if not m.metric_id.startswith('body.') and sess['values'].get(m.metric_id) is not None]))
+            out.append(body_motion.html(sess['detail']['video'].get('body')))
             out.append(self._best_html(a.get('_history_sessions') or [], sess))
         out.append('<div class="card"><strong>How to read it.</strong> The result and the movement are compared with the '
                    'athlete\'s own baseline performances of the same event. Video angles are 2D estimates: a change of a few '

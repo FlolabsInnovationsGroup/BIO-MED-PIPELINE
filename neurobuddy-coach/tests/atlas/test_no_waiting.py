@@ -353,3 +353,22 @@ def test_the_form_is_on_unless_it_is_switched_off(world, monkeypatch):
     assert privacy.athlete_form()
     world.c.app.state.atlas_read_unasked()
     assert db().execute("SELECT COUNT(*) FROM connector_sync_runs WHERE mode='first full check'").fetchone()[0] == 0
+
+
+def test_a_clip_read_in_an_older_way_is_measured_again_once(world, film, monkeypatch):
+    from backend.atlas import body_motion
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'none', 'why': 'x'})
+    now = body_motion.VERSION
+    monkeypatch.setattr(body_motion, 'VERSION', 'SYNTHETIC-older')
+    world.run('i0', days=-1)
+    world.connect('intervals')
+    film_clip(world, film, f'SYNTHETIC run {(world.day + dt.timedelta(days=-1)).isoformat()}.mp4')
+    world.connect('dropbox')
+    idle(world)
+    ids = [[s['id'] for s in shelves(world)]]
+    monkeypatch.setattr(body_motion, 'VERSION', now)
+    for _ in range(3):
+        world.check('intervals')
+        idle(world)
+        ids.append([s['id'] for s in shelves(world)])
+    assert len(ids[0]) == 1 and ids[1] != ids[0] and ids[1] == ids[2] == ids[3] and len(ids[1]) == 1

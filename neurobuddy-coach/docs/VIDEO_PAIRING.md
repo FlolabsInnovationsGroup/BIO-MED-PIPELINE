@@ -77,7 +77,7 @@ files sent together arrive together; a video put on the page by hand waits 2 min
   digital twin can show a first clip. At most 20 s are measured, from where the exercise starts in the video to where it stops. A start that is not
   certain (another set, already running when the video begins) is good enough to choose that part; it is still never used by itself to line up the
   heart rate. Without any start, or without a workout, the first 20 s are read. A clip that went in by itself and was measured in another part is
-  taken out, filed and measured again once, and so are the tests that were compared with it; the first reports are kept. Of two copies of one
+  taken out, filed and measured again once, and so are the tests that were compared with it; the first reports are kept. The same happens once when the way videos are read changes (`body_motion.VERSION`). Of two copies of one
   file, the copy that went in first decides which part is measured.
 - Nothing waits for an answer that can be guessed (owner 2026-12-27: "it all gets inputted immediately upon upload"). `ATLAS_AUTO_GUESS=0` lets
   these wait for a person instead.
@@ -114,6 +114,23 @@ From the side the near leg hides the far one. Both sides are used while both are
 longest is measured, and nothing is filled in for the other: no left/right symmetry and no pelvis rise and fall. Lifting and cycling then need
 the shoulder, hip, knee and ankle of that side, not the foot; running also needs the heel and toe. A clip that still fails says how long the body
 was followed and which points were seen least. Checked with SYNTHETIC body tracks only, not with a real gym or treadmill video.
+
+## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/1`, owner 2026-12-27)
+
+Every body part is read by itself, from the frames in which its own points were seen. So a clip without feet, which failed as a whole before, still
+gives arms, trunk and thighs, and the report says in how much of the clip each part was seen and what is not measured. Used by P03 (training) and P11
+(competition).
+
+| Exercise | Arms | Trunk and whole body | Lower body |
+|---|---|---|---|
+| Running | elbow bend and its range, upper arm swing, how far behind the trunk, swings per minute, evenness, left against right | trunk rocking, shoulder up and down | thigh swing, knee range and deepest bend in the air, ankle range |
+| Lifting, per repetition | deepest elbow bend, elbow and upper arm range, hand up and down, hand forward and back, left against right | repetitions, time down, at the turning point and up, evenness, trunk range | hip, knee and ankle range |
+| Cycling | elbow bend, upper arm away from the trunk | trunk lean and rocking, shoulder and hip up and down | turns per minute, thigh, knee and ankle range |
+| Swimming | how even the arm cycles are (above the water) | not measured | not measured |
+
+Running and cycling need 5 whole strides or turns of a part, lifting 3 repetitions of alike size. The values are compared with the athlete's own earlier
+clips and never flagged. They are angles as one camera sees them: a clip that was not filmed from the side says so. Checked with SYNTHETIC stick figures of
+known angles, not with a real video or a motion-capture system.
 
 ## What only the athlete can answer
 

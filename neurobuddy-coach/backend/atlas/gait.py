@@ -49,12 +49,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import render
+from . import body_motion, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-gait/1.0.0'
+ENGINE_VERSION = 'atlas-gait/1.0.0'             # body tracking and gait values: part of the key of every kept pose track
+REPORT_VERSION = 'atlas-gait/1.1.0'             # with arms, trunk and legs (body_motion.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
              'right_elbow': 14, 'left_wrist': 15, 'right_wrist': 16, 'left_hip': 23,
@@ -109,6 +110,7 @@ LAB_METRICS = [
 ]
 METRICS = POSE_METRICS + LAB_METRICS
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in METRICS})
+BODY_METRICS = body_motion.metrics('running')       # arms, trunk and legs, each from the frames in which it was seen (body_motion.py)
 
 
 def strike_pattern(angle):
@@ -771,9 +773,9 @@ def lit_position(value, mean, sd):
 
 class GaitAdapter(Adapter):
     pipeline_id, module_id, name = 'P03', 'gait', 'Gait / running'
-    engine_version = ENGINE_VERSION
+    engine_version = REPORT_VERSION
     reference_footage = True     # shelves with role 'reference' build a footage reference profile
-    metrics = METRICS
+    metrics = METRICS + BODY_METRICS
     suffixes = VIDEO_SUFFIXES + ('.csv', '.txt', '.json')
     max_upload_mb = 200
     intake_note = ('Side-view running video (MP4/MOV/AVI/M4V/WEBM, one runner, whole body in frame, 6-20 s of steady running), '
@@ -806,7 +808,8 @@ class GaitAdapter(Adapter):
     method_html = ('<p class="note">2D markerless method (video and pose CSV)'
                    + esc(__doc__.split('2D markerless method (forms 1-2)')[1].rstrip()).replace('\n', '<br>') + '</p>'
                    '<p class="note">Lab 3D values (Running Injury Clinic format) are the descriptive variables computed by '
-                   'the dataset\'s own published MATLAB code from marker data; Atlas only converts signs and units.</p>')
+                   'the dataset\'s own published MATLAB code from marker data; Atlas only converts signs and units.</p>'
+                   '<p class="note">Arms, trunk and legs (video and pose CSV): ' + body_motion.METHOD['running'] + '</p>')
 
     # ---- intake
     def inspect(self, folder: Path, names: list[str]) -> dict:
@@ -824,7 +827,7 @@ class GaitAdapter(Adapter):
 
     def metrics_for(self, analyses):
         forms = {a['source'].get('method') for a in analyses}
-        return [m for m in METRICS if m.metric_id.rsplit('.', 1)[1] in forms] or POSE_METRICS
+        return [m for m in self.metrics if m.metric_id.rsplit('.', 1)[1] in forms] or POSE_METRICS + BODY_METRICS
 
     def trend_metrics(self, metrics):
         want = ('cadence_spm', 'contact_time_ms', 'knee_flex_peak_deg', 'vertical_osc')
@@ -839,7 +842,7 @@ class GaitAdapter(Adapter):
             meta = lab['meta']
             sess = {'session_id': meta.get('session_id') or name, 'date': meta.get('date'), 'quality': 'valid',
                     'values': lab['values'], 'detail': {'speed_m_s': lab['speed_m_s'], 'strike': lab['strike']}}
-            return {'engine_version': ENGINE_VERSION, 'params': params, 'sessions': [sess],
+            return {'engine_version': REPORT_VERSION, 'params': params, 'sessions': [sess],
                     'source': {'form': 'lab 3D motion capture (descriptive variables)', 'method': 'mocap3d', 'file': name,
                                'meta': meta, 'synthetic': False},
                     'detail': {'lab': lab}, 'notes': []}
@@ -847,7 +850,17 @@ class GaitAdapter(Adapter):
             track = self._video_track(path, params)
         else:
             track = parse_pose_csv(path.read_text(encoding='utf-8', errors='replace'))
-        res = analyze_track(track)
+        body = body_motion.measure(track, 'running')
+        try:
+            res = analyze_track(track)
+        except AdapterInputError as exc:                                        # the feet are out of the picture: arms, trunk and thighs may still be measured
+            if not body['any']:
+                raise
+            res = {'values': {m.metric_id: None for m in POSE_METRICS}, 'quality': 'valid', 'notes': [body_motion.partly(exc)],
+                   'detail': {'fps': float(track['fps']), 'partly': str(exc), 'strike': None, 'curves': {}}}
+        res['values'] |= body['values']
+        res['notes'] += body['notes']
+        res['detail']['body'] = body
         meta = track.get('meta') or {}
         speed = _f(meta.get('speed_kmh'))
         res['detail']['speed_kmh'] = speed
@@ -855,7 +868,7 @@ class GaitAdapter(Adapter):
                 'values': res['values'], 'detail': {'speed_kmh': speed, 'strike': res['detail']['strike'],
                                                     'curves': res['detail']['curves']}}
         synthetic = str(meta.get('synthetic', '')).lower() == 'true'
-        return {'engine_version': ENGINE_VERSION, 'params': params, 'sessions': [sess],
+        return {'engine_version': REPORT_VERSION, 'params': params, 'sessions': [sess],
                 'source': {'form': track['form'], 'method': 'pose2d', 'file': name, 'meta': meta, 'synthetic': synthetic,
                            'video': track.get('video')},
                 'detail': res['detail'], 'notes': res['notes']}
@@ -902,6 +915,8 @@ class GaitAdapter(Adapter):
             rows += [('Video', f'{v["width"]} x {v["height"]} px, {num(v["fps"])} frames/s, {num(v["duration_s"])} s'),
                      ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s{f", from {num(v['analysed_from_s'])} s into the video" if v.get("analysed_from_s") else ""}), pose found in {v["frames_with_pose"]}'),
                      ('Pose model', f'{v["model"]}, SHA-256 {v["model_sha256"][:12]}...')]
+        if d.get('partly'):
+            return rows + [('Frame rate', f'{num(d["fps"])} frames/s'), ('Measured', 'only a part of the body. ' + d['partly'])]
         rows += [('Frame rate', f'{num(d["fps"])} frames/s'), ('Tracked without interruption', f'{num(d["analysed_s"])} s'),
                  ('Running direction', d['direction']), ('Leg length in image', f'{num(d["leg_length_px"])} px'),
                  ('Low-pass filter', f'{num(d["filter_hz"])} Hz, 2nd order, zero lag'),
@@ -925,6 +940,9 @@ class GaitAdapter(Adapter):
             out += ('<p class="note">Values computed by the dataset\'s published MATLAB code (Running Injury Clinic, MIT '
                     'licence) from 3D marker data at the lab; Atlas reads them, converts strides/min to steps/min and '
                     'flips the published sign of peak knee flexion and hip extension so flexion and extension are positive.</p>')
+            return out
+        out += body_motion.html(d.get('body'))
+        if d.get('partly'):
             return out
         curves = d.get('curves') or {}
         for joint, title in (('knee', 'Knee flexion over the gait cycle'), ('hip', 'Hip flexion (+) / extension (-) over the gait cycle')):
