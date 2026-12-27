@@ -182,6 +182,73 @@ def test_the_same_clip_twice_is_one_session_and_both_move_together(world, film, 
     assert 'lift_back_squat' in [s['protocol'] for s in shelves(world)] and look(world)['out'] == []
 
 
+@pytest.mark.parametrize('video, want', [
+    ({'state': 'unsure', 'start_s': 40.5, 'end_s': 51.9, 'read_s': 91.5}, (40, 12, False)),
+    ({'state': 'found', 'start_s': 23.6, 'end_s': 55.1, 'read_s': 67.6}, (23, 20, True)),
+    ({'state': 'found', 'start_s': 20.6, 'end_s': None, 'read_s': 39.4}, (20, 19, True)),
+    ({'state': 'unsure', 'start_s': 0.4, 'end_s': 30.0, 'read_s': 40.0}, None),               # it begins with the exercise
+    ({'state': 'unsure', 'start_s': 0.4, 'end_s': 8.0, 'read_s': 40.0}, (0, 8, False)),       # and what comes after is not measured
+    ({'state': 'found', 'start_s': 30.2, 'end_s': 33.1, 'read_s': 60.0}, (30, 5, True)),      # a short set
+    ({'state': 'found', 'start_s': 36.0, 'end_s': None, 'read_s': 39.4}, None),              # too little is left
+    ({'state': 'none', 'start_s': None, 'end_s': None, 'read_s': 48.4}, None), (None, None)])
+def test_the_part_of_the_clip_that_shows_the_exercise(video, want):
+    import json
+    pair = {'status': 'matched', 'start_kind': 'running', 'start_video': video and json.dumps(video)}
+    assert autofile._part_with_exercise(pair, 'gait') == want
+    assert autofile._part_with_exercise(pair, 'cycling') is None and autofile._part_with_exercise(pair | {'status': 'unmatched'}, 'gait') is None
+    assert autofile._part_with_exercise(None, 'gait') is None
+
+
+def test_a_clip_is_measured_where_the_exercise_is_and_once_again_when_that_is_known_later(world, film, monkeypatch):
+    from backend.atlas import gait
+    asked, seen = [], {'state': 'none', 'why': 'x'}
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: dict(seen))
+
+    def pose(path, model='full', max_seconds=20, start_s=0.0, **k):
+        asked.append((start_s, max_seconds))
+        raise gait.AdapterInputError('SYNTHETIC: no body here')
+    monkeypatch.setattr(gait, 'video_landmarks', pose)
+    world.run('i1')
+    world.connect('intervals')
+    film_clip(world, film, f'SYNTHETIC run {world.day.isoformat()}.mp4')
+    world.connect('dropbox')
+    idle(world)
+    assert asked == [(0.0, 20.0)]
+    seen = {'state': 'unsure', 'start_s': 4.6, 'end_s': 10.2, 'count': 20, 'why': 'SYNTHETIC', 'read_s': 12.0}
+    v = next(iter(videos(world).values()))
+    world.c.post(f'/api/v3/connectors/athletes/{world.aid}/pairs/{v["id"]}/start', json={'action': 'again'})
+    for _ in range(3):
+        world.check('intervals')
+        idle(world)
+    assert asked == [(0.0, 20.0), (4.0, 7.0)] and len(shelves(world)) == 1
+    v = next(iter(videos(world).values()))
+    assert v['start']['state'] != 'aligned' and v['start']['state'] != 'assumed'              # the heart rate is not lined up on an uncertain start
+
+
+def test_a_test_follows_when_its_baseline_is_measured_in_another_part(world, film, monkeypatch):
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'none', 'why': 'x'})
+    for k in range(3):
+        world.run(f'i{k}', days=k - 3)
+    world.connect('intervals')
+    for k in range(3):
+        film_clip(world, film, f'SYNTHETIC run {(world.day + dt.timedelta(days=k - 3)).isoformat()}.mp4')
+    world.connect('dropbox')
+    idle(world)
+    before = {s['label']: (s['id'], s['role']) for s in shelves(world)}
+    assert sorted(r for _, r in before.values()) == ['baseline', 'baseline', 'testing']
+    first = next(k for k, v in before.items() if v[1] == 'baseline')
+    v = next(v for n, v in videos(world).items() if first.removeprefix('SYNTHETIC ') in n)
+    with db() as con:
+        con.execute("UPDATE connector_starts SET video=? WHERE pair_id=?", ('{"state": "found", "start_s": 4.6, "end_s": 10.2, "read_s": 12.0}', v['id']))
+    con.commit()
+    for _ in range(3):
+        world.check('intervals')
+        idle(world)
+    after = {s['label']: (s['id'], s['role']) for s in shelves(world)}
+    same = [k for k in before if before[k][0] == after[k][0]]
+    assert {k: r for k, (_, r) in after.items()} == {k: r for k, (_, r) in before.items()} and len(same) == 1 and before[same[0]][1] == 'baseline'
+
+
 # ---------------------------------------------------------------- workouts and lifts of an app
 def test_each_workout_goes_in_when_it_arrives_first_the_baselines(world):
     world.connect('intervals')

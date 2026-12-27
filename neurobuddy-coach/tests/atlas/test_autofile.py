@@ -187,7 +187,7 @@ def test_a_video_waits_for_its_answer_then_goes_in_with_the_start_of_the_exercis
         if asked:
             break
         time.sleep(0.1)
-    assert asked == [(4.0, 20.0)]
+    assert asked == [(4.0, 7.0)]                                            # from the start to the stop of the run
     assert look(world)['filed'][0]['source'] == 'Dropbox'
 
 

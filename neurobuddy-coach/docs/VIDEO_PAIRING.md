@@ -74,7 +74,11 @@ A first clip has nothing to compare with, so Import alone does not analyse it: p
 What an athlete sends is filed by the server, without the coach's Import, about 15 seconds after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so that
 files sent together arrive together; a video put on the page by hand waits 2 minutes, because only the athlete can move it to the right part). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
 - Files keep the role (baseline or test) the folder gave them. New tests are analysed. An exercise video is also analysed on its own, so the
-  digital twin can show a first clip, and from the start of the exercise when that was clearly seen.
+  digital twin can show a first clip. At most 20 s are measured, from where the exercise starts in the video to where it stops. A start that is not
+  certain (another set, already running when the video begins) is good enough to choose that part; it is still never used by itself to line up the
+  heart rate. Without any start, or without a workout, the first 20 s are read. A clip that went in by itself and was measured in another part is
+  taken out, filed and measured again once, and so are the tests that were compared with it; the first reports are kept. Of two copies of one
+  file, the copy that went in first decides which part is measured.
 - Nothing waits for an answer that can be guessed (owner 2026-12-27: "it all gets inputted immediately upon upload"). `ATLAS_AUTO_GUESS=0` lets
   these wait for a person instead.
   - A video the rules leave open goes in with its likeliest workout when the evidence points at one: status `guessed`, shown as "Best guess", with

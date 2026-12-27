@@ -1127,9 +1127,12 @@ def install(app, base):
     def _analyze_generic(db, ad, shelf_id, params):
         shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
         files = shelf_files(db, shelf_id)
-        start = (json.loads(shelf['provenance']) if shelf.get('provenance') else {}).get('exercise_start_s')
-        if start and params.get('start_s') == 0:                                # this clip begins before the exercise (start_align.py), and nobody chose a start
+        prov = json.loads(shelf['provenance']) if shelf.get('provenance') else {}
+        start = prov.get('exercise_start_s')
+        if start is not None and params.get('start_s') == 0:                    # where the exercise is in this clip (start_align.py), and nobody chose a start
             params = {**params, 'start_s': start}
+            if prov.get('exercise_read_s') and params.get('max_seconds'):       # and stops with it: what comes after is not measured
+                params['max_seconds'] = min(params['max_seconds'], prov['exercise_read_s'])
         res = ad.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
         for sess in res['sessions']:
             sess['date'] = sess.get('date') or shelf.get('measurement_date')

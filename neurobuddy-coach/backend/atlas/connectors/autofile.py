@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import threading
@@ -30,7 +31,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from .. import strength
-from . import athlete_folder, auto_weather, mapping
+from . import athlete_folder, auto_weather, mapping, start_align
 from .pairing import GUESSED, PAIRED, guesses
 
 SCHEMA = '''
@@ -44,6 +45,9 @@ FORM_ENTRY = re.compile(r'_entry_\d{8}\.json$', re.I)
 FILE_ONLY = ('recovery_blood', 'lab_pdf', 'injury_eeg', 'morning_hr')        # forms whose only field is the file itself
 NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth')
 VIDEO_PARTS = ('P03',)
+READ_S = 20                                                                  # the longest part of a clip that is measured (gait.py max_seconds)
+MIN_READ_S = 5                                                               # body tracking needs 3 s without a gap
+KIND_OF = {'gait': 'running', 'lifting': 'strength'}                         # module: what start_align looks for
 MIN_ON_FILE = 2                                                              # baselines a later test is compared with
 IDLE_MAX_S = 45 * 60
 SWEEP_S = 3600
@@ -310,7 +314,7 @@ class AutoFile:
 
     def _refile(self, aid) -> int:
         """Clips that went in by themselves under a workout or a lift that is known better now go back to the folder, so this look files
-        them in the right place. What a person filed stays. -> how many are still being analysed (tried again soon)"""
+        them in the right place. Also clips measured in another part of the video than where the exercise is. What a person filed stays. -> how many are still being analysed (tried again soon)"""
         if not guesses():
             return 0
         with self.database() as db:
@@ -323,12 +327,21 @@ class AutoFile:
         with self.database() as db:
             group = {i: w['id'] for w in self.pairs.workouts(db, aid) for i in w['members']}      # a workout can come from two apps, under either id
             rows = [dict(r) for r in db.execute(
-                'SELECT f.*, p.inbox_id, p.status AS pair_status, p.session_id FROM connector_filings f JOIN atlas_shelves s ON s.id=f.target_id '
+                'SELECT f.*, p.inbox_id, p.status, p.from_app, p.session_id, s.provenance, b.kind AS start_kind, b.video AS start_video FROM connector_filings f JOIN atlas_shelves s ON s.id=f.target_id '
                 'JOIN athlete_inbox i ON i.athlete_id=f.athlete_id AND COALESCE(i.trial_id, i.id)=f.ref JOIN connector_pairs p ON p.inbox_id=i.id AND p.athlete_id=f.athlete_id '
-                "WHERE f.athlete_id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0 AND p.from_app=1 AND i.deleted_at IS NULL AND s.created_at>=f.created_at", (aid,))]     # an older session was put in by hand
+                'LEFT JOIN connector_starts b ON b.pair_id=p.id '
+                "WHERE f.athlete_id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0 AND i.deleted_at IS NULL AND s.created_at>=f.created_at", (aid,))]     # an older session was put in by hand
+        rows, move = [r for r in rows if r['pipeline_id'] in VIDEO_PARTS and r['workout'] != OLD], []
         for r in rows:
-            workout, lift = r['session_id'] if r['pair_status'] in PAIRED else None, named.get(r['inbox_id'])
-            if r['pipeline_id'] in VIDEO_PARTS and r['workout'] != OLD and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
+            workout, lift = r['session_id'] if r['status'] in PAIRED else None, named.get(r['inbox_id'])
+            part, was = _part_with_exercise(r, r['module_id']), json.loads(r['provenance'] or '{}')
+            elsewhere = part and part[:2] != (was.get('exercise_start_s'), was.get('exercise_read_s'))
+            if elsewhere or r['from_app'] and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
+                move.append(r)
+        kind = lambda r: (r['pipeline_id'], r['module_id'], r['protocol'])  # noqa: E731
+        changed = {kind(r) for r in move if r['role'] == 'baseline'}            # their tests are compared once more, with the baselines of now
+        for r in rows:
+            if r in move or r['role'] == 'testing' and kind(r) in changed:
                 busy += not self.release(aid, r['inbox_id']) and self.ctx.busy(aid)
         return busy
 
@@ -345,7 +358,7 @@ class AutoFile:
     def _waiting_files(self, aid, by_person=False):
         """[(trial, why it waits (a key of WHY) or None)], baselines first, oldest first."""
         with self.database() as db:
-            pair = {r['inbox_id']: dict(r) for r in db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p '
+            pair = {r['inbox_id']: dict(r) for r in db.execute('SELECT p.*, s.state AS start_state, s.kind AS start_kind, s.video AS start_video FROM connector_pairs p '
                                                               'LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.athlete_id=?', (aid,))}
             watch = db.execute(f"SELECT 1 FROM connector_accounts WHERE athlete_id=? AND status='connected' AND provider NOT IN ({','.join('?' * len(NOT_A_WATCH))}) LIMIT 1",
                                (aid, *NOT_A_WATCH)).fetchone() is not None
@@ -467,9 +480,10 @@ class AutoFile:
         else:
             protocol = t.get('condition') or self._protocol(aid, pid, mid, ad) or 'default'
             label = re.sub(r'\.[^.]+$', '', first)[:100] + (f' (+{len(files) - 1})' if len(files) > 1 else '')
-            start = _start_in(t.get('pair'))
-            if start and pid in VIDEO_PARTS:
-                prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'record': f'· exercise starts at {start} s', 'exercise_start_s': start}
+            part = _part_with_exercise(t.get('pair'), mid)
+            if part and pid in VIDEO_PARTS:
+                prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'record': f'· exercise starts at {"" if part[2] else "about "}{part[0]} s',
+                        'exercise_start_s': part[0], 'exercise_read_s': part[1]}
         return self.ctx.file_shelf(aid, pid, mid, role, protocol[:40], label[:120], day or _day_in(first), payload, prov, made)
 
     def _protocol(self, aid, pid, mid, ad) -> str | None:
@@ -751,7 +765,7 @@ class AutoFile:
                 raise HTTPException(409, 'The same file is in this pipeline a second time. Delete that copy on the page of the pipeline first.')
             if t:
                 with self.database() as db:
-                    p = db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.inbox_id=?',
+                    p = db.execute('SELECT p.*, s.state AS start_state, s.kind AS start_kind, s.video AS start_video FROM connector_pairs p LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.inbox_id=?',
                                    (t['files'][0]['id'],)).fetchone()
                 t['pair'] = p and dict(p)
                 t['condition'] = f'lift_{lift}'[:40] if lift else t.get('condition') or r['protocol']            # the lift a person chose
@@ -795,12 +809,21 @@ def _day_in(name) -> str | None:
         return None
 
 
-def _start_in(pair) -> int | None:
-    """Whole seconds before the exercise in this clip, when they were clearly seen and enough of the clip is left to analyse."""
-    v = json.loads((pair or {}).get('start_video') or '{}')
-    if v.get('state') != 'found' or (v.get('end_s') or v.get('read_s') or 0) - v['start_s'] < 5:
+def _part_with_exercise(pair, module) -> tuple[int, int, bool] | None:
+    """(first second, seconds to read, is the start certain) of the part of this clip that shows the exercise, or None when the first READ_S are right.
+    Only for a clip that has a workout, and a start that was looked for as the exercise of this part.
+    An uncertain start is good enough to choose what to measure: without it the first seconds are read, in which the athlete may still be
+    setting up. It is never used by itself to line up the heart rate (start_align.compare)."""
+    if not pair or pair['status'] not in PAIRED or pair['start_kind'] != KIND_OF.get(module):
         return None
-    return int(v['start_s']) or None
+    v = json.loads(pair['start_video'] or '{}')
+    if v.get('state') not in start_align.SEEN:
+        return None
+    start, last = int(v['start_s']), int(v.get('read_s') or v.get('end_s') or 0)
+    seconds = min(READ_S, last - start, max(MIN_READ_S, math.ceil(v.get('end_s') or last) - start))      # a short set: some seconds around it
+    if seconds < MIN_READ_S or start == 0 and seconds == READ_S:
+        return None
+    return start, seconds, v['state'] == 'found'
 
 
 def install(router, ctx, auto: AutoFile) -> None:
