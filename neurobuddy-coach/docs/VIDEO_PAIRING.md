@@ -115,7 +115,7 @@ longest is measured, and nothing is filled in for the other: no left/right symme
 the shoulder, hip, knee and ankle of that side, not the foot; running also needs the heel and toe. A clip that still fails says how long the body
 was followed and which points were seen least. Checked with SYNTHETIC body tracks only, not with a real gym or treadmill video.
 
-## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/2`, owner 2026-12-27)
+## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/3`, owner 2026-12-27)
 
 Every body part is read by itself, from the frames in which its own points were seen. So a clip without feet, which failed as a whole before, still
 gives arms, trunk and thighs, and the report says in how much of the clip each part was seen and what is not measured. Used by P03 (training) and P11
@@ -141,7 +141,9 @@ measured without this table. The sources (named in `exercise_form.py`) were read
 What happens to a clip before anything is measured:
 
 1. About 4 pictures a second are searched for up to 4 people. The athlete is the one who is large, there for long and moves. Only the athlete's part of the picture is read;
-   it goes along when the athlete moves past others. Frames in which the tracker was on somebody else are left out. If two people could be the athlete, the report says so.
+   it goes along when the athlete moves past others. Frames in which the tracker was on somebody else are left out, but only when
+   another person was seen at that place or the athlete somewhere else, never because the search lost sight of the athlete for a while. Sizes are judged by the trunk or the
+   shoulder width, whichever is larger, because a trunk that points at the camera looks short. If two people could be the athlete, the report says so.
 2. A dark picture is made brighter. That adds no information, so:
 3. Every frame is read twice, as filmed and mirrored. A joint counts only where both looks agree (20 % of the trunk length) and one of them is sure.
 4. Every value is also worked out from each look alone. Close = "looks agree", apart = "roughly", far apart = not given, also not in the curves and tables.
@@ -149,7 +151,13 @@ What happens to a clip before anything is measured:
    because fast limbs come out a quarter to a half too small there. This holds for P03, P04 and P11.
 6. Frames in which the trunk is further over than the exercise allows are left out, repetitions under 0.8 s and movements that differ more than 30 % are not counted.
 
-The start of the exercise is read again once with this (`atlas-start/3`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+7. When the shoulders are more than half a trunk length apart, the clip was filmed about 40 degrees or more off the side. Then only counts and times are given.
+8. When no large movement is found, hips or shoulders that go up and down by a quarter of the trunk length at least 3 times alike count as repetitions (a row with the arm behind the plate).
+
+First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
+search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
+
+The start of the exercise is read again once with this (`atlas-start/4`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 
-VERSION = 'atlas-start/3'       # 3: a dark picture is made brighter, and the athlete is found among other people (pose_looks.py)
+VERSION = 'atlas-start/4'       # 4: the athlete is not lost when the trunk looks short; 3: a dark picture is made brighter, and the athlete is found among other people (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0

@@ -4,7 +4,8 @@ footage even if it is in a dark place, or its not fully clear - because real dat
 What happens to a clip before anything is measured (gait.video_landmarks with looks=2):
 1. Scouting. About four pictures a second are searched for up to 4 people, one after the other. The athlete is the one who is large, is there for most of the clip and moves.
    When the athlete stays in a part of the picture, only that part is read, so the athlete is seen larger and others are left out. When the athlete moves past other people, the
-   part goes along. With other people in the picture, frames in which the tracker was on somebody else are left out (follow).
+   part goes along. With other people in the picture, frames in which the tracker was on somebody else are left out (follow), but never only because the
+   scouting lost sight of the athlete: that took most of the frames away from the first real lifting clips.
 2. Light. A dark picture is made brighter: a light smoothing against grain, then the bright end is lifted to a normal level. A picture that is
    bright enough is not touched. Local contrast tricks (CLAHE) were tried and left out: they did not make the joints more exact.
 3. Two looks. Every frame is read as filmed and once more mirrored. The tracker works through a mirrored picture on its own, so where a joint is really
@@ -38,6 +39,8 @@ LINK, LINK_NEW = 1.5, 6.0       # trunk lengths between two scouted pictures: fr
 CROP_BELOW = 0.70               # only a part of the picture is read when that part is smaller than this
 LENGTH = (0.5, 1.5)             # of the usual trunk length
 JUMP, JUMP_S = 0.6, 0.5         # trunk lengths away from where the hips are in the half second around
+WIDTHS = 1.3                    # trunk length / shoulder width, from the usual proportions of a body
+LEAST = 0.5                     # of the pictures with people: an athlete on one spot who was found less often was not really followed
 SHOULDER, HIP = (11, 12), (23, 24)
 
 
@@ -93,18 +96,24 @@ def everyone(img, find) -> list[np.ndarray]:
     return out[:PEOPLE]
 
 
+def _size(x):
+    """How large a body is in the picture, (..., 33, 3) -> trunk lengths in pixels. A trunk that points at the camera (a bench filmed from its end, a bend towards
+    the phone) looks short, so the width of the shoulders counts too: a trunk is about WIDTHS times as long as the shoulders are wide."""
+    sh, hip = x[..., list(SHOULDER), :2], x[..., list(HIP), :2]
+    return np.maximum(np.linalg.norm(sh.mean(axis=-2) - hip.mean(axis=-2), axis=-1), WIDTHS * np.linalg.norm(sh[..., 0, :] - sh[..., 1, :], axis=-1))
+
+
 def _trunk(row):
-    """(middle of the hips, trunk length) of one body: (33, 3) x, y, visibility."""
-    sh, hip = row[list(SHOULDER), :2].mean(axis=0), row[list(HIP), :2].mean(axis=0)
-    return hip, float(np.linalg.norm(sh - hip))
+    """(middle of the hips, size) of one body: (33, 3) x, y, visibility."""
+    return row[list(HIP), :2].mean(axis=0), float(_size(row))
 
 
 def athlete(scout: list[list[np.ndarray]]) -> dict:
     """scout: per picture the bodies that were found, each (33, 3) in pixels.
-    -> {'bodies': of the athlete, 'at': the pictures they are from, 'people': the most in one picture, 'unclear'}"""
+    -> {'bodies': of the athlete, 'at': the pictures they are from, 'others': (picture, body) of everybody else, 'maybe': bodies that can be the athlete after a gap, 'people': the most in one picture, 'unclear'}"""
     most = max((len(x) for x in scout), default=0)
     if most <= 1:
-        return {'bodies': [b for x in scout for b in x], 'at': [i for i, x in enumerate(scout) for _ in x], 'people': most, 'unclear': False}
+        return {'bodies': [b for x in scout for b in x], 'at': [i for i, x in enumerate(scout) for _ in x], 'others': [], 'maybe': [], 'people': most, 'unclear': False}
     tracks: list[list[tuple[int, np.ndarray]]] = []
     for i, found in enumerate(scout):
         pairs = sorted((cost, n, m) for n, tr in enumerate(tracks) for m, b in enumerate(found) if (cost := _link(tr, i, b)) is not None)
@@ -117,7 +126,24 @@ def athlete(scout: list[list[np.ndarray]]) -> dict:
         tracks += [[(i, b)] for m, b in enumerate(found) if m not in new]
     ranked = sorted(tracks, key=lambda tr: _weight([b for _, b in tr]), reverse=True)
     first, second = (_weight([b for _, b in tr]) for tr in (ranked + ranked)[:2])
-    return {'bodies': [b for _, b in ranked[0]], 'at': [i for i, _ in ranked[0]], 'people': most, 'unclear': first <= 0 or len(ranked) > 1 and second > 0.6 * first}
+    bodies, at = [b for _, b in ranked[0]], [i for i, _ in ranked[0]]
+    hips, size = (np.array(x) for x in zip(*(_trunk(b) for b in bodies)))
+    there = len(at) / sum(bool(x) for x in scout)
+    on_one_spot = float(np.ptp(hips, axis=0).max()) < 3 * float(np.median(size))
+    others = _somebody_else(ranked, float(np.median(size)))
+    known = {id(b) for _, b in others}
+    return {'bodies': bodies, 'at': at, 'others': others, 'maybe': [b for tr in ranked[1:] for _, b in tr if id(b) not in known], 'people': most, 'there_pct': round(100 * there),
+            'unclear': first <= 0 or len(ranked) > 1 and second > 0.6 * first or on_one_spot and there < LEAST}
+
+
+def _somebody_else(ranked, size) -> list[tuple[int, np.ndarray]]:
+    """(picture, body) of the people who are certainly not the athlete: seen in the same picture as the athlete, or later on at the place of somebody who was.
+    A piece that never shares a picture with the athlete can be the athlete, found again after a gap."""
+    mine, place = {i for i, _ in ranked[0]}, lambda tr: np.median([_trunk(b)[0] for _, b in tr], axis=0)
+    proven = [tr for tr in ranked[1:] if mine & {i for i, _ in tr}]
+    spots = [place(tr) for tr in proven]
+    same = [tr for tr in ranked[1:] if not mine & {i for i, _ in tr} and any(np.linalg.norm(place(tr) - x) < 0.8 * size for x in spots)]
+    return [x for tr in proven + same for x in tr]
 
 
 def _link(tr, i, b) -> float | None:
@@ -129,7 +155,10 @@ def _link(tr, i, b) -> float | None:
     if len(tr) > 1:
         limit, step = LINK, tr[-1][0] - tr[-2][0]
         if step <= 2:                                                         # nobody is followed further than half a second without being seen
-            last = last + (last - _trunk(tr[-2][1])[0]) / step * min(i - tr[-1][0], 2)
+            ahead = last + (last - _trunk(tr[-2][1])[0]) / step * min(i - tr[-1][0], 2)
+            stays = float(np.linalg.norm(hip - last)) / was + 0.5             # or stopped there: a lifter at the turning point
+            off = min(float(np.linalg.norm(hip - ahead)) / was, stays)
+            return off + abs(np.log(size / was)) if off < limit else None
     off = float(np.linalg.norm(hip - last)) / was
     return off + abs(np.log(size / was)) if off < limit else None
 
@@ -153,19 +182,30 @@ def moving_part(who: dict, at_s: list[float], w: int, h: int):
     return at
 
 
-def follow(t, looks: list[np.ndarray], who: dict, at_s: list[float]) -> None:
-    """Empties the frames in which the tracker was not on the athlete but on somebody else, or on nobody the scouting saw. at_s: when the scouted pictures were taken.
-    Only when others are in the picture and it is clear who the athlete is. looks and who: in the same pixels."""
+def follow(t, looks: list[np.ndarray], who: dict, at_s: list[float]) -> int:
+    """Empties the frames in which the tracker was on somebody else. at_s: when the scouted pictures were taken. looks and who: in the same pixels.
+    A frame goes only for a reason: another person was seen at that place, or the athlete was seen somewhere else at that moment. That the scouting missed the athlete
+    for a while is no reason. Only when others are in the picture and it is clear who the athlete is. -> % of the found frames that were emptied"""
     if who['people'] <= 1 or who['unclear'] or len(who['bodies']) < 2:
-        return
-    ts = np.array([at_s[i] for i in who['at']])
+        return 0
+    t, at_s = np.asarray(t, float), np.asarray(at_s, float)
+    ts = at_s[who['at']]
     hips, size = (np.array(x) for x in zip(*(_trunk(b) for b in who['bodies'])))
-    t = np.asarray(t, float)
-    way = np.column_stack([np.interp(t, ts, hips[:, c]) for c in (0, 1)])
+    way, big = np.column_stack([np.interp(t, ts, hips[:, c]) for c in (0, 1)]), np.interp(t, ts, size)
     near = np.abs(t[:, None] - ts).min(axis=1) <= 0.6
+    there, when = np.array([_trunk(b)[0] for _, b in who['others']]).reshape(-1, 2), at_s[[i for i, _ in who['others']]]
+    had = gone = 0
     for x in looks:
+        hip = x[:, list(HIP), :2].mean(axis=1)
         with np.errstate(invalid='ignore'):
-            x[~(near & (np.linalg.norm(x[:, list(HIP), :2].mean(axis=1) - way, axis=1) < 0.8 * np.interp(t, ts, size)))] = np.nan
+            own = np.linalg.norm(hip - way, axis=1) / big
+            far = np.where(np.abs(t[:, None] - when) <= 0.6, np.linalg.norm(hip[:, None] - there, axis=2), np.inf) / big[:, None]
+            other = far.min(axis=1, initial=np.inf)
+            bad = (own >= 0.8) & (near | (other < 0.8))
+        found = np.isfinite(hip[:, 0])
+        had, gone = had + int(found.sum()), gone + int((bad & found).sum())
+        x[bad] = np.nan
+    return round(100 * gone / max(1, had))
 
 
 def _weight(tr) -> float:
@@ -213,7 +253,7 @@ def combine(t, a, b, fps: float):
     mid = lambda x, ij: x[:, list(ij), :2].mean(axis=1)  # noqa: E731
     out = a.copy()
     found = np.isfinite(a[:, 0, 0]) & np.isfinite(b[:, 0, 0])
-    length = (dist(mid(a, SHOULDER) - mid(a, HIP)) + dist(mid(b, SHOULDER) - mid(b, HIP))) / 2
+    length = (_size(a) + _size(b)) / 2
     if found.sum() < 3:
         out[..., 2] = 0
         return out, {'agree_pct': 0, 'off_pct': 100}

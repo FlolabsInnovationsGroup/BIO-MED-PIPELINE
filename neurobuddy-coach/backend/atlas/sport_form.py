@@ -203,7 +203,7 @@ def movement(track: dict, sport: str, lift: str | None = None) -> tuple[dict, li
     try:
         if sport == 'running':
             res = gait.read_run(track, lift)
-            vals, notes = {}, list(res['notes'])
+            vals, notes = {}, [n for n in res['notes'] if n not in body['notes']]
             for k, val in res['values'].items():
                 short = k.split('.')[1] if k.count('.') >= 2 else k
                 if short in RUN_KEYS and val is not None:
@@ -214,6 +214,10 @@ def movement(track: dict, sport: str, lift: str | None = None) -> tuple[dict, li
             if gone := body_motion.disagree(vals, usable, lambda one: angles_from_track(one, sport)[0], dict.fromkeys(vals, 'deg')):
                 notes.append(body_motion.not_given([m.label for m in VIDEO_METRICS[sport] if m.metric_id in gone]))
                 vals = {k: None if k in gone else val for k, val in vals.items()}
+            if body_motion.askew(usable):
+                vals = dict.fromkeys(vals)
+                if body_motion.NOT_SIDE not in body['notes']:
+                    notes.append(body_motion.NOT_SIDE)
             if sport == 'cycling' and vals['vid.cyc_knee_bdc_deg'] is not None:
                 notes.append(cycling_note(vals['vid.cyc_knee_bdc_deg']))
     except AdapterInputError as exc:

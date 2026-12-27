@@ -233,6 +233,97 @@ def test_frames_on_somebody_else_are_left_out():
     assert np.isfinite(right).all() and np.isfinite(swapped[:60]).all() and np.isnan(swapped[60:]).all()
 
 
+def seen_from_the_end(i, shorter=1.0):
+    """On one spot, the trunk pointing at the camera: shoulders 200 px wide, and the trunk looks long and short in turn."""
+    b = person(500, 260 if i % 2 else 260 * shorter, 0.3, n=i + 1)[i]
+    b[11, 0], b[12, 0] = 600, 400
+    return b
+
+
+def test_a_lifter_whose_trunk_looks_short_now_and_then_is_not_lost():
+    scout = [[seen_from_the_end(i, 0.3), person(900, 120, 0.0, n=1)[0]] for i in range(24)]
+    who = pl.athlete(scout)
+    assert not who['unclear'] and who['at'] == list(range(24)) and who['there_pct'] == 100
+    x = np.array([seen_from_the_end(i, 0.3) for i in range(24)])
+    assert pl.follow(np.arange(24) / 4, [x], who, list(np.arange(24) / 4)) == 0 and np.isfinite(x).all()
+
+
+def test_frames_are_kept_when_only_the_scouting_lost_the_athlete():
+    at, t = list(np.arange(24) / 4), np.arange(0, 6, 1 / 30)
+    scout = [[*([person(300, 200, 0.5, n=24)[i]] if i < 6 or i > 15 else []), person(900, 120, 0.0, n=1)[0]] for i in range(24)]
+    who = pl.athlete(scout)
+    x = np.array([person(300, 200, 0.0, n=1)[0]] * len(t))
+    x[80:100] = person(900, 120, 0.0, n=1)[0]                                    # here the tracker went over to the other person
+    assert who['bodies'][0][[23, 24], 0].mean() == 300 and pl.follow(t, [x], who, at) == 11
+    assert np.isnan(x[80:100]).all() and np.isfinite(x[:80]).all() and np.isfinite(x[100:]).all()
+
+
+def test_somebody_who_was_hardly_found_is_not_taken_for_the_athlete():
+    scout = [[*([person(300, 200, 0.5, n=24)[i]] if i < 5 else []), *([person(900, 60, 0.0, n=1)[0]] if i % 2 else [])] for i in range(24)]
+    assert pl.athlete(scout)['unclear']
+
+
+def test_two_looks_are_compared_with_the_size_of_the_body_not_with_a_trunk_that_looks_short():
+    t = np.arange(60) / 30
+    a = np.array([seen_from_the_end(0, 0.4)] * 60)                              # the trunk looks 104 px long, the body is 260
+    b = a + [30, 0, 0]
+    out, how = pl.combine(t, a, b, 30.0)
+    assert how['off_pct'] == 0 and (out[:, 11, 2] >= 0.5).all()
+    assert (pl.combine(t, a, a + [60, 0, 0], 30.0)[0][:, 11, 2] == 0).all()
+
+
+def test_a_clip_that_was_not_filmed_from_the_side_gives_counts_and_times_only():
+    good, off = drawn('back_squat'), drawn('back_squat')
+    off['xy']['left_shoulder'] = off['xy']['left_shoulder'] + [110, 0]
+    off['xy']['right_shoulder'] = off['xy']['right_shoulder'] - [110, 0]
+    assert not bm.askew(good) and bm.askew(off)
+    v = values(off, 'lift_back_squat')[0]
+    assert v['reps'] == values(good, 'lift_back_squat')[0]['reps'] and v['rep_down_s'] and {k for k, x in v.items() if x is not None} <= bm.FROM_ANYWHERE
+    vals, notes, extra = sport_form.movement(off, 'weightlifting', 'lift_back_squat')
+    assert all(x is None for k, x in vals.items() if k.startswith('vid.')) and notes.count(bm.NOT_SIDE) == 1 and not extra['body']['series']
+    assert 'not filmed from the side' in bm.html(extra['body']) and all(r['knee'] is None for r in extra['body']['reps'])
+
+
+def test_a_row_is_counted_by_the_shoulders_when_the_plate_hides_the_arm():
+    t = clock(12)
+    y = body(t, trunk=60 + 9 * np.cos(2 * np.pi * t / 2.4), upper=40.0, elbow=20.0)
+    for s in ('left', 'right'):
+        for k in ('elbow', 'wrist'):
+            y['vis'][f'{s}_{k}'] = np.zeros(len(t))
+    v = values(y, 'lift_bent_over_row')[0]
+    assert v['reps'] in (3, 4, 5) and v['trunk_range_deg'] == pytest.approx(18, abs=1.5) and v['arm_elbow_range_deg'] is None
+
+
+def test_the_athlete_found_again_after_a_gap_is_not_somebody_else():
+    at, t = list(np.arange(64) / 4), np.arange(0, 16, 1 / 30)
+    x_at = lambda s: 300 if s < 11 else 700  # noqa: E731
+    scout = [[*([person(x_at(s), 200, 0.5, n=64)[i]] if not 11 <= s < 12.5 else []), person(1500, 120, 0.0, n=1)[0]] for i, s in enumerate(at)]
+    x = np.array([person(x_at(s), 200, 0.0, n=1)[0] for s in t])
+    who = pl.athlete(scout)
+    assert not who['unclear'] and len(who['others']) == 64 and pl.follow(t, [x], who, at) <= 2      # only the moment of the jump itself
+    assert pl.part_of(who['bodies'] + who['maybe'], 2400, 1280)[2] > 760
+
+
+def test_a_short_turn_to_the_camera_does_not_make_a_side_view_askew():
+    turned = drawn('back_squat')
+    for s, dx in (('left', 110), ('right', -110)):
+        turned['xy'][f'{s}_shoulder'] = turned['xy'][f'{s}_shoulder'].copy()
+        turned['xy'][f'{s}_shoulder'][:45, 0] += dx
+    turned['vis']['left_shoulder'] = np.where(np.arange(len(turned['t'])) < 45, 0.9, 0.3)
+    assert not bm.askew(turned)
+
+
+def test_a_few_dips_before_the_lift_are_not_the_lift():
+    t = clock(24)
+    dip = np.where((t > 1) & (t < 7), (1 - np.cos(np.pi * (t - 1))) / 2, 0)
+    curl = np.where((t > 11) & (t < 21), (1 - np.cos(2 * np.pi * (t - 11) / 2.5)) / 2, 0)
+    y = body(t, upper=0.0, elbow=5 + 120 * curl)
+    for k in y['xy']:
+        y['xy'][k] = y['xy'][k] + np.column_stack([0 * dip, 60 * dip])
+    v = values(y, 'lift_curl')[0]
+    assert v['reps'] == 4 and v['arm_elbow_range_deg'] > 100
+
+
 def test_a_bright_clip_is_not_called_dark():
     assert pl.poor({'picture': {'levels': 20.0, 'bright': 60}}) == ['dark']
     assert pl.poor({'picture': {'levels': 20.0, 'bright': 210}}) == ['washed out']

@@ -235,7 +235,8 @@ def test_a_clip_that_is_not_filmed_from_the_side_says_so():
     said = lambda track: any('not filmed straight from the side' in n for n in bm.measure(track, 'weightlifting')['notes'])  # noqa: E731
     assert not said(squat())
     t, x = reps(5, 2.0)
-    assert said(body(t, upper=40 + 130 * x, elbow=140 - 135 * x, wide=120.0))
+    assert said(body(t, upper=40 + 130 * x, elbow=140 - 135 * x, wide=90.0))
+    assert bm.NOT_SIDE in bm.measure(body(t, upper=40 + 130 * x, elbow=140 - 135 * x, wide=120.0), 'weightlifting')['notes']
 
 
 # ---------------------------------------------------------------- cycling, swimming

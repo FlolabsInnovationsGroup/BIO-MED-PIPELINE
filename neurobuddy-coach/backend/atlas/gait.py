@@ -55,7 +55,7 @@ from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta
 from .baseline import MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-gait/1.1.0'             # body tracking and gait values: part of the key of every kept pose track
+ENGINE_VERSION = 'atlas-gait/1.1.1'             # body tracking and gait values: part of the key of every kept pose track
 REPORT_VERSION = 'atlas-gait/1.2.0'             # with two looks at every frame (pose_looks.py) and the form of the exercise (exercise_form.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
@@ -364,7 +364,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         finally:
             cap.release()
         who = pose_looks.athlete(people)
-        box = pose_looks.part_of(who['bodies'], *whole) if people and not who['unclear'] else None
+        box = pose_looks.part_of(who['bodies'] + who['maybe'], *whole) if people and not who['unclear'] else None
         along = pose_looks.moving_part(who, seen_at, *whole) if people and box is None else None
     first, second, ts, lights, textures, around = [], [], [], [], [], []
     cap = _open_at(path, info, start_s)
@@ -402,9 +402,9 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         raise AdapterInputError(f'No frames could be decoded from {path.name}.')
     a, b, t = np.asarray(first), np.asarray(second), np.asarray(ts, float)
     if who:
-        for body in who['bodies']:
+        for body in (*who['bodies'], *who['maybe'], *(b for _, b in who['others'])):
             body[:, :2] *= scale
-        pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
+        gone = pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
     found = int(np.isfinite(a[:, 0, 0]).sum())
     points = lambda arr: {k: arr[:, j, :2].copy() for k, j in LANDMARKS.items()}  # noqa: E731
     out = {'fps': info['fps'], 't': t, 'meta': {}, 'form': 'video (MediaPipe Pose)',
@@ -420,7 +420,8 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         out['looks'] = [a_xy, b_xy]
         out['video']['picture'] = {'bright': round(bright), 'levels': round(levels, 1), 'brightened': bright < pose_looks.BRIGHT, 'too_dark': levels < pose_looks.TOO_DARK and bright < pose_looks.BRIGHT,
                                    'grain_pct': round(100 * grain / max(levels, 1.0), 1), 'blur': round(blur, 2),
-                                   'people': who['people'] if who else None, 'unclear': bool(who and who['unclear']), 'part': 'along' if along else list(box) if box else None, **how}
+                                   'people': who['people'] if who else None, 'unclear': bool(who and who['unclear']), 'part': 'along' if along else list(box) if box else None,
+                                   'athlete_pct': who.get('there_pct', 100) if who else None, 'other_pct': gone if who else 0, **how}
     return out | {'xy': points(a), 'vis': {k: np.nan_to_num(a[:, j, 2], nan=0.0) for k, j in LANDMARKS.items()}}
 
 
@@ -744,8 +745,13 @@ def read_run(track: dict, name: str | None = None) -> dict:
     if bad := pose_looks.poor(track.get('video')):                              # fast limbs are drawn too small in such a picture
         gone |= {k for k in res['values'] if k.split('.')[1] not in IN_POOR_FOOTAGE}
         res['notes'].append(body_motion.too_poor(bad))
+    if body_motion.askew(track):
+        gone |= {k for k in res['values'] if k.split('.')[1] not in ('cadence_spm', 'stride_time_s')}
+        res['notes'].append(body_motion.NOT_SIDE)
     res['values'] = {k: None if k in gone else v for k, v in res['values'].items()}
     d, has = res['detail'], lambda *names: any(k.split('.')[1] in names for k in gone)  # noqa: E731
+    if has('vertical_osc_pct_leg', 'step_time_si_pct'):                          # the note would still name the number
+        res['notes'] = [re.sub(r'^Implausible values \(.*?\):', 'Implausible values:', n) for n in res['notes']]
     knee, hip, foot = has('knee_flex_contact_deg', 'knee_flex_peak_deg'), has('hip_ext_peak_deg'), has('foot_angle_contact_deg')
     d['curves'] = {k: v for k, v in d['curves'].items() if not (knee and k.startswith('knee') or hip and k.startswith('hip'))}
     if knee:
@@ -1025,6 +1031,11 @@ class GaitAdapter(Adapter):
             rows += [('Video', f'{v["width"]} x {v["height"]} px, {num(v["fps"])} frames/s, {num(v["duration_s"])} s'),
                      ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s{f", from {num(v['analysed_from_s'])} s into the video" if v.get("analysed_from_s") else ""}), pose found in {v["frames_with_pose"]}'),
                      ('Pose model', f'{v["model"]}, SHA-256 {v["model_sha256"][:12]}...')]
+            q = v.get('picture') or {}
+            if q:
+                rows.append(('How the clip was read', f'{q["people"] or 0} people at most in one picture, the athlete seen in {q.get("athlete_pct", 100)} % of the pictures with people; '
+                             f'{q.get("other_pct", 0)} % of the frames left out because the tracker was on somebody else, {q["off_pct"]} % because the two looks did not agree on the body; '
+                             + ('only a part of the picture was read' if q.get('part') else 'the whole picture was read')))
         if d.get('partly'):
             return rows + [('Frame rate', f'{num(d["fps"])} frames/s'), ('Measured', 'only a part of the body. ' + d['partly'])]
         rows += [('Frame rate', f'{num(d["fps"])} frames/s'), ('Tracked without interruption', f'{num(d["analysed_s"])} s'),

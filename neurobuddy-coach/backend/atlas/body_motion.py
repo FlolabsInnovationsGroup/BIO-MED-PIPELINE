@@ -17,7 +17,7 @@ Lengths are in % of the trunk (hip to shoulder) as it looks in the picture, beca
 Running and cycling: one cycle is from one forward (top) turning point of the upper arm or thigh to the next. Values are the median over the
 cycles in which the part was seen from start to end; at least 5 cycles.
 Lifting: a repetition is one of at least 3 regular movements of alike size (hips, shoulders, or hands against the shoulders: the rule of
-connectors/start_align.py). The first way is timed from 10 % to 90 % of its height, the second from 90 % back to 10 %, and what lies between is the pause
+connectors/start_align.py; when that finds nothing, a quarter of the trunk length is enough for hips and shoulders, because in a row they move less). The first way is timed from 10 % to 90 % of its height, the second from 90 % back to 10 %, and what lies between is the pause
 at the turning point; the joint movement is that of the whole repetition. A lift from the floor is counted at the top, because the bend to the bar looks like
 a repetition. Values are the median over the repetitions.
 Swimming: only the turn of the arm above the water (sport_form.py), here how even it is.
@@ -40,7 +40,7 @@ from .adapter_base import KIND_BY_METRIC
 from .baseline import MetricConfig
 from .render import esc
 
-VERSION = 'atlas-body-motion/2'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
+VERSION = 'atlas-body-motion/3'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
 MIN_SEEN_S, MIN_CYCLES, MIN_REPS = 3.0, 5, 3
 STRIDE_S = (0.45, 1.0)          # 120 to 267 steps per minute
 PEDAL_S = (0.4, 1.5)            # 40 to 150 turns per minute
@@ -52,6 +52,9 @@ FROM_FLOOR = re.compile(r'(?<!romanian_)(?<!stiff_leg_)(?<!stiff_legged_)deadlif
 FAST = {'arm_elbow_deg', 'arm_elbow_range_deg', 'arm_swing_deg', 'arm_back_deg', 'arm_swing_cv_pct', 'arm_change_pct', 'arm_lr_diff_pct', 'thigh_front_deg', 'thigh_back_deg',
         'thigh_range_deg', 'knee_range_deg', 'knee_swing_deg', 'ankle_range_deg'}     # running values that come out too small in poor footage
 OBLIQUE = 0.4                   # shoulders this far apart (of the trunk length): more than about 30 degrees off a true side view
+ASKEW = 0.5                     # about 40 degrees off (shoulders are 0.77 of the trunk wide): angles and lengths in the picture are wrong by a fifth and more, so only counts and times are given
+FROM_ANYWHERE = {'reps', 'rep_down_s', 'rep_up_s', 'rep_turn_s', 'rep_size_cv_pct', 'arm_rate_cpm', 'step_rate_spm', 'cadence_rpm', 'arm_cycle_cv_pct'}
+BODY_SIZE = 0.25                # of the trunk length: when no larger movement was found, hips or shoulders that move this far, at least 3 times alike, are a repetition
 SIDES = ('left', 'right')
 IRREGULAR = 30.0                # % difference (CV) in size from one movement to the next: more is not one exercise repeated, or the tracking jumps
 REP_LEAST_S = 0.8               # from rest to rest: no loaded repetition is faster
@@ -267,15 +270,20 @@ def _cv(xs, least):
 
 def _reps(t, p, s, trunk, floor):
     """-> ([(six moments of _phases)], 'down' or 'up' for the first half, other groups in the clip) or None."""
-    from .connectors.start_align import REP_S, REP_SIZE, _alike, _peaks, _smooth
+    from .connectors.start_align import REP_SIZE
+    return _reps_of(t, p, s, trunk, floor, REP_SIZE, ('hip', 'shoulder', 'hand')) or _reps_of(t, p, s, trunk, floor, BODY_SIZE, ('hip', 'shoulder'))
+
+
+def _reps_of(t, p, s, trunk, floor, size, names):
+    from .connectors.start_align import REP_S, _alike, _peaks, _smooth
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     height = lambda k: p[f'{_clearer(s, "trunk")}_{k}'][:, 1]  # noqa: E731
-    for y in (height('hip'), height('shoulder'), s[f'hand_{_clearer(s, "hand")}']):
+    for y in (s[f'hand_{_clearer(s, "hand")}'] if n == 'hand' else height(n) for n in names):
         if np.isfinite(y).sum() < MIN_SEEN_S * fs:
             continue
         y, mine = _smooth(y / trunk, fs, 2.0), None
         for z, first in ((-y, 'up'),) if floor else ((y, 'down'), (-y, 'up')):     # a squat turns at the bottom, a press at the top
-            for g in _alike(t, z, _peaks(z, REP_SIZE, REP_S[0] * fs)):
+            for g in _alike(t, z, _peaks(z, size, REP_S[0] * fs)):
                 reps = _phases(z, g, int(4 * fs))
                 if len(reps) < MIN_REPS:
                     continue
@@ -336,9 +344,31 @@ def measure(track: dict, sport: str, lift: str | None = None) -> dict:
         out['any'] = any(x is not None for x in out['values'].values())
         out['poor'] = bad
         out['series'] = {k: y for k, y in out['series'].items() if k.startswith('Trunk')}
+    if sport != 'swimming' and out['any'] and askew(track):
+        for key, *_ in KEYS[sport]:
+            if key not in FROM_ANYWHERE and out['values'][metric_id(sport, key)] is not None:
+                out['sure'][key] = {'level': 'askew', 'apart': None}
+                out['values'][metric_id(sport, key)] = None
+        out['sides'] = [{k: y for k, y in x.items() if k == 'side' or k in FROM_ANYWHERE} for x in out['sides']]
+        out['reps'] = [r | dict.fromkeys(PER_REP) for r in out['reps']]
+        out['series'] = {}
+        out['any'] = any(x is not None for x in out['values'].values())
+        out['notes'] = [n for n in out['notes'] if not n.startswith('The two shoulders are far apart')] + [NOT_SIDE]
     if wrong >= 5:
         out['notes'].append(f'In {wrong} % of the frames the trunk was further over than this exercise has it. Either the athlete did something else, such as picking up the bar, or the tracker was wrong. Those frames are not used.')
     return out
+
+
+def askew(track: dict) -> bool:
+    """Filmed so far from the side that angles in the picture are not the angles of the body."""
+    from . import gait
+    p = {k: np.where((np.asarray(track['vis'][k]) >= gait.VIS_OK)[:, None], np.asarray(track['xy'][k], float), np.nan) for k in ('left_shoulder', 'right_shoulder', 'left_hip', 'right_hip')}
+    wide = np.linalg.norm(p['left_shoulder'] - p['right_shoulder'], axis=1)
+    long = np.linalg.norm(p['left_shoulder'] + p['right_shoulder'] - p['left_hip'] - p['right_hip'], axis=1) / 2
+    ok = np.isfinite(wide) & np.isfinite(long)
+    body = np.any([np.isfinite(p[f'{s}_shoulder'][:, 0]) & np.isfinite(p[f'{s}_hip'][:, 0]) for s in SIDES], axis=0)
+    # from the side the far shoulder is often hidden, and a short turn to the camera says nothing about the rest
+    return bool(ok.sum() >= max(track['fps'], body.sum() / 2) and np.median(wide[ok]) > ASKEW * np.percentile(long[ok], 75))      # a bend towards the camera makes the trunk look short for a while
 
 
 def possible(track: dict, sport: str, name: str | None) -> dict:
@@ -431,6 +461,9 @@ def _measure(track: dict, sport: str, lift: str | None = None) -> tuple[dict, di
     v, sides = {}, {side: {} for side in SIDES}
     trunk = float(np.nanmedian(length)) if np.isfinite(length := np.linalg.norm(p[f'{(near := _clearer(s, "trunk"))}_shoulder'] - p[f'{near}_hip'], axis=1)).any() else np.nan
     if sport == 'weightlifting':
+        wide = np.linalg.norm(p['left_shoulder'] - p['right_shoulder'], axis=1)
+        if np.isfinite(wide).sum() > fps:                                      # a trunk that points at the camera looks short
+            trunk = max(trunk, pose_looks.WIDTHS * float(np.nanmedian(wide)))
         _lift(out, v, sides, t, p, s, trunk, near, re.sub(r'[^a-z0-9]+', '_', (lift or '').lower()), d)
     else:
         _rhythm(out, v, sides, fps, p, s, trunk, near, sport, d)
@@ -452,6 +485,10 @@ def _measure(track: dict, sport: str, lift: str | None = None) -> tuple[dict, di
                                 'than they are: compare only with clips filmed from the same place.')
     out['series'] = _series(t, s, arm, leg, sport)
     return out, chosen
+
+
+NOT_SIDE = ('This clip was filmed more from the front, from behind or along the body than from the side: the shoulders look too far apart for a side view. Angles and lengths in such a '
+            'picture are not those of the body, so only counts and times are given. Put the phone straight to the side of the athlete.')
 
 
 def too_poor(bad: list[str]) -> str:
@@ -615,7 +652,11 @@ def _form_html(body: dict, form: str) -> str:
         if held:
             rows.append([cell, esc('; '.join(held)), 'not given', f'the picture is {" and ".join(body.get("poor") or [])}: fast movement comes out too small'])
             cell = ''
-        rest = [names[k][0] for k in gone if names[k][0] not in apart + held]
+        off = [names[k][0] for k in gone if (sure.get(k) or {}).get('level') == 'askew']
+        if off:
+            rows.append([cell, esc('; '.join(off)), 'not given', 'not filmed from the side'])
+            cell = ''
+        rest = [names[k][0] for k in gone if names[k][0] not in apart + held + off]
         if rest:
             rows.append([cell, esc('; '.join(rest)), 'not measured', f'{exercise_form.POINTS[needs]} followed in {seen[needs]} % of the clip' if seen[needs] < 60 else
                          'followed, but no steady movement was found, or the direction the athlete faces was not clear'])
