@@ -110,7 +110,10 @@ def test_edges_of_a_workout():
     a = [workout('a')]                                                  # 07:00:00 to 07:30:00, 60 s of slack
     assert rules.decide(video('2026-12-20T06:59:05+00:00'), a)['status'] == 'matched'
     assert rules.decide(video('2026-12-20T07:30:45+00:00'), a)['status'] == 'matched'
-    assert rules.decide(video('2026-12-20T07:31:30+00:00'), a)['by'] == 'day'
+    # 07:00:00 may be a time typed by hand, known to the minute only, so the real start and end can be up to a minute later
+    assert rules.decide(video('2026-12-20T07:31:30+00:00'), a)['status'] == 'matched' and rules.decide(video('2026-12-20T07:32:30+00:00'), a)['by'] == 'day'
+    exact = [workout('a', '2026-12-20T07:00:01+00:00')]
+    assert rules.decide(video('2026-12-20T07:30:45+00:00'), exact)['status'] == 'matched' and rules.decide(video('2026-12-20T07:31:30+00:00'), exact)['by'] == 'day'
     # a phone whose time may be the end of the clip: 07:00:30 minus 120 s is before the workout, so a person decides
     got = rules.decide(video('2026-12-20T07:00:30+00:00', 120, stamp='unknown'), a)
     assert (got['status'], got['workout'], got['by']) == ('pending', 'a', 'clock')
@@ -284,7 +287,7 @@ def test_garmin_workout_and_dropbox_video_in_any_order(world, order):
     world.share('biomedical')
     h = world.heart(got['id']).json()
     # SYNTHETIC heart rate is 100 + t // 30: from 600 s to 630 s (both ends) that is 30 x 120 and one 121
-    assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': True, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
+    assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': False, 'by': 'clock', 'u_ms': None, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
     assert h['workout'] == {'samples': 1500, 'mean': 124.5, 'low': 100, 'high': 149}
 
 
@@ -686,3 +689,147 @@ def test_the_title_names_the_lift_and_the_description_the_sets():
     assert not lifts.worth_keeping(s | {'name': 'Cardio'}) and not lifts.worth_keeping(s | {'text': ''})
     own = s | {'text': 'Bench 80 kg x 8'}                                   # a lift named in the description wins over the title
     assert [y['exercise'] for y in lifts.reading(own)['lifts']] == ['bench_press'] and lifts.digest(own) == lifts.digest(own | {'name': 'x'})
+
+
+# ---------------------------------------------------------------- lined up on the start of the exercise (start_align.py)
+def _sprint(world, monkeypatch, video, start_seconds='21', length=52, on=(9, 51), streams=None):
+    """A 52 s treadmill recording, running from second `on`, and a 60 s video in which running was seen at video['start_s']."""
+    from backend.atlas.connectors import start_align
+    begin = world.run('s1', kind='VirtualRun', moving_time=43, elapsed_time=length)
+    world.rows[0].update(start_date=(begin + dt.timedelta(seconds=int(start_seconds))).isoformat().replace('+00:00', 'Z'))
+    n = list(range(length))
+    data = streams or {'time': n, 'heartrate': [100 + t for t in n], 'velocity_smooth': [4.0 * (on[0] <= t < on[1]) for t in n], 'cadence': [88 * (on[0] <= t < on[1]) for t in n]}
+    monkeypatch.setattr(demo, 'intervals_streams', lambda i, types, today=None: [{'type': k, 'data': data[k]} for k in types if k in data])
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'found', 'start_s': None, 'end_s': None, 'count': 100, 'why': None, 'asked': kind} | video)
+    world.clip('RUN.mov', begin + dt.timedelta(seconds=21), 60)
+    world.connect('intervals', 'dropbox')
+    world.share('biomedical')
+    return begin
+
+
+def test_heart_rate_is_lined_up_on_the_first_running_step(world, monkeypatch):
+    _sprint(world, monkeypatch, {'start_s': 14.0, 'end_s': 56.0})
+    got = world.pairs()['RUN.mov']
+    s = got['start']
+    assert (got['status'], got['workout']['sport'], s['state'], s['gap_ms'], s['u_ms']) == ('matched', 'running', 'aligned', -5000, 6000)
+    assert (s['watch']['start_s'], s['watch']['end_s']) == (9.0, 50.0)
+    h = world.heart(got['id']).json()
+    assert (h['clip']['by'], h['clip']['from_ms'], h['clip']['to_ms'], h['clip']['exact']) == ('movement', -5000, 55_000, True)
+    # heart rate is 100 + t: from 9 s to 50 s that is 109 to 150
+    assert h['exercise'] == {'from_ms': 9000, 'to_ms': 50_000, 'samples': 42, 'mean': 129.5, 'low': 109, 'high': 150}
+
+
+def test_an_uncertain_start_waits_for_a_person_who_can_confirm_mark_and_undo(world, monkeypatch):
+    _sprint(world, monkeypatch, {'start_s': 14.0, 'end_s': None})
+    say = lambda **k: world.c.post(f'/api/v3/connectors/athletes/{world.aid}/pairs/{pid}/start', json=k)  # noqa: E731
+    got = world.pairs()['RUN.mov']
+    pid = got['id']
+    assert got['start']['state'] == 'check' and got['start']['gap_ms'] == -5000 and got['start']['reasons']
+    assert world.heart(pid).json()['clip']['by'] == 'clock'                                       # nothing is lined up on a guess
+    assert say(action='use').status_code == 200
+    assert world.heart(pid).json()['clip']['from_ms'] == -5000 and world.pairs()['RUN.mov']['start']['state'] == 'person'
+    assert say(action='use').status_code == 409
+    assert say(action='set', video_s=3.5, watch_s=0).status_code == 200                             # the start button, seen in the video
+    h = world.heart(pid).json()
+    assert (h['clip']['by'], h['clip']['from_ms'], h['exercise']['from_ms']) == ('person', -3500, 10_500)
+    for bad in ({'video_s': 61, 'watch_s': 0}, {'video_s': 1, 'watch_s': 60}, {'video_s': 1}, {'video_s': -1, 'watch_s': 0}):
+        assert say(action='set', **bad).status_code == 422
+    world.check('intervals', 'dropbox')
+    assert world.pairs()['RUN.mov']['start']['person'] == {'video_s': 3.5, 'watch_s': 0.0, 'how': 'marked'}
+    assert say(action='reset').status_code == 200 and world.pairs()['RUN.mov']['start']['state'] == 'check'
+    say(action='set', video_s=3.5, watch_s=0)
+    world.answer(pid, 'no_workout')
+    assert world.pairs()['RUN.mov']['start'] is None and say(action='use').status_code == 404
+
+
+def test_a_lift_says_what_the_watch_cannot(world, monkeypatch):
+    from backend.atlas.connectors import start_align
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'found', 'start_s': 15.0, 'end_s': 30.0, 'count': 5, 'why': None})
+    begin = world.run('l1', kind='Workout', title='Training - Trial 1 - Lift')
+    world.clip('LIFT.mov', begin + dt.timedelta(seconds=30), 40)
+    world.connect('intervals', 'dropbox')
+    s = world.pairs()['LIFT.mov']['start']
+    assert s['state'] == 'video_only' and s['gap_ms'] is None and s['video']['count'] == 5 and 'heart rate' in s['reasons'][0]
+
+
+@pytest.mark.parametrize('late', [0, 20, 40, 59])
+def test_a_start_time_typed_to_the_minute_still_pairs(world, monkeypatch, late):
+    """The watch was really started `late` seconds after the minute the corrected time says; the video 8 s before it."""
+    video = {'start_s': 17.0, 'end_s': 59.0}
+    begin = world.run('s1', kind='VirtualRun', moving_time=43, elapsed_time=52)
+    world.run('s2', kind='VirtualRun', moving_time=76, elapsed_time=87, title='Training - Trial 1 - Endurance')
+    world.rows[1].update(start_date=(begin + dt.timedelta(minutes=2)).isoformat().replace('+00:00', 'Z'), start_date_local=(begin - dt.timedelta(hours=5) + dt.timedelta(minutes=2)).replace(tzinfo=None).isoformat())
+    from backend.atlas.connectors import start_align
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'found', 'count': 9, 'why': None} | video)
+    world.clip('A.mov', begin + dt.timedelta(seconds=late - 8), 60)
+    world.clip('B.mov', begin + dt.timedelta(minutes=2, seconds=late - 8), 95)
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()
+    assert got['A.mov']['workout']['label'] == 'Training - Trial 1 - Sprint' and got['B.mov']['workout']['label'] == 'Training - Trial 1 - Endurance'
+    assert got['A.mov']['status'] == got['B.mov']['status'] == 'matched'
+
+
+def test_a_start_time_corrected_later_is_used(world, monkeypatch):
+    """The watch clock was 10 h 39 min behind; the athlete corrects the time in Garmin and the workout is listed again."""
+    begin = world.run('s1', kind='VirtualRun', moving_time=43, elapsed_time=52)
+    right = dict(world.rows[0])
+    wrong = begin - dt.timedelta(hours=10, minutes=39)
+    world.rows[0].update(start_date=wrong.isoformat().replace('+00:00', 'Z'), start_date_local=(wrong - dt.timedelta(hours=5)).replace(tzinfo=None).isoformat())
+    world.clip('LATE.mov', begin + dt.timedelta(seconds=5), 50)
+    world.connect('intervals', 'dropbox')
+    assert world.pairs()['LATE.mov']['status'] != 'matched'
+    world.rows[0].update(right)
+    world.check('intervals')
+    assert world.pairs()['LATE.mov']['status'] == 'matched'
+
+
+def test_the_video_is_read_once_and_again_when_asked(world, monkeypatch):
+    from backend.atlas.connectors import start_align
+    calls = []
+    _sprint(world, monkeypatch, {'start_s': 14.0, 'end_s': 56.0})
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: calls.append(kind) or {'state': 'none', 'start_s': None, 'end_s': None, 'count': None, 'why': 'Nothing.'})
+    for _ in range(3):
+        world.check('intervals', 'dropbox')
+        pid = world.pairs()['RUN.mov']['id']
+    assert calls == []
+    world.c.post(f'/api/v3/connectors/athletes/{world.aid}/pairs/{pid}/start', json={'action': 'again'})
+    assert calls == ['running'] and world.pairs()['RUN.mov']['start']['state'] == 'none'
+    with db() as con:                                                       # a restart in the middle: tried once more, not for ever
+        con.execute("UPDATE connector_starts SET state='waiting', video=NULL, tries=1")
+        con.commit()
+    world.pairs()
+    with db() as con:
+        assert tuple(con.execute('SELECT state, tries FROM connector_starts').fetchone()) == ('done', 2)
+        con.execute("UPDATE connector_starts SET state='waiting', video=NULL")
+        con.commit()
+    s = world.pairs()['RUN.mov']['start']
+    assert s['state'] == 'failed' and 'interrupted' in s['reasons'][0]
+    assert world.c.delete(f'/api/v3/athletes/{world.aid}').status_code == 200
+    with db() as con:
+        assert con.execute('SELECT COUNT(*) FROM connector_starts').fetchone()[0] == 0
+
+
+def test_a_video_file_without_a_length_uses_what_was_read():
+    start = {'state': 'aligned', 'gap_ms': -5000, 'u_ms': 6000, 'video': {'read_s': 30.9}}
+    assert pairing.Pairing.clip_on_watch({'duration_s': None}, {}, start)['to_ms'] == 25_900
+    assert pairing.Pairing.clip_on_watch({'duration_s': None}, {}, start | {'state': 'person', 'video': None})['to_ms'] == -5000
+
+
+def test_a_marked_moment_decides_which_run_the_heart_rate_is_of(world, monkeypatch):
+    """Three runs on the watch, the video shows the last one. The mark, not the longest run on the watch, says which."""
+    runs = lambda t: 10 <= t <= 52 or 120 <= t <= 160 or 230 <= t <= 270  # noqa: E731
+    n = list(range(290))
+    _sprint(world, monkeypatch, {'start_s': 10.0, 'end_s': 50.0}, length=290, streams={
+        'time': n, 'heartrate': [60 + t / 2 for t in n], 'velocity_smooth': [4.0 * runs(t) for t in n], 'cadence': [88 * runs(t) for t in n]})
+    got = world.pairs()['RUN.mov']
+    if got['start'] is None:
+        world.answer(got['id'], 'confirm')
+    url = f"/api/v3/connectors/athletes/{world.aid}/pairs/{got['id']}/start"
+    assert world.c.post(url, json={'action': 'set', 'video_s': 10, 'watch_s': 230}).status_code == 200
+    h = world.heart(got['id']).json()
+    assert (h['exercise']['from_ms'], h['exercise']['to_ms'], h['exercise']['low'], h['exercise']['high']) == (230_000, 270_000, 175, 195)
+    world.answer(got['id'], 'no_workout')                                       # the mark goes with the workout it was made on
+    r = world.c.post(world.drop + '/wearables/forget/set', data={'connector': 'intervals'}, follow_redirects=False)
+    assert r.status_code in (200, 303)
+    with db() as con:
+        assert con.execute('SELECT person FROM connector_starts').fetchone()[0] is None

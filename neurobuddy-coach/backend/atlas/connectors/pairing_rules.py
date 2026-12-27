@@ -13,8 +13,9 @@ import datetime as dt
 
 from . import activity_label
 
-RULES_VERSION = 'atlas-video-pairing/1'
+RULES_VERSION = 'atlas-video-pairing/2'
 SLACK_S = 60                      # phone and watch clocks, and pressing two buttons, are not exactly together
+COARSE_S = 60                     # a start corrected by hand is often known to the minute only: the real one lies up to this much later
 MOVING_MS, STILL_MS = 1.0, 0.5    # m/s: slower than a walk, and standing
 NEEDS_MOVING = ('running', 'cycling')
 MATCHED, PENDING, AMBIGUOUS, UNMATCHED = 'matched', 'pending', 'ambiguous', 'unmatched'
@@ -31,6 +32,15 @@ def clip_starts(v: dict) -> list[dt.datetime]:
     return [at] if v['stamp'] == 'start' or not v['duration_s'] else [at, at - dt.timedelta(seconds=v['duration_s'])]
 
 
+def coarse(w: dict) -> bool:
+    """The workout starts on a whole minute, as one typed by hand does."""
+    return bool(w['start_utc']) and _t(w['start_utc']).second == 0
+
+
+def slack_s(w: dict) -> float:
+    return SLACK_S + (COARSE_S if coarse(w) else 0)
+
+
 def window_ms(v: dict, w: dict) -> tuple[float, float] | None:
     """The part of the workout in which the clip lies, in ms after the workout's start (wider when the start is uncertain)."""
     if not v['recorded_utc'] or not w['start_utc']:
@@ -44,8 +54,15 @@ def inside(v, w) -> str:
         return 'unknown'
     a, b, d = _t(w['start_utc']), _t(w['start_utc']) + dt.timedelta(seconds=w['length_s']), dt.timedelta(seconds=v['duration_s'] or 0)
     slack = dt.timedelta(seconds=SLACK_S)
-    hits = [a - slack <= s and s + d <= b + slack for s in clip_starts(v)]
+    late = dt.timedelta(seconds=slack_s(w))
+    hits = [a - slack <= s and s + d <= b + late for s in clip_starts(v)]
     return 'yes' if all(hits) else 'maybe' if any(hits) else 'no'
+
+
+def overlap_s(v, w) -> float:
+    """Seconds of the clip inside the workout by the clocks alone; below zero is the distance between them."""
+    lo, hi = window_ms(v, w)
+    return (min(hi, w['length_s'] * 1000) - max(lo, 0)) / 1000
 
 
 def same_label(v, w) -> bool:
@@ -101,7 +118,7 @@ def decide(v: dict, workouts: list[dict]) -> dict:
     if v['recorded_utc']:
         fit = {w['id']: inside(v, w) for w in left}
         sure, maybe = [w for w in left if fit[w['id']] == 'yes'], [w for w in left if fit[w['id']] == 'maybe']
-        both = sure + maybe
+        both = sorted(sure + maybe, key=lambda w: -overlap_s(v, w))         # the likeliest is offered first
         if len(sure) == 1 and not maybe:
             doubts = _doubts(v, sure[0])
             return answer(PENDING if doubts else MATCHED, 'clock', sure, ['Filmed while this workout was being recorded.', *doubts])

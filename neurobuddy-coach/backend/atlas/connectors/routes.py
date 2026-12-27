@@ -2575,7 +2575,8 @@ def install(app, router, ctx):
         path = inbox_dir() / x['id'] / x['stored_name']
         if not path.is_file():
             raise HTTPException(404, 'The file is missing.')
-        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream',
+        film = athlete_folder.is_video(x['filename'])                 # named as a video, so the browser can play it for the coach
+        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream' if not film else 'video/webm' if x['filename'].lower().endswith('.webm') else 'video/mp4',
                             headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @router.post('/connectors/athletes/{aid}/inbox/{iid}/imported')
@@ -3262,7 +3263,8 @@ def install(app, router, ctx):
                 return float(got[0])
         return None
 
-    pairs = pairing.Pairing(ctx, gw, inbox_dir=inbox_dir, role_for=video_role, tz_of=drop_tz, video_cadence=video_cadence)
+    pairs = pairing.Pairing(ctx, gw, inbox_dir=inbox_dir, role_for=video_role, tz_of=drop_tz, video_cadence=video_cadence,
+                            background=lambda fn, *a: background(fn, *a, name='atlas-start-of-exercise'))
 
     def fetch_missing(aid):
         """A video of a day whose workout has no samples here yet: check that connected app now."""

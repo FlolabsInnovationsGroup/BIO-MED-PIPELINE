@@ -267,9 +267,9 @@ def probe_video(path: Path) -> dict:
 
 
 def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.0, max_width: int = 960,
-                    start_s: float = 0.0) -> dict:
+                    start_s: float = 0.0, sample_fps: float | None = None) -> dict:
     """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip from ``start_s``. Pixel coordinates of the
-    resized frame; time from the decoder's frame timestamps."""
+    resized frame; time from the decoder's frame timestamps. sample_fps: look at about this many frames a second instead of all."""
     try:
         import cv2
         import mediapipe as mp
@@ -302,7 +302,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
             raise AdapterInputError('Video pose tracking could not start on this server (a system library such as '
                                     'libEGL may be missing). Upload a pose landmark CSV instead.') from exc
         with landmarker as lm:
-            i, last_ms = 0, -1
+            i, last_ms, due = 0, -1, 0.0
             while True:
                 ok, frame = cap.read()
                 if not ok:
@@ -316,6 +316,11 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
                     continue
                 if t_ms / 1000.0 > start_s + max_seconds:
                     break
+                if sample_fps:
+                    if t_ms / 1000.0 < due - 0.5 / info['fps']:
+                        i += 1
+                        continue
+                    due = max(due + 1 / sample_fps, t_ms / 1000.0)
                 if scale < 1.0:
                     frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                 hh, ww = frame.shape[:2]

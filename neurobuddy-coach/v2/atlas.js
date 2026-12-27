@@ -4450,18 +4450,44 @@ Thanks,
     const x = t => (Math.min(end, Math.max(0, t)) / end * W).toFixed(1), y = v => ((hi - v) / (hi - lo) * HH).toFixed(1);
     let d = '', last = null; const step = L.t_ms.length > 1 ? L.t_ms.slice(1).map((t, i) => t - L.t_ms[i]).sort((a, b) => a - b)[Math.floor((L.t_ms.length - 1) / 2)] : 1000;
     L.t_ms.forEach((t, i) => { const gap = last === null || t - last > Math.max(10000, 3 * step); d += `${gap ? 'M' : 'L'}${x(t)} ${y(L.high[i])}` + (L.low[i] !== L.high[i] ? `L${x(t)} ${y(L.low[i])}` : ''); last = t; });
-    const c = h.clip, band = c ? `<rect x="${x(c.from_ms)}" y="0" width="${Math.max(3, x(c.to_ms) - x(c.from_ms))}" height="${HH}"/>` : '';
-    const during = c && c.samples ? `<p><strong>While filming: ${c.mean} per minute on average, ${c.low} to ${c.high}.</strong>${c.exact ? '' : ' The file does not say if its time is the start or the end of the clip, so a slightly longer stretch is used.'}</p>` : '';
+    const c = h.clip, e = h.exercise, band = c ? `<rect class="pr-clip" x="${x(c.from_ms)}" y="0" width="${Math.max(3, x(c.to_ms) - x(c.from_ms))}" height="${HH}"/>` : '', mark = e ? `<path class="pr-start" d="M${x(e.from_ms)} 0V${HH}"/>` : '';
+    const by = !c ? '' : c.by === 'person' ? ' Lined up on the moment you gave.' : c.by === 'movement' ? ` Lined up on the start of the exercise, to within about ${Math.round(c.u_ms / 1000)} seconds.` : ' Placed by the clocks of the phone and the watch, so it can be off by a minute or two.';
+    const during = (e && e.samples ? `<p><strong>During the exercise: ${e.mean} per minute on average, ${e.low} to ${e.high}.</strong></p>` : '')
+      + (c && c.samples ? `<p>${e ? 'While filming' : '<strong>While filming'}: ${c.mean} per minute on average, ${c.low} to ${c.high}.${e ? '' : '</strong>'}${by}</p>` : '');
     return `<div class="pr-heart">${during}<p class="helper">Whole workout: ${h.workout.mean} on average, ${h.workout.low} to ${h.workout.high}, ${h.workout.samples} samples.${h.why ? ' ' + esc(h.why) : ''} Heart rate follows the effort with a delay, so a short sprint peaks after it ends.</p>
-      <svg viewBox="0 0 ${W} ${HH}" preserveAspectRatio="none" role="img" aria-label="Heart rate during the workout${c ? ', with the filmed part marked' : ''}">${band}<path d="${d}"/></svg>
+      <svg viewBox="0 0 ${W} ${HH}" preserveAspectRatio="none" role="img" aria-label="Heart rate during the workout${c ? ', with the filmed part marked' : ''}${e ? ' and a line where the exercise starts' : ''}">${band}${mark}<path d="${d}"/></svg>
       <div class="pr-axis"><span>0:00</span><span>${hi - 5} high, ${lo + 5} low, per minute</span><span>${clock(end)}</span></div></div>`;
+  }
+  const prSec = s => clock(Math.round(s * 10) * 100);
+  function prStart(v) {
+    const s = v.start, id = esc(v.id);
+    if (!s) return '';
+    const V = s.video, W = s.watch, run = v.workout.sport === 'running', seen = x => x && x.start_s !== null;
+    const both = seen(V) && seen(W) ? `Running starts <strong>${prSec(V.start_s)}</strong> into the video and <strong>${prSec(W.start_s)}</strong> into the watch recording.`
+      : !seen(V) ? '' : run ? `Running starts <strong>${prSec(V.start_s)}</strong> into the video.` : `About ${V.count} repeated movements begin <strong>${prSec(V.start_s)}</strong> into the video. Check that this is the lift.`;
+    const gap = g => Math.abs(g) < 500 ? 'The watch and the video were started together.' : `The watch was started ${prSec(Math.abs(g) / 1000)} ${g < 0 ? 'after' : 'before'} the video.`;
+    const why = s.reasons.map(esc).join(' ');
+    const say = {waiting: 'Looking for the start of the exercise in the video. This takes a minute or more.', failed: why, none: why || 'The start of the exercise was not found.',
+      video_only: `${both} ${why} Mark one moment that both have, such as the press of the start button.`, aligned: `${both} ${gap(s.gap_ms)} This is right to within about ${Math.round(s.u_ms / 1000)} seconds.`,
+      check: `${both} ${why} <strong>Is this right?</strong> Until you say so, it is not used.`,
+      person: s.person ? `You ${s.person.how === 'confirmed' ? 'confirmed' : 'marked'} ${prSec(s.person.video_s)} in the video as ${prSec(s.person.watch_s)} on the watch. ${gap(s.gap_ms)}` : ''}[s.state] || '';
+    const at = s.person ? [s.person.video_s, s.person.watch_s] : [seen(V) ? V.start_s : '', seen(W) ? W.start_s : ''];
+    const button = (what, word, main) => `<button type="button" class="${main ? 'primary' : 'secondary'}-button small-btn" data-pr="${what}" data-id="${id}">${word}</button>`;
+    return `<div class="pr-begin" data-start="${esc(s.state)}"><p>${say}</p>
+      ${s.state === 'check' ? `<div class="actions">${button('start-use', 'Yes, line up on this', true)}</div>` : ''}
+      <details class="pr-change"><summary>${s.state === 'person' ? 'Change the marked moment' : 'Mark the moment yourself'}</summary>
+        <p class="helper">Take one moment that both recordings have. If the video shows the start button of the watch being pressed, enter 0 for the watch.</p>
+        ${v.file ? `<div class="pr-video" data-video="${id}">${button('video', 'Show the video')}</div>` : ''}
+        <div class="pr-pick"><label class="field"><span>Seconds into the video</span><input type="number" min="0" step="0.1" inputmode="decimal" data-at="video" value="${at[0]}"></label>
+          <label class="field"><span>Seconds into the watch recording</span><input type="number" min="0" step="0.1" inputmode="decimal" data-at="watch" value="${at[1]}"></label>${button('start-set', 'Save this moment', true)}</div>
+        <div class="actions">${s.person ? button('start-reset', 'Undo my mark') : ''}${s.state === 'waiting' ? button('start-look', 'Refresh') : button('start-again', 'Read the video again')}</div></details></div>`;
   }
   function prRow(v) {
     const [word, tone] = PR_STATE[v.status] || [v.status, ''], w = v.workout, ask = ['pending', 'ambiguous'].includes(v.status), id = esc(v.id);
     const others = v.options.filter(o => !w || o.id !== w.id), r = v.rhythm;
     const heart = !w ? '' : v.heart_rate === 'ready' ? (pr.heart[v.id] ? prHeart(pr.heart[v.id]) : `<button type="button" class="secondary-button small-btn" data-pr="heart" data-id="${id}">Show heart rate</button>`)
       : `<p class="helper">${v.heart_rate === 'not_shared' ? 'The athlete has not shared their heart rate with you. They can do that on their page, under My wearable data.' : 'This workout has no heart rate sample by sample here yet.'}</p>`;
-    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'Imported. For the digital twin its analysis must have run: on that page press Select next to the clip, then Run.' : 'Import it with Connector. Its analysis has to run before the digital twin can show the movement.'}</p>` : '';
+    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'Imported. For the digital twin its analysis must have run: on that page press Select next to the clip, then Run.' : 'Import it with Connector. Its analysis has to run before the digital twin can show the movement.'}${v.start?.video?.start_s >= 1 ? ` For the analysis, set the start of the analysed part to ${Math.floor(v.start.video.start_s)} seconds, so it skips the time before the exercise.` : ''}</p>` : '';
     const choose = `<div class="actions">${w && ask ? `<button type="button" class="primary-button small-btn" data-pr="confirm" data-id="${id}" data-w="${esc(w.id)}">Yes, this workout</button>` : ''}
       ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
       ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
@@ -4473,7 +4499,7 @@ Thanks,
       ${v.status !== 'rejected' && v.status !== 'confirmed' && v.reasons.length ? `<p class="helper">${v.reasons.map(esc).join(' ')}</p>` : ''}
       ${r ? `<p class="helper">Step rhythm: ${r.video_spm} per minute in the video, ${r.watch_spm} on the watch. ${r.agrees ? 'They agree.' : `They differ by more than ${r.limit_spm}, so check this pair.`}</p>` : ''}
       ${v.status === 'matched' ? `<details class="pr-change"><summary>Change this match</summary>${choose}</details>` : choose}
-      ${heart}${part}</section>`;
+      ${prStart(v)}${heart}${part}</section>`;
   }
   function renderPairs(d) {
     pr.list = d.videos;
@@ -4498,6 +4524,23 @@ Thanks,
     b.disabled = true;
     prTry(async () => {
       try {
+        if (what === 'video') {
+          const box = b.parentElement, film = document.createElement('video');
+          Object.assign(film, {controls: true, playsInline: true, preload: 'metadata', src: '/api/v3' + pr.list.find(x => x.id === id).file});
+          const use = Object.assign(document.createElement('button'), {type: 'button', className: 'secondary-button small-btn', textContent: 'Use the moment shown'});
+          use.addEventListener('click', () => { film.pause(); box.closest('.pr-begin').querySelector('[data-at="video"]').value = Math.round(film.currentTime * 10) / 10; });
+          film.addEventListener('error', () => { box.textContent = 'This browser cannot play this video (iPhone videos often need Safari). Open it on your computer and enter the seconds.'; });
+          box.replaceChildren(film, use);
+          return;
+        }
+        if (what.startsWith('start-')) {
+          const box = b.closest('.pr-begin'), num = k => { const x = box.querySelector(`[data-at="${k}"]`).value; return x === '' ? null : Number(x); }, act = what.slice(6);
+          const d = act === 'look' ? await api(prUrl('')) : await post(prUrl(`/${encodeURIComponent(id)}/start`), {action: act, video_s: act === 'set' ? num('video') : null, watch_s: act === 'set' ? num('watch') : null});
+          if (pr.heart[id]) pr.heart[id] = await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`));
+          renderPairs(d); prStatus(act === 'look' ? '' : act === 'again' ? 'Reading the video again.' : 'Saved.', act === 'look' ? '' : 'success');
+          prBody.querySelector(`[data-row="${CSS.escape(id)}"] button`)?.focus();
+          return;
+        }
         if (what === 'heart') pr.heart[id] = await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`));
         const d = what === 'heart' ? await api(prUrl('')) : await post(prUrl(`/${encodeURIComponent(id)}`),
           {action: what === 'pick' ? 'confirm' : what, session_id: what === 'pick' ? prBody.querySelector(`[data-pick="${CSS.escape(id)}"]`).value : b.dataset.w || null});

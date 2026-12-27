@@ -12,7 +12,7 @@ dates of the uploads, and the actual data patterns." Exercise videos and Garmin 
 of that day, then Sprint, Endurance or Lift. Lifts go on the lines below. One watch recording per trial. The video needs no name;
 a video named with the same label can also be paired when its filming time was lost.
 
-## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/1`)
+## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/2`)
 | What is known | Result |
 |---|---|
 | Filmed while exactly one workout was recorded (60 s of slack) | matched |
@@ -33,6 +33,17 @@ a video named with the same label can also be paired when its filming time was l
 `Intervals.samples()` asks for time, heart rate, speed and cadence of workouts that carry a label or fall on the day of a video
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
+
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/1`)
+Phone and watch are never started at the same moment, so the filming time alone places the heart rate only roughly.
+- In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
+  Running starts at the first of steady steps (130 to 240 a minute, 5 s or longer); lifting at the first of 3 or more similar repeated movements.
+- On the watch: the first lasting running cadence, or speed. A lift has no usable start there: heart rate is all there is, and it rises late.
+- `aligned` only when both starts are clear, each recording has one run, the stops give the same gap within 5 s (a short run: a quarter of it), and the clocks do not contradict it. The 6 s allowance is
+  a guess for how late a watch shows pace, not a measurement. Otherwise `check`: shown as a suggestion, used only after a person says yes.
+- A person can mark one moment both recordings have. Pressing start on the watch in view of the camera is best: that is 0 on the watch.
+  Their mark always wins, belongs to that workout only, and can be undone. Table `connector_starts`; `POST .../pairs/{pair}/start`.
+- A workout that starts on a whole minute was probably typed by hand: its true start may be up to 60 s later, and the pairing allows for that.
 
 ## Where the video goes
 A video from a connected app whose sport the watch recorded moves to P03 running, lifting, cycling or swimming, unless somebody moved
@@ -58,3 +69,4 @@ Lifts saved as "Cardio": watches without a strength app (the owner's Garmin, 202
 known lift ("Back Squat", "OHP", "Bench"). A plain "Cardio" session does not, and neither does a bare "Row", which can be the rowing machine: write
 "Barbell Row" or add the label. A type that does name a sport, such as Run, is never overruled; the coach is asked. For P04 the title may name the
 lift while the description holds only the sets ("100 kg x 5"); a person still checks them before they are filed.
+- The start of the exercise was tried on a drawn SYNTHETIC runner with real body tracking, and on made-up body tracks and watch samples. Not on a real gym video or real Garmin samples.
