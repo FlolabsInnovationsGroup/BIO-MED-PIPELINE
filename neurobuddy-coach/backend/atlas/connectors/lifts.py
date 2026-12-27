@@ -55,7 +55,8 @@ def worth_keeping(s: dict) -> bool:
 class Lifts:
     """state of a session: waiting (for a person), filed, left (a person said not to use it)."""
 
-    def __init__(self, *, database, lock, now, seal, open_, keep_file, part, baselines, inbox_dir):
+    def __init__(self, *, database, lock, now, seal, open_, keep_file, part, baselines, inbox_dir, release):
+        self.release = release                                   # release(aid, inbox id): autofile.py takes its own copy of a day back
         self.database, self.lock, self.now, self.seal, self.open = database, lock, now, seal, open_
         self.keep_file, self.part, self.baselines, self.inbox_dir = keep_file, part, baselines, inbox_dir
         with lock, database() as db:
@@ -165,6 +166,8 @@ class Lifts:
             db.execute("UPDATE lift_sessions SET record='' WHERE athlete_id=? AND provider=? AND item_id=? AND state<>'waiting'", (aid, provider, item_id))
 
     def _replace(self, aid, iids) -> None:
+        for i in iids:
+            self.release(aid, i)
         with self.lock, self.database() as db:
             db.executemany('UPDATE athlete_inbox SET deleted_at=? WHERE id=? AND athlete_id=? AND imported_at IS NULL AND deleted_at IS NULL',
                            [(self.now(), i, aid) for i in iids])

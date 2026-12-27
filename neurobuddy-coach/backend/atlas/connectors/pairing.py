@@ -93,6 +93,7 @@ class Pairing:
         self.gw, self.database, self.lock, self.now = gw, ctx.database, ctx.LOCK, ctx.now
         self.inbox_dir, self.role_for, self.tz_of, self.video_cadence = inbox_dir, role_for, tz_of, video_cadence
         self.background, self.reading, self.jobs = background, threading.Lock(), set()      # one video is read at a time
+        self.when_read = lambda pair_id: None            # set by routes.py: the video can go into its pipeline now
         self.busy = threading.RLock()                    # two checks at once would each decide on half of the news
         gw.on_forget.append(self.forget)
         with self.lock, self.database() as db:
@@ -352,6 +353,7 @@ class Pairing:
                 db.execute('UPDATE connector_starts SET state=?, video=?, updated_at=? WHERE pair_id=? AND kind=?', (state, json.dumps(got), self.now(), pair_id, kind))
         finally:
             self.jobs.discard(pair_id)                      # only now, or a look in between would read the video again
+        self.when_read(pair_id)
 
     def _read_start(self, path, kind) -> tuple[str, dict]:
         try:
@@ -555,8 +557,8 @@ def _stats(x: list[float]) -> dict:
     return {'samples': len(x), 'mean': round(sum(x) / len(x), 1), 'low': round(min(x)), 'high': round(max(x))}
 
 
-def install(router, ctx, pairs: Pairing, wanted) -> None:
-    """wanted(athlete): called after a look that found a workout without its samples, so they are fetched."""
+def install(router, ctx, pairs: Pairing, wanted, decided) -> None:
+    """wanted(athlete): called after a look that found a workout without its samples, so they are fetched. decided(athlete): after a person's answer."""
     def athlete(aid):
         with ctx.database() as db:
             ctx.must(db, 'athletes', aid, 'Athlete')
@@ -571,7 +573,7 @@ def install(router, ctx, pairs: Pairing, wanted) -> None:
     def decide(aid: str, pid: str, body: PairBody):
         athlete(aid)
         out = pairs.decide(aid, pid, body)
-        wanted(aid)
+        decided(aid)
         return out
 
     @router.post('/connectors/athletes/{aid}/pairs/{pid}/start')

@@ -474,7 +474,7 @@ def saved(token: str, s: dict, nxt: dict, date: str, label: str, role: str = '')
     which = 'a test' if (role or nxt['role']) == 'testing' else 'a baseline'
     return _page('Saved', f"""<h1>Saved</h1><div class="card"><ul class="got"><li class="ok"><b>Put on {escape(s['pipeline_id'])}
 {escape(s['name'])}</b>: {escape(label)}, as {escape(which)}, dated {escape(date)}.</li></ul>
-<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until your coach imports it.</p>
+<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until it goes into the testing.</p>
 <p><a href="/drop/{escape(token)}/form#f-{escape(s['key'].replace('/', '-'))}">Back to my form</a> · <a href="/drop/{escape(token)}">My folder</a></p></div>""")
 
 

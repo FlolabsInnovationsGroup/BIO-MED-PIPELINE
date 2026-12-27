@@ -1,0 +1,622 @@
+"""What an athlete sends goes into the pipelines by itself, without the coach's Import (owner 2026-12-27: "make it so all data is
+automatically entered into the pipelines, the coach doesnt need to press import").
+
+It files exactly what the Import button filed: every file of the athlete's folder as a baseline or test of its part, and the nights
+and workouts of connected apps. Then it starts the analysis of every new test, and of every exercise video on its own, so the digital
+twin can show it. No AI report is started here. Three things stay with a person, each listed with its reason:
+
+- a video that could belong to more than one workout, or whose workout does not name the lift;
+- parts that need typed values (the foods of a day, a sprint time, the weight on the bar);
+- a file its part refused, and anything a coach took out again.
+
+Each filed item can be taken out again, or filed again with the other role. ATLAS_AUTO_FILE=0 switches all of this off.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from . import athlete_folder, auto_weather, mapping
+
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS connector_filings (
+  id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), kind TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL,
+  source TEXT, pipeline_id TEXT NOT NULL, module_id TEXT NOT NULL, role TEXT NOT NULL, day TEXT, protocol TEXT, state TEXT NOT NULL, target_id TEXT,
+  note TEXT, analysed INTEGER NOT NULL DEFAULT 0, by_person INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(athlete_id, kind, ref));
+'''
+FORM_ENTRY = re.compile(r'_entry_\d{8}\.json$', re.I)
+FILE_ONLY = ('recovery_blood', 'lab_pdf', 'injury_eeg', 'morning_hr')        # forms whose only field is the file itself
+NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth')
+VIDEO_PARTS = ('P03',)
+MIN_ON_FILE = 2                                                              # baselines a later test is compared with
+IDLE_MAX_S = 45 * 60
+SWEEP_S = 3600
+MAX_TESTS = 7                                                                # tests filed in one look, the newest ones
+MODEL_WEATHER_H = 96                                                         # a station record can still replace a model value (auto_weather.SETTLE_H + a day)
+NEW, DONE, LATER = 0, 1, 2                                                   # analysed: not looked at, finished, refused so far (too few baselines)
+
+
+class FilingBody(BaseModel):
+    action: str = Field(pattern='^(undo|file)$')
+    role: str | None = Field(default=None, pattern='^(baseline|testing)$')
+
+
+def enabled() -> bool:
+    return (os.environ.get('ATLAS_AUTO_FILE') or '1') != '0'
+
+
+def settle_s() -> float:
+    """Time an athlete has to move a file to another shelf before it is filed."""
+    return float(os.environ.get('ATLAS_AUTO_FILE_WAIT_S') or 120)
+
+
+class AutoFile:
+    """ctx: database, LOCK, now, held(db, aid), file_shelf, drop_shelf, drop_shelf_checked, add_recording, drop_recording, run_eeg,
+    run_part, busy(aid), adapter(pid, mid), upload_limit(pid, mid), shelves(aid, pid, mid).
+    trials(aid), exports(aid), export_items(row), file_items(...), plan(aid), mark(aid, trial, role, batch) -> False when somebody
+    else filed it first, unmark(aid, trial): routes.py."""
+
+    def __init__(self, ctx, gw, pairs, *, inbox_dir, trials, exports, export_items, file_items, plan, mark, unmark, background):
+        self.ctx, self.gw, self.pairs = ctx, gw, pairs
+        self.database, self.lock, self.now = ctx.database, ctx.LOCK, ctx.now
+        self.inbox_dir, self.trials, self.exports, self.export_items, self.file_items = inbox_dir, trials, exports, export_items, file_items
+        self.plan, self.mark, self.unmark, self.background = plan, mark, unmark, background
+        self.guard, self.queued, self.running, self.again = threading.Lock(), set(), set(), set()
+        self.locks: dict[str, threading.RLock] = {}
+        self.swept, self.sweeping = None, threading.Lock()
+        with self.lock, self.database() as db:
+            db.executescript(SCHEMA)
+
+    # ---------------------------------------------------------------- when
+    def kick(self, aid, delay=None, by_person=False):
+        """Something new is here: look once, a little later. News that arrives during a look gets one more look.
+        by_person: a coach filed something, so its analysis runs also where filing by itself is off."""
+        if not enabled() and not by_person:
+            return
+        with self.guard:
+            if aid in self.running:
+                self.again.add(aid)
+                return
+            if aid in self.queued:
+                return
+            self.queued.add(aid)
+        try:
+            self.background(self._turn, aid, delay=settle_s() + 1 if delay is None else delay)
+        except BaseException:
+            with self.guard:
+                self.queued.discard(aid)
+            raise
+
+    def _turn(self, aid):
+        with self.guard:
+            self.queued.discard(aid)
+            self.running.add(aid)
+        try:
+            for _ in range(5):
+                with self.guard:
+                    self.again.discard(aid)
+                young = self.file_all(aid)['young'] if enabled() else 0
+                self.analyse(aid)
+                with self.guard:
+                    if aid not in self.again:
+                        break
+        except Exception as exc:  # noqa: BLE001 - tried again with the next file or the hourly look
+            print(f'[atlas connectors] filing by itself: {type(exc).__name__}: {exc}', flush=True)
+            young = 0
+        finally:
+            with self.guard:
+                self.running.discard(aid)
+                more = aid in self.again
+                self.again.discard(aid)
+        if young or more:
+            self.kick(aid)
+
+    def sweep(self):
+        """After a restart, and then every hour: athletes with something waiting or not analysed yet, one after another."""
+        now = time.monotonic()
+        if not enabled() or self.swept is not None and now - self.swept < SWEEP_S:
+            return
+        first, self.swept = self.swept is None, now
+        self.background(self._sweep, first)
+
+    def _sweep(self, first):
+        if not self.sweeping.acquire(blocking=False):
+            return
+        try:
+            now = _utc().isoformat()
+            with self.database() as db:
+                aids = {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM athlete_inbox WHERE kind='file' AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=?", (now,))}
+                aids |= {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM connector_filings WHERE state='filing' OR state='filed' AND analysed<>?", (DONE,))}
+                if first:                                                       # later, every sync looks for itself
+                    aids |= {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM connector_exports WHERE via='athlete' AND expires_at>=?", (now,))}
+            for aid in sorted(aids):
+                with self.guard:
+                    if aid in self.queued or aid in self.running:
+                        continue
+                    self.queued.add(aid)
+                self._turn(aid)
+        finally:
+            self.sweeping.release()
+
+    def one(self, aid) -> threading.RLock:
+        with self.guard:
+            return self.locks.setdefault(aid, threading.RLock())
+
+    # ---------------------------------------------------------------- filing
+    def file_all(self, aid, by_person=False) -> dict:
+        """File everything that is ready. by_person: the coach pressed Import, so a short series is used too."""
+        with self.one(aid):
+            with self.database() as db:
+                if db.execute('SELECT 1 FROM athletes WHERE id=?', (aid,)).fetchone() is None or self.ctx.held(db, aid):
+                    return {'filed': [], 'young': 0}
+            self._tidy(aid)
+            self.pairs.refresh(aid)
+            filed, young, known = [], 0, self._known(aid)
+            new_since = (_utc() - dt.timedelta(seconds=settle_s())).isoformat()
+            for t, why in self._waiting_files(aid, by_person):
+                if why:
+                    continue
+                if not by_person and max(f['received_at'] for f in t['files']) > new_since:
+                    young += 1
+                elif ('file', t['trial_id']) not in known:
+                    got = self._file_trial(aid, t, 'testing' if t['role'] == 'testing' else 'baseline', by_person)
+                    filed += [got] if got else []
+            filed += self._file_sessions(aid, known, by_person)
+            return {'filed': [x for x in filed if x['state'] == 'filed'], 'failed': [x for x in filed if x['state'] == 'failed'], 'young': young}
+
+    def _tidy(self, aid):
+        """Finish what a stop of the server left half done, and note what a coach deleted on the page of a pipeline: that stays out."""
+        with self.one(aid):
+            with self.database() as db:
+                rows = [dict(r) for r in db.execute("SELECT * FROM connector_filings WHERE athlete_id=? AND state IN ('filing', 'filed')", (aid,))]
+                alive = self._alive(db, aid)
+                half = {r['id']: self._made(db, aid, r) for r in rows if r['state'] == 'filing'}
+            for r in rows:
+                if r['state'] == 'filed':
+                    if r['target_id'] not in alive:
+                        if r['kind'] == 'file':
+                            self.unmark(aid, r['ref'])
+                        self._keep(aid, r, 'undone', None, 'Deleted by a coach.', True)
+                    continue
+                made = half[r['id']]
+                if made and (r['kind'] == 'session' or r['pipeline_id'] == 'P02'):      # these are written in one step, so it is complete
+                    self._keep(aid, r, 'filed', made, None, r['by_person'])
+                    continue
+                if made:
+                    self.ctx.drop_shelf(made)                                   # its files may be missing: once more from the start
+                if r['kind'] == 'file':
+                    self.unmark(aid, r['ref'])
+                with self.lock, self.database() as db:
+                    db.execute('DELETE FROM connector_filings WHERE id=?', (r['id'],))
+
+    @staticmethod
+    def _alive(db, aid) -> set:
+        return {r[0] for t in ('atlas_shelves', 'recordings') for r in db.execute(f'SELECT id FROM {t} WHERE athlete_id=?', (aid,))}
+
+    @staticmethod
+    def _made(db, aid, r) -> str | None:
+        if r['kind'] == 'session':
+            x = db.execute("SELECT s.id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.item_id=? AND i.account_id LIKE 'export:%'", (aid, r['ref'])).fetchone()
+        elif r['pipeline_id'] == 'P02':
+            x = db.execute('SELECT id FROM recordings WHERE athlete_id=? AND created_at>=? AND id NOT IN (SELECT target_id FROM connector_filings WHERE target_id IS NOT NULL) '
+                           'ORDER BY created_at LIMIT 1', (aid, r['updated_at'])).fetchone()
+        else:
+            x = db.execute('SELECT id FROM atlas_shelves WHERE id=?', (r['target_id'],)).fetchone()
+        return x and x[0]
+
+    def _known(self, aid) -> dict:
+        """Refused files and files a coach took out are never filed again without a person."""
+        with self.database() as db:
+            return {(r['kind'], r['ref']): dict(r) for r in db.execute("SELECT * FROM connector_filings WHERE athlete_id=? AND state IN ('failed', 'undone')", (aid,))}
+
+    def release(self, aid, iid) -> bool:
+        """A newer version of a day an app or the weather sent is here. What went in by itself makes room for it; what a person
+        filed stays. -> True when the old version is back in the folder, so that its sender can replace it."""
+        self._idle(aid, 120)                                                    # a day that is being analysed cannot be taken out
+        with self.one(aid):
+            with self.database() as db:
+                r = db.execute("SELECT f.* FROM connector_filings f JOIN athlete_inbox i ON i.athlete_id=f.athlete_id AND COALESCE(i.trial_id, i.id)=f.ref "
+                               "WHERE f.athlete_id=? AND i.id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0", (aid, iid)).fetchone()
+            if r is None:
+                return False
+            try:
+                self.ctx.drop_shelf_checked(r['target_id'])
+            except HTTPException as exc:
+                if exc.status_code != 404:                                      # 404: a coach deleted it, which stays so
+                    print(f'[atlas connectors] a newer version could not replace a filed day: {exc.detail}', flush=True)
+                return False
+            with self.lock, self.database() as db:
+                db.execute('DELETE FROM connector_filings WHERE id=?', (r['id'],))
+            self.unmark(aid, r['ref'])
+            return True
+
+    def _waiting_files(self, aid, by_person=False):
+        """[(trial, why it needs a person or None)], baselines first, oldest first."""
+        with self.database() as db:
+            pair = {r['inbox_id']: dict(r) for r in db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p '
+                                                              'LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.athlete_id=?', (aid,))}
+            watch = db.execute(f"SELECT 1 FROM connector_accounts WHERE athlete_id=? AND status='connected' AND provider NOT IN ({','.join('?' * len(NOT_A_WATCH))}) LIMIT 1",
+                               (aid, *NOT_A_WATCH)).fetchone() is not None
+        out = []
+        for t in self.trials(aid):
+            if t['imported_at']:
+                continue
+            p = next((pair[f['id']] for f in t['files'] if f['id'] in pair), None)
+            t['pair'] = p
+            out.append((t, self._why_waiting(t, p, watch, by_person) or (None if by_person else self._model_weather(t))))
+        return sorted(out, key=lambda x: (x[0]['role'] == 'testing', str(x[0]['date']), x[0]['received_at']))
+
+    def _why_waiting(self, t, p, watch, by_person) -> str | None:
+        ad = self.ctx.adapter(t['pipeline_id'], t['module_id'])
+        form = getattr(ad, 'entry_form', None)
+        if form and form not in FILE_ONLY and not any(FORM_ENTRY.search(f['filename']) for f in t['files']) and t['pipeline_id'] != 'P02':
+            return 'This part needs values that a person types.'
+        if p is None or t['pipeline_id'] not in VIDEO_PARTS:
+            return None
+        if p['from_app']:
+            if p['status'] in ('pending', 'ambiguous'):
+                return 'Say which workout this video belongs to, in "Match exercise videos".'
+            if p['status'] == 'unmatched' and watch and not by_person:
+                return 'No workout from the watch fits this video yet.'
+        if p['status'] in ('matched', 'confirmed'):
+            if p['start_state'] == 'waiting':
+                return 'The video is being read to find the start of the exercise.'
+            if p['from_app'] and t['module_id'] == 'lifting' and not t.get('condition') and not by_person:
+                return 'The workout does not say which lift this is.'
+        return None
+
+    def _model_weather(self, t) -> str | None:
+        if t['pipeline_id'] != 'P08' or t.get('source') != auto_weather.SOURCE or (_utc() - _noon(t['date'])).total_seconds() > MODEL_WEATHER_H * 3600:
+            return None
+        f = t['files'][0]
+        try:
+            kind = json.loads((Path(self.inbox_dir()) / f['id'] / self._stored(f['id'])).read_text(encoding='utf-8'))['weather']['kind']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return None if kind == 'observed' else 'The weather station has no record of this day yet. It goes in when the record is there, or after four days.'
+
+    def _file_trial(self, aid, t, role, by_person) -> dict | None:
+        """The filing, or None when somebody else filed this one a moment ago."""
+        files = [(f['filename'], Path(self.inbox_dir()) / f['id'] / self._stored(f['id'])) for f in t['files']]
+        name = ', '.join(n for n, _ in files)[:200]
+        row = {'kind': 'file', 'ref': t['trial_id'], 'name': name, 'source': t.get('source'), 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'role': role, 'day': t['date']}
+        if not self.mark(aid, t['trial_id'], role, self.now()[:19] if by_person else self.now()[:10]):
+            return None
+        self._keep(aid, row, 'filing', None, None, by_person)                 # a stop from here on is put right by _tidy
+        try:
+            limit = self.ctx.upload_limit(t['pipeline_id'], t['module_id'])
+            big = next((n for n, p in files if p.stat().st_size > limit), None)
+            if big:
+                raise HTTPException(413, f'{big} is larger than {limit // (1024 * 1024)} MB.')
+            if t['pipeline_id'] == 'P02':
+                target, note = self.ctx.add_recording(aid, role, files), None
+            else:
+                target, note = self._file_shelf(aid, t, role, files, lambda sid: self._keep(aid, row, 'filing', sid, None, by_person))
+        except Exception as exc:  # noqa: BLE001 - one bad file never keeps the others out
+            self.unmark(aid, t['trial_id'])
+            return self._keep(aid, row, 'failed', None, _why(exc), by_person)
+        return self._keep(aid, row, 'filed', target, note, by_person)
+
+    def _stored(self, iid) -> str:
+        with self.database() as db:
+            r = db.execute('SELECT stored_name FROM athlete_inbox WHERE id=?', (iid,)).fetchone()
+        return (r and r['stored_name']) or 'missing'
+
+    def _file_shelf(self, aid, t, role, files, made) -> tuple[str, str | None]:
+        pid, mid, day, first = t['pipeline_id'], t['module_id'], t['date'], files[0][0]
+        payload = [(n, p.read_bytes()) for n, p in files]
+        ad, prov = self.ctx.adapter(pid, mid), None
+        form = getattr(ad, 'entry_form', None)
+        entry = next((i for i, (n, _) in enumerate(payload) if FORM_ENTRY.search(n)), None)
+        if entry is not None:                                                  # the athlete's form wrote the entry of a typed session
+            doc = json.loads(payload[entry][1])
+            meta = doc.pop('atlas_form', None) or {}
+            payload[entry] = (payload[entry][0], json.dumps(doc, indent=1).encode())
+            protocol, label, day = meta.get('protocol') or 'form', meta.get('label') or payload[entry][0], doc.get('date') or None
+        elif form == 'injury_eeg':
+            protocol, label = 'rest_eyes_closed', f'Resting EEG {day or ""} (eyes closed)'
+        elif form == 'morning_hr':
+            day = _day_in(first) or day
+            protocol, label = 'supine_waking', f'Morning recording {day or ""}'
+        elif form in FILE_ONLY:
+            protocol, label = self._protocol(aid, pid, mid, ad) or 'lab_report', f'Lab report {day or ""}'
+        else:
+            protocol = t.get('condition') or self._protocol(aid, pid, mid, ad) or 'default'
+            label = re.sub(r'\.[^.]+$', '', first)[:100] + (f' (+{len(files) - 1})' if len(files) > 1 else '')
+            start = _start_in(t.get('pair'))
+            if start and pid in VIDEO_PARTS:
+                prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'record': f'· exercise starts at {start} s', 'exercise_start_s': start}
+        return self.ctx.file_shelf(aid, pid, mid, role, protocol[:40], label[:120], day or _day_in(first), payload, prov, made)
+
+    def _protocol(self, aid, pid, mid, ad) -> str | None:
+        """The one this athlete's sessions of the part already have (a coach may have chosen it), else the default of the part."""
+        have = [] if pid in VIDEO_PARTS else self.ctx.shelves(aid, pid, mid)
+        return have[-1]['protocol'] if have else 'resting' if mid == 'hrv' else (getattr(ad, 'default_params', None) or {}).get('protocol')
+
+    # ---- nights and workouts of connected apps
+    def _series(self, aid, known) -> list[dict]:
+        """The nights and workouts of the athlete's apps, per comparison (all nights at home, all "5 km run")."""
+        new, seen = {}, set()
+        for r in self.exports(aid):
+            try:
+                items = sorted(self.export_items(r).values(), key=lambda x: x.date, reverse=True)
+            except Exception as exc:  # noqa: BLE001 - one damaged export never keeps the others out
+                print(f'[atlas connectors] export not read: {type(exc).__name__}', flush=True)
+                continue
+            for i in items:
+                if i.kind not in mapping.TARGET or i.id in seen or ('session', i.id) in known:
+                    continue
+                seen.add(i.id)
+                event = mapping.suggested_event(i) if i.kind == 'activity' else None
+                if event == '':
+                    continue                                                    # no distance: not an event of P11
+                try:
+                    entry, protocol, _ = mapping.build(i.kind, i, {'event': event, 'setting': 'home'}, {'provider_name': ''}, '')
+                except (ValueError, KeyError, TypeError):
+                    continue
+                best = -(entry.get('sleep_h') or 0) if i.kind == 'sleep' else entry['time_s']
+                new.setdefault((i.kind, protocol, event), []).append((i, r, best))
+        with self.database() as db:
+            done = {r[0] for r in db.execute("SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.account_id LIKE 'export:%'", (aid,))}
+            begun = {tuple(r) for r in db.execute("SELECT DISTINCT pipeline_id, module_id, protocol FROM connector_filings WHERE athlete_id=? AND kind='session' AND state<>'failed'", (aid,))}
+        plan, out = self.plan(aid), []
+        for (kind, protocol, event), items in new.items():
+            pid, mid = mapping.TARGET[kind]
+            on_file = [s for s in self.ctx.shelves(aid, pid, mid) if s['protocol'] == protocol]
+            days, by_day = {str(s['measurement_date'])[:10] for s in on_file}, {}
+            for i, r, best in items:                                            # one a day: the longest night, the fastest time over the distance
+                if i.id not in done and i.date not in days and (i.date not in by_day or best < by_day[i.date][2]):
+                    by_day[i.date] = (i, r, best)
+            wait = [by_day[d][:2] for d in sorted(by_day)]
+            out.append({'kind': kind, 'pipeline_id': pid, 'module_id': mid, 'protocol': protocol, 'event': event, 'new': wait, 'last': max(days, default=''),
+                        'unfiled': sum(i.id not in done for i, *_ in items), 'begun': (pid, mid, protocol) in begun, 'tests': sum(s['role'] == 'testing' for s in on_file),
+                        'baselines': sum(s['role'] == 'baseline' for s in on_file), 'need': max(MIN_ON_FILE, plan.get(f'{pid}/{mid}') or 3)})
+        return out
+
+    @staticmethod
+    def _pick(s, by_person) -> list[tuple]:
+        """[(item, export, role)]. First round: the asked number of baselines, then the newest is the test. Later: every newer one is a
+        test. A test is always newer than everything on file, and a round a coach has changed is never filled up again by itself."""
+        newer = [x for x in s['new'] if x[0].date > s['last']]
+        if not newer:
+            return []
+        if s['baselines'] >= MIN_ON_FILE:                                       # a history that was there before this began: only its newest one
+            return [(i, r, 'testing') for i, r in newer[-(MAX_TESTS if s['begun'] else 1):]]
+        if (s['begun'] or s['tests']) and not by_person:
+            return []
+        need = s['need'] - s['baselines']
+        if by_person:                                                           # the coach's Import also takes a shorter series
+            need = max(MIN_ON_FILE - s['baselines'], min(need, len(s['new']) - 1))
+        if len(s['new']) < need + 1:
+            return []
+        take = s['new'][-(need + 1):]
+        return [(i, r, 'baseline') for i, r in take[:-1]] + [(*take[-1], 'testing')]
+
+    def _file_sessions(self, aid, known, by_person) -> list[dict]:
+        out = []
+        for s in self._series(aid, known):
+            for i, r, role in self._pick(s, by_person):
+                out.append(self._file_session(aid, s, i, r, role, by_person))
+        return out
+
+    def _file_session(self, aid, s, i, r, role, by_person) -> dict:
+        row = {'kind': 'session', 'ref': i.id, 'name': i.title[:200], 'source': r['source_name'], 'pipeline_id': s['pipeline_id'], 'module_id': s['module_id'], 'role': role, 'day': i.date, 'protocol': s['protocol']}
+        self._keep(aid, row, 'filing', None, None, by_person)
+        try:
+            got = self.file_items(aid, r, i, s['kind'], role, s['event'])
+        except Exception as exc:  # noqa: BLE001 - one bad session never keeps the others out
+            return self._keep(aid, row, 'failed', None, _why(exc), by_person)
+        return self._keep(aid, row, 'filed', got, None, by_person)
+
+    def _keep(self, aid, row, state, target, note, by_person, analysed=0) -> dict:
+        now = self.now()
+        with self.lock, self.database() as db:
+            db.execute('INSERT INTO connector_filings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(athlete_id, kind, ref) DO UPDATE SET name=excluded.name, '
+                       'source=excluded.source, pipeline_id=excluded.pipeline_id, module_id=excluded.module_id, role=excluded.role, day=excluded.day, protocol=excluded.protocol, state=excluded.state, '
+                       'target_id=excluded.target_id, note=excluded.note, analysed=excluded.analysed, by_person=excluded.by_person, updated_at=excluded.updated_at',
+                       (str(uuid4()), aid, row['kind'], row['ref'], row['name'], row['source'], row['pipeline_id'], row['module_id'], row['role'], row['day'], row.get('protocol'), state, target,
+                        (note or None) and note[:500], analysed, int(by_person), now, now))
+            return dict(db.execute('SELECT * FROM connector_filings WHERE athlete_id=? AND kind=? AND ref=?', (aid, row['kind'], row['ref'])).fetchone())
+
+    # ---------------------------------------------------------------- analysis
+    def analyse(self, aid):
+        """Every new test against its baselines, one after another; an exercise video also on its own, so the digital twin can show a
+        first clip. An item counts as analysed when its job has ended, so a stop of the server loses nothing."""
+        with self.database() as db:
+            rows = [dict(r) for r in db.execute("SELECT * FROM connector_filings WHERE athlete_id=? AND state='filed' AND analysed<>? ORDER BY day, created_at", (aid, DONE))]
+            if not rows or self.ctx.held(db, aid):
+                return
+        for r in rows:
+            part = (r['pipeline_id'], r['module_id'])
+            film, test = part[0] in VIDEO_PARTS, r['role'] == 'testing'
+            ran = why = None
+            if test:
+                ran, why = self._run(aid, part, r['target_id'], 'athlete')
+            if film and not ran and r['analysed'] == NEW:
+                ran, alone = self._run(aid, part, r['target_id'], 'single')
+                why = why or alone
+                ran = ran and (LATER if test else ran)                          # seen on its own; compared when there are baselines
+            if ran is False:
+                return                                                          # still busy: the next look goes on from here
+            state = ran or (LATER if test else DONE)
+            note = f'Not compared yet. {why}' if test and state == LATER and why else why or (r['note'] if state != DONE or not test else None)
+            with self.lock, self.database() as db:
+                db.execute("UPDATE connector_filings SET analysed=?, note=? WHERE id=? AND state='filed' AND target_id=?", (state, note and note[:500], r['id'], r['target_id']))
+        rows = [r for r in rows if r['role'] == 'baseline' and r['analysed'] == NEW]
+        if rows:                                                                # tests a coach added by hand and never ran wait for these baselines
+            for part in dict.fromkeys((r['pipeline_id'], r['module_id']) for r in rows if r['pipeline_id'] != 'P02'):
+                if not self._idle(aid):
+                    return
+                for s in self.ctx.shelves(aid, *part):
+                    if s['role'] == 'testing' and s['status'] == 'Ready' and self._job(part, s['id'], 'athlete') is None:
+                        self._run(aid, part, s['id'], 'athlete')
+
+    def _run(self, aid, part, target, mode):
+        """-> (DONE, None or why it failed) | (None, why it was refused) | (False, None) when the server is still busy."""
+        for turn in range(2):
+            if not self._idle(aid):
+                return False, None
+            job = self._job(part, target, mode)
+            if job and job['status'] == 'completed':
+                return DONE, None
+            if job and job['status'] == 'failed':                               # the same file again would fail again
+                return DONE, f'The analysis failed. {job["error"] or ""}'.strip()
+            if turn:
+                return False, None
+            why = self.ctx.run_eeg(aid, target) if part[0] == 'P02' else self.ctx.run_part(aid, *part, target, mode)
+            if why:
+                return None, why
+
+    def _job(self, part, target, mode) -> dict | None:
+        where = 'target_id=?' if mode == 'single' else 'test_recording_id=?' if part[0] == 'P02' else 'test_shelf_id=?'
+        with self.database() as db:
+            r = db.execute(f"SELECT status, error FROM {'jobs' if part[0] == 'P02' else 'atlas_jobs'} WHERE mode=? AND {where} ORDER BY created_at DESC LIMIT 1", (mode, target)).fetchone()
+        return r and dict(r)
+
+    def _idle(self, aid, most=IDLE_MAX_S) -> bool:
+        """A running analysis marks all shelves of the athlete as in use, so analyses run one after another."""
+        end = time.monotonic() + most
+        while time.monotonic() < end:
+            if not self.ctx.busy(aid):
+                return True
+            time.sleep(0.5)
+        return False
+
+    # ---------------------------------------------------------------- the coach's list
+    def listing(self, aid) -> dict:
+        self._tidy(aid)
+        with self.database() as db:
+            held = self.ctx.held(db, aid)
+            rows = [dict(r) for r in db.execute('SELECT * FROM connector_filings WHERE athlete_id=? ORDER BY updated_at DESC', (aid,))]
+        part = lambda x: {'part': f"{x['pipeline_id']} {(athlete_folder.part(x['pipeline_id'], x['module_id']) or {}).get('name', x['module_id'])}"}  # noqa: E731
+        show = lambda r: {k: r[k] for k in ('id', 'kind', 'name', 'source', 'role', 'day', 'state', 'note')} | {'at': r['updated_at'], 'by_person': bool(r['by_person'])} | part(r)  # noqa: E731
+        by_hand = {t['trial_id'] for t in self.trials(aid) if t['imported_at']}          # imported by hand after all
+        rows = [r for r in rows if r['state'] == 'filed' or r['kind'] != 'file' or r['ref'] not in by_hand]
+        known = {(r['kind'], r['ref']) for r in rows if r['state'] in ('failed', 'undone')}
+        waiting = [{'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': why or 'Filed in a moment.', 'person': bool(why) and 'being read' not in why and 'weather station' not in why} | part(t)
+                   for t, why in ([] if held else self._waiting_files(aid)) if ('file', t['trial_id']) not in known]
+        series = [] if held else [(s, len(self._pick(s, False))) for s in self._series(aid, known) if s['new'] or s['unfiled']]
+        few = lambda s: s['baselines'] < MIN_ON_FILE  # noqa: E731
+        first = lambda s: few(s) and not s['begun'] and not s['tests']  # noqa: E731
+        name = lambda s: {'name': s['event'] or 'Nights'} | part(s)  # noqa: E731
+        short = [name(s) | {'have': s['baselines'] + len(s['new']), 'need': s['need'] + 1} for s, n in series if first(s) and not n and s['baselines'] + len(s['new']) <= s['need']]
+        left = [name(s) | {'n': s['unfiled'] - n, 'few': few(s)} for s, n in series if s['unfiled'] > n and (n or not any(x['name'] == name(s)['name'] and x['part'] == part(s)['part'] for x in short))]
+        return {'on': enabled(), 'held': held, 'filed': [show(r) for r in rows if r['state'] == 'filed'][:200],
+                'out': [show(r) for r in rows if r['state'] in ('failed', 'undone')], 'waiting': waiting, 'collecting': short, 'left': left}
+
+    def change(self, aid, fid, body: FilingBody) -> dict:
+        """Take a filed item out of its pipeline, or file one again, as a baseline or as a test."""
+        with self.one(aid):
+            self._tidy(aid)
+            with self.database() as db:
+                r = db.execute('SELECT * FROM connector_filings WHERE id=? AND athlete_id=?', (fid, aid)).fetchone()
+                held = self.ctx.held(db, aid)
+            if r is None:
+                raise HTTPException(404, 'This item is no longer here.')
+            r = dict(r)
+            if body.action == 'undo' and r['state'] != 'filed' or body.action == 'file' and r['state'] == 'filed' and body.role in (None, r['role']):
+                raise HTTPException(409, 'This was changed already. Look at the list again.')
+            if body.action == 'file' and held:
+                raise HTTPException(409, held)
+            again = self._again(aid, r) if body.action == 'file' else None        # before anything is taken out: is the original still here?
+            if r['state'] == 'filed':
+                (self.ctx.drop_recording if r['pipeline_id'] == 'P02' else self.ctx.drop_shelf_checked)(r['target_id'])
+                if r['kind'] == 'file':
+                    self.unmark(aid, r['ref'])
+                self._keep(aid, r, 'undone', None, 'Taken out by a coach.', True)
+            if again:
+                got = again(body.role or r['role'])
+                if got is None:
+                    raise HTTPException(409, 'This was filed by somebody else a moment ago. Look at the list again.')
+                if got['state'] == 'failed':
+                    raise HTTPException(422, got['note'])
+        if body.action == 'file':
+            self.kick(aid, delay=1, by_person=True)
+        return self.listing(aid)
+
+    def _again(self, aid, r):
+        if r['kind'] == 'file':
+            t = next((t for t in self.trials(aid) if t['trial_id'] == r['ref']), None)
+            if t:
+                with self.database() as db:
+                    p = db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.inbox_id=?',
+                                   (t['files'][0]['id'],)).fetchone()
+                t['pair'] = p and dict(p)
+                return lambda role: self._file_trial(aid, t, role, True)
+        else:
+            for e in self.exports(aid):
+                i = self.export_items(e).get(r['ref'])
+                if i:
+                    event = mapping.suggested_event(i) if i.kind == 'activity' else None
+                    return lambda role: self._file_session(aid, {**r, 'kind': i.kind, 'event': event}, i, e, role, True)
+        raise HTTPException(409, 'The original is no longer in the folder of the athlete, so it cannot be filed again. Ask the athlete to send it again.')
+
+
+def _utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _noon(day) -> dt.datetime:
+    return dt.datetime.fromisoformat(f'{str(day)[:10]}T12:00:00+00:00')
+
+
+def _why(exc) -> str:
+    """What the coach reads about a file that did not go in. A full or locked database is no fault of the file: tried again later."""
+    if type(exc).__name__ in ('OperationalError', 'MemoryError'):
+        raise exc
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
+    print(f'[atlas connectors] a file could not be filed: {type(exc).__name__}', flush=True)
+    return 'The file is no longer in the folder.' if isinstance(exc, FileNotFoundError) else 'The file could not be read.'
+
+
+def _day_in(name) -> str | None:
+    x = re.search(r'(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})', name)
+    try:
+        return x and dt.date(*map(int, x.groups())).isoformat()
+    except ValueError:
+        return None
+
+
+def _start_in(pair) -> int | None:
+    """Whole seconds before the exercise in this clip, when they were clearly seen and enough of the clip is left to analyse."""
+    v = json.loads((pair or {}).get('start_video') or '{}')
+    if v.get('state') != 'found' or (v.get('end_s') or v.get('read_s') or 0) - v['start_s'] < 5:
+        return None
+    return int(v['start_s']) or None
+
+
+def install(router, ctx, auto: AutoFile) -> None:
+    def athlete(aid):
+        with ctx.database() as db:
+            ctx.must(db, 'athletes', aid, 'Athlete')
+
+    @router.get('/connectors/athletes/{aid}/filings')
+    def filings(aid: str):
+        """What went into the pipelines by itself, what waits for a person and why."""
+        athlete(aid)
+        return auto.listing(aid)
+
+    @router.post('/connectors/athletes/{aid}/filings/now')
+    def file_now(aid: str):
+        """The coach's Import: everything that is ready goes in now."""
+        athlete(aid)
+        got = auto.file_all(aid, by_person=True)
+        auto.kick(aid, delay=1, by_person=True)
+        return auto.listing(aid) | {'now': [{'name': x['name'], 'pipeline_id': x['pipeline_id'], 'module_id': x['module_id'], 'role': x['role']} for x in got['filed']],
+                                    'refused': [{'name': x['name'], 'why': x['note']} for x in got.get('failed', [])]}
+
+    @router.post('/connectors/athletes/{aid}/filings/{fid}')
+    def filing(aid: str, fid: str, body: FilingBody):
+        athlete(aid)
+        return auto.change(aid, fid, body)

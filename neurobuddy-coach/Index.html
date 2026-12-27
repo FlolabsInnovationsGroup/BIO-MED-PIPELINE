@@ -107,7 +107,7 @@
       </section>
 
       <section id="view-intake" class="view atlas-view" hidden>
-        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). When files arrive, press Connector and Import: every pipeline runs, then the AI report. New files later (a new test round) are imported the same way, from the athlete's or the team's conversation. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
+        <header class="page-header"><div><div class="eyebrow">HUMAN PERFORMANCE INTELLIGENCE / TEAM INPUT AND BIO-MED CENTER / INPUT</div><h1>Input</h1><p>One conversation per team and one per athlete. Answer how many baselines will be needed and press Send instructions: they arrive in each athlete's Atlas (in a team's conversation, every athlete's). What athletes send goes into the pipelines by itself and new tests are analysed. Open What went in to see it, to answer what is unclear, or to take something out. Connector and Import file the rest at once and then make the AI report. The chat itself is scripted and makes no AI calls.</p></div><div class="convo-head"><span class="header-chip" id="intake-chip">Not started</span></div></header>
         <aside id="convo-menu" class="convo-menu" aria-label="Team and athlete conversations"><div class="convo-menu-head"><div><div class="eyebrow">CONVERSATIONS</div><strong>Teams and athletes</strong></div><button type="button" class="icon-button" id="convo-close" aria-label="Close">×</button></div><p class="helper">Each team is a conversation for adding its athletes; each athlete folder opens that athlete's own conversation.</p><div id="convo-menu-body"></div></aside>
         <div class="intake-layout">
           <nav class="panel intake-rail" id="intake-rail" aria-label="Intake steps"></nav>
@@ -624,6 +624,11 @@
     <div class="dialog-title"><div><div class="eyebrow">VIDEOS AND WORKOUTS</div><h2 id="pr-title">Match exercise videos with workouts</h2></div><button type="button" class="icon-button" id="pr-close" aria-label="Close">×</button></div>
     <div id="pr-body"></div>
     <p id="pr-status" class="import-status" role="status"></p>
+  </dialog>
+  <dialog id="atlas-filing-dialog" class="coach-dialog atlas-session-dialog" aria-labelledby="fi-title">
+    <div class="dialog-title"><div><div class="eyebrow">FROM THE ATHLETE INTO THE PIPELINES</div><h2 id="fi-title">What went in</h2></div><button type="button" class="icon-button" id="fi-close" aria-label="Close">×</button></div>
+    <div id="fi-body"></div>
+    <p id="fi-status" class="import-status" role="status"></p>
   </dialog>
   <dialog id="pipeline-check-dialog" class="coach-dialog pipeline-check-dialog" aria-labelledby="pc-title">
     <div class="dialog-title"><div><div class="eyebrow" id="pc-context">CHECK WHAT WAS ENTERED</div><h2 id="pc-title">Pipeline</h2></div><button type="button" class="icon-button" id="pc-close" aria-label="Close">×</button></div>

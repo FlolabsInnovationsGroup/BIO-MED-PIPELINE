@@ -73,7 +73,8 @@ def entry(item, provider) -> tuple[dict, str]:
 
 
 class WeighIns:
-    def __init__(self, *, database, lock, now, keep_file, part, baselines):
+    def __init__(self, *, database, lock, now, keep_file, part, baselines, release):
+        self.release = release                                   # release(aid, inbox id): autofile.py takes its own copy of a day back
         self.database, self.lock, self.now = database, lock, now
         self.keep_file, self.part, self.baselines = keep_file, part, baselines
         with lock, database() as db:
@@ -115,6 +116,7 @@ class WeighIns:
                 k += 1
                 role = 'testing' if k == new_n and have + k - 1 >= need and date > newest else 'baseline'
             if old:                       # corrected in the app, or the scale's own account now has this date
+                self.release(aid, old['iid'])
                 with self.lock, self.database() as db:
                     gone = db.execute('UPDATE athlete_inbox SET deleted_at=? WHERE id=? AND imported_at IS NULL AND deleted_at IS NULL',
                                       (self.now(), old['iid'])).rowcount

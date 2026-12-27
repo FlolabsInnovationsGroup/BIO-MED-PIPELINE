@@ -12,7 +12,7 @@ from html import escape
 
 from .. import privacy
 from ..checkin_page import _shell
-from . import athlete_folder
+from . import athlete_folder, autofile
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
 SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
@@ -125,6 +125,14 @@ def _trial_form(action: str, accept: str, role: str, n: int) -> str:
             f'<button type="submit">Send {what}</button></form>')
 
 
+AUTO_INTRO = 'It goes into the testing from here by itself, about two minutes later.'
+AUTO_FILES = ("go into the testing by themselves about two minutes after you add them, so check the shelf right away. Some wait here for your "
+              "coach's answer (up to a year). A file is deleted from this folder 30 days after it went in; the testing keeps its copy.</li>"
+              '<li>Your data is compared only with your own earlier data. Your coach can take a file out of the testing again.')
+MANUAL_FILES = ('wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>'
+                '<li>Your coach chooses which ones to use and compares them only with your own earlier data.')
+
+
 def folders(trials: list[dict], batches: list | None = None) -> str:
     """Owner 2026-12-12: what the athlete sent, in folders. Each coach Import is a "Coach test" folder with the baselines and
     tests it took in; what came after sits outside it ("Uploaded, not imported yet") until the next Import. Every report
@@ -151,10 +159,10 @@ def folders(trials: list[dict], batches: list | None = None) -> str:
         n = num.get(b)
         earlier = f' Compared with the baselines here and in Coach test{"s" if n > 2 else ""} 1{"-" + str(n - 1) if n > 2 else ""}.' if n and n > 1 else ''
         out.append(f'<details class="cfolder"><summary>&#128193; Coach test {n or ""} · imported {escape(b[:10])}</summary>'
-                   f'<p class="small">Everything your coach imported in this test.{earlier}</p>{lists(groups[b])}</details>')
+                   f'<p class="small">Everything that went into this test.{earlier}</p>{lists(groups[b])}</details>')
     if None in groups:
         out.append(f'<details class="cfolder new" open><summary>&#128193; Uploaded, not imported yet</summary>'
-                   f'<p class="small">Your coach adds these in the next import.</p>{lists(groups[None])}</details>')
+                   f'<p class="small">These are not in the testing yet.</p>{lists(groups[None])}</details>')
     return '<div class="folders">' + ''.join(out) + '</div>'
 
 
@@ -374,7 +382,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
-testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
+testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. {AUTO_INTRO if autofile.enabled() else 'Your coach imports it from here.'}</p>
 {''.join(parts_html)}
 <section class="anyfile" id="any-file"><h2>Add any file: the Atlas puts it on the right shelf</h2>
 <p class="small">A lab report, a heart rate or RR file, a lactate or VO2 test, an EEG or sleep-lab recording, a video, or the whole
@@ -387,8 +395,7 @@ it with one tap.</p>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
 <li>Files from a watch or ring app are read for the nights, sessions and weigh-ins. The original file is kept, encrypted, until you delete it
 under <a href="/drop/{token}/wearables">My wearable data</a>; your coach sees it only if you share it there. Other files (videos, lab PDFs,
-recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
-<li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
+recordings) {AUTO_FILES if autofile.enabled() else MANUAL_FILES}</li>
 <li>{escape(ai_note)}</li>
 <li>{escape(privacy.keep_text())}</li>
 <li>Do not share this link: anyone who

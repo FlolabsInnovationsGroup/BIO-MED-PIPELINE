@@ -343,7 +343,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
     vis = {k: np.nan_to_num(arr[:, j, 2], nan=0.0) for k, j in LANDMARKS.items()}
     t = np.asarray(ts, float)
     return {'fps': info['fps'], 't': t, 'xy': xy, 'vis': vis, 'meta': {}, 'form': 'video (MediaPipe Pose)',
-            'video': {**info, 'analysed_s': round(float(t[-1] - t[0]), 2) if len(t) > 1 else 0, 'analysed_frames': len(t),
+            'video': {**info, 'analysed_s': round(float(t[-1] - t[0]), 2) if len(t) > 1 else 0, 'analysed_from_s': round(float(start_s), 2), 'analysed_frames': len(t),
                       'frames_with_pose': detected, 'model': f'pose_landmarker_{model} (MediaPipe Tasks)',
                       'model_sha256': MODELS[model][1], 'resized_width': int(round(info['width'] * scale))}}
 
@@ -866,7 +866,7 @@ class GaitAdapter(Adapter):
         v = s.get('video')
         if v:
             rows += [('Video', f'{v["width"]} x {v["height"]} px, {num(v["fps"])} frames/s, {num(v["duration_s"])} s'),
-                     ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s), pose found in {v["frames_with_pose"]}'),
+                     ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s{f", from {num(v['analysed_from_s'])} s into the video" if v.get("analysed_from_s") else ""}), pose found in {v["frames_with_pose"]}'),
                      ('Pose model', f'{v["model"]}, SHA-256 {v["model_sha256"][:12]}...')]
         rows += [('Frame rate', f'{num(d["fps"])} frames/s'), ('Tracked without interruption', f'{num(d["analysed_s"])} s'),
                  ('Running direction', d['direction']), ('Leg length in image', f'{num(d["leg_length_px"])} px'),

@@ -53,6 +53,23 @@ The clip is stored under the condition the label names (`sprint`, `endurance`, `
 condition. The coach opens the pairs with "Match exercise videos" in the athlete's conversation, or from "From an app or file" on a pipeline page.
 A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
 
+## Into the pipelines by itself (`connectors/autofile.py`, owner 2026-12-27)
+What an athlete sends is filed by the server, without the coach's Import, about two minutes after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so the
+athlete can still move it to another shelf). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
+- Files keep the role (baseline or test) the folder gave them. New tests are analysed. An exercise video is also analysed on its own, so the
+  digital twin can show a first clip, and from the start of the exercise when that was clearly seen.
+- Nights and workouts of apps: once there are as many baselines as the coach asked for (3 when nobody asked) and one more, the newest is the
+  test. After that every newer one is a test (at most 7 in one look). One session a day counts: the longest night, the fastest time over the
+  distance. Of a history that was on file before, only the newest becomes a test. A round a coach changed is not filled up again by itself.
+- A test that came before its baselines is compared when they arrive. A failed analysis is not repeated by itself; the reason is shown.
+- A day an app corrects, or that the athlete types, replaces the one that went in by itself, never one a person filed. Weather that is only a
+  model value waits up to four days for the station record.
+- A person is still needed for: a video that is not surely matched, or matched to a lift without a name; parts with typed values; lifts read from
+  a description; a refused file; anything a coach took out, or deleted on the page of a pipeline.
+- The coach's window "What went in" lists all of it, takes an item out, or files it with the other role (table `connector_filings`,
+  `GET/POST /api/v3/connectors/athletes/{id}/filings[/{item}]`, `POST .../filings/now` is the Import button). Reports already made are kept.
+- No AI report is started by this.
+
 ## Not checked
 Dropbox app settings: access type "App folder" (it cannot be changed later; "Full Dropbox" would read the athlete's whole Dropbox), permissions
 `files.metadata.read` and `files.content.read`, then Submit. A permission added later only counts after the athlete disconnects and connects again.

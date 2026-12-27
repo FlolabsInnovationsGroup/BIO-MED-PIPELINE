@@ -1127,6 +1127,9 @@ def install(app, base):
     def _analyze_generic(db, ad, shelf_id, params):
         shelf = must(db, 'atlas_shelves', shelf_id, 'Shelf')
         files = shelf_files(db, shelf_id)
+        start = (json.loads(shelf['provenance']) if shelf.get('provenance') else {}).get('exercise_start_s')
+        if start and params.get('start_s') == 0:                                # this clip begins before the exercise (start_align.py), and nobody chose a start
+            params = {**params, 'start_s': start}
         res = ad.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
         for sess in res['sessions']:
             sess['date'] = sess.get('date') or shelf.get('measurement_date')
@@ -2075,11 +2078,15 @@ def install(app, base):
                            (aid, aid)).fetchone()
         return bool(a or b)
 
+    def _filed_not_analysed(aid):
+        with database() as db:
+            return db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND state='filed' AND analysed=0 LIMIT 1", (aid,)).fetchone() is not None
+
     def _auto_ai(aid, state):
         try:
             waited = 0.0
             time.sleep(min(AUTO_POLL_S, 2))
-            while _athlete_busy(aid):
+            while _athlete_busy(aid) or _filed_not_analysed(aid):
                 if waited > AUTO_WAIT_S:
                     state.update(status='failed', error='The pipeline runs did not finish in time; press Generate AI report.'); return
                 time.sleep(AUTO_POLL_S); waited += AUTO_POLL_S
@@ -2798,11 +2805,71 @@ def install(app, base):
             _drop_shelves(db, [shelf_id])
         shutil.rmtree(shelf_dir(shelf_id), ignore_errors=True)
 
+    # ---- filing without a browser (autofile.py): the same checks as the coach's own upload and Run
+    def _part_shelves(aid, pid, mid):
+        with database() as db:
+            return [{**dict(r), 'status': shelf_status(db, dict(r))[0]} for r in db.execute(
+                'SELECT * FROM atlas_shelves WHERE athlete_id=? AND pipeline_id=? AND module_id=? ORDER BY created_at', (aid, pid, mid))]
+
+    def _upload_limit(pid, mid):
+        return (getattr(adapters.get(pid, mid), 'max_upload_mb', None) or MAX_UPLOAD_BYTES // (1024 * 1024)) * 1024 * 1024
+
+    def _file_shelf(aid, pid, mid, role, protocol, label, day, files, provenance=None, made=lambda sid: None):
+        """One session with its files, or nothing at all. -> (shelf id, what is still missing or None)"""
+        ad = adapters.get(pid, mid)
+        limit = _upload_limit(pid, mid)
+        shelf = add_shelf(ShelfBody(athlete_id=aid, pipeline_id=pid, module_id=mid, role=role, protocol=protocol, label=label, measurement_date=day))
+        try:
+            made(shelf['id'])
+            payload = []
+            for name, data in files:
+                name = _safe_name(re.sub(r'[^A-Za-z0-9 _.()+-]+', '_', name)[-200:], shelf)
+                if len(data) > limit:
+                    raise HTTPException(413, f'{name} is larger than {limit // (1024 * 1024)} MB.')
+                payload.append((name, data))
+            got = _accept_files(shelf, payload, 'downloads', provenance or _entry_source(payload))
+        except BaseException:
+            _drop_connector_shelf(shelf['id'])
+            raise
+        return shelf['id'], (f'Still needs {"; ".join(got["shelf"]["missing"])}.' if got['shelf']['missing'] else None)
+
+    def _add_recording(aid, role, files):
+        """An EEG recording into the P02 library, through its own upload."""
+        import asyncio
+        opened = [open(path, 'rb') for _, path in files]
+        try:
+            ups = [UploadFile(file=fh, filename=re.sub(r'[/\\\x00]', '_', name).strip()) for fh, (name, _) in zip(opened, files)]
+            with ThreadPoolExecutor(max_workers=1) as one:                      # its own thread: this may be called inside a running event loop
+                return one.submit(asyncio.run, base.upload_recording(aid, role, ups)).result()['id']
+        finally:
+            for fh in opened:
+                fh.close()
+
+    def _refusal(exc):
+        d = exc.detail
+        return ' '.join(d.get('reasons') or [d.get('message') or '']) if isinstance(d, dict) else str(d)
+
+    def _run_part(aid, pid, mid, shelf_id, mode):
+        """Run one part with its default settings. -> None, or why it cannot run yet"""
+        body = JobBody(mode=mode, target_id=shelf_id if mode == 'single' else aid, pipeline_id=pid, module_id=mid, test_shelf_id=None if mode == 'single' else shelf_id)
+        try:
+            create_job(body, Response())
+        except HTTPException as exc:
+            return _refusal(exc)
+
+    def _run_eeg(aid, rid):
+        try:
+            base.create_job(base.JobRequest(mode='athlete', target_id=aid, test_recording_id=rid))
+        except HTTPException as exc:
+            return _refusal(exc)
+
     from types import SimpleNamespace
     from .connectors import routes as connector_routes
     connector_routes.install(app, router, SimpleNamespace(
         database=database, LOCK=LOCK, must=must, now=base.now, data_root=ROOT,
         shelf_dir=shelf_dir, report_dir=report_dir, accept_files=_accept_files, drop_shelf=_drop_connector_shelf,
+        held=age_gate.held, adapter=adapters.get, busy=_athlete_busy, shelves=_part_shelves, file_shelf=_file_shelf, upload_limit=_upload_limit, drop_shelf_checked=delete_shelf,
+        add_recording=_add_recording, drop_recording=lambda rid: base.delete_recording(rid), run_part=_run_part, run_eeg=_run_eeg,
         health=lambda: health_ns))                          # Health Flo part of the athlete form (installed below)
 
     # ------------------------------------------------------------------ 3D brain in the EEG workspace (owner 2026-12-13)
