@@ -19,6 +19,8 @@ meaning changes or the lawyer approved it: athletes who signed another version a
 
 Limits, said plainly: the app cannot check where someone lives or that the typed name is theirs. An athlete who has never
 opened a page has not been asked; the coach sees that, and the AI stays off for them until they say yes. ATLAS_SIGNUP=0 switches this off.
+privacy.athlete_form() False (a test server): nobody is asked. Nothing is recorded as an agreement, the AI stays off for who never
+said yes to it, and an agreement that was taken back still counts.
 """
 from __future__ import annotations
 
@@ -134,7 +136,10 @@ def _by_paper(db, aid) -> bool:
 
 
 def is_open(db, aid) -> bool:
-    return not enabled() or _by_paper(db, aid) or status(db, aid) == 'joined'
+    if not enabled() or _by_paper(db, aid):
+        return True
+    s = status(db, aid)
+    return s == 'joined' or s != 'left' and not privacy.athlete_form()
 
 
 def held(db, aid) -> str | None:
@@ -146,7 +151,7 @@ def held(db, aid) -> str | None:
     s = status(db, aid)
     if s == 'left':
         return LEFT
-    return NOT_YET if s == 'none' and age_gate.enabled() and age_gate.status(db, aid) == 'adult' else None
+    return NOT_YET if s == 'none' and privacy.athlete_form() and age_gate.enabled() and age_gate.status(db, aid) == 'adult' else None
 
 
 def ai_waits(db, aid) -> bool:

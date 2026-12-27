@@ -188,6 +188,30 @@ def arrange(videos: list[dict], near) -> dict:
     return out
 
 
+def guess(videos: list[dict], answers: dict, workouts: list[dict], was: dict) -> dict:
+    """The likeliest workout of videos the rules leave open -> {video: workout}. was: {video: earlier guess}, kept while it is still possible.
+    Only where the evidence points at one workout. A day with several equal workouts, a label that says something else, or only the day of
+    the upload is no evidence: such a video stays without a workout. A short recording of one trial gets one video."""
+    at, out = {w['id']: w for w in workouts}, {}
+    firm = {a['workout'] for a in answers.values() if a['status'] == MATCHED} | {v['confirmed'] for v in videos if v.get('confirmed')}
+    taken = {w['id'] for w in workouts if firm & {w['id'], *w.get('members', ())}}
+    left = [v for v in videos if v['id'] in answers and answers[v['id']]['status'] in (PENDING, AMBIGUOUS) and answers[v['id']]['by'] != 'upload_day']
+    single = lambda v: answers[v['id']]['status'] == PENDING  # noqa: E731
+    for v in sorted(left, key=lambda v: (v['id'] not in was, not single(v), v['recorded_utc'] or v['day'] or '')):
+        a = answers[v['id']]
+        can = [x for x in a['options'][:1] if single(v)] or a['options']
+        can = [x for x in can if x in at and not (x in taken and _fits(v, at[x])) and not _doubts(v, at[x] | {'movement': None})]
+        if was.get(v['id']) in can:
+            pick = was[v['id']]
+        elif len(can) == 1 or can and a['by'] in ('clock', 'gaps'):          # these list the likeliest first
+            pick = can[0]
+        else:
+            continue
+        out[v['id']] = pick
+        taken.add(pick)
+    return out
+
+
 def decide(v: dict, workouts: list[dict], gaps: dict | None = None, clocks_off: bool = False) -> dict:
     """v: recorded_utc, stamp, duration_s, day, day_from ('video' | 'name' | 'upload'), uploaded_utc, label, shows, rejected (ids).
     workouts: id, start_utc, length_s, local_date, utc_offset_min, sport, label, movement (during this clip).

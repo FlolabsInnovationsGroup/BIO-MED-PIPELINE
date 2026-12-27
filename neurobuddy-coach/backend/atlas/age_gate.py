@@ -17,7 +17,8 @@ provided it", "make the mimium age case by case, with direct conversation with t
 Limits, said plainly: the birth date is what the athlete types, and the app cannot check the signature or the conversation.
 The app has no logins, so it cannot tell company staff from coaches: anyone who can open the coach side can record an
 agreement. An athlete who has never opened a page has not been asked; the coach sees that.
-ATLAS_AGE_CHECK=0 switches the check off.
+ATLAS_AGE_CHECK=0 switches the check off. privacy.athlete_form() False (a test server): nobody is asked, and who answered under 18 before
+stays held.
 """
 from __future__ import annotations
 
@@ -83,7 +84,7 @@ def status(db, aid) -> str:
 
 def is_open(db, aid) -> bool:
     """May the athlete's own pages open?"""
-    return not enabled() or status(db, aid) in ('adult', 'agreed')
+    return not enabled() or status(db, aid) in (('adult', 'agreed') if privacy.athlete_form() else ('adult', 'agreed', 'unknown'))
 
 
 def held(db, aid) -> str | None:

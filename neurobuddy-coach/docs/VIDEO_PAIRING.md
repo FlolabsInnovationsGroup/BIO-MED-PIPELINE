@@ -71,23 +71,36 @@ condition. The coach opens the pairs with "Match exercise videos" in the athlete
 A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
 
 ## Into the pipelines by itself (`connectors/autofile.py`, owner 2026-12-27)
-What an athlete sends is filed by the server, without the coach's Import, about two minutes after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so the
-athlete can still move it to another shelf). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
+What an athlete sends is filed by the server, without the coach's Import, about 15 seconds after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so that
+files sent together arrive together; a video put on the page by hand waits 2 minutes, because only the athlete can move it to the right part). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
 - Files keep the role (baseline or test) the folder gave them. New tests are analysed. An exercise video is also analysed on its own, so the
   digital twin can show a first clip, and from the start of the exercise when that was clearly seen.
-- Nights and workouts of apps: once there are as many baselines as the coach asked for (3 when nobody asked) and one more, the newest is the
-  test. After that every newer one is a test (at most 7 in one look). One session a day counts: the longest night, the fastest time over the
+- Nothing waits for an answer that can be guessed (owner 2026-12-27: "it all gets inputted immediately upon upload"). `ATLAS_AUTO_GUESS=0` lets
+  these wait for a person instead.
+  - A video the rules leave open goes in with its likeliest workout when the evidence points at one: status `guessed`, shown as "Best guess", with
+    buttons to confirm it, choose another or keep none. Several equal workouts, labels that contradict each other, or only the upload day are no
+    evidence: the clip goes in without a workout.
+  - A clip without a workout, or of a lift nobody named, is stored as `gait_unnamed`, `lifting_unnamed` and so on, always as a baseline, and is
+    compared with nothing. "What went in" offers the lifts to choose from.
+  - A clip from an app becomes a test only when two baselines of the same movement are on file.
+  - When a later workout, a new title or a person's answer says otherwise, a clip that went in by itself is taken out and filed again in the right
+    place, and analysed again. What a person filed stays, and so does a clip
+    whose original is gone from the folder (30 days after filing). The report of the first analysis is kept, so it can be a wrong one: delete it in Reports.
+  - Lifts read from a description go in without a check only where the athlete is not asked anything (below), and only when every line was read
+    and has a unit. Everywhere else the check stays, because the agreement at connecting promises it.
+- Nights and workouts of apps: each one goes in when it arrives. The first ones are the baselines (as many as the coach asked for, 3 when nobody
+  asked), the next is the first test. Of a longer history the newest is the test and the ones just before it the baselines. After that every newer one is a test (at most 7 in one look). One session a day counts: the longest night, the fastest time over the
   distance. Of a history that was on file before, only the newest becomes a test. A round a coach changed is not filled up again by itself.
 - A test that came before its baselines is compared when they arrive. A failed analysis is not repeated by itself; the reason is shown.
 - A day an app corrects, or that the athlete types, replaces the one that went in by itself, never one a person filed. Weather that is only a
   model value waits up to four days for the station record.
-- A person is still needed for: a video that is not surely matched, or matched to a lift without a name; parts with typed values; lifts read from
-  a description; a refused file; anything a coach took out, or deleted on the page of a pipeline.
+- A person is still needed for: parts with typed values; lifts read from a description, as above; a refused file; anything a coach took out, or deleted on the page of a pipeline.
 - The coach's window "What went in" lists all of it, takes an item out, or files it with the other role (table `connector_filings`,
   `GET/POST /api/v3/connectors/athletes/{id}/filings[/{item}]`). Reports already made are kept.
 - There is no Import button (owner 2026-12-27). What still needs a person has its own button in "What went in": match a video, choose the
   lift (`POST .../filings/waiting/{ref}` with role and lift), file a video that has no workout (same route), type the values of a typed part,
-  or start a comparison with fewer sessions than planned, never below two baselines (`POST .../filings/series`).
+  or start a comparison with fewer sessions than planned, never below two baselines (`POST .../filings/series`). With guesses on, only the typed
+  values are left of these.
 - The same file never goes in twice: files are compared by content (SHA-256). A file already in the part is taken as filed, not copied.
 - No AI report is started by this.
 
@@ -105,6 +118,15 @@ The top of the athlete's page lists open answers, one button each; nothing is ti
 - An app connected before the wearable store existed: agree to today's text. Until then nothing of it is stored and no workout can be matched.
   After the yes the last 30 days are read again. Sharing alone does not replace this answer.
 - Share, or do not share, training and body data. Matching works without it, but the coach sees no workout or heart rate until it is shared.
+
+## A test server that asks the athlete nothing
+
+`ATLAS_ATHLETE_FORM=0` (owner 2026-12-27: "get rid of the form on the athlete side for now"; default on). Only for a test server on which people use
+their own data; `GET /api/v3/security/status` shows it as `athlete_form`. No age question, agreement or open answers. What an app sends is
+stored and shown to the coach unless the athlete said no. An app that was connected before the wearable store is read once from the start. Nothing
+is recorded as an agreement. Still in force: an answer under 18, an agreement that was taken back, every no, the text shown when an app is
+connected, the face scan lock, the separate permissions for the route and for research video, and the AI, which stays off until the athlete says
+yes to it. Set it back to 1 before anyone else is invited: everybody who has not answered is then asked.
 
 ## Not checked
 Dropbox app settings: access type "App folder" (it cannot be changed later; "Full Dropbox" would read the athlete's whole Dropbox), permissions

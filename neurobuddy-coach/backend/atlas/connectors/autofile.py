@@ -3,9 +3,13 @@ automatically entered into the pipelines, the coach doesnt need to press import"
 
 It files exactly what the Import button filed: every file of the athlete's folder as a baseline or test of its part, and the nights
 and workouts of connected apps. Then it starts the analysis of every new test, and of every exercise video on its own, so the digital
-twin can show it. No AI report is started here. Three things stay with a person, each listed with its reason:
+twin can show it. No AI report is started here.
 
-- a video that could belong to more than one workout, or whose workout does not name the lift;
+Nothing waits for an answer that can be guessed (owner 2026-12-27: "it all gets inputted immediately upon upload"): a video goes in with
+its likeliest workout, marked as a guess, or without one. A lift nobody named goes in as "lifting_unnamed", which is compared with
+nothing. When a later match or a person says otherwise, what went in by itself is taken out and filed again. ATLAS_AUTO_GUESS=0 lets these wait
+for a person instead. Always with a person, because they cannot be guessed:
+
 - parts that need typed values (the foods of a day, a sprint time, the weight on the bar);
 - a file its part refused, and anything a coach took out again.
 
@@ -27,12 +31,13 @@ from pydantic import BaseModel, Field
 
 from .. import strength
 from . import athlete_folder, auto_weather, mapping
+from .pairing import GUESSED, PAIRED, guesses
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS connector_filings (
   id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), kind TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL,
   source TEXT, pipeline_id TEXT NOT NULL, module_id TEXT NOT NULL, role TEXT NOT NULL, day TEXT, protocol TEXT, state TEXT NOT NULL, target_id TEXT,
-  note TEXT, analysed INTEGER NOT NULL DEFAULT 0, by_person INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  note TEXT, analysed INTEGER NOT NULL DEFAULT 0, by_person INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, workout TEXT,
   UNIQUE(athlete_id, kind, ref));
 '''
 FORM_ENTRY = re.compile(r'_entry_\d{8}\.json$', re.I)
@@ -55,6 +60,8 @@ WHY = {                                                                      # w
     'lift': 'The workout does not say which lift this is. Choose it here, or name it in the title of the workout.',
     'weather': 'The weather station has no record of this day yet. It goes in when the record is there, or after four days.',
 }
+UNNAMED = '_unnamed'                                                         # end of the condition of a clip nobody named: compared with nothing
+OLD = '?'                                                                    # connector_filings.workout of a row made before it was kept
 TYPED = 'typed_values'                                                       # connector_filings.protocol of a file whose values a person typed
 PERSON = ('values', 'match', 'workout', 'lift')
 
@@ -62,6 +69,7 @@ PERSON = ('values', 'match', 'workout', 'lift')
 class FilingBody(BaseModel):
     action: str = Field(pattern='^(undo|file)$')
     role: str | None = Field(default=None, pattern='^(baseline|testing)$')
+    lift: str | None = Field(default=None, max_length=40)
 
 
 def enabled() -> bool:
@@ -69,7 +77,12 @@ def enabled() -> bool:
 
 
 def settle_s() -> float:
-    """Time an athlete has to move a file to another shelf before it is filed."""
+    """A short wait, so that files sent together arrive together."""
+    return float(os.environ.get('ATLAS_AUTO_FILE_WAIT_S') or 15)
+
+
+def move_s() -> float:
+    """A video the athlete put on the page: time to move it when the Atlas guessed the wrong part, which nothing corrects later."""
     return float(os.environ.get('ATLAS_AUTO_FILE_WAIT_S') or 120)
 
 
@@ -98,6 +111,9 @@ class AutoFile:
         self.swept, self.sweeping = None, threading.Lock()
         with self.lock, self.database() as db:
             db.executescript(SCHEMA)
+            if 'workout' not in {r['name'] for r in db.execute('PRAGMA table_info(connector_filings)')}:
+                db.execute('ALTER TABLE connector_filings ADD COLUMN workout TEXT')
+                db.execute('UPDATE connector_filings SET workout=?', (OLD,))
 
     # ---------------------------------------------------------------- when
     def kick(self, aid, delay=None, by_person=False):
@@ -177,21 +193,22 @@ class AutoFile:
     # ---------------------------------------------------------------- filing
     def file_all(self, aid, by_person=False) -> dict:
         """File everything that is ready. by_person: the coach pressed Import, so a short series is used too."""
+        moving = 0 if by_person else self._refile(aid)
         with self.one(aid):
             with self.database() as db:
                 if db.execute('SELECT 1 FROM athletes WHERE id=?', (aid,)).fetchone() is None or self.ctx.held(db, aid):
                     return {'filed': [], 'young': 0}
             self._tidy(aid)
             self.pairs.refresh(aid)
-            filed, young, known = [], 0, self._known(aid)
-            new_since = (_utc() - dt.timedelta(seconds=settle_s())).isoformat()
+            filed, young, known = [], moving, self._known(aid)
+            since = lambda s: (_utc() - dt.timedelta(seconds=s)).isoformat()  # noqa: E731
             for t, why in self._waiting_files(aid, by_person):
                 if why:
                     continue
-                if not by_person and max(f['received_at'] for f in t['files']) > new_since:
+                if not by_person and max(f['received_at'] for f in t['files']) > since(move_s() if t['pair'] and not t['pair']['from_app'] and t['pipeline_id'] in VIDEO_PARTS else settle_s()):
                     young += 1
                 elif ('file', t['trial_id']) not in known:
-                    got = self._file_trial(aid, t, 'testing' if t['role'] == 'testing' else 'baseline', by_person)
+                    got = self._file_trial(aid, t, self._role(aid, t), by_person)
                     filed += [got] if got else []
             filed += self._file_sessions(aid, known, by_person)
             return {'filed': [x for x in filed if x['state'] == 'filed'], 'failed': [x for x in filed if x['state'] == 'failed'], 'young': young}
@@ -277,19 +294,53 @@ class AutoFile:
         with self.one(aid):
             with self.database() as db:
                 r = db.execute("SELECT f.* FROM connector_filings f JOIN athlete_inbox i ON i.athlete_id=f.athlete_id AND COALESCE(i.trial_id, i.id)=f.ref "
-                               "WHERE f.athlete_id=? AND i.id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0", (aid, iid)).fetchone()
-            if r is None:
-                return False
+                               "WHERE f.athlete_id=? AND i.id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0 AND i.deleted_at IS NULL", (aid, iid)).fetchone()
+                twins = [dict(x) for x in db.execute('SELECT * FROM connector_filings WHERE athlete_id=? AND target_id=? AND id<>?', (aid, r['target_id'], r['id']))] if r else []
+            if r is None or any(x['by_person'] for x in twins) or not (Path(self.inbox_dir()) / iid / self._stored(iid)).is_file():
+                return False                                                    # without the original, the filed copy is the last one
             try:
                 self.ctx.drop_shelf_checked(r['target_id'])
             except HTTPException as exc:
                 if exc.status_code != 404:                                      # 404: a coach deleted it, which stays so
                     print(f'[atlas connectors] a newer version could not replace a filed day: {exc.detail}', flush=True)
                 return False
-            with self.lock, self.database() as db:
-                db.execute('DELETE FROM connector_filings WHERE id=?', (r['id'],))
-            self.unmark(aid, r['ref'])
+            for x in (r, *twins):                                               # the same file sent twice is one session: both look for their place again
+                self._wait_again(aid, x)
             return True
+
+    def _refile(self, aid) -> int:
+        """Clips that went in by themselves under a workout or a lift that is known better now go back to the folder, so this look files
+        them in the right place. What a person filed stays. -> how many are still being analysed (tried again soon)"""
+        if not guesses():
+            return 0
+        with self.database() as db:
+            if self.ctx.held(db, aid) or not db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND kind='file' AND state='filed' AND by_person=0 AND pipeline_id IN "
+                                                        f"({','.join('?' * len(VIDEO_PARTS))})", (aid, *VIDEO_PARTS)).fetchone():
+                return 0
+        self._tidy(aid)
+        self.pairs.refresh(aid)
+        named, busy = self.pairs.conditions(aid), 0
+        with self.database() as db:
+            group = {i: w['id'] for w in self.pairs.workouts(db, aid) for i in w['members']}      # a workout can come from two apps, under either id
+            rows = [dict(r) for r in db.execute(
+                'SELECT f.*, p.inbox_id, p.status AS pair_status, p.session_id FROM connector_filings f JOIN atlas_shelves s ON s.id=f.target_id '
+                'JOIN athlete_inbox i ON i.athlete_id=f.athlete_id AND COALESCE(i.trial_id, i.id)=f.ref JOIN connector_pairs p ON p.inbox_id=i.id AND p.athlete_id=f.athlete_id '
+                "WHERE f.athlete_id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0 AND p.from_app=1 AND i.deleted_at IS NULL AND s.created_at>=f.created_at", (aid,))]     # an older session was put in by hand
+        for r in rows:
+            workout, lift = r['session_id'] if r['pair_status'] in PAIRED else None, named.get(r['inbox_id'])
+            if r['pipeline_id'] in VIDEO_PARTS and r['workout'] != OLD and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
+                busy += not self.release(aid, r['inbox_id']) and self.ctx.busy(aid)
+        return busy
+
+    def _role(self, aid, t) -> str:
+        """The role the Atlas gave it. A clip from an app is a test only when two baselines of the same movement are there."""
+        if t['role'] != 'testing' or (t.get('condition') or '').endswith(UNNAMED):
+            return 'baseline'
+        if guesses() and t.get('pair') and t['pair']['from_app']:
+            same = [s for s in self.ctx.shelves(aid, t['pipeline_id'], t['module_id']) if s['role'] == 'baseline' and s['protocol'] == t.get('condition')]
+            if t.get('condition') and len(same) < MIN_ON_FILE:
+                return 'baseline'
+        return 'testing'
 
     def _waiting_files(self, aid, by_person=False):
         """[(trial, why it waits (a key of WHY) or None)], baselines first, oldest first."""
@@ -304,6 +355,8 @@ class AutoFile:
                 continue
             p = next((pair[f['id']] for f in t['files'] if f['id'] in pair), None)
             t['pair'] = p
+            if guesses() and p and p['from_app'] and t['pipeline_id'] in VIDEO_PARTS and (p['status'] not in PAIRED or t['module_id'] == 'lifting'):
+                t['condition'] = t.get('condition') or t['module_id'] + UNNAMED
             out.append((t, self._why_waiting(t, p, watch, by_person) or (None if by_person else self._model_weather(t))))
         return sorted(out, key=lambda x: (x[0]['role'] == 'testing', str(x[0]['date']), x[0]['received_at']))
 
@@ -314,12 +367,12 @@ class AutoFile:
             return 'values'
         if p is None or t['pipeline_id'] not in VIDEO_PARTS:
             return None
-        if p['from_app']:
+        if p['from_app'] and not guesses():
             if p['status'] in ('pending', 'ambiguous'):
                 return 'match'
             if p['status'] == 'unmatched' and watch and not by_person:
                 return 'workout'
-        if p['status'] in ('matched', 'confirmed'):
+        if p['status'] in PAIRED:
             if p['start_state'] == 'waiting':
                 return 'reading'
         return 'lift' if self._ask_lift(t) else None
@@ -343,7 +396,8 @@ class AutoFile:
         """The filing, or None when somebody else filed this one a moment ago."""
         files = [(f['filename'], Path(self.inbox_dir()) / f['id'] / self._stored(f['id'])) for f in t['files']]
         name = ', '.join(n for n, _ in files)[:200]
-        row = {'kind': 'file', 'ref': t['trial_id'], 'name': name, 'source': t.get('source'), 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'role': role, 'day': t['date'], 'protocol': t.get('condition')}
+        row = {'kind': 'file', 'ref': t['trial_id'], 'name': name, 'source': t.get('source'), 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'role': role, 'day': t['date'], 'protocol': t.get('condition'),
+               'workout': t['pair']['session_id'] if t.get('pair') and t['pair']['status'] in PAIRED else None}
         if not self.mark(aid, t['trial_id'], role, self.now()[:19] if by_person else self.now()[:10]):
             return None
         self._keep(aid, row, 'filing', None, None, by_person)                 # a stop from here on is put right by _tidy
@@ -449,6 +503,7 @@ class AutoFile:
         with self.database() as db:
             done = {r[0] for r in db.execute("SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.account_id LIKE 'export:%'", (aid,))}
             begun = {tuple(r) for r in db.execute("SELECT DISTINCT pipeline_id, module_id, protocol FROM connector_filings WHERE athlete_id=? AND kind='session' AND state<>'failed'", (aid,))}
+            out_day = {tuple(r)[:3]: r[3] for r in db.execute("SELECT pipeline_id, module_id, protocol, MAX(day) FROM connector_filings WHERE athlete_id=? AND kind='session' AND state='undone' GROUP BY 1, 2, 3", (aid,))}
         plan, out = self.plan(aid), []
         for (kind, protocol, event), items in new.items():
             pid, mid = mapping.TARGET[kind]
@@ -458,7 +513,7 @@ class AutoFile:
                 if i.id not in done and i.date not in days and (i.date not in by_day or best < by_day[i.date][2]):
                     by_day[i.date] = (i, r, best)
             wait = [by_day[d][:2] for d in sorted(by_day)]
-            out.append({'kind': kind, 'pipeline_id': pid, 'module_id': mid, 'protocol': protocol, 'event': event, 'new': wait, 'last': max(days, default=''),
+            out.append({'kind': kind, 'pipeline_id': pid, 'module_id': mid, 'protocol': protocol, 'event': event, 'new': wait, 'last': max(days, default=''), 'taken_out': out_day.get((pid, mid, protocol)) or '',
                         'unfiled': sum(i.id not in done for i, *_ in items), 'begun': (pid, mid, protocol) in begun, 'tests': sum(s['role'] == 'testing' for s in on_file),
                         'baselines': sum(s['role'] == 'baseline' for s in on_file), 'need': max(MIN_ON_FILE, plan.get(f'{pid}/{mid}') or 3)})
         return out
@@ -470,6 +525,10 @@ class AutoFile:
         newer = [x for x in s['new'] if x[0].date > s['last']]
         if not newer:
             return []
+        if guesses() and not by_person and not s['tests'] and s['baselines'] < s['need'] and (s['begun'] or s['baselines'] < MIN_ON_FILE):
+            newer = [x for x in newer if x[0].date > s.get('taken_out', '')]    # what a coach took out is not replaced by older ones
+            fill = s['need'] - s['baselines']                                   # each one goes in when it arrives: first the baselines, then tests
+            return [(i, r, 'baseline' if n < fill else 'testing') for n, (i, r) in enumerate(newer[-(fill + 1):])]
         if s['baselines'] >= MIN_ON_FILE:                                       # a history that was there before this began: only its newest one
             return [(i, r, 'testing') for i, r in newer[-(MAX_TESTS if s['begun'] else 1):]]
         if (s['begun'] or s['tests']) and not by_person:
@@ -501,11 +560,11 @@ class AutoFile:
     def _keep(self, aid, row, state, target, note, by_person, analysed=0) -> dict:
         now = self.now()
         with self.lock, self.database() as db:
-            db.execute('INSERT INTO connector_filings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(athlete_id, kind, ref) DO UPDATE SET name=excluded.name, '
+            db.execute('INSERT INTO connector_filings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(athlete_id, kind, ref) DO UPDATE SET name=excluded.name, '
                        'source=excluded.source, pipeline_id=excluded.pipeline_id, module_id=excluded.module_id, role=excluded.role, day=excluded.day, protocol=excluded.protocol, state=excluded.state, '
-                       'target_id=excluded.target_id, note=excluded.note, analysed=excluded.analysed, by_person=excluded.by_person, updated_at=excluded.updated_at',
+                       'target_id=excluded.target_id, note=excluded.note, analysed=excluded.analysed, by_person=excluded.by_person, updated_at=excluded.updated_at, workout=excluded.workout',
                        (str(uuid4()), aid, row['kind'], row['ref'], row['name'], row['source'], row['pipeline_id'], row['module_id'], row['role'], row['day'], row.get('protocol'), state, target,
-                        (note or None) and note[:500], analysed, int(by_person), now, now))
+                        (note or None) and note[:500], analysed, int(by_person), now, now, row.get('workout')))
             return dict(db.execute('SELECT * FROM connector_filings WHERE athlete_id=? AND kind=? AND ref=?', (aid, row['kind'], row['ref'])).fetchone())
 
     # ---------------------------------------------------------------- analysis
@@ -578,8 +637,13 @@ class AutoFile:
         with self.database() as db:
             held = self.ctx.held(db, aid)
             rows = [dict(r) for r in db.execute('SELECT * FROM connector_filings WHERE athlete_id=? ORDER BY updated_at DESC', (aid,))]
+            pair = {r['ref']: r['status'] for r in db.execute('SELECT COALESCE(i.trial_id, i.id) AS ref, p.status FROM connector_pairs p JOIN athlete_inbox i ON i.id=p.inbox_id '
+                                                              'WHERE p.athlete_id=? AND p.from_app=1', (aid,))}
         part = lambda x: {'part': f"{x['pipeline_id']} {(athlete_folder.part(x['pipeline_id'], x['module_id']) or {}).get('name', x['module_id'])}"}  # noqa: E731
-        show = lambda r: {k: r[k] for k in ('id', 'kind', 'name', 'source', 'role', 'day', 'state', 'note')} | {'at': r['updated_at'], 'by_person': bool(r['by_person'])} | part(r)  # noqa: E731
+        film = lambda r: r['kind'] == 'file' and r['state'] == 'filed' and r['pipeline_id'] in VIDEO_PARTS  # noqa: E731
+        open_ = lambda r: {'match': {GUESSED: 'guess', 'matched': None, 'confirmed': None, 'rejected': None}.get(pair[r['ref']], 'none') if film(r) and r['ref'] in pair else None,  # noqa: E731
+                           'lift': film(r) and r['module_id'] == 'lifting' and (r['protocol'] or '').endswith(UNNAMED)}
+        show = lambda r: {k: r[k] for k in ('id', 'kind', 'name', 'source', 'role', 'day', 'state', 'note')} | {'at': r['updated_at'], 'by_person': bool(r['by_person'])} | open_(r) | part(r)  # noqa: E731
         by_hand = {t['trial_id'] for t in self.trials(aid) if t['imported_at']}          # imported by hand after all
         rows = [r for r in rows if r['state'] == 'filed' or r['kind'] != 'file' or r['ref'] not in by_hand]
         known = {(r['kind'], r['ref']) for r in rows if r['state'] in ('failed', 'undone')}
@@ -596,7 +660,7 @@ class AutoFile:
         left = [name(s) | {'n': s['unfiled'] - n, 'few': few(s)} for s, n in series if s['unfiled'] > n and (n or not any(x['series'] == _key(s) for x in short))]
         return {'on': enabled(), 'held': held, 'filed': [show(r) for r in rows if r['state'] == 'filed'][:200],
                 'out': [show(r) for r in rows if r['state'] in ('failed', 'undone')], 'waiting': waiting, 'collecting': short, 'left': left,
-                'lifts': [{'id': e[0], 'label': e[1]} for e in strength.EXERCISES] if any(x['lift'] for x in waiting) else []}
+                'lifts': [{'id': e[0], 'label': e[1]} for e in strength.EXERCISES] if any(x['lift'] for x in waiting) or any(open_(r)['lift'] for r in rows) else []}
 
     def _person_may(self, aid):
         self._tidy(aid)
@@ -651,13 +715,17 @@ class AutoFile:
             if r is None:
                 raise HTTPException(404, 'This item is no longer here.')
             r = dict(r)
-            if body.action == 'undo' and r['state'] != 'filed' or body.action == 'file' and r['state'] == 'filed' and body.role in (None, r['role']):
+            if body.action == 'undo' and r['state'] != 'filed' or body.action == 'file' and r['state'] == 'filed' and body.role in (None, r['role']) and not body.lift:
                 raise HTTPException(409, 'This was changed already. Look at the list again.')
             if body.action == 'file' and held:
                 raise HTTPException(409, held)
             if body.action == 'file' and r['protocol'] == TYPED:
                 raise HTTPException(409, 'Its values were typed. Take it out, then type them again in the other role.')
-            again = self._again(aid, r) if body.action == 'file' else None        # before anything is taken out: is the original still here?
+            if body.lift and (body.lift not in {e[0] for e in strength.EXERCISES} or r['module_id'] != 'lifting' or r['kind'] != 'file'):
+                raise HTTPException(422, 'Choose which lift this is.')
+            if body.action == 'file' and body.role == 'testing' and not body.lift and (r['protocol'] or '').endswith(UNNAMED):
+                raise HTTPException(422, 'A test is compared with the same movement. First choose the lift, or the workout this clip belongs to.')
+            again = self._again(aid, r, body.lift) if body.action == 'file' else None        # before anything is taken out: is the original still here?
             if r['state'] == 'filed':
                 (self.ctx.drop_recording if r['pipeline_id'] == 'P02' else self.ctx.drop_shelf_checked)(r['target_id'])
                 if r['kind'] == 'file':
@@ -676,7 +744,7 @@ class AutoFile:
             self.kick(aid, delay=1, by_person=True)
         return self.listing(aid)
 
-    def _again(self, aid, r):
+    def _again(self, aid, r, lift=None):
         if r['kind'] == 'file':
             t = next((t for t in self.trials(aid) if t['trial_id'] == r['ref']), None)
             if t and self._same_files(aid, t, but=r['target_id']):
@@ -686,7 +754,7 @@ class AutoFile:
                     p = db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.inbox_id=?',
                                    (t['files'][0]['id'],)).fetchone()
                 t['pair'] = p and dict(p)
-                t['condition'] = t.get('condition') or r['protocol']            # the lift a person chose
+                t['condition'] = f'lift_{lift}'[:40] if lift else t.get('condition') or r['protocol']            # the lift a person chose
                 return lambda role: self._file_trial(aid, t, role, True)
         else:
             for e in self.exports(aid):

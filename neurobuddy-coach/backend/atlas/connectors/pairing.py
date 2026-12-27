@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -41,6 +42,8 @@ LOOKBACK_DAYS = 14                 # a title or note can be corrected this long 
 MAX_STREAMS = 10                   # workouts whose samples are fetched in one check
 MAX_TRIES = 5
 PERSON = ('confirmed', 'rejected')
+GUESSED = 'guessed'                # the likeliest workout, used until a person or better evidence says otherwise (rules.guess)
+PAIRED = ('matched', 'confirmed', GUESSED)
 PART_OF = {'running': 'P03/gait', 'strength': 'P03/lifting', 'cycling': 'P03/cycling', 'swimming': 'P03/swimming'}
 VIDEO_PARTS = ('P03', 'P04')       # a video already on another shelf (P11 event) stays there
 ON_FOOT_ONE_LEG, ON_FOOT_STEPS = (50, 115), (120, 240)      # per minute: strides of one leg, or steps
@@ -86,6 +89,12 @@ def steps_per_min(values: list[float]) -> float | None:
     if ON_FOOT_ONE_LEG[0] <= mean <= ON_FOOT_ONE_LEG[1]:
         return 2 * mean
     return mean if ON_FOOT_STEPS[0] <= mean <= ON_FOOT_STEPS[1] else None
+
+
+def guesses() -> bool:
+    """Uncertain items go in with the likeliest answer, marked as a guess (owner 2026-12-27: "it all gets inputted immediately upon
+    upload"). ATLAS_AUTO_GUESS=0: they wait for a person."""
+    return (os.environ.get('ATLAS_AUTO_FILE') or '1') != '0' and (os.environ.get('ATLAS_AUTO_GUESS') or '1') != '0'
 
 
 class Pairing:
@@ -241,6 +250,10 @@ class Pairing:
             counts: dict = {}
             known = [self._video(p) | {'id': p['id'], 'confirmed': p['session_id'] if p['status'] == 'confirmed' else None} for p in pairs if p['status'] != 'rejected']
             answers = rules.arrange(known, lambda v: [w | {'movement': self._movement(aid, v, w)} for w in workouts if w['local_date'] in self._days(v)])
+            if guesses():
+                was = {p['id']: p['session_id'] for p in pairs if p['status'] == GUESSED}
+                for k, wid in rules.guess(known, answers, workouts, was).items():
+                    answers[k] = answers[k] | {'status': GUESSED, 'workout': wid}
             for p in pairs:
                 if p['status'] not in PERSON:
                     got = answers[p['id']]
@@ -251,7 +264,7 @@ class Pairing:
                                        (got['status'], got['workout'], json.dumps(got), routed, self.now(), p['id']))
                     p.update(status=got['status'], session_id=got['workout'], routed=routed)
                 counts[p['status']] = counts.get(p['status'], 0) + 1
-                if p['status'] in ('matched', 'confirmed'):
+                if p['status'] in PAIRED:
                     w = next((w for w in workouts if p['session_id'] in w['members']), None)
                     self._route(aid, p, w)
                     self._look_for_start(aid, p, w)
@@ -368,7 +381,7 @@ class Pairing:
     def start_of(self, aid, p, v, w) -> dict | None:
         """The start of the exercise in both recordings, and how the video lies on the watch's clock.
         state: waiting | failed | none | video_only | check | assumed | aligned | person"""
-        if w is None or p['status'] not in ('matched', 'confirmed'):
+        if w is None or p['status'] not in PAIRED:
             return None
         kind = start_align.KINDS.get(w['sport'] or '')
         with self.database() as db:
@@ -455,7 +468,7 @@ class Pairing:
             for x in out:
                 x.update(status='not_shared', decided_by=None, reasons=[], by=None, workout=None, options=[], rhythm=None, start=None, heart_rate='none')
         ask = sum(x['status'] in ('pending', 'ambiguous') for x in out)
-        return {'videos': out, 'to_answer': ask, 'needs_yes': [name for _, name in self.gw.unasked(aid)], 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
+        return {'videos': out, 'to_answer': ask, 'guessed': sum(x['status'] == GUESSED for x in out), 'waits': not guesses(), 'needs_yes': [name for _, name in self.gw.unasked(aid)], 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
 
     @staticmethod
     def public(w) -> dict:
@@ -470,7 +483,7 @@ class Pairing:
             return {}
         with self.database() as db:
             workouts = self.workouts(db, aid)
-            pairs = db.execute("SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ('matched', 'confirmed')", (aid,)).fetchall()
+            pairs = db.execute(f"SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ({','.join('?' * len(PAIRED))})", (aid, *PAIRED)).fetchall()
         out = {}
         for p in pairs:
             w = next((w for w in workouts if p['session_id'] in w['members']), None)

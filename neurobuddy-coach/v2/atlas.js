@@ -4093,7 +4093,7 @@ Thanks,
   const prBody = $('pr-body'), prDialog = $('atlas-pairs-dialog');
   const prStatus = (m, type = '') => { const el = $('pr-status'); if (el) { el.textContent = m; el.className = 'import-status' + (type ? ' ' + type : ''); } };
   const prUrl = rest => `/v3/connectors/athletes/${encodeURIComponent(pr.aid)}/pairs${rest}`;
-  const PR_STATE = {matched: ['Matched', 'ready'], confirmed: ['Confirmed by you', 'ready'], pending: ['Please check', 'warn'], ambiguous: ['Choose the workout', 'warn'],
+  const PR_STATE = {matched: ['Matched', 'ready'], confirmed: ['Confirmed by you', 'ready'], guessed: ['Best guess', 'warn'], pending: ['Please check', 'warn'], ambiguous: ['Choose the workout', 'warn'],
     unmatched: ['No workout yet', ''], rejected: ['Kept without a workout', ''], not_shared: ['Waiting for sharing', '']};
   const PR_SPORT = {strength: 'weight training', other_timed: 'other sport'};
   const prWorkout = w => [w.synthetic ? 'SYNTHETIC' : '', w.label || w.title || 'Workout without a title', PR_SPORT[w.sport] || w.sport || '', w.local_date + (w.start_local ? ' ' + w.start_local.slice(11, 16) : ''),
@@ -4139,14 +4139,17 @@ Thanks,
     const next = x => x.need === 'match' ? '<button type="button" class="primary-button small-btn" data-fi="pairs">Match exercise videos</button>'
       : x.need === 'values' ? `<button type="button" class="primary-button small-btn" data-fi="values" data-pid="${esc(x.pipeline_id)}" data-mid="${esc(x.module_id)}">Type the values</button>`
       : x.need === 'lift' || x.need === 'workout' ? (x.lift ? lifts(x) : '') + both(x) : '';
+    // a filed clip whose workout is a guess or missing, or whose lift nobody named: used already, and put right here
+    const open = x => (x.match ? `<span class="warning-text">${x.match === 'guess' ? 'Its workout is a best guess.' : 'No workout is known for it, so it is not compared.'}</span><button type="button" class="secondary-button small-btn" data-fi="pairs">${x.match === 'guess' ? 'Check the match' : 'Choose the workout'}</button>` : '')
+      + (x.lift ? `<span class="warning-text">The lift is not named, so it is not compared.</span>${lifts({ref: x.id})}<button type="button" class="secondary-button small-btn" data-fi="lift" data-id="${esc(x.id)}" data-role="${x.role}">Save the lift</button>` : '');
     const use = x => x.can ? ` <button type="button" class="secondary-button small-btn" data-fi="series" data-id="${esc(x.series)}">Use these now</button>` : '';
-    fiBody.innerHTML = (d.held ? `<p class="helper">${esc(d.held)}</p>` : `<p class="helper">${d.on ? 'What the athlete adds goes in by itself about two minutes later. New tests are analysed right after.' : 'Filing by itself is switched off on this server.'}</p>${d.on ? '' : '<div class="actions"><button type="button" class="primary-button small-btn" data-fi="now">File everything that is ready</button></div>'}`)
+    fiBody.innerHTML = (d.held ? `<p class="helper">${esc(d.held)}</p>` : `<p class="helper">${d.on ? 'What the athlete adds goes in by itself within about a minute. New tests are analysed right after.' : 'Filing by itself is switched off on this server.'}</p>${d.on ? '' : '<div class="actions"><button type="button" class="primary-button small-btn" data-fi="now">File everything that is ready</button></div>'}`)
       + list('Waiting for you', d.waiting.filter(x => x.person), x => `<div class="actions"><span>${esc(x.why)}</span>${next(x)}</div>`)
       + list('Not in the pipelines', d.out, x => `<div class="actions"><span>${esc(x.note || '')}</span>${btn('file', x, 'File as baseline', 'baseline')}${btn('file', x, 'File as test', 'testing')}</div>`)
       + list('Going in soon', d.waiting.filter(x => !x.person), x => `<div class="actions"><span>${esc(x.why)}</span></div>`)
       + (d.collecting.length ? `<h3>Not enough of the same yet</h3><ul class="fi-list">${d.collecting.map(x => `<li class="fi-row"><div><strong>${esc(x.name)}</strong><br><span class="helper">${esc(x.part)}</span></div><span>${x.have} of ${x.need}. The last one becomes the test.${use(x)}</span></li>`).join('')}</ul>` : '')
       + ((d.left || []).length ? `<h3>Left out</h3><ul class="fi-list">${d.left.map(x => `<li class="fi-row"><div><strong>${esc(x.name)}</strong><br><span class="helper">${esc(x.part)}</span></div><span>${x.n} session${x.n === 1 ? '' : 's'}: ${x.few ? `too few baselines are left to compare with.${x.can ? '' : ' File one above again.'}${use(x)}` : 'older than the last test, or a second one on the same day. You can add them on the page of the pipeline, with From an app or file.'}</span></li>`).join('')}</ul>` : '')
-      + (list('In the pipelines', d.filed, x => `<div class="actions"><span>${x.role === 'testing' ? 'Test' : 'Baseline'}${x.by_person ? ', filed by you' : ''}.${x.note ? ' ' + esc(x.note) : ''}</span>${btn('file', x, `Make it a ${fiRole(x.role === 'testing' ? 'baseline' : 'testing')}`, x.role === 'testing' ? 'baseline' : 'testing')}${btn('undo', x, 'Take it out')}</div>`)
+      + (list('In the pipelines', d.filed, x => `<div class="actions"><span>${x.role === 'testing' ? 'Test' : 'Baseline'}${x.by_person ? ', filed by you' : ''}.${x.note ? ' ' + esc(x.note) : ''}</span>${open(x)}${btn('file', x, `Make it a ${fiRole(x.role === 'testing' ? 'baseline' : 'testing')}`, x.role === 'testing' ? 'baseline' : 'testing')}${btn('undo', x, 'Take it out')}</div>`)
         || '<p class="helper">Nothing is in the pipelines from the athlete yet.</p>')
       + (d.filed.length ? '<p class="helper">Taking something out keeps the reports already made from it. Delete those in Reports if they are wrong.</p>' : '');
   }
@@ -4162,7 +4165,7 @@ Thanks,
     if (!b) return;
     if (b.dataset.fi === 'pairs') { fiDialog.close(); prTry(() => openPairs(fi.aid)); return; }
     if (b.dataset.fi === 'values') { const aid = fi.aid; fiDialog.close(); safe(() => openConnectors(aid, b.dataset.mid, b.dataset.pid, {intake: true})); return; }
-    const kind = b.dataset.fi, lift = kind === 'waiting' ? fiBody.querySelector(`[data-lift="${CSS.escape(b.dataset.id)}"]`) : null;
+    const kind = b.dataset.fi, lift = ['waiting', 'lift'].includes(kind) ? fiBody.querySelector(`[data-lift="${CSS.escape(b.dataset.id)}"]`) : null;
     if (lift && !lift.value) { fiStatus('Choose which lift this is.', 'error'); lift.focus(); return; }
     b.disabled = true;
     if (['waiting', 'series', 'now'].includes(kind)) return void fiTry(async () => {
@@ -4174,7 +4177,7 @@ Thanks,
     });
     fiTry(async () => {
       try {
-        renderFilings(await post(fiUrl(`/${encodeURIComponent(b.dataset.id)}`), {action: b.dataset.fi, role: b.dataset.role || null}));
+        renderFilings(await post(fiUrl(`/${encodeURIComponent(b.dataset.id)}`), {action: kind === 'lift' ? 'file' : kind, role: b.dataset.role || null, lift: lift?.value || null}));
         fiStatus(b.dataset.fi === 'undo' ? 'Taken out. It will not go in again by itself.' : `Filed as a ${fiRole(b.dataset.role)}.`, 'success'); $('fi-close').focus();
       } finally { b.disabled = false; }
     });
@@ -4205,7 +4208,7 @@ Thanks,
         <div class="actions">${s.person ? button('start-reset', 'Undo my mark') : ''}${s.state === 'waiting' ? button('start-look', 'Refresh') : ['running', 'strength'].includes(v.workout.sport) ? button('start-again', 'Read the video again') : ''}</div></details></div>`;
   }
   function prRow(v) {
-    const [word, tone] = PR_STATE[v.status] || [v.status, ''], w = v.workout, ask = ['pending', 'ambiguous'].includes(v.status), id = esc(v.id);
+    const [word, tone] = PR_STATE[v.status] || [v.status, ''], w = v.workout, ask = ['pending', 'ambiguous', 'guessed'].includes(v.status), id = esc(v.id);
     const others = v.options.filter(o => !w || o.id !== w.id), r = v.rhythm;
     const heart = !w ? '' : v.heart_rate === 'ready' ? (pr.heart[v.id] ? prHeart(pr.heart[v.id]) : `<button type="button" class="secondary-button small-btn" data-pr="heart" data-id="${id}">Show heart rate</button>`)
       : `<p class="helper">${v.heart_rate === 'not_shared' ? 'The athlete has not shared their heart rate with you. They can do that on their page, under My wearable data.' : 'This workout has no heart rate sample by sample here yet.'}</p>`;
@@ -4225,10 +4228,10 @@ Thanks,
   }
   function renderPairs(d) {
     pr.list = d.videos;
-    const order = v => ['ambiguous', 'pending'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
+    const order = v => ['ambiguous', 'pending', 'guessed'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
     const old = d.needs_yes?.length ? `<p class="helper warning-text">${esc(d.needs_yes.join(' and '))} was connected before the app was updated. The athlete has to agree once more, at the top of their own page, before workouts can be matched.</p>` : '';
     prBody.innerHTML = old + (d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
-      : d.videos.length ? `<p class="helper">${d.to_answer ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing needs your answer.'} A video is matched by itself only when its label, the seconds between the recordings of that day, or its filming time settles it.</p>`
+      : d.videos.length ? `<p class="helper">${d.to_answer && d.waits ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing has to wait for you.'}${d.guessed ? ` ${d.guessed} ${d.guessed === 1 ? 'match is a best guess' : 'matches are best guesses'}: please check.` : ''}${d.to_answer && !d.waits ? ` ${d.to_answer} ${d.to_answer === 1 ? 'video fits' : 'videos fit'} no single workout, so ${d.to_answer === 1 ? 'it goes' : 'they go'} in without one. Choose it here if you know it.` : ''} A video counts as matched only when its label, the seconds between the recordings of that day, or its filming time settles it.</p>`
       + [...d.videos].sort((a, b) => order(a) - order(b)).map(prRow).join('')
       : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>');
   }

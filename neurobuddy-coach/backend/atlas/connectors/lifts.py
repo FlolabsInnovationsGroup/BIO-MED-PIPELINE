@@ -1,7 +1,7 @@
 """P04 lifts from a workout's description (owner 2026-12-23: "it should take the weight and reps from the description of
 the activity"). The provider hands over its weight training activities (Intervals.icu: lift_sessions); lift_text.py reads
 them; nothing reaches P04 until the athlete (on their page) or the coach (in the chat) has compared the reading with the
-text and said it is right.
+text and said it is right. Only where athletes are not asked anything (privacy.athlete_form) does file_clear() skip that check.
 
 One activity = one session here. Confirming it files one P04 strength entry per exercise, with all its working sets, on
 the athlete's shelf, where the coach's Import picks it up like an entry typed on the form.
@@ -61,6 +61,9 @@ class Lifts:
         self.keep_file, self.part, self.baselines, self.inbox_dir = keep_file, part, baselines, inbox_dir
         with lock, database() as db:
             db.executescript(SCHEMA)
+            if 'refused' not in {r['name'] for r in db.execute('PRAGMA table_info(lift_sessions)')}:
+                db.execute('ALTER TABLE lift_sessions ADD COLUMN refused INTEGER NOT NULL DEFAULT 0')
+                db.execute("UPDATE lift_sessions SET refused=1 WHERE state='left'")
 
     @staticmethod
     def _aad(aid, provider, item_id):
@@ -96,13 +99,27 @@ class Lifts:
             x = reading(s)
             out.append({'provider': r['provider'], 'provider_name': s.get('provider_name') or r['provider'], 'item_id': r['item_id'],
                         'digest': r['digest'], 'date': r['date'], 'name': s.get('name') or '', 'text': s.get('text') or '',
-                        'from_sets': bool(lift_text.read_sets(s.get('strength'))), 'changed': r['iids'] != '[]',
+                        'from_sets': bool(lift_text.read_sets(s.get('strength'))), 'changed': r['iids'] != '[]', 'refused': bool(r['refused']),
                         'synthetic': bool(s.get('synthetic')), 'needs_unit': x['needs_unit'], 'unread': x['unread'],
                         'lifts': [{**y, 'line': lift_text.set_line(y['sets'])} for y in x['lifts']]})
         return out
 
+    def file_clear(self, aid) -> list[str]:
+        """File every session that was read completely, without a person's check. A weight without a unit, or a line that could not be
+        read, still waits: kg or lb cannot be guessed. -> labels of what went in"""
+        out = []
+        for s in self.waiting(aid):
+            if not s['refused'] and s['lifts'] and not s['needs_unit'] and not s['unread']:
+                try:
+                    out += self.confirm(aid, s['provider'], s['item_id'], s['digest'], by='nobody')['filed']
+                except LiftError:                                # only warm-ups, or answered a moment ago
+                    continue
+        return out
+
     def leave(self, aid, provider, item_id, dg) -> None:
         self._claim(aid, provider, item_id, dg, 'left')
+        with self.lock, self.database() as db:                   # an edited text is asked about again, never filed by itself
+            db.execute('UPDATE lift_sessions SET refused=1 WHERE athlete_id=? AND provider=? AND item_id=?', (aid, provider, item_id))
         self._forget(aid, provider, item_id)
 
     def confirm(self, aid, provider, item_id, dg, unit=None, by='athlete') -> dict:

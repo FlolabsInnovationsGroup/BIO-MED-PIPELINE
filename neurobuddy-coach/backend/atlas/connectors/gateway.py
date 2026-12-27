@@ -26,6 +26,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
+from .. import privacy
 from . import canonical, device_registry, exports, labfiles, recordings, tables, vault
 from .base import Device, Item, error_kind
 from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Mark, Session, Value
@@ -169,7 +170,7 @@ class Gateway:
         if self._latest(db, aid, '*', domain, 'collect') is False:
             return False
         got = self._latest(db, aid, connector, domain, 'collect')
-        return got is not False if by_file else bool(got)
+        return got is not False if by_file or not privacy.athlete_form() else bool(got)
 
     @staticmethod
     def asked(db, aid, connector) -> bool:
@@ -182,11 +183,13 @@ class Gateway:
             return [d for d in DOMAINS if self._latest(db, aid, '*', d, 'share_coach') is None]
 
     def shared(self, aid) -> list[str]:
-        """The domains this athlete shares with the coach. None until they say so: being a coach gives no access."""
+        """The domains this athlete shares with the coach. None until they say so: being a coach gives no access. Where nobody is
+        asked (privacy.athlete_form), all but those they said no to."""
         with self.database() as db:
             if self.held(db, aid):
                 return []
-            return [d for d in DOMAINS if self._latest(db, aid, '*', d, 'share_coach')]
+            said = {d: self._latest(db, aid, '*', d, 'share_coach') for d in DOMAINS}
+            return [d for d in DOMAINS if said[d] or said[d] is None and not privacy.athlete_form()]
 
     # ------------------------------------------------------------------ originals
     def _file(self, aid, oid) -> Path:

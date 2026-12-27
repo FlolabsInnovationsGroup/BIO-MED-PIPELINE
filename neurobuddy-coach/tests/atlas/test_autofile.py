@@ -19,6 +19,7 @@ from test_video_pairing import db, world  # noqa: F401
 def on(monkeypatch):
     monkeypatch.setenv('ATLAS_AUTO_FILE', '1')
     monkeypatch.setenv('ATLAS_AUTO_FILE_WAIT_S', '0')
+    monkeypatch.setenv('ATLAS_AUTO_GUESS', '0')                              # what is uncertain waits; test_no_waiting.py has it on
 
 
 @pytest.fixture()

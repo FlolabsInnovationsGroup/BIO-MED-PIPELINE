@@ -1836,7 +1836,9 @@ def install(app, router, ctx):
         counts, asked = shelf_counts(aid)
         role = sorter.role_for(to, asked, counts, row['trial_date'] if athlete_folder.is_video(row['filename']) else None)
         with LOCK, database() as db:
-            db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=?', (part['pipeline_id'], part['module_id'], role, iid))
+            moved = db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=? AND imported_at IS NULL', (part['pipeline_id'], part['module_id'], role, iid)).rowcount
+        if not moved:                                                          # it went in a moment ago
+            return page(drop_page.received(token, [{'filename': row['filename'], 'error': 'This file is in your pipelines already. Ask your coach to move it.'}]), 409)
         return RedirectResponse(f"/drop/{token}#{part['pipeline_id']}-{part['module_id']}", status_code=303)
 
     @app.post('/drop/{token}', include_in_schema=False)
@@ -2932,6 +2934,8 @@ def install(app, router, ctx):
                 n_lifts = lift_box.take(a['athlete_id'], p, p.lift_sessions(t, start, now.date()))
                 if n_lifts:
                     counts['lifts_to_check'] = n_lifts
+                if pairing.guesses() and not privacy.athlete_form():          # an athlete who was asked was promised this check
+                    lift_box.file_clear(a['athlete_id'])
             except ConnectorError as exc:
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
@@ -3354,10 +3358,33 @@ def install(app, router, ctx):
     pairing.install(router, ctx, pairs, fetch_missing, person_decided)
     autofile.install(router, ctx, auto)
 
+    NOT_ASKED = 'first full check'
+
+    def read_unasked():
+        """Where athletes are not asked (privacy.athlete_form), apps connected on a version before the wearable store are read once from
+        the start, because nothing of them was kept. Nothing is recorded as the athlete's yes."""
+        if privacy.athlete_form():
+            return
+        with database() as db:
+            rows = [dict(r) for r in db.execute("SELECT id, athlete_id, provider FROM connector_accounts WHERE status='connected'")]
+            rows = [r for r in rows if r['provider'] in ATHLETE_APPS and not gw.held(db, r['athlete_id']) and not gw.asked(db, r['athlete_id'], r['provider'])
+                    and set(wearables.domains_of(provider(r['provider']))) - set(stopped(db, r['athlete_id']))
+                    and not db.execute("SELECT 1 FROM connector_sync_runs WHERE account_id=? AND mode=? AND status IN ('ok', 'partial')", (r['id'], NOT_ASKED)).fetchone()]
+        for r in rows:
+            if gw.waiting(r['id']):
+                continue
+            try:
+                sync_account(r['id'], NOT_ASKED, 0.0, True)
+            except Exception as exc:  # noqa: BLE001 - one account never stops the checks of the others
+                gw.failed(r['id'], None)
+                print(f'[atlas connectors] {NOT_ASKED}: {type(exc).__name__}', flush=True)
+    app.state.atlas_read_unasked = read_unasked                 # run by the poller; tests call it
+
     def poller():
         time.sleep(90)
         while True:
             try:
+                read_unasked()                              # first, so that a waiting video finds its workout
                 cutoff = (utc() - dt.timedelta(minutes=POLL_MIN)).isoformat()
                 with database() as db:
                     rows = db.execute("SELECT id, last_sync_at FROM connector_accounts WHERE status='connected'").fetchall()
@@ -3927,7 +3954,7 @@ def install(app, router, ctx):
         athlete agrees to the text of today. The earlier yes did not cover keeping the original records, so it is not carried over.
         Not asked when the athlete stopped storing all of it. workouts: only the apps that bring workouts."""
         with database() as db:
-            if gw.held(db, aid):
+            if gw.held(db, aid) or not privacy.athlete_form():
                 return []
             pids = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected' ORDER BY provider", (aid,))]
             return [(pid, provider(pid).name) for pid in pids if pid in ATHLETE_APPS and set(wearables.domains_of(provider(pid))) - set(stopped(db, aid))
@@ -3944,7 +3971,7 @@ def install(app, router, ctx):
             on = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected'", (aid,))]
         brings = {d for pid in on if pid in ATHLETE_APPS for d in wearables.domains_of(provider(pid))}
         return {'apps': [{'id': pid, 'name': name, 'text': pages.athlete_text(provider(pid), SYNC_BACKFILL_DAYS, off)} for pid, name in apps],
-                'stopped': off_for, 'share': [(d, wearables.WORDS[d]) for d in gw.undecided(aid) if d in brings]}
+                'stopped': off_for, 'share': [(d, wearables.WORDS[d]) for d in gw.undecided(aid) if d in brings and privacy.athlete_form()]}
 
     @app.post('/drop/{token}/apps/{pid}/agree', include_in_schema=False)
     def drop_app_agree(token: str, pid: str, request: Request):
