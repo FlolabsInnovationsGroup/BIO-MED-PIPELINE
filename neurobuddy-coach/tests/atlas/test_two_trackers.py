@@ -302,3 +302,29 @@ def test_the_points_of_the_main_tracker_land_in_the_same_picture_as_those_of_med
     assert track['form'].startswith('video (RF-DETR') and track['video']['main_sha256'] == rf.SHA256
     for name in ('right_shoulder', 'right_hip', 'right_knee'):
         assert np.abs(np.median(track['xy'][name], axis=0) - first[name] * k).max() < 1.0 and (track['vis'][name] >= 0.5).mean() > 0.9
+
+
+def test_the_main_tracker_alone_gives_times_in_pixels_of_the_whole_picture(tmp_path, monkeypatch):
+    """What the search for the start of an exercise reads (gait.main_track): rough points count, for a time and not for an angle."""
+    pytest.importorskip('cv2')
+    path = tmp_path / 'SYNTHETIC squat.mp4'
+    true = sv.write(path, 'back_squat', reps=1, fps=15.0)
+    first = {k: np.asarray(v)[0] for k, v in true['xy'].items() if k in gait.LANDMARKS}
+    trunk = float(np.linalg.norm(first['right_shoulder'] - first['right_hip']))
+    off = {'right_wrist': 0.5, 'right_knee': 0.3}                               # of the trunk
+
+    def drawn(img, least=0.3):
+        body = np.zeros((33, 4))
+        for k, j in gait.LANDMARKS.items():
+            body[j] = [*first.get(k, (0, 0)), 0.99, off.get(k, 0.02) * trunk]
+        body[:, [0, 1, 3]] *= img.shape[1] / sv.W
+        return [body]
+    monkeypatch.setattr(rf, 'tracker', lambda folder: drawn)
+    track = gait.main_track(path, max_seconds=2.0, sample_fps=5.0)
+    assert 9 <= len(track['t']) <= 11 and track['video']['duration_s'] > 2
+    assert np.allclose(track['xy']['right_hip'], first['right_hip'], atol=0.5)
+    assert (track['vis']['right_hip'] > 0.9).all() and (track['vis']['right_knee'] > 0.9).all() and (track['vis']['right_wrist'] == 0).all()
+    monkeypatch.setattr(rf, 'tracker', lambda folder: lambda img, least=0.3: [])
+    assert gait.main_track(path, max_seconds=2.0, sample_fps=5.0) is None       # nobody seen
+    monkeypatch.setattr(rf, 'tracker', lambda folder: None)
+    assert gait.main_track(path, max_seconds=2.0, sample_fps=5.0) is None       # not installed

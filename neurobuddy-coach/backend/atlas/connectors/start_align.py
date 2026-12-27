@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import numpy as np
 
-VERSION = 'atlas-start/5'       # 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
+VERSION = 'atlas-start/6'       # 6: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
+SECOND_FPS, SECOND_READ_S = {'running': 12.0, 'strength': 8.0}, 150.0     # the main tracker is slow: about 0.2 s for a picture
 STEP_SIZE, BOUNCE_SIZE, REP_SIZE = 0.15, 0.05, 0.35      # of the trunk length
 REP_S, MIN_REPS = (0.8, 8.0), 3
+TURN = 0.1                      # of the trunk length: what is seen of the way to a turning point when the rest is hidden
 LAG_MS = 6000.0                 # allowed for how late a watch shows a change of pace (users report about 6 s); an allowance, not measured here
 AGREE_MS = 5000.0               # start and stop may give gaps this far apart, for a short run at most a quarter of it
 OTHER_S = 2.0                   # another run this long means it is not clear which one both recordings have
@@ -47,11 +49,16 @@ def _none(why: str) -> dict:
 
 # ---------------------------------------------------------------- video
 def read(path, kind: str) -> dict:
-    """The start of the exercise in a video file."""
+    """The start of the exercise in a video file. When the quick look finds none, the slower main tracker looks once more: it also keeps the hands and hips when a plate hides a part."""
     from .. import gait
     track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
     length = track['video'].get('duration_s') or float(track['t'][-1])
-    return in_video(track, kind, length) | {'read_s': round(float(track['t'][-1]), 1), 'version': VERSION}
+    got = in_video(track, kind, length) | {'read_s': round(float(track['t'][-1]), 1), 'version': VERSION}
+    if got['state'] in SEEN:
+        return got
+    second = gait.main_track(path, max_seconds=SECOND_READ_S, sample_fps=SECOND_FPS[kind])
+    again = in_video(second, kind, length) if second else got
+    return again | {'read_s': round(float(second['t'][-1]), 1), 'version': VERSION} if again['state'] in SEEN else got
 
 
 def in_video(track: dict, kind: str, length_s: float) -> dict:
@@ -63,7 +70,7 @@ def in_video(track: dict, kind: str, length_s: float) -> dict:
     got = _running(t, p) if kind == 'running' else _lifting(t, p)
     if got is None:
         return _none('No steady running steps of at least 5 seconds were found.' if kind == 'running' else 'No three repeated movements were found.')
-    start, end, count, more = got
+    start, end, count, more, *hidden = got
     why = None
     if more:
         why = 'The video shows more than one run.' if kind == 'running' else 'The video shows more than one group of repeated movements, such as a warm-up.'
@@ -71,6 +78,8 @@ def in_video(track: dict, kind: str, length_s: float) -> dict:
         why = 'The exercise is already going on when the video begins.'
     elif np.isfinite(p['hip'][(t >= start - 1.5) & (t < start)]).mean() < 0.7:
         why = 'The body is not visible just before the exercise starts.'
+    elif any(hidden):
+        why = 'The moving part, such as the hands in front of the shoulders, is hidden during a part of the repetitions or just before them.'
     return {'state': 'unsure' if why else 'found', 'start_s': round(float(start), 1), 'end_s': round(float(end), 1) if end < min(length_s, t[-1]) - EDGE_S else None,
             'count': int(count), 'why': why}
 
@@ -177,16 +186,19 @@ def _lifting(t, p):
             continue
         s = _smooth(y, fs, 2.0)
         for z in (s, -s):                                # a squat turns at the bottom, a press at the top
-            k = _peaks(z, REP_SIZE, REP_S[0] * fs)
+            (k, partly), usual = _turns(z, REP_SIZE, REP_S[0] * fs), np.nanmedian(z)
             for g in _alike(t, z, k):
+                g = _without_set_up(t, g)
                 n = len(g)
+                if n < MIN_REPS or _is_rest(z, g, usual):
+                    continue
                 a = _leaves(z, g[0], int(4 * fs))
                 back = _leaves(z[::-1], len(z) - 1 - g[-1], int(4 * fs))
-                got = (t[a], t[len(z) - 1 - back], n)
+                got = (t[a], t[len(z) - 1 - back], n, bool(partly & set(g)) or a > 0 and not np.isfinite(z[a - 1]))
                 groups.append(got)
                 if best is None or n > best[2] or (n == best[2] and got[0] < best[0]):
                     best = got
-    return best and (*best, any(g[0] > best[1] or g[1] < best[0] for g in groups))
+    return best and (*best[:3], any(g[0] > best[1] or g[1] < best[0] for g in groups), best[3])
 
 
 def _alike(t, z, k):
@@ -199,6 +211,39 @@ def _alike(t, z, k):
             g = []
         g.append(i)
     return [x for x in [*out, g] if len(x) >= MIN_REPS]
+
+
+def _turns(z, size, apart) -> tuple[np.ndarray, set]:
+    """_peaks for repetitions. Hands in front of the shoulders are often hidden before the first press and after the last one: where the view of the movement is cut off, the way on the
+    other side of the turning point is enough. -> (all turning points, those seen from one side only: with one of them the answer is unsure)"""
+    from scipy.signal import find_peaks
+    out, partly = [], set()
+    for i, j in _stretches(np.isfinite(z)):
+        y = z[i:j]
+        for k in find_peaks(y, prominence=TURN, distance=max(1, int(apart)))[0]:
+            ways = []
+            for side in (y[k::-1], y[k:]):
+                higher = np.flatnonzero(side > y[k])
+                ways.append((y[k] - side[:higher[0] if len(higher) else None].min(), not len(higher)))
+            if all(way >= size or cut for way, cut in ways) and any(way >= size for way, _ in ways):
+                out.append(i + k)
+                if min(way for way, _ in ways) < size:
+                    partly.add(i + k)
+    return np.array(out, int), partly
+
+
+def _without_set_up(t, g):
+    """Taking the bar out of the rack also moves the body, some time before the first repetition: a first turning point that is further from the second than the pace of
+    the others allows (_alike cannot know that pace yet) is not a repetition."""
+    while len(g) >= MIN_REPS and t[g[1]] - t[g[0]] > 2.5 * float(np.median(np.diff(t[g[1:]]))):
+        g = g[1:]
+    return g
+
+
+def _is_rest(z, g, usual):
+    """Standing still between two squats is a turning point as well, but one at the usual height of the clip: it does not count, or setting up before the first squat would."""
+    at = float(np.median(z[g]))
+    return at - usual < 0.25 * (at - float(np.nanmin(z[g[0]:g[-1] + 1])))
 
 
 def _leaves(z, peak, back):

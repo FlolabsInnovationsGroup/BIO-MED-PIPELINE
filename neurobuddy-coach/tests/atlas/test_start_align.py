@@ -195,3 +195,54 @@ def test_a_warm_up_before_the_set_is_said():
     reps(t, xy, ('hip', 'shoulder', 'wrist'), 30, 5, 3.0, 110)
     v = sa.in_video(track(t, xy), 'strength', 70)
     assert v['state'] == 'unsure' and 'warm-up' in v['why']
+
+
+def press(t, xy, start, n, every=3.0, up=230):
+    """The hands wait at the shoulders and go up n times."""
+    for s in ('left', 'right'):
+        xy[f'{s}_wrist'][t >= start - 3, 1] = xy[f'{s}_shoulder'][t >= start - 3, 1] - 10
+    reps(t, xy, ('wrist',), start, n, every, -up)
+
+
+def test_a_press_whose_hands_are_hidden_at_the_shoulders_is_found():
+    """Found with a drawn press and on a real one: the hands are seen only above the shoulders, so the way up to the first and the way down from the last repetition is partly missing."""
+    t, xy = body(40)
+    press(t, xy, 15, 3)
+    clip = track(t, xy)
+    whole = sa.in_video(clip, 'strength', 40)
+    assert whole['state'] == 'found' and whole['count'] == 3 and abs(whole['start_s'] - 15) <= 0.7
+    up = np.mean([xy[f'{s}_shoulder'][:, 1] - xy[f'{s}_wrist'][:, 1] for s in ('left', 'right')], axis=0)
+    away = (t < 15.7) | (t > 22.7)                                                                                  # seen again in the middle of the first way up, gone in the middle of the last way down
+    for s in ('left', 'right'):
+        clip['vis'][f'{s}_wrist'][away] = 0.0
+    assert up[~away][0] > 0.35 * TRUNK
+    got = sa.in_video(clip, 'strength', 40)
+    assert got['count'] == 3 and got['state'] == 'unsure' and 'hands' in got['why'] and 15 <= got['start_s'] <= 16
+
+
+def test_setting_up_and_standing_between_squats_are_not_repetitions():
+    """Found on a public clip of a squat: taking the bar out of the rack 6 s earlier counted as the first repetition, and standing between the squats as one more."""
+    t, xy = body(40)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 8, 1, 3.0, 60)
+    reps(t, xy, points, 15.5, 4, 2.7, 200)
+    got = sa.in_video(track(t, xy), 'strength', 40)
+    assert got['count'] == 4 and abs(got['start_s'] - 15.5) <= 0.7
+
+
+def test_the_main_tracker_looks_again_only_when_the_quick_look_finds_nothing(monkeypatch):
+    from backend.atlas import gait
+    asked = []
+    still, moving = body(40), body(40)
+    reps(*moving, ('hip', 'shoulder', 'wrist'), 12, 5, 3.0, 110)
+    quick, slow = {}, {}
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(*quick['clip']) | {'video': {'duration_s': 40.0}})
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: asked.append(k) or slow['clip'] and track(*slow['clip']))
+    quick['clip'], slow['clip'] = moving, still
+    assert sa.read('SYNTHETIC.mp4', 'strength')['state'] == 'found' and not asked
+    quick['clip'], slow['clip'] = still, moving
+    got = sa.read('SYNTHETIC.mp4', 'strength')
+    assert got['state'] == 'found' and abs(got['start_s'] - 12) <= 0.7 and got['version'] == sa.VERSION and asked == [{'max_seconds': sa.SECOND_READ_S, 'sample_fps': sa.SECOND_FPS['strength']}]
+    for slow['clip'] in (None, still):                                                                              # no main tracker on this server, or it finds nothing either
+        got = sa.read('SYNTHETIC.mp4', 'strength')
+        assert got['state'] == 'none' and 'repeated' in got['why'] and got['version'] == sa.VERSION

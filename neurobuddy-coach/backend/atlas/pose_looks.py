@@ -49,6 +49,7 @@ LEAST = 0.5                     # of the pictures with people: an athlete on one
 SHOULDER, HIP = (11, 12), (23, 24)
 READ_FPS = 15.0                 # pictures a second for the main tracker: it is slow, and MediaPipe carries the movement between them
 SURE, FAIR = 0.08, 0.20         # error the main tracker expects of itself, of the trunk length: counts alone up to SURE, together with MediaPipe up to FAIR
+ROUGH = 0.35                    # the same for when something moves (placed): a repetition moves a joint by at least this much of the trunk (start_align.REP_SIZE)
 BRIDGE_S = 0.2                  # longest time between two pictures in which the main tracker has a joint that is carried over: one missed picture, not two
 MAIN = (0, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)     # what is used of the main tracker: nose, ears, arms, hips, legs down to the ankle
 FEET = {29: 27, 30: 28, 31: 27, 32: 28}                               # heel and toe -> the ankle they hang on
@@ -377,6 +378,15 @@ def settle(t, a, b, at, main):
     alone = ok & ~(same[0] | same[1])
     return out, [one, two], {'agree_pct': round(100 * float(ok[:, body].sum() / max(1, placed[:, body].sum()))), 'alone_pct': round(100 * float(alone[:, body].sum() / max(1, ok[:, body].sum()))),
                              'off_pct': round(100 * float(1 - good.mean()))}
+
+
+def placed(main) -> np.ndarray:
+    """(n, 33) visibility of the main tracker's points when it reads alone: 0 where it cannot place the joint or expects to be off by more than ROUGH.
+    Good enough for the time of a movement, not for an angle."""
+    size = _size(main)
+    trunk = float(np.nanmedian(size)) if np.isfinite(size).any() else np.nan
+    with np.errstate(invalid='ignore'):
+        return np.where(main[..., 3] < ROUGH * trunk, np.nan_to_num(main[..., 2]), 0.0)
 
 
 def _middle(xs):

@@ -470,6 +470,41 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
     return out | {'xy': points(a), 'vis': {k: np.nan_to_num(a[:, j, 2], nan=0.0) for k, j in LANDMARKS.items()}}
 
 
+def main_track(path: Path, *, max_seconds: float, sample_fps: float) -> dict | None:
+    """The clip read by the main tracker alone, one look at a few pictures a second: enough to see when something happens, not to measure angles (that is video_landmarks with
+    looks=2). A joint counts when the tracker expects to be nearer than pose_looks.ROUGH. None without the main tracker or when it does not see the athlete. Pixels of the whole picture."""
+    main = pose_rfdetr.tracker(_model_folder())
+    if main is None:
+        return None
+    import cv2
+    info, cap = probe_video(path), None
+    ts, people = [], []
+    try:
+        cap = _open_at(path, info, 0.0)
+        for t_ms, frame in _frames(cap, info, 0.0, max_seconds, sample_fps):
+            k = min(1.0, 960 / frame.shape[1])
+            img = cv2.resize(frame, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else frame
+            found = main(pose_looks.brighten(img, pose_looks.light(img)[0]), pose_rfdetr.HIDDEN)[:pose_looks.PEOPLE]
+            people.append([b * [1 / k, 1 / k, 1, 1 / k] for b in found])
+            ts.append(t_ms / 1000.0)
+    finally:
+        if cap is not None:
+            cap.release()
+    if not ts or sum(map(bool, people)) < pose_looks.LEAST * len(people):
+        return None
+    t, every = np.asarray(ts), max(1, round(sample_fps / pose_looks.SCOUT_FPS))
+    who, seen_at = pose_looks.athlete([[b[:, :3].copy() for b in p] for p in people[::every]]), ts[::every]
+    rows, last = np.full((len(ts), 33, 4), np.nan), None
+    for i, found in enumerate(people):
+        body = pose_looks.pick(found, ts[i], who, seen_at, last)
+        if body is not None:
+            rows[i] = last = body
+    pose_looks.follow(t, [rows], who, seen_at)
+    vis = pose_looks.placed(rows)
+    return {'fps': info['fps'], 't': t, 'xy': {k: rows[:, j, :2].copy() for k, j in LANDMARKS.items()}, 'vis': {k: vis[:, j] for k, j in LANDMARKS.items()},
+            'meta': {}, 'form': 'video (RF-DETR Keypoint)', 'video': info}
+
+
 def pose_to_csv(track: dict, extra_meta: dict | None = None) -> str:
     """The landmark tracks as a pose CSV (the same format the pose CSV input reads)."""
     lines = [f'# fps: {track["fps"]:g}', '# coords: px'] + [f'# {k}: {v}' for k, v in (extra_meta or {}).items()]

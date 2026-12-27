@@ -44,11 +44,17 @@ All videos of a day are looked at together. Strongest first:
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
 
-## Start of the exercise (`connectors/start_align.py`, `atlas-start/2`)
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/6`)
 Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
 there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
   Running starts at the first of steady steps (130 to 240 a minute, 5 s or longer); lifting at the first of 3 or more similar repeated movements.
+  When this quick look finds nothing, the main tracker (RF-DETR, `gait.main_track`) reads the first 150 s once more, 8 pictures a second for a lift and 12 for a run. Its rough points
+  (expected error up to 35 % of the trunk) count here, because this is a time and not an angle. It takes about 2 s per second of video, and only for clips without a start.
+- Hands in front of the shoulders are often hidden, so a turning point that is seen from one side only counts too, but then the start is `unsure`. Taking the bar out of the rack and
+  standing between two repetitions are not repetitions.
+- Tried on a public clip of a squat: nothing found before, now 4 repetitions from 8.4 s. On 150 made-up bodies that only wander about, a clear start was wrongly found in 29 (before: 35),
+  an unsure one in 32 (before: 8). An unsure start chooses the part that is measured, and never lines up the heart rate by itself.
 - On the watch: the first lasting running cadence, or speed.
 - `aligned` when both starts are clear and each recording has one run. Where both have the stop, it must give the same gap within 5 s (a short run: a
   quarter of it); where one does not, that is said. The 6 s allowance is a guess for how late a watch shows pace, not a measurement.
@@ -157,7 +163,7 @@ What happens to a clip before anything is measured:
 First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
 search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
 
-The start of the exercise is read again once with this (`atlas-start/5`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+The start of the exercise is read again once with this (now `atlas-start/6`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
@@ -190,7 +196,7 @@ chosen on 112 of them; these are the other 222:
 
 The model file (48 MB) is not in the repository and the server never fetches it: `tools/build_rfdetr_onnx.py` makes it, and it goes into the model folder (`models/` when the code
 is packed for the preview). Only the file with the known SHA-256 is opened. ONNX Runtime stays below 1.29: later Linux builds send usage data to Microsoft by default.
-Time on four processor cores: about 7 to 10 s per second of video, about 0.9 GB of memory. The start of the exercise (`start_align.py`) and movement sessions still use MediaPipe full.
+Time on four processor cores: about 7 to 10 s per second of video, about 0.9 GB of memory. The start of the exercise (`start_align.py`) uses MediaPipe full first; movement sessions use only that.
 
 ## What only the athlete can answer
 
