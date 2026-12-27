@@ -60,7 +60,7 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'video', 'label': 'Side-view running video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
          'status': 'supported',
          'columns': 'one runner, whole body in frame, camera still at hip height, 6-20 s of steady running; '
-                    '60 fps or more for contact time. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated)'},
+                    '60 fps or more for contact time. Arms, trunk and thighs are measured even when the feet are not seen. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated)'},
         {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
          'columns': 'time_s, <landmark>_x, _y, _v for hips, knees, ankles, heels, toes, shoulders, ears, nose; '
                     '"# fps:" and "# coords: px|normalized" lines', 'template': 'gait_pose_landmarks_template.csv'},
@@ -85,19 +85,19 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
     ],
     ('P03', 'lifting'): [
         {'id': 'video', 'label': 'Side-view lifting video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
-         'status': 'supported', 'columns': 'one athlete, whole body in frame, camera still at hip height, at least one full rep; values: deepest knee and hip flexion, largest trunk lean. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+         'status': 'supported', 'columns': 'one athlete, whole body in frame, camera still at hip height, at least one full rep; values: deepest knee and hip flexion, largest trunk lean, and per repetition arms, trunk and legs, each where it can be seen. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
         {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
          'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
     ],
     ('P03', 'cycling'): [
         {'id': 'video', 'label': 'Side-view cycling video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
-         'status': 'supported', 'columns': 'rider and bike in frame, camera still, at least a few pedal strokes; values: knee flexion at the bottom and top of the stroke. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+         'status': 'supported', 'columns': 'rider and bike in frame, camera still, at least a few pedal strokes; values: knee flexion at the bottom and top of the stroke, and arms, trunk and legs, each where it can be seen. Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
         {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
          'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
     ],
     ('P03', 'swimming'): [
         {'id': 'video', 'label': 'Side-view swimming video', 'formats': 'MP4 / MOV / AVI / M4V / WEBM (up to 200 MB)',
-         'status': 'supported', 'columns': 'above-water side view, camera still, at least 3 full strokes; value: stroke rate only (no joint angles in water). Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
+         'status': 'supported', 'columns': 'above-water side view, camera still, at least 3 full strokes; values: stroke rate and how even the arm cycles are (no joint angles in water). Pose found by MediaPipe Pose Landmarker (2D, uncalibrated); same engine as P11'},
         {'id': 'pose_csv', 'label': 'Pose landmark CSV', 'formats': 'CSV', 'status': 'supported',
          'columns': 'the P03 pose landmark format (time_s, <landmark>_x, _y, _v; "# fps:" line)'},
     ],

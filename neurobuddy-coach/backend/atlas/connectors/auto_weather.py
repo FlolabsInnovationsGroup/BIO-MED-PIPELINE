@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS weather_days (
 class AutoWeather:
     """state of a queued workout: waiting (not looked up yet, or will be again), done, indoor, no time, away, not found."""
 
-    def __init__(self, *, database, lock, now, utc, seal, open_, keep_file, part, baselines, background):
+    def __init__(self, *, database, lock, now, utc, seal, open_, keep_file, part, baselines, background, release):
+        self.release = release                                   # release(aid, inbox id): autofile.py takes its own copy of a day back
         self.database, self.lock, self.now, self.utc = database, lock, now, utc
         self.seal, self.open = seal, open_
         self.keep_file, self.part, self.baselines, self.background = keep_file, part, baselines, background
@@ -284,7 +285,12 @@ class AutoWeather:
                            ('not found' if done else 'waiting', None if done else nxt, aid, r['item_id']))
 
     def typed_day(self, aid, day) -> None:
-        """The athlete sent their own P08 day: the automatic one for that date, if not imported yet, gives way."""
+        """The athlete sent their own P08 day: the automatic one for that date, if no coach imported it, gives way."""
+        with self.database() as db:
+            old = [r[0] for r in db.execute("SELECT id FROM athlete_inbox WHERE athlete_id=? AND pipeline_id='P08' AND module_id='conditions' "
+                                            'AND trial_date=? AND source=? AND imported_at IS NOT NULL AND deleted_at IS NULL', (aid, day, SOURCE))]
+        for iid in old:
+            self.release(aid, iid)
         with self.lock, self.database() as db:
             db.execute("UPDATE athlete_inbox SET deleted_at=? WHERE athlete_id=? AND pipeline_id='P08' AND module_id='conditions' "
                        'AND trial_date=? AND source=? AND imported_at IS NULL AND deleted_at IS NULL', (self.now(), aid, day, SOURCE))

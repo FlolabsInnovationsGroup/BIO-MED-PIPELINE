@@ -10,6 +10,9 @@ os.environ.setdefault('ATLAS_SIGNUP', '0')
 # Connected apps (owner 2026-12-10): no hourly background check in tests, and webhook / first checks run inline.
 os.environ.setdefault('ATLAS_CONNECTOR_POLL_MIN', '0')
 os.environ.setdefault('ATLAS_CONNECTOR_SYNC_INLINE', '1')
+# Everything goes into the pipelines by itself (owner 2026-12-27): off here, because older tests look at files that still
+# wait for the coach's Import. tests/atlas/test_autofile.py turns it on.
+os.environ.setdefault('ATLAS_AUTO_FILE', '0')
 # Security plan item 7: the general per-address API limit would trip on the tests' fast polling loops; the AI and
 # upload limits stay on (tests/atlas/test_security_hardening.py checks all of them with its own numbers).
 os.environ.setdefault('ATLAS_RATE_API_PER_MIN', '0')

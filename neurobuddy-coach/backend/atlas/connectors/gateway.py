@@ -26,6 +26,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
+from .. import privacy
 from . import canonical, device_registry, exports, labfiles, recordings, tables, vault
 from .base import Device, Item, error_kind
 from .canonical import DOMAINS, MAPPING_VERSION, METRICS, Mark, Session, Value
@@ -33,7 +34,7 @@ from .recordings import Series
 
 CONSENT_TEXT = 'atlas-wearables/1'
 FILE_CONNECTORS = ('activity_file', 'account_export', 'lab_file', 'table_file', 'garmin', 'coros', 'polar', 'wahoo')      # a file someone chose to add
-TABLES = ('connector_syncs', 'connector_videos', 'connector_context', 'connector_marks', 'connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
+TABLES = ('connector_filings', 'connector_starts', 'connector_pairs', 'connector_workouts', 'connector_syncs', 'connector_videos', 'connector_context', 'connector_marks', 'connector_measurements', 'connector_signals', 'connector_chunks', 'connector_streams', 'connector_sessions', 'connector_originals',
           'connector_devices', 'connector_quarantine', 'connector_consents', 'connector_source_order', 'connector_sync_runs',
           'connector_phones', 'connector_phone_codes', 'connector_table_files')
 SAME_START_S, SAME_NIGHT_S = 90, 45 * 60
@@ -143,6 +144,7 @@ class Gateway:
     def __init__(self, *, database, lock, now, root: Path, held=lambda db, aid: None):
         self.database, self.lock, self.now, self.held = database, lock, now, held
         self.root = Path(root) / '_connector_originals'
+        self.unasked = lambda aid: []          # set by routes.py: [(id, name)] of connected apps whose workouts wait for a yes
         self.on_forget = []                    # called with (athlete, connector or None) before sessions are deleted
         with lock, database() as db:
             db.executescript(SCHEMA + tables.SCHEMA)
@@ -168,14 +170,26 @@ class Gateway:
         if self._latest(db, aid, '*', domain, 'collect') is False:
             return False
         got = self._latest(db, aid, connector, domain, 'collect')
-        return got is not False if by_file else bool(got)
+        return got is not False if by_file or not privacy.athlete_form() else bool(got)
+
+    @staticmethod
+    def asked(db, aid, connector) -> bool:
+        """Was this athlete ever asked whether this connection may store data here? Not when it was made by a version before this store."""
+        return db.execute("SELECT 1 FROM connector_consents WHERE athlete_id=? AND connector_id=? AND purpose='collect' LIMIT 1", (aid, connector)).fetchone() is not None
+
+    def undecided(self, aid) -> list[str]:
+        """The domains this athlete never said yes or no about, for the coach."""
+        with self.database() as db:
+            return [d for d in DOMAINS if self._latest(db, aid, '*', d, 'share_coach') is None]
 
     def shared(self, aid) -> list[str]:
-        """The domains this athlete shares with the coach. None until they say so: being a coach gives no access."""
+        """The domains this athlete shares with the coach. None until they say so: being a coach gives no access. Where nobody is
+        asked (privacy.athlete_form), all but those they said no to."""
         with self.database() as db:
             if self.held(db, aid):
                 return []
-            return [d for d in DOMAINS if self._latest(db, aid, '*', d, 'share_coach')]
+            said = {d: self._latest(db, aid, '*', d, 'share_coach') for d in DOMAINS}
+            return [d for d in DOMAINS if said[d] or said[d] is None and not privacy.athlete_form()]
 
     # ------------------------------------------------------------------ originals
     def _file(self, aid, oid) -> Path:

@@ -1,0 +1,198 @@
+# Exercise videos paired with watch workouts
+
+Owner 2026-12-26: "Heart rate data from garmin to be matched with videos from dropbox based on the titles of the activities, the
+dates of the uploads, and the actual data patterns." Exercise videos and Garmin workouts only; blood work and EEG come later.
+
+    Garmin -> Intervals.icu -> workout, title, notes, heart rate  \
+                                                                    pair -> P03 movement part -> analysis -> digital twin (PR 32)
+    phone  -> Dropbox folder -> video, its own filming time        /
+
+## What the athlete writes
+`Training - Trial 1 - Sprint` as the title of the workout, or on a line of its notes: Training or Competition, the trial number
+of that day, then Sprint, Endurance or Lift. Lifts go on the lines below. One watch recording per trial. The video needs no name;
+a video named with the same label can also be paired when its filming time was lost.
+
+## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/3`)
+Owner 2026-12-27: "dont make the video recordings based on the time, make them based on seconds". A watch can be hours off, so the time of
+day is the last evidence and is switched off for a day as soon as an answer of the coach, or the gaps, show that the clocks disagree.
+All videos of a day are looked at together. Strongest first:
+| What is known | Result |
+|---|---|
+| The file name carries the same label as exactly one workout that day | matched |
+| The seconds between the videos of a day are the seconds between its workouts, the lengths agree within 30 s, every video or every workout of the day is accounted for, and no other shift fits two of them (sets at even gaps never pass) | matched |
+| Only two recordings: as above, the gap within 10 s, and the clock does not point to another workout | matched |
+| One video the coach confirmed, and another with the same shift and alike length | matched |
+| The same with lengths that differ more, a start typed to the minute, or workouts of the next day | suggested |
+| Two answers with equally many agreeing gaps | not used |
+| Filmed while exactly one workout was recorded (60 s of slack), and nothing shows that the clocks disagree | matched |
+| Any of these, but label, sport or movement on the watch contradicts it | a person checks |
+| As many videos as workouts are left that day: first to first, second to second | suggested |
+| Only the day, one workout / several | suggested / a person chooses |
+| Only the upload day | suggested at most, never matched by itself |
+| Nothing that day | waits, and is tried again when a workout or video arrives |
+
+- The gaps count only for recordings of alike length (within 120 s), one per trial: the start of a whole session says nothing about a clip.
+  A clip that the clock puts in a short workout another video already has is asked about. Allowance 20 s, because phone and watch are not started equally far apart each time. Chosen before any real evening was tried; not validated.
+- Workouts that began after the video arrived are left out, and so is a workout shorter than the clip.
+- Watch data only stops an automatic match (standing still while a run was filmed). Heart rate is not used to pair: it lags.
+- Step rhythm of the analysed video against the watch is shown as supporting information (limit 3 per minute, as in MOVEMENT_SESSIONS.md).
+- A person's choice is never changed by a later check. No confidence percentage is given, because nothing here was tested on enough real videos.
+- iPhone videos state their start. Other phones state one UTC time without saying whether it is the start or the end, so both are considered.
+
+## Heart rate
+`Intervals.samples()` asks for time, heart rate, speed and cadence of workouts that carry a label or fall on the day of a video
+(10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
+every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
+
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/2`)
+Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
+there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
+- In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
+  Running starts at the first of steady steps (130 to 240 a minute, 5 s or longer); lifting at the first of 3 or more similar repeated movements.
+- On the watch: the first lasting running cadence, or speed.
+- `aligned` when both starts are clear and each recording has one run. Where both have the stop, it must give the same gap within 5 s (a short run: a
+  quarter of it); where one does not, that is said. The 6 s allowance is a guess for how late a watch shows pace, not a measurement.
+- `assumed` for a lift: Garmin gives only heart rate, which rises late, so a start cannot be read from it. The rule agreed with the athlete is: press
+  start on the watch as the first repetition begins. Second 0 of the watch is then the first repetition in the video. Shown as assumed, and used only
+  when the recording is at most 60 s longer than the set. The same holds for a run without any cadence or speed.
+- Otherwise `check`: shown as a suggestion, used only after a person says yes.
+- "Show the video" writes the heart rate of the second shown under it (nearest sample within 2 s, nothing in between is filled in).
+- Cycling and swimming: no start is looked for; a person can mark the moment.
+- A person can mark one moment both recordings have. Pressing start on the watch in view of the camera is best: that is 0 on the watch.
+  Their mark always wins, belongs to that workout only, and can be undone. Table `connector_starts`; `POST .../pairs/{pair}/start`.
+- A workout that starts on a whole minute was probably typed by hand: its true start may be up to 60 s later, and the pairing allows for that.
+
+## Where the video goes
+A video from a connected app whose sport the watch recorded moves to P03 running, lifting, cycling or swimming, unless somebody moved
+or imported it. Several clips of one day count as one occasion, so none becomes the test against the others. The coach
+imports it and runs its analysis; that pose track is what the digital twin replays. The video is not copied or sent anywhere.
+The clip is stored under the condition the label names (`sprint`, `endurance`, `lift_back_squat`), because clips are compared only within one
+condition. The coach opens the pairs with "Match exercise videos" in the athlete's conversation, or from "From an app or file" on a pipeline page.
+A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
+
+## Into the pipelines by itself (`connectors/autofile.py`, owner 2026-12-27)
+What an athlete sends is filed by the server, without the coach's Import, about 15 seconds after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so that
+files sent together arrive together; a video put on the page by hand waits 2 minutes, because only the athlete can move it to the right part). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
+- Files keep the role (baseline or test) the folder gave them. New tests are analysed. An exercise video is also analysed on its own, so the
+  digital twin can show a first clip. At most 20 s are measured, from where the exercise starts in the video to where it stops. A start that is not
+  certain (another set, already running when the video begins) is good enough to choose that part; it is still never used by itself to line up the
+  heart rate. Without any start, or without a workout, the first 20 s are read. A clip that went in by itself and was measured in another part is
+  taken out, filed and measured again once, and so are the tests that were compared with it; the first reports are kept. The same happens once when the way videos are read changes (`body_motion.VERSION`). Of two copies of one
+  file, the copy that went in first decides which part is measured.
+- Nothing waits for an answer that can be guessed (owner 2026-12-27: "it all gets inputted immediately upon upload"). `ATLAS_AUTO_GUESS=0` lets
+  these wait for a person instead.
+  - A video the rules leave open goes in with its likeliest workout when the evidence points at one: status `guessed`, shown as "Best guess", with
+    buttons to confirm it, choose another or keep none. Several equal workouts, labels that contradict each other, or only the upload day are no
+    evidence: the clip goes in without a workout.
+  - A clip without a workout, or of a lift nobody named, is stored as `gait_unnamed`, `lifting_unnamed` and so on, always as a baseline, and is
+    compared with nothing. "What went in" offers the lifts to choose from.
+  - A clip from an app becomes a test only when two baselines of the same movement are on file.
+  - When a later workout, a new title or a person's answer says otherwise, a clip that went in by itself is taken out and filed again in the right
+    place, and analysed again. What a person filed stays, and so does a clip
+    whose original is gone from the folder (30 days after filing). The report of the first analysis is kept, so it can be a wrong one: delete it in Reports.
+  - Lifts read from a description go in without a check only where the athlete is not asked anything (below), and only when every line was read
+    and has a unit. Everywhere else the check stays, because the agreement at connecting promises it.
+- Nights and workouts of apps: each one goes in when it arrives. The first ones are the baselines (as many as the coach asked for, 3 when nobody
+  asked), the next is the first test. Of a longer history the newest is the test and the ones just before it the baselines. After that every newer one is a test (at most 7 in one look). One session a day counts: the longest night, the fastest time over the
+  distance. Of a history that was on file before, only the newest becomes a test. A round a coach changed is not filled up again by itself.
+- A test that came before its baselines is compared when they arrive. A failed analysis is not repeated by itself; the reason is shown.
+- A day an app corrects, or that the athlete types, replaces the one that went in by itself, never one a person filed. Weather that is only a
+  model value waits up to four days for the station record.
+- A person is still needed for: parts with typed values; lifts read from a description, as above; a refused file; anything a coach took out, or deleted on the page of a pipeline.
+- The coach's window "What went in" lists all of it, takes an item out, or files it with the other role (table `connector_filings`,
+  `GET/POST /api/v3/connectors/athletes/{id}/filings[/{item}]`). Reports already made are kept.
+- There is no Import button (owner 2026-12-27). What still needs a person has its own button in "What went in": match a video, choose the
+  lift (`POST .../filings/waiting/{ref}` with role and lift), file a video that has no workout (same route), type the values of a typed part,
+  or start a comparison with fewer sessions than planned, never below two baselines (`POST .../filings/series`). With guesses on, only the typed
+  values are left of these.
+- The same file never goes in twice: files are compared by content (SHA-256). A file already in the part is taken as filed, not copied.
+- No AI report is started by this.
+
+## Following the body from the side
+
+From the side the near leg hides the far one. Both sides are used while both are seen for 3 s or more. Otherwise only the side that is followed
+longest is measured, and nothing is filled in for the other: no left/right symmetry and no pelvis rise and fall. Lifting and cycling then need
+the shoulder, hip, knee and ankle of that side, not the foot; running also needs the heel and toe. A clip that still fails says how long the body
+was followed and which points were seen least. Checked with SYNTHETIC body tracks only, not with a real gym or treadmill video.
+
+## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/3`, owner 2026-12-27)
+
+Every body part is read by itself, from the frames in which its own points were seen. So a clip without feet, which failed as a whole before, still
+gives arms, trunk and thighs, and the report says in how much of the clip each part was seen and what is not measured. Used by P03 (training) and P11
+(competition).
+
+| Exercise | Arms | Trunk and whole body | Lower body |
+|---|---|---|---|
+| Running | elbow bend and its range, upper arm swing, how far behind the trunk, swings per minute, evenness, left against right | forward lean, shoulder and hip up and down | thigh swing, knee range and deepest bend in the air, ankle range |
+| Lifting, per repetition | deepest elbow bend, elbow and upper arm range, hand up and down, hand forward and back, left against right | repetitions, time down, at the turning point and up, evenness, trunk range | hip, knee and ankle range |
+| Cycling | elbow bend, upper arm away from the trunk | trunk lean and rocking, shoulder and hip up and down | turns per minute, thigh, knee and ankle range |
+| Swimming | how even the arm cycles are (above the water) | not measured | not measured |
+
+Running and cycling need 5 whole strides or turns of a part, lifting 3 repetitions of alike size. The values are compared with the athlete's own earlier
+clips and never flagged. They are angles as one camera sees them: a clip that was not filmed from the side says so. Checked with SYNTHETIC stick figures of
+known angles, not with a real video or a motion-capture system.
+
+## The form of the six exercises, also in poor footage (`exercise_form.py`, `pose_looks.py`, owner 2026-12-27)
+
+Sprint, endurance run, back squat, bench press, overhead press and barbell row each have a table: phases, body parts, the values that describe them, what one
+camera cannot show, and what the clip has to show. The report prints it for every clip, also the parts that could not be read, with the reason. Other lifts are
+measured without this table. The sources (named in `exercise_form.py`) were read as abstracts only: they say which body parts matter, not which angle is right.
+
+What happens to a clip before anything is measured:
+
+1. About 4 pictures a second are searched for up to 4 people. The athlete is the one who is large, there for long and moves. Only the athlete's part of the picture is read;
+   it goes along when the athlete moves past others. Frames in which the tracker was on somebody else are left out, but only when
+   another person was seen at that place or the athlete somewhere else, never because the search lost sight of the athlete for a while. Sizes are judged by the trunk or the
+   shoulder width, whichever is larger, because a trunk that points at the camera looks short. If two people could be the athlete, the report says so.
+2. A dark picture is made brighter. That adds no information, so:
+3. Every frame is read twice, as filmed and mirrored. A joint counts only where both looks agree (20 % of the trunk length) and one of them is sure.
+4. Every value is also worked out from each look alone. Close = "looks agree", apart = "roughly", far apart = not given, also not in the curves and tables.
+5. Under 12 grey levels between dark and light the clip is refused. In dark, grainy, blurred or washed-out clips of running only the rhythm and the trunk are given,
+   because fast limbs come out a quarter to a half too small there. This holds for P03, P04 and P11.
+6. Frames in which the trunk is further over than the exercise allows are left out, repetitions under 0.8 s and movements that differ more than 30 % are not counted.
+
+7. When the shoulders are more than half a trunk length apart, the clip was filmed about 40 degrees or more off the side. Then only counts and times are given.
+8. When no large movement is found, hips or shoulders that go up and down by a quarter of the trunk length at least 3 times alike count as repetitions (a row with the arm behind the plate).
+
+First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
+search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
+
+The start of the exercise is read again once with this (`atlas-start/4`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
+
+Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
+
+## What only the athlete can answer
+
+The top of the athlete's page lists open answers, one button each; nothing is ticked or carried over for them.
+
+- An app connected before the wearable store existed: agree to today's text. Until then nothing of it is stored and no workout can be matched.
+  After the yes the last 30 days are read again. Sharing alone does not replace this answer.
+- Share, or do not share, training and body data. Matching works without it, but the coach sees no workout or heart rate until it is shared.
+
+## A test server that asks the athlete nothing
+
+`ATLAS_ATHLETE_FORM=0` (owner 2026-12-27: "get rid of the form on the athlete side for now"; default on). Only for a test server on which people use
+their own data; `GET /api/v3/security/status` shows it as `athlete_form`. No age question, agreement or open answers. What an app sends is
+stored and shown to the coach unless the athlete said no. An app that was connected before the wearable store is read once from the start. Nothing
+is recorded as an agreement. Still in force: an answer under 18, an agreement that was taken back, every no, the text shown when an app is
+connected, the face scan lock, the separate permissions for the route and for research video, and the AI, which stays off until the athlete says
+yes to it. Set it back to 1 before anyone else is invited: everybody who has not answered is then asked.
+
+## Not checked
+Dropbox app settings: access type "App folder" (it cannot be changed later; "Full Dropbox" would read the athlete's whole Dropbox), permissions
+`files.metadata.read` and `files.content.read`, then Submit. A permission added later only counts after the athlete disconnects and connects again.
+
+No real Garmin, Intervals.icu or Dropbox account and no real phone video was used. Garmin through Intervals.icu may be blocked by April 2027.
+Strava workouts are left out (its terms). Which exercise a video shows is not recognised from the picture.
+
+Consent: the workouts (titles, times, step rhythm) are shown to the coach only while the athlete shares their training data, and the heart rate
+only while they share their body and health data. Pairing itself runs either way. A heart rate that was not ready, or not allowed yet, is asked for
+again (at most 5 times). A correction by the coach also moves a clip that is not imported yet to the part of the right sport.
+
+Lifts saved as "Cardio": watches without a strength app (the owner's Garmin, 2026-12-27) save lifts that way, and Intervals.icu can list them as
+"Workout". A workout whose type names no sport counts as weight training when its label says Lift, or when its title or the sets in its notes name a
+known lift ("Back Squat", "OHP", "Bench"). A plain "Cardio" session does not, and neither does a bare "Row", which can be the rowing machine: write
+"Barbell Row" or add the label. A type that does name a sport, such as Run, is never overruled; the coach is asked. For P04 the title may name the
+lift while the description holds only the sets ("100 kg x 5"); a person still checks them before they are filed.
+- The start of the exercise was tried on a drawn SYNTHETIC runner with real body tracking, and on made-up body tracks and watch samples. Not on a real gym video or real Garmin samples.

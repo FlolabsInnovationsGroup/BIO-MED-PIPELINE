@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 
-from . import gait
+from . import gait, pose_looks
 from .adapter_base import AdapterInputError
 
 ENTRY_SUFFIXES = ('.json',)
@@ -110,7 +110,8 @@ def video_analysis(folder: Path, name: str, params: dict) -> dict:
             track = gait.ADAPTER._video_track(path, {**VIDEO_DEFAULTS, **params})
         else:
             track = gait.parse_pose_csv(path.read_text(encoding='utf-8', errors='replace'))
-        res = gait.analyze_track(track)
+        res = gait.read_run(track, params.get('exercise'))
+        res['notes'] += pose_looks.notes(track.get('video'))
     except (AdapterInputError, ValueError) as exc:
         return {'ok': False, 'error': str(exc), 'values': {}, 'quality': 'insufficient', 'notes': [], 'detail': {}, 'tracking_ok': False,
                 'video': None, 'fps': None, 'form': None, 'meta': {}}

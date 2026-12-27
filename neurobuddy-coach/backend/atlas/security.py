@@ -236,11 +236,12 @@ def install(app, base) -> None:
     @app.get('/api/v3/security/status', include_in_schema=False)
     def security_status():
         """What protection is switched on (no secrets): for the owner and the preview check."""
+        from . import privacy
         from .connectors import vault
         return {'coach_gate': gate_mode(), 'database_encrypted': base.db_encrypted(),
                 'data_key': vault.source() or 'not loaded', 'data_key_off_volume': vault.key_off_volume(),
                 'ai_pseudonyms': os.environ.get('ATLAS_AI_PSEUDONYMS', '1').strip() != '0',
-                'headers': 'on', 'rate_limits': 'on'}
+                'athlete_form': privacy.athlete_form(), 'headers': 'on', 'rate_limits': 'on'}
 
     @app.delete('/api/v3/coach-devices/{device_id}', include_in_schema=False)
     def revoke_device(device_id: str):

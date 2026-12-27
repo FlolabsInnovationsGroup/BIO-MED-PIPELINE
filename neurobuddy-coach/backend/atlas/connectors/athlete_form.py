@@ -129,7 +129,7 @@ def export_upload(token: str, s: dict) -> str:
     accept = ','.join(e for e in s['accept'].split(',') if not athlete_folder.is_video('x' + e))
     names = ', '.join(athlete_folder.EXPORT_SOURCES.get(s.get('kind') or '', ())[:4])
     return (f'<div class="orfile"><p class="small"><b>Or upload your app\'s export file</b>{(" (" + escape(names) + ", ...)") if names else ""}. '
-            'It holds many days at once; your coach\'s Import sorts them.</p>'
+            'It holds many days at once; the app sorts them.</p>'
             + _plus(f'/drop/{token}/{s["pipeline_id"]}/{s["module_id"]}', accept, 'Choose the export file', small=True,
                     extra='<input type="hidden" name="back" value="form">') + '</div>')
 
@@ -474,7 +474,7 @@ def saved(token: str, s: dict, nxt: dict, date: str, label: str, role: str = '')
     which = 'a test' if (role or nxt['role']) == 'testing' else 'a baseline'
     return _page('Saved', f"""<h1>Saved</h1><div class="card"><ul class="got"><li class="ok"><b>Put on {escape(s['pipeline_id'])}
 {escape(s['name'])}</b>: {escape(label)}, as {escape(which)}, dated {escape(date)}.</li></ul>
-<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until your coach imports it.</p>
+<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until it goes into the testing.</p>
 <p><a href="/drop/{escape(token)}/form#f-{escape(s['key'].replace('/', '-'))}">Back to my form</a> · <a href="/drop/{escape(token)}">My folder</a></p></div>""")
 
 

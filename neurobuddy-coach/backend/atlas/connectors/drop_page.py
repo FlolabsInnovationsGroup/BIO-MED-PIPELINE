@@ -12,7 +12,7 @@ from html import escape
 
 from .. import privacy
 from ..checkin_page import _shell
-from . import athlete_folder
+from . import athlete_folder, autofile
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
 SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
@@ -90,6 +90,8 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
 .app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
 .app .warn{color:#8a1c12;font-size:.85rem}.app blockquote{margin:2px 0;padding:4px 10px;border-left:3px solid #bfe5cc;background:#fff}.app p,.app ul{margin:2px 0}
+#questions{background:#fff8e6;border-color:#f0b429}#questions .app form button{font-size:.95rem;font-weight:600;border-color:#1f6feb;background:#1f6feb;color:#fff;border-radius:10px;padding:9px 16px;margin-top:6px}
+#questions .app form+form button{background:#fff;color:#1f4fd8;border-color:#9bb8e8}
 .notice{background:#fff;border:1px solid #bfe5cc;border-radius:10px;padding:10px 12px;margin:8px 0}.notice p{margin:4px 0}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
@@ -125,6 +127,14 @@ def _trial_form(action: str, accept: str, role: str, n: int) -> str:
             f'<button type="submit">Send {what}</button></form>')
 
 
+AUTO_INTRO = 'It goes into the testing from here by itself, about two minutes later.'
+AUTO_FILES = ("go into the testing by themselves about two minutes after you add them, so check the shelf right away. Some wait here for your "
+              "coach's answer (up to a year). A file is deleted from this folder 30 days after it went in; the testing keeps its copy.</li>"
+              '<li>Your data is compared only with your own earlier data. Your coach can take a file out of the testing again.')
+MANUAL_FILES = ('wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>'
+                '<li>Your coach chooses which ones to use and compares them only with your own earlier data.')
+
+
 def folders(trials: list[dict], batches: list | None = None) -> str:
     """Owner 2026-12-12: what the athlete sent, in folders. Each coach Import is a "Coach test" folder with the baselines and
     tests it took in; what came after sits outside it ("Uploaded, not imported yet") until the next Import. Every report
@@ -151,10 +161,10 @@ def folders(trials: list[dict], batches: list | None = None) -> str:
         n = num.get(b)
         earlier = f' Compared with the baselines here and in Coach test{"s" if n > 2 else ""} 1{"-" + str(n - 1) if n > 2 else ""}.' if n and n > 1 else ''
         out.append(f'<details class="cfolder"><summary>&#128193; Coach test {n or ""} · imported {escape(b[:10])}</summary>'
-                   f'<p class="small">Everything your coach imported in this test.{earlier}</p>{lists(groups[b])}</details>')
+                   f'<p class="small">Everything that went into this test.{earlier}</p>{lists(groups[b])}</details>')
     if None in groups:
         out.append(f'<details class="cfolder new" open><summary>&#128193; Uploaded, not imported yet</summary>'
-                   f'<p class="small">Your coach adds these in the next import.</p>{lists(groups[None])}</details>')
+                   f'<p class="small">These are not in the testing yet.</p>{lists(groups[None])}</details>')
     return '<div class="folders">' + ''.join(out) + '</div>'
 
 
@@ -267,6 +277,28 @@ def _agreement(token: str) -> str:
             f'or you ask {escape(privacy.CONTACT)} to delete it.</p><form method="post" action="{base}/leave"><button type="submit">Take back my agreement</button></form></details>')
 
 
+def _questions(q: dict, token: str) -> str:
+    """What only the athlete can answer, at the top of the page, so nobody has to look for it. One button for each answer."""
+    if not q or not (q['apps'] or q['share']):
+        return ''
+    base, out = f'/drop/{escape(token)}', []
+    kept_off = (f'<span class="small">You stopped storing this: {escape(", ".join(q["stopped"]))}. That stays off until you switch it on under '
+                f'<a href="{base}/wearables">My wearable data</a>.</span>') if q.get('stopped') else ''
+    for a in q['apps']:
+        out.append(f'<div class="app"><b>Use my {escape(a["name"])} data</b><span class="small">You connected {escape(a["name"])} before the app was updated. It is still connected, '
+                   'but nothing from it is stored for your videos until you agree to this:</span>'
+                   f'<ul class="small">{"".join(f"<li>{escape(t)}</li>" for t in a["text"])}</ul>{kept_off}'
+                   f'<div><form method="post" action="{base}/apps/{escape(a["id"])}/agree"><button type="submit">I agree, use my {escape(a["name"])} data</button></form></div></div>')
+    for d, words in q['share']:
+        yes, no = (f'<form method="post" action="{base}/wearables/share/set"><input type="hidden" name="domain" value="{d}"><input type="hidden" name="allow" value="{v}">'
+                   f'<input type="hidden" name="back" value="page"><button type="submit">{t}</button></form>' for v, t in ((1, 'Share with my coach'), (0, 'Do not share')))
+        out.append(f'<div class="app"><b>{escape(words)}</b><span class="small">Your coach cannot see this yet. You can change your answer at any time under '
+                   f'<a href="{base}/wearables">My wearable data</a>.</span><div>{yes}{no}</div></div>')
+    n = len(out)
+    return (f'<section class="apps-connect" id="questions"><h2>{n} {"answer" if n == 1 else "answers"} needed from you</h2>'
+            f'<p class="small">Nothing changes until you press a button.</p>{"".join(out)}</section>')
+
+
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
@@ -315,7 +347,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
          face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
-         privacy_state: dict | None = None) -> str:
+         privacy_state: dict | None = None, questions: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -369,12 +401,12 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
-testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
+testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. {AUTO_INTRO if autofile.enabled() else 'Your coach imports it from here.'}</p>
 {''.join(parts_html)}
 <section class="anyfile" id="any-file"><h2>Add any file: the Atlas puts it on the right shelf</h2>
 <p class="small">A lab report, a heart rate or RR file, a lactate or VO2 test, an EEG or sleep-lab recording, a video, or the whole
@@ -387,8 +419,7 @@ it with one tap.</p>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
 <li>Files from a watch or ring app are read for the nights, sessions and weigh-ins. The original file is kept, encrypted, until you delete it
 under <a href="/drop/{token}/wearables">My wearable data</a>; your coach sees it only if you share it there. Other files (videos, lab PDFs,
-recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
-<li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
+recordings) {AUTO_FILES if autofile.enabled() else MANUAL_FILES}</li>
 <li>{escape(ai_note)}</li>
 <li>{escape(privacy.keep_text())}</li>
 <li>Do not share this link: anyone who
@@ -452,6 +483,7 @@ def coach_view(html: str) -> str:
     html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
     html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
     html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = re.sub(r'<a href="/drop/coach-view/[^"]*">(.*?)</a>', r'\1', html, flags=re.S)          # these pages open only with the athlete's own address
     html = re.sub(r'<a class="appgo"[^>]*>.*?</a>', '<span class="small">(the athlete connects it on their page)</span>', html, flags=re.S)
     html = html.replace('<details class="shelf', '<details open class="shelf')
     return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)

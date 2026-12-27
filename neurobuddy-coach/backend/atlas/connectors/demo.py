@@ -153,6 +153,16 @@ def intervals_lifts(today=None):
             for k, (i, t) in enumerate(zip((2, 9, 16), texts))]
 
 
+def intervals_streams(activity_id, types, today=None):
+    """SYNTHETIC samples of one activity, one per second: heart rate 100 + t / 30 per minute (known values for the tests), 3 m/s."""
+    x = next((a for a in intervals_activities(today) + intervals_lifts(today) if a['id'] == activity_id and a.get('moving_time')), None)
+    if x is None:
+        return []
+    n = x['moving_time']
+    data = {'time': list(range(n)), 'heartrate': [100 + t // 30 for t in range(n)], 'velocity_smooth': [3.0] * n, 'cadence': [85] * n}
+    return [{'type': k, 'data': data[k]} for k in types if k in data and (k in ('time', 'heartrate') or x['type'] != 'WeightTraining')]
+
+
 def intervals_wellness(today=None):
     r, rows = _rng('icu-well'), []
     for d in _days(28, today):
@@ -264,6 +274,20 @@ def _mp4(day: dt.date) -> bytes:
             + struct.pack('>II', secs, secs) + b'\x00' * 92)
 
 
+def timed_mp4(when_utc: dt.datetime | None, seconds: float = 10, apple_offset: str | None = None, salt: str = '') -> bytes:
+    """A SYNTHETIC MP4 header that says when it was filmed and how long it is: enough for the pairing, not a playable clip.
+    apple_offset ("-0500") adds the iPhone's own start time with its zone."""
+    import struct
+    at = int((when_utc.replace(tzinfo=None) - dt.datetime(1904, 1, 1)).total_seconds()) if when_utc else 0
+    box = lambda kind, body: struct.pack('>I4s', 8 + len(body), kind) + body  # noqa: E731
+    moov = box(b'mvhd', struct.pack('>IIIII', 0, at, at, 1000, round(seconds * 1000)) + b'\x00' * 80)
+    if apple_offset:
+        hours = int(apple_offset[:3]) * 60 + int(apple_offset[0] + apple_offset[3:])
+        local = when_utc + dt.timedelta(minutes=hours)
+        moov += box(b'meta', b'com.apple.quicktime.creationdate' + b'\x00' * 8 + local.strftime('%Y-%m-%dT%H:%M:%S').encode() + apple_offset.encode())
+    return box(b'ftyp', b'isom' + b'\x00' * 8) + box(b'mdat', b'SYNTHETIC ' + salt.encode()) + box(b'moov', moov)
+
+
 def dropbox_files(today=None):
     """The athlete's Atlas folder in Dropbox: two SYNTHETIC sprint clips and a Muse recording saved by Mind Monitor."""
     days = _days(6, today)
@@ -372,12 +396,14 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                               'token_type': 'bearer', 'account_id': 'dbid:SYNTHETIC', 'scope': 'files.metadata.read files.content.read'}) \
                     if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/2/files/list_folder':
-                return _json({'entries': dropbox_files(today), 'cursor': 'c1', 'has_more': False})
+                return _json({'entries': [{k: v for k, v in f.items() if k != '_bytes'} for f in dropbox_files(today)], 'cursor': 'c1', 'has_more': False})
             if path == '/2/files/download':
                 want = json.loads(request.headers.get('dropbox-api-arg') or '{}').get('path')
                 f = next((x for x in dropbox_files(today) if x['id'] == want), None)
                 if f and f.get('_muse'):
                     return httpx.Response(200, content=mind_monitor_csv(dt.datetime.fromisoformat(f['_day'] + 'T07:30:00'), seconds=90))
+                if f and f.get('_bytes'):
+                    return httpx.Response(200, content=f['_bytes'])
                 return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
             if path == '/2/auth/token/revoke':
                 return _json(None)
@@ -400,6 +426,9 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                               'athlete': {'id': 'i777', 'name': 'SYNTHETIC athlete'}}) if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/api/v1/athlete/0/activities':
                 return _json(intervals_activities(today) + intervals_lifts(today))
+            if path.startswith('/api/v1/activity/') and path.endswith('/streams.json'):
+                got = intervals_streams(path.split('/')[4], (request.url.params.get('types') or '').split(','), today)
+                return _json(got) if got else _json({'error': 'not found'}, 404)
             if path == '/api/v1/athlete/0/wellness':
                 return _json(intervals_nutrition(intervals_wellness(today), today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':

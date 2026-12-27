@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import gait, render, sport_form
+from . import body_motion, gait, render, sport_form
 from .perf_common import date as _date, num as _num, read_entry, split_files
 from .adapter_base import Adapter, AdapterInputError
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-training-form/1.0.0'
+ENGINE_VERSION = 'atlas-training-form/1.1.0'
 
 FILM = ('Film from the side at hip height, camera still, whole body in frame, the same way every session.')
 
@@ -50,7 +50,7 @@ class TrainingFormAdapter(Adapter):
                                                 'point, robust to single-frame errors).',
                                'swimming': 'stroke rate = 60 / period of the wrist-shoulder horizontal offset '
                                            '(autocorrelation peak, 0.8-3 s, gaps under 0.6 s bridged).'}[sport]
-                            + ' Each clip is compared with the athlete\'s own baseline clips of the same exercise or set-up.</p>')
+                            + ' Arms, trunk and legs: ' + esc(body_motion.METHOD[sport]) + ' Each clip is compared with the athlete\'s own baseline clips of the same exercise or set-up.</p>')
 
     def _pick(self, names):
         ok = sorted(n for n in names if n.lower().endswith(self.suffixes))
@@ -71,7 +71,7 @@ class TrainingFormAdapter(Adapter):
             track = gait.ADAPTER._video_track(folder / name, params)
         else:
             track = gait.parse_pose_csv((folder / name).read_text(encoding='utf-8', errors='replace'))
-        vals, notes, extra = sport_form.movement(track, self.sport)
+        vals, notes, extra = sport_form.movement(track, self.sport, str(params.get('protocol') or ''))
         meta = track.get('meta') or {}
         values = {m.metric_id: vals.get(m.metric_id) for m in self.metrics}
         sess = {'session_id': meta.get('session_id') or name, 'date': meta.get('test_date'), 'quality': 'valid',
@@ -93,8 +93,8 @@ class TrainingFormAdapter(Adapter):
     def values_html(self, a):
         sess = a['sessions'][0]
         rows = [[esc(m.label), f'{num(sess["values"].get(m.metric_id))} {esc(m.unit)}'] for m in self.metrics
-                if sess['values'].get(m.metric_id) is not None]
-        return (render.table(['Value', 'Result'], rows)
+                if not m.metric_id.startswith('body.') and sess['values'].get(m.metric_id) is not None]
+        return ((render.table(['Value', 'Result'], rows) if rows else '') + body_motion.html(sess['detail'].get('body'))
                 + '<div class="card"><strong>How to read it.</strong> The clip is compared with the athlete\'s own baseline '
                   'clips of the same exercise or set-up. A change of a few degrees can come from the camera, so film the same '
                   'way every time. Competition videos of the same movement are measured the same way in P11.</div>')

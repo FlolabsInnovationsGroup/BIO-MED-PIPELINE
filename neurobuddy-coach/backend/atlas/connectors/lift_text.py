@@ -297,3 +297,19 @@ def set_line(sets: list[dict]) -> str:
         out.append(f'{n} set{"s" if n > 1 else ""} of {f"{reps} rep" + ("s" if reps != 1 else "") if reps else "(no reps typed)"} with {w}'
                    + (f', RPE {rpe:g}' if rpe is not None else '') + (' (warm-up, left out)' if warm else ''))
     return '; '.join(out)
+
+
+def named(title: str | None) -> str | None:
+    """The known lift a title names ("Back Squat", "OHP"), or None. A bare "Row" can be the rowing machine, so it is not one."""
+    ex = exercise(title or '')
+    return ex if ex in ALIASES or ex in EX else None
+
+
+def lift_of(title: str | None, notes: str | None, typed: str | None = None) -> str | None:
+    """What was lifted, for a workout whose type does not say (Garmin's "Cardio"): the known lift that the label, the title or the sets
+    in the notes name; 'several' for more than one; None when no known lift is there, so a plain cardio session never becomes one."""
+    one = named(typed) or named(title)
+    if one:
+        return one
+    got = {y['exercise'] for y in read(notes)['lifts'] if y['exercise'] in ALIASES or y['exercise'] in EX} if (notes or '').strip() else set()
+    return None if not got else got.pop() if len(got) == 1 else 'several'

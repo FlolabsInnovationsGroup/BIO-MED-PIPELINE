@@ -488,7 +488,7 @@ phone sends your training and your body and health data here, where it is kept e
             return athlete_page(r, token, done=f'Deleted: {n["originals"]} originals and {n["measurements"]} values.')
         else:
             raise HTTPException(404, 'Unknown action.')
-        return RedirectResponse(f'/drop/{token}/wearables', status_code=303)
+        return RedirectResponse(f'/drop/{token}' if g('back') == 'page' else f'/drop/{token}/wearables', status_code=303)
 
     # ------------------------------------------------------------------ the phone app
     @router.post('/connectors/phone/pair', status_code=201)

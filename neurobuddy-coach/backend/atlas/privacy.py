@@ -35,6 +35,13 @@ def configure(names) -> None:
     _names = names
 
 
+def athlete_form() -> bool:
+    """Does the athlete's page ask before it opens (age, agreement) and before it uses what an app sends (storing, sharing with the
+    coach)? Owner 2026-12-27: "get rid of the form on the athlete side for now". ATLAS_ATHLETE_FORM=0 is only for a test server on
+    which people use their own data. A no still counts, nothing is recorded as a yes, and the AI needs its own yes as before."""
+    return os.environ.get('ATLAS_ATHLETE_FORM', '1').strip() != '0'
+
+
 def names_are_coded() -> bool:
     """True when athlete and team names are replaced by codes before anything goes to the AI (pseudonyms.py)."""
     return os.environ.get('ATLAS_AI_PSEUDONYMS', '1').strip() != '0'

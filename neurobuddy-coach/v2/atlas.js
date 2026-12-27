@@ -692,18 +692,19 @@
         d = val('date') || dateInName(f.name); protocol = `rest_${val('eyes') || 'eyes_closed'}`;
         label = `Resting EEG ${d || ''} (${(val('eyes') || 'eyes_closed').replace('_', ' ')})`;
       } else if (part === 'morning_hr') {      // the server reads the date from the file; the name gives the shelf a date early
-        d = dateInName(f.name) || st.trialDate || null; protocol = `${val('position') || 'supine'}_waking`;   // else the athlete's trial date
+        d = dateInName(f.name) || null; protocol = `${val('position') || 'supine'}_waking`;
         label = `Morning recording ${d || '(date not in the file name)'}`;
       } else {
         const fd0 = new FormData(); fd0.append('upload', f);
         const r = await api('/v3/labpdf/extract', {method: 'POST', body: fd0});      // only for the shelf's date and name
-        d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : (st.trialDate || null);
+        d = r.draw_date && !r.draw_date.ambiguous ? r.draw_date.iso : null;
         protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report';
         label = `Lab report ${d || '(draw date not read)'}`;
       }
       shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol, label, measurement_date: d});
       const fd = new FormData(); fd.append('uploads', f);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      const made = shelf.id; shelf = null; await typedDone(made);
       $('atlas-entry-dialog').close(); notify(`Saved: ${label} (${role}).`, 'success');
       if (role === 'testing') await autoProcess(athleteId, m, label, protocol).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
@@ -847,7 +848,7 @@
   function openEntry(athleteId, mid, role) {
     const m = modById(mid), part = m.adapter.entry_form;
     $('atlas-entry-context').textContent = `${st.pipeline.id} · ${m.name.toUpperCase()} · ${role.toUpperCase()}`;
-    st.entryAthlete = athleteId;
+    st.entryAthlete = athleteId; st.typedFor = null;
     $('atlas-entry-title').textContent = part === 'checkin' ? `Send ${role} check-in` : FILE_ONLY[part] ? `Upload ${role} ${FILE_ONLY[part].noun}: ${m.name}` : `Enter ${role} session: ${m.name}`;
     $('atlas-entry-body').innerHTML = entryForm(part, m);
     $('atlas-entry-status').textContent = ''; $('atlas-entry-status').className = 'import-status';
@@ -872,8 +873,8 @@
       fd.append('uploads', new File([JSON.stringify({atlas_entry: `${st.pipeline.id.toLowerCase()}.${part}/1`, ...built.entry}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
+      const made = st.lastSavedShelf = shelf.id; shelf = null; await typedDone(made);
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
-      st.lastSavedShelf = shelf.id;
       if (role === 'testing') await autoProcess(athleteId, m, built.label, built.protocol.slice(0, 40)).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
       if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);   // no empty shelf left behind
@@ -985,8 +986,8 @@
   }
   // The athlete's own drop page (owner 2026-12-08): a personal link; what they send waits here, in the Incoming tray.
   async function loadDrop() {
-    const [d, i] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/inbox?pipeline_id=${cx.pid}&module_id=${cx.mid}`)]);
-    cx.drop = d; cx.incoming = i.exports; cx.inbox = i.files; cx.trials = i.trials;
+    const [d, i, f] = await Promise.all([api(`/v3/connectors/droplinks/${cx.aid}`), api(`/v3/connectors/athletes/${cx.aid}/inbox?pipeline_id=${cx.pid}&module_id=${cx.mid}`), api(`/v3/connectors/athletes/${cx.aid}/filings`)]);
+    cx.waits = Object.fromEntries(f.waiting.map(x => [x.ref, x])); cx.drop = d; cx.incoming = i.exports; cx.inbox = i.files; cx.trials = i.trials;
   }
   const atTime = t => (t || '').slice(0, 16).replace('T', ' ');
   const SHORT = {sleep: ['night', 'nights'], activity: ['session', 'sessions'], weight: ['weigh-in', 'weigh-ins'], hrv: ['HRV / resting-HR day', 'HRV / resting-HR days']};
@@ -1010,13 +1011,14 @@
     const kb = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
     const files = (cx.trials || []).map(t => `<div class="atlas-connect-row"><div class="atlas-connect-head"><strong>${esc(trialName(t))}</strong>
         <span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · ${esc(kb(t.files.reduce((a, f) => a + (f.size || 0), 0)))} · received ${esc(atTime(t.received_at))}</span>
-        ${t.imported_at ? `<span class="status ready">imported as ${esc(t.imported_role)}</span>` : '<span class="status">new</span>'}</div>
-        <div class="actions">${isFormTrial(t) && t.imported_at ? '' : `<button type="button" class="${t.role !== 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="baseline">Import as baseline</button>
-        <button type="button" class="${t.role === 'testing' ? 'primary-button' : 'secondary-button'} small-btn" data-cx-inbox="${esc(t.trial_id)}" data-role="testing">Import as the test</button>`}
+        ${t.imported_at ? `<span class="status ready">in the pipeline as ${t.imported_role === 'testing' ? 'the test' : 'a baseline'}</span>` : '<span class="status">not in the pipeline yet</span>'}</div>
+        ${t.imported_at ? '' : `<p class="helper">${esc(cx.waits[t.trial_id]?.why || 'It did not go in. The reason is in "What went in".')}</p>`}
+        <div class="actions">${!t.imported_at && cx.waits[t.trial_id]?.need === 'values' ? ['baseline', 'testing'].map(x => `<button type="button" class="${(t.role === 'testing') === (x === 'testing') ? 'primary-button' : 'secondary-button'} small-btn" data-cx-values="${esc(t.trial_id)}" data-role="${x}">Type its values as ${x === 'testing' ? 'the test' : 'a baseline'}</button>`).join('') : ''}
         <button type="button" class="secondary-button small-btn" data-cx-inbox-del="${esc(t.files[0].id)}">Remove</button></div></div>`).join('');
     const n = (cx.trials || []).length + (cx.incoming || []).length;
-    return `${H(`IMPORT ATHLETE DATA (${n})`)}
-      <p class="helper">The athlete has a folder with one shelf per pipeline: each data type, where to get it, and a + to add the file. What they put on the <strong>${esc(cx.pid)} ${esc(cxMod().name)}</strong> shelf waits here for ${esc(lim.kept_days || 30)} days; import it as a baseline or the test. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
+    return `${H(`FROM THE ATHLETE (${n})`)}
+      <p class="helper">The athlete has a folder with one shelf per pipeline: each data type, where to get it, and a + to add the file. What they put on the <strong>${esc(cx.pid)} ${esc(cxMod().name)}</strong> shelf goes into the pipeline by itself. Up to ${esc(lim.max_files || 5)} files, ${esc(lim.max_mb || 2048)} MB per send.</p>
+      <div class="actions"><button type="button" class="secondary-button small-btn" data-cx-filings="1">What went in</button></div>
       ${files}${rows}${n ? '' : '<p class="helper">Nothing from the athlete for this part yet.</p>'}
       <details class="atlas-connect-planned" ${d.link ? '' : 'open'}><summary>The athlete's folder link</summary>${link}</details>`;
   }
@@ -1070,7 +1072,7 @@
     const rows = reg.devices.map(d => `<tr><td>${d.row}</td><td>${esc(d.manufacturer)} ${esc(d.model)}</td><td>${esc(d.recommended_connection)}</td><td>${esc(d.priority.replace(/^\d /, ''))}</td><td title="${esc(d.status_note)}">${esc(d.implementation_status)}</td></tr>`).join('');
     const stage = Object.entries(reg.by_status).map(([k, n]) => `${n} ${k}`).join(', ');
     const open = w.shared.includes('performance') && w.signals.length ? '<p><button type="button" class="secondary-button small-btn" data-ses-open>Open the training sessions: watch, video and weather on one clock</button></p>' : '';
-    return `${H('WEARABLES')}<p class="helper">${word}</p>${open}
+    return `${H('WEARABLES')}<p class="helper">${word}</p>${open}<p><button type="button" class="secondary-button small-btn" data-pr-open>Match exercise videos with workouts</button></p>
       <div class="atlas-connect-drop"><label class="intake-plus"><input type="file" id="cx-wear-file" accept=".fit,.tcx,.gpx,.gz,.zip,.edf,.bdf,.xdf,.avro,.csv,.txt,.tsv"><span class="intake-plus-btn" aria-hidden="true">+</span><span>Add a file from any device (watch, lab recording, or a CSV/TXT table)</span></label></div>
       ${cx.table ? tableHTML() : ''}${got ? `<ul class="helper">${got}</ul>` : '<p class="helper">Nothing from a wearable is stored for this athlete yet.</p>'}
       ${devs ? `<details class="atlas-connect-planned"><summary>Devices seen (${w.devices.length})</summary><ul>${devs}</ul></details>` : ''}
@@ -1214,6 +1216,7 @@
   }
   function handOver(inputId, files, role) {          // parts whose file goes through their own form (date, eyes, protocol...)
     $('atlas-connect-dialog').close();
+    if (st.pipeline?.id !== cx.pid) { st.pipeline = cx.p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; }     // opened from the chat
     openEntry(cx.aid, cx.mid, role);
     const inp = $(inputId); if (!inp) return;
     const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); inp.files = dt.files;
@@ -1227,33 +1230,22 @@
     if (!res.ok) throw new Error('The file is no longer in the athlete\'s folder.');
     return new File([await res.blob()], row.filename, {type: VIDEO_RE.test(row.filename) ? 'video/mp4' : /\.pdf$/i.test(row.filename) ? 'application/pdf' : ''});
   }
-  async function importInbox(id, role) {
-    const t = cx.trials.find(x => x.trial_id === id); if (!t || t.filing || (isFormTrial(t) && t.imported_at)) return;   // one day is filed once
-    t.filing = true;
-    try { await importTrial(t, role); } finally { t.filing = false; }
-  }
-  async function importTrial(t, role) {
+  // A video whose part also needs typed values (the weight on the bar, the time): the form opens with the video in it.
+  async function typeValues(id, role) {
+    const t = cx.trials.find(x => x.trial_id === id); if (!t) return;
     cStatus(`Fetching ${trialName(t)} from the athlete's folder…`);
     const files = await trialFiles(cx.aid, t);
-    const done = isFormTrial(t) ? await cxForm(files, role) : await cxFiles(files, role, t.date);
-    if (done === 'filed') await post(`/v3/connectors/athletes/${cx.aid}/inbox/${t.files[0].id}/imported`, {role});
-    if (done === 'filed' && $('atlas-connect-dialog').open) { await loadDrop(); renderConnectors(); }
+    const how = await cxFiles(files, role, t.date, t.condition), note = {aid: cx.aid, iid: t.files[0].id, role};
+    if (how) st.typedFor = note;                                        // noted as filed when the form is saved, not before
+    if (how === 'filed') { await typedDone(); await loadDrop(); renderConnectors(); }
   }
-  // A day the Atlas wrote itself (the athlete's form, a food app, the weather, a scale) keeps its own protocol and label,
-  // so it is compared with the days it belongs to: the same filing as the chat's Import.
-  async function cxForm(files, role) {
-    try {
-      const meta = JSON.parse(await files.find(f => FORM_ENTRY.test(f.name)).text()).atlas_form || {};
-      cStatus('Uploading and checking…');
-      await formEntry(cx.aid, cx.p, cxMod(), role, files);
-      const label = meta.label || files[0].name;
-      cx.filed++; cStatus(`Filed ${label} as ${role}.`, 'success');
-      await loadDirectory();
-      if (role === 'testing') await runIfReady(label, (meta.protocol || 'form').slice(0, 40));
-      return 'filed';
-    } catch (e) { cStatus(e.message, 'error'); return false; }
+  // The form of a file from the athlete's folder was saved: the file is in the pipeline now.
+  async function typedDone(shelfId = null) {
+    const x = st.typedFor; st.typedFor = null;
+    // the session is saved by now: a failure here must not look like a failed save, or it is saved twice
+    if (x) await post(`/v3/connectors/athletes/${x.aid}/inbox/${x.iid}/imported`, {role: x.role, shelf_id: shelfId}).catch(() => {});
   }
-  async function cxFiles(files, role, date = null) {
+  async function cxFiles(files, role, date = null, condition = null) {
     if (!files.length) return false;
     const m = cxMod(), ef = m.adapter?.entry_form;
     if (role === 'testing' && cx.pid !== 'P02' && files.length > 1 && !m.id.match(/hrv|sleep_study/)) { cStatus('A testing round is one session: add its file(s) one session at a time.', 'error'); return false; }
@@ -1268,7 +1260,7 @@
     if (FILE_ONLY[ef] && (pdf || !['lab_pdf', 'recovery_blood'].includes(ef))) { handOver('ent-file', files.slice(0, 1), role); return 'handed'; }
     if (ef && video) { handOver('ent-video', files.filter(f => VIDEO_RE.test(f.name)).slice(0, 1), role); return 'handed'; }
     const d = date || files.map(f => dateInName(f.name)).find(Boolean) || null;
-    const protocol = String(protocolFor(m.id) || 'default').slice(0, 40);
+    const protocol = String(condition || protocolFor(m.id) || 'default').slice(0, 40);
     const label = files[0].name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : '');
     let shelf = null;
     cStatus('Uploading and checking…');
@@ -1322,9 +1314,10 @@
       renderConnectors();
     }
     if (b.dataset.cxDrop) safe(() => dropAction(b.dataset.cxDrop));
-    if (b.dataset.cxInbox) safe(() => importInbox(b.dataset.cxInbox, b.dataset.role));
+    if (b.dataset.cxValues) safe(() => typeValues(b.dataset.cxValues, b.dataset.role));
+    if (b.dataset.cxFilings) { const aid = cx.aid; $('atlas-connect-dialog').close(); fiTry(() => openFilings(aid)); }
     if (b.dataset.cxInboxDel) safe(async () => {
-      if (!confirm('Remove this file from the athlete\'s folder? Sessions already imported stay.')) return;
+      if (!confirm('Remove this file from the athlete\'s folder? What is in the pipelines already stays there.')) return;
       await api(`/v3/connectors/athletes/${cx.aid}/inbox/${b.dataset.cxInboxDel}`, {method: 'DELETE'});
       await loadDrop(); renderConnectors();
     });
@@ -2302,7 +2295,7 @@
     if (st.amFull && !$('am-side').hidden) $('am-full').click();
     if (st.ugFull && !$('ug-side').hidden) $('ug-full').click();
   });
-  const GUIDE_STARTERS = ['How do I add a team and its athletes?', 'How do I import the files my athletes sent?', 'Where do I see an athlete\'s reports?', 'How do I get an AI analysis of an athlete?', 'How do I change how the site looks?'];
+  const GUIDE_STARTERS = ['How do I add a team and its athletes?', 'Where do I see what my athletes sent?', 'Where do I see an athlete\'s reports?', 'How do I get an AI analysis of an athlete?', 'How do I change how the site looks?'];
   async function loadGuide() {
     const c = await api('/v3/ui-guide/chat'); st.guide = c; renderGuide();
     clearTimeout(st.guideTimer);
@@ -2662,7 +2655,7 @@
   const writeStore = c => { try { localStorage.setItem(CONVO_STORE, JSON.stringify(c)); } catch {} };
   const loadIntakeState = () => { const c = convoStore(); return c.convos[c.current] || null; };
   const saveIntake = () => {
-    if (!st.intake || st.noSave) return;              // noSave: the team conversation is importing for one of its athletes
+    if (!st.intake) return;
     const {pid, ...keep} = st.intake, c = convoStore(), key = convoKey(keep);
     if (key !== c.current) delete c.convos[c.current];          // 'new' became a team, or a team picked its athlete
     c.convos[key] = keep; c.current = key; writeStore(c);
@@ -2678,7 +2671,7 @@
     if (st.intake.log.at(-1)?.ask) st.intake.log.pop();   // the unanswered question is asked again below
     c.current = convoKey(st.intake); c.convos[c.current] = st.intake; writeStore(c);
     renderIntakeLog();
-    if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). First the instructions for ${athleteName()}, then I import what they send.`
+    if (!st.intake.log.length) say('bot', st.intake.athlete_id ? `This is ${athleteName()}'s conversation (team ${st.intake.team_name}). First the instructions for ${athleteName()}, then what they send goes into the pipelines.`
       : st.intake.team_id ? `This is the conversation of team ${st.intake.team_name}. Add its athletes here; then I ask how many baselines will be needed and send the instructions to all of them. Each athlete also has a conversation of their own.` : 'A new team: give it a name, then add its athletes.');
     closeConvoMenu();
     safe(() => intakeGo(st.intake.step, true));
@@ -2687,7 +2680,7 @@
   async function renderConvoMenu() {
     const [dir, fresh] = await Promise.all([api('/v3/directory'), api('/v3/connectors/new').catch(() => ({athletes: {}}))]);
     const c = convoStore(), cur = c.current;
-    const nw = id => fresh.athletes[id] ? ` <span class="convo-new" title="Trials the athlete added that are not imported yet">${fresh.athletes[id]} new</span>` : '';
+    const nw = id => fresh.athletes[id] ? ` <span class="convo-new" title="Trials the athlete added that are not in the pipelines yet">${fresh.athletes[id]} new</span>` : '';
     const has = k => c.convos[k]?.log?.length ? ' <span class="convo-dot" title="Conversation started">●</span>' : '';
     $('convo-menu-body').innerHTML = `<button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
       + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
@@ -2857,13 +2850,13 @@
     st.intake.runs ||= {}; st.intake.done ||= {};
     if (!intakeSteps().includes(st.intake.step)) st.intake.step = 'team';
     renderIntakeLog();
-    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. I ask one thing: how many baselines will be needed. Then you press Send instructions and the athlete gets them as a message in their Atlas. When they have added files, press Connector to see their Atlas and Import to send everything into the pipelines. In the team conversation the same steps cover every athlete of the team at once, and athletes can add themselves with the team ID.');
+    if (fresh) say('bot', 'Hi coach. Make a team here (or pick one), then add its athletes. Each team and each athlete has its own conversation, listed on the left. I ask one thing: how many baselines will be needed. Then you press Send instructions and the athlete gets them as a message in their Atlas. What they add then goes into the pipelines by itself; What went in shows it. In the team conversation the same steps cover every athlete of the team at once, and athletes can add themselves with the team ID.');
     else if (st.intake.step !== 'team') say('bot', `Picking up where we left off: ${st.intake.step === 'athlete' ? 'the athlete' : st.intake.step === 'done' ? 'the summary' : st.intake.step}.`);
     await intakeGo(st.intake.step, true);
     watchIntake();
   }
   // Pipelines that hold data for an athlete (owner 2026-12-12 23:37Z: populated pipelines must show on the side):
-  // files already imported into the pipeline's shelves, plus files the athlete added that are not imported yet.
+  // files already imported into the pipeline's shelves, plus files the athlete added that are not in the pipelines yet.
   function pipesOf(athletes) {
     const out = {}, waiting = st.convoNewPipes || {};
     for (const a of athletes) {
@@ -2885,7 +2878,7 @@
   function renderRail() {
     const dir = st.convoDir || {teams: []}, c = convoStore(), cur = c.current;
     const fresh = st.convoNew || {};
-    const nw = id => fresh[id] ? ` <span class="convo-new" title="Files the athlete added that are not imported yet">${fresh[id]} new</span>` : '';
+    const nw = id => fresh[id] ? ` <span class="convo-new" title="Files the athlete added that are not in the pipelines yet">${fresh[id]} new</span>` : '';
     $('intake-rail').innerHTML = `<div class="eyebrow">CONVERSATIONS</div><button type="button" class="primary-button small-btn wide" data-convo="new">+ New team</button>`
       + (dir.teams.length ? dir.teams.map(t => `<div class="convo-team${cur === 'team:' + t.id || t.athletes.some(a => cur === 'ath:' + a.id) ? ' open' : ''}">
           <button type="button" class="convo-team-btn${cur === 'team:' + t.id ? ' current' : ''}" data-convo="team:${esc(t.id)}" data-team="${esc(t.id)}"><span><span aria-hidden="true">▱</span> ${esc(t.name)}</span><small>${t.athletes.length} athlete(s) <span class="convo-del" role="button" tabindex="0" data-del-team="${esc(t.id)}" data-name="${esc(t.name)}" data-athletes="${t.athletes.length}" title="Delete this team" aria-label="Delete team ${esc(t.name)}">🗑</span></small></button>
@@ -3030,18 +3023,24 @@
     const c = await ask({text: `Copy ${name}'s link?`, chips: [{label: 'Continue', value: false, primary: true}, {label: `Copy ${name}'s link`, value: true}]});
     if (c) { await navigator.clipboard?.writeText(out.link).catch(() => null); say('bot', 'Copied.'); }
   }
-  // ---- the athlete's folder (owner 2026-12-09): the coach sees what is in it and imports everything new in one step;
-  // every file goes to its pipeline, then the pipelines run. Typed-only parts (forms) stay for "Enter data myself".
+  // ---- the athlete's folder (owner 2026-12-09): the coach sees what is in it; every file goes to its
+  // pipeline by itself and new tests are analysed (owner 2026-12-27: no Import any more). Typed-only parts (forms) stay for "Enter data myself".
+  function filingText(f, name) {
+    if (f.held) return `Nothing of ${name} goes into the pipelines right now. ${f.held}`;
+    const wait = f.waiting.filter(x => x.person).length + f.out.filter(x => x.state === 'failed').length;
+    return `What ${name} adds goes into the pipelines by itself, and new tests are analysed. ${f.filed.length ? `${f.filed.length} item${f.filed.length === 1 ? '' : 's'} went in so far.` : 'Nothing went in yet.'}${wait ? ` ${wait} need${wait === 1 ? 's' : ''} you: open What went in.` : ''}`;
+  }
   async function folderStep() {
     const aid = st.intake.athlete_id, name = athleteName();
     for (;;) {
-      const [n, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
+      const [n, f, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/filings`).catch(() => ({on: false})), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
-      const how = await ask({text: n.total ? `${name} has added files to their Atlas (${n.total} not imported yet). Press Connector to see ${name}'s Atlas, then Import sends everything into the pipelines.`
-                                           : `When ${name} has added files to their Atlas, press Connector to see them, then Import sends everything into the pipelines.`,
-        chips: [{label: 'Connector', value: 'open', primary: true}, {label: `Message ${name}`, value: 'msg'},
+      const how = await ask({text: f.on ? filingText(f, name) : `Filing by itself is switched off on this server. ${n.total} item(s) of ${name} are not in the pipelines yet: open What went in to file them.`,
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'What went in', value: 'filed'}, {label: 'Match exercise videos', value: 'pairs'}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
+      if (how === 'filed') { fiTry(() => openFilings(aid)); continue; }
+      if (how === 'pairs') { prTry(() => openPairs(aid)); continue; }
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
       if (how === 'age') { await ageStep(aid, name); continue; }
@@ -3052,7 +3051,7 @@
         continue;
       }
       await checkLifts(aid, name);
-      if (await openAtlasView(aid, name) === 'import') { await importAll(aid); return 'done'; }
+      await openAtlasView(aid, name);
     }
   }
   // Owner 2026-12-10 and 2026-12-25: the athlete opens their Atlas with a face scan (their own consent) or a PIN, their choice.
@@ -3154,132 +3153,22 @@
     await api(`/v3/athletes/${aid}/privacy`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ai_off: v === 'off'})});
     say('bot', v === 'off' ? `Done. Nothing about ${name} is sent to the AI from now on. AI reports written before stay until you delete them.` : `AI is on for ${name} again.`);
   }
-  // The connector (owner 2026-12-09): the athlete's Atlas as the athlete sees it, read only, with one Import button.
+  // The connector (owner 2026-12-09): the athlete's Atlas as the athlete sees it, read only.
   async function openAtlasView(aid, name) {
     const n = await api(`/v3/connectors/athletes/${aid}/new`);
     return openAtlasDialog(`${name}'s Atlas`, `/api/v3/connectors/athletes/${aid}/atlas-view?t=${Date.now()}`,
-      n.total ? `${n.total} item(s) not imported yet${n.parts.length ? ` in ${[...new Set(n.parts.map(x => x.pipeline_id))].join(', ')}` : ''}.` : 'Nothing new to import yet.', n.total);
+      n.total ? `${n.total} item(s) not in the pipelines yet${n.parts.length ? `, in ${[...new Set(n.parts.map(x => x.pipeline_id))].join(', ')}` : ''}. They go in by themselves; What went in shows what needs you.` : 'Everything is in the pipelines.');
   }
-  function openAtlasDialog(title, url, countText, total) {
+  function openAtlasDialog(title, url, countText) {
     const dlg = $('atlas-view-dialog');
     $('av-title').textContent = title;
     $('av-frame').src = url;
     $('av-count').textContent = countText;
-    $('av-import').disabled = !total;
-    $('av-import').textContent = total ? `Import everything (${total})` : 'Import';
     return new Promise(resolve => {
-      let out = 'close';
-      $('av-import').onclick = () => { out = 'import'; dlg.close(); };
       $('av-close').onclick = () => dlg.close();
-      dlg.onclose = () => { $('av-frame').src = 'about:blank'; resolve(out); };
+      dlg.onclose = () => { $('av-frame').src = 'about:blank'; resolve(); };
       dlg.showModal();
     });
-  }
-  async function autoFileEntry(aid, p, m, role, f, date) {
-    const part = m.adapter.entry_form;
-    let d = date, protocol = ((m.adapter.settings || []).find(x => x.id === 'protocol') || {}).default || 'lab_report', label;
-    if (part === 'injury_eeg') { protocol = 'rest_eyes_closed'; label = `Resting EEG ${d || ''} (eyes closed)`; }
-    else if (part === 'morning_hr') { d = dateInName(f.name) || date; protocol = 'supine_waking'; label = `Morning recording ${d || ''}`; }
-    else label = `Lab report ${d || ''}`;
-    const shelf = await post('/v3/shelves', {athlete_id: aid, pipeline_id: p.id, module_id: m.id, role, protocol, label, measurement_date: d});
-    try { const fd = new FormData(); fd.append('uploads', f); await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd}); }
-    catch (e) { await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null); throw e; }
-    say('bot', `Saved ${f.name} (${role}).`);
-    return true;
-  }
-  // A later round from a connected app (owner 2026-12-10: runs arrive by themselves): the baselines are already on file,
-  // so the newest new session is the test. -> [event, sessions] whose baselines on file are >= 2, or null.
-  const slugJS = x => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
-  async function laterRound(aid, pid, mid, kind, all, setting) {
-    const dir = await api(`/v3/directory?pipeline_id=${pid}`).catch(() => null);
-    const onFile = (dir?.teams || []).flatMap(t => t.athletes).find(a => a.id === aid)?.shelves?.filter(s => s.module_id === mid && s.role === 'baseline') || [];
-    if (!all.length) return null;
-    if (kind === 'sleep') return onFile.filter(s => s.protocol === `night_${setting}`).length >= 2 ? ['', all, onFile.length] : null;
-    if (kind !== 'activity') return null;
-    const byEvent = {};
-    all.forEach(i => { if (i.suggested_event) (byEvent[i.suggested_event] ||= []).push(i); });
-    const fit = Object.entries(byEvent).map(([ev, xs]) => [ev, xs, onFile.filter(s => s.protocol === `${xs[0].summary?.sport}_${slugJS(ev)}`.slice(0, 40)).length])
-      .filter(x => x[2] >= 2).sort((x, y) => String(y[1][0].date).localeCompare(String(x[1][0].date)));
-    return fit[0] || null;
-  }
-  async function autoExport(aid, m, e, kind, nb, pid) {
-    const base = `/v3/connectors/athletes/${aid}/exports/${e.export_id}`;
-    const all = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
-    let items = all;
-    let event = null;
-    if (kind === 'activity') {
-      const byEvent = {};
-      items.forEach(i => { (byEvent[i.suggested_event || ''] ||= []).push(i); });
-      const best = Object.entries(byEvent).filter(([ev]) => ev).sort((x, y) => y[1].length - x[1].length)[0];
-      event = best ? best[0] : null; items = best ? best[1] : [];
-    }
-    const word = EXPORT_KINDS[kind];
-    const setting = kind === 'sleep' ? (m.adapter?.entry_options?.settings || ['home'])[0] : null;
-    if (items.length < 3) {
-      const later = pid ? await laterRound(aid, pid, m.id, kind, all, setting) : null;
-      if (later) {
-        const [ev, xs, had] = later;
-        const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [xs[0].id], event: ev || null, setting});
-        say('bot', `${m.name}: filed the new test (${xs[0].date}${ev ? `, ${ev}` : ''}) from ${e.source_name}; the ${had} baseline ${word} already on file are its comparison.`);
-        return t.created.length;
-      }
-      say('bot', `${e.source_name}: ${items.length} ${word}, not enough for 2 baselines and a test.`); return 0;
-    }
-    const k = Math.min(nb, items.length - 1);
-    const b = await post(`${base}/import`, {kind, role: 'baseline', item_ids: items.slice(1, k + 1).map(i => i.id), event, setting});
-    const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [items[0].id], event, setting});
-    say('bot', `${m.name}: filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${event ? ` (${event})` : ''}.`);
-    return b.created.length + t.created.length;
-  }
-  async function importAll(aid, quiet) {
-    const name = athleteName(), batch = new Date().toISOString().slice(0, 19);   // this Import = one "Coach test" folder (owner 2026-12-12)
-    if (!quiet) say('coach', 'Import everything');
-    const [n, plan] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/instructions`)]);
-    const nb = (pid, mid) => plan.instructions?.items.find(i => i.pipeline_id === pid && i.module_id === mid)?.baselines || 3;
-    const later = [], done = [];
-    let eeg = false;
-    for (const x of n.parts) {
-      const p = st.pipelines.find(q => q.id === x.pipeline_id), m = p?.modules.find(q => q.id === x.module_id);
-      if (!p || !m) continue;
-      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null}; st.intake.pid = p.id; renderRail();
-      const r = await api(`/v3/connectors/parts/${p.id}/${m.id}`).catch(() => null);
-      const inbox = await api(`/v3/connectors/athletes/${aid}/inbox?pipeline_id=${p.id}&module_id=${m.id}`);
-      const form = m.adapter?.entry_form, auto = p.id === 'P02' || !form || FILE_ONLY[form];
-      // baselines first (oldest first), then the test(s)
-      const trials = inbox.trials.filter(t => !t.imported_at).sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.date).localeCompare(String(b.date)));
-      let k = 0;
-      const typed = trials.filter(t => !isFormTrial(t));      // athlete form entries carry their typed values
-      if (typed.length && !auto) later.push(`${p.id} ${m.name} (${typed.length} file(s): the form needs values you type)`);
-      for (const t of auto ? trials : trials.filter(isFormTrial)) {
-        const role = t.role === 'testing' ? 'testing' : 'baseline';
-        try {
-          const files = await trialFiles(aid, t);
-          const ok = isFormTrial(t) ? await formEntry(aid, p, m, role, files)
-            : form && FILE_ONLY[form] ? await autoFileEntry(aid, p, m, role, files[0], t.date) : await chatImport(p, m, role, files, t.date);
-          if (ok) { k++; await post(`/v3/connectors/athletes/${aid}/inbox/${t.files[0].id}/imported`, {role, batch}); if (p.id === 'P02') eeg = true; }
-        } catch (e) { say('bot', `${trialName(t)}: not imported. ${e.message}`); }
-      }
-      const kind = r?.export_kind;
-      // one app export per part per round: it brings its own test (the others stay in the folder for the next round)
-      for (const e of EXPORT_KINDS[kind] ? inbox.exports.filter(e => e.unfiled?.[kind]).slice(0, 1) : []) {
-        if (kind === 'weight') { later.push(`${p.id} ${m.name} (weigh-ins from ${e.source_name}: you add the foods)`); continue; }
-        k += await autoExport(aid, m, e, kind, nb(p.id, m.id), p.id);
-      }
-      if (k) { st.intake.done[p.id] = 'added'; done.push(`${p.id} ${m.name}: ${k}`); }
-    }
-    st.intake.pid = null; saveIntake(); renderRail();
-    // what is still in the folder now (older nights of an export, a second export, weigh-ins) is not asked again
-    // at the summary; "New from the athlete" still offers it
-    const left = await api(`/v3/connectors/athletes/${aid}/new`).catch(() => null);
-    if (left?.total) newSeen[aid] = newSig(left);
-    say('bot', `Imported from ${name}'s Atlas:\n${done.map(x => `• ${x}`).join('\n') || '• nothing'}${later.length ? `\nLeft in the athlete's Atlas for you (they need typed values; use "Enter data myself"):\n${later.map(x => `• ${x}`).join('\n')}` : ''}\nNow analysing everything.`);
-    if (eeg) await continueEEG();
-    for (const p of st.pipelines.filter(x => !x.hidden && x.id !== 'P02')) {
-      if (!intakeParts(p).length) continue;
-      st.pipeline = p; st.module = {id: '__intake', name: 'Guided intake', adapter: null};
-      await runParts(p, intakeParts(p));
-    }
-    await autoAI(aid, name);
   }
   // Owner 2026-12-09: the reports go to AI Analysis by themselves. The server waits until every run of the athlete has
   // finished, then makes the AI report (the same one as the Generate button); this chat only says when it is ready.
@@ -3309,8 +3198,8 @@
         : `The AI report for ${name} did not finish. ${a.error || ''} You can press Make the AI report again on the athlete's summary.`.trim());
     }), 10000);
   }
-  // Owner 2026-12-09: no Analyze step. Import from the athlete's Atlas runs every pipeline and then the AI report by itself.
-  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="new" title="The athlete\'s Atlas: see what they added and import it; the analysis runs by itself">Connector</button>' : '';
+  // Owner 2026-12-09: no Analyze step. New tests are analysed by themselves; the AI report is written when the Advanced Analysis Buddy opens.
+  const analyzeBtn = () => st.intake?.athlete_id ? '<button type="button" class="primary-button" data-intake="new" title="The athlete\'s Atlas: see what they added. It goes into the pipelines by itself">Connector</button>' : '';
   async function analyzeAll() {
     cancelAsk();
     st.intakeTok = (st.intakeTok || 0) + 1;
@@ -3341,7 +3230,7 @@
   }
   // The team's conversation (owner 2026-12-09): add the athletes, then the same one question as for an athlete (how many
   // baselines), Send instructions to every athlete of the team, and Connector: every athlete's Atlas in one view
-  // (Team > athlete > data per pipeline), with one Import that files everything exactly as an athlete's Import does.
+  // (Team > athlete > data per pipeline), read only.
   const sendPlan = (aid, items) => post(`/v3/connectors/athletes/${aid}/instructions`, {items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
   async function addAthletes(team, text) {
     const names = text.split(',').map(x => x.trim().slice(0, 80)).filter(Boolean);
@@ -3563,7 +3452,7 @@ Thanks,
         if (typeof v !== 'string') { say('bot', `Opening ${v.name}'s conversation.`); return openAthleteConvo(team, v); }
         await addAthletes(team, v); continue;
       }
-      const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. ${n ? '' : 'Email the invite (the link and the team ID) to your athletes so they can join. '}When they have added files, press Connector to see the whole team's Atlas: Import sends everything into the pipelines, the reports are made and then the AI report.`,
+      const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. ${n ? '' : 'Email the invite (the link and the team ID) to your athletes so they can join. '}What they add goes into the pipelines by itself. Connector shows the whole team's Atlas. What needs you is in each athlete's conversation, under What went in.`,
         input: 'text', placeholder: 'Athlete name(s) to add',
         chips: [{label: 'Connector', value: 'connector', primary: !!n}, {label: n ? 'Email athletes' : 'Email the invite to your athletes', value: 'email', primary: !n}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
       if (v === 'city') { await cityStep(team); continue; }
@@ -3585,28 +3474,6 @@ Thanks,
     switchConvo(`ath:${a.id}`, freshConvo({id: team.id, name: team.name}, a));
     throw new Cancelled();
   }
-  // Run fn as if this were the athlete's conversation (the import code reads st.intake.athlete_id), while the lines stay
-  // in the team's conversation. The athlete's runs and parts go to the athlete's own conversation afterwards.
-  async function asAthlete(team, a, fn) {
-    const me = st.intake, key = 'ath:' + a.id, mine = convoStore().convos[key] || {};
-    const keep = {athlete_id: me.athlete_id, athlete_name: me.athlete_name, runs: me.runs, done: me.done, pid: me.pid};
-    Object.assign(me, {athlete_id: a.id, athlete_name: a.name, runs: mine.runs || {}, done: mine.done || {}});
-    st.noSave = true;
-    try { return await fn(); }
-    finally {
-      st.noSave = false;
-      const c = convoStore(), ath = c.convos[key] || freshConvo(team, a);
-      Object.assign(ath, {runs: me.runs, done: me.done});
-      if (['plan', 'folder'].includes(ath.step)) ath.step = 'done';
-      (ath.log ||= []).push({who: 'bot', text: `Imported from the team conversation (${team.name}) on ${new Date().toISOString().slice(0, 10)}. The reports are being made.`, at: Date.now()});
-      c.convos[key] = ath;
-      // the team conversation keeps watching the runs it started and says when each report is ready
-      for (const [p, rs] of Object.entries(me.runs)) { const live = rs.filter(r => INTAKE_ACTIVE.includes(r.status) && !(keep.runs[p] || []).some(k => k.id === r.id)); if (live.length) (keep.runs[p] ||= []).push(...live); }
-      Object.assign(me, keep);
-      const {pid, ...t} = me; c.convos['team:' + team.id] = t;
-      writeStore(c);
-    }
-  }
   // Lifts typed in the description of a weight training activity (owner 2026-12-23): the athlete checks them on their page;
   // what they have not checked yet is offered here. Nothing reaches P04 before one of them says the reading is right.
   async function checkLifts(aid, name) {
@@ -3623,7 +3490,7 @@ Thanks,
       if (v === 'later') continue;
       try {
         const r = await post(`/v3/connectors/athletes/${aid}/lifts`, {provider: w.provider, item_id: w.item_id, digest: w.digest, use: v !== 'no', unit: ['kg', 'lb'].includes(v) ? v : null});
-        say('bot', v === 'no' ? 'Left out.' : `${r.filed.length ? `Ready to import: ${r.filed.join(', ')}.` : 'Nothing was added.'}${r.skipped.length ? ` Already there for that date: ${r.skipped.join(', ')}.` : ''}`);
+        say('bot', v === 'no' ? 'Left out.' : `${r.filed.length ? `Checked: ${r.filed.join(', ')}. It goes into P04 by itself in about two minutes.` : 'Nothing was added.'}${r.skipped.length ? ` Already there for that date: ${r.skipped.join(', ')}.` : ''}`);
       } catch (e) { say('bot', e.message); }
     }
   }
@@ -3631,18 +3498,8 @@ Thanks,
     for (const a of team.athletes) await checkLifts(a.id, a.name);
     const counts = await Promise.all(team.athletes.map(a => api(`/v3/connectors/athletes/${a.id}/new`).then(n => ({a, n})).catch(() => ({a, n: {total: 0, parts: []}}))));
     const withNew = counts.filter(x => x.n.total), total = withNew.reduce((k, x) => k + x.n.total, 0);
-    const r = await openAtlasDialog(`Team ${team.name}: the athletes' Atlas`, `/api/v3/connectors/teams/${team.id}/atlas-view?t=${Date.now()}`,
-      total ? `${total} item(s) not imported yet, from ${withNew.map(x => `${x.a.name} (${x.n.total})`).join(', ')}.` : 'Nothing new to import yet from any athlete of the team.', total);
-    if (r !== 'import') return;
-    say('coach', `Import everything (${total})`);
-    for (const {a} of withNew) {
-      say('bot', `${a.name}:`);
-      try { await asAthlete(team, a, () => importAll(a.id, true)); }
-      catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${a.name}: the import stopped. ${e.message}`); }
-    }
-    st.convoDirAt = 0; renderRail();
-    watchIntake();
-    say('bot', `Done for ${withNew.length} athlete(s). Each athlete's reports appear in Reports and in their own conversation.`);
+    await openAtlasDialog(`Team ${team.name}: the athletes' Atlas`, `/api/v3/connectors/teams/${team.id}/atlas-view?t=${Date.now()}`,
+      total ? `${total} item(s) not in the pipelines yet, from ${withNew.map(x => `${x.a.name} (${x.n.total})`).join(', ')}. They go in by themselves; What went in, in the athlete's conversation, shows what needs you.` : 'Everything is in the pipelines, for every athlete of the team.');
   }
   // Typed answer for the bottom box
   $('intake-form').addEventListener('submit', e => {
@@ -3677,8 +3534,8 @@ Thanks,
   }
   // "From an app or file" in the chat (owner 2026-12-08): the same window as on the pipeline page, then back to the chat.
   const shelfCount = (mid) => (st.directory.teams.flatMap(t => t.athletes).find(x => x.id === st.intake.athlete_id)?.shelves || []).filter(s => s.module_id === mid).length;
-  // The athlete's folder is the main way data comes in (owner 2026-12-09): for every part the athlete sends, "Import
-  // athlete data" is offered first, also while the shelf is still empty, and says plainly what is (not) there.
+  // The athlete's folder is the main way data comes in (owner 2026-12-09): for every part the athlete sends,
+  // "What the athlete sent" is offered first, also while the shelf is still empty, and says plainly what is (not) there.
   async function folderLink(aid) {
     const d = await api(`/v3/connectors/droplinks/${aid}`).catch(() => null);
     if (d?.link) return d;
@@ -3694,13 +3551,13 @@ Thanks,
       const waiting = inbox ? inbox.trials.filter(x => !x.imported_at).length + (EXPORT_KINDS[r.export_kind] ? inbox.exports.filter(x => x.unfiled?.[r.export_kind]).length : 0) : 0;
       const done = inbox ? inbox.trials.filter(x => x.imported_at).length : 0;
       if (!athletePart && !names) return 'here';
-      const sent = !athletePart ? '' : waiting ? `${athleteName()} put ${waiting} trial(s) or export(s) on the ${p.id} ${m.name} shelf of their folder that are not imported yet. `
-        : `${athleteName()}'s ${p.id} ${m.name} shelf has nothing new${done ? ` (${done} trial(s) already imported)` : ''}. `;
-      how = await ask({text: `${sent}${m.name}: ${athletePart ? 'import from the athlete\'s folder, ' : ''}add it here in the chat${names ? `, or bring it from an app or a file (${names})` : ''}?`,
-        chips: [...(athletePart ? [{label: waiting ? `Import athlete data (${waiting})` : 'Import athlete data (nothing yet)', value: 'athlete', primary: true}] : []),
+      const sent = !athletePart ? '' : waiting ? `${athleteName()} put ${waiting} trial(s) or export(s) on the ${p.id} ${m.name} shelf of their folder that are not in the pipeline yet. `
+        : `${athleteName()}'s ${p.id} ${m.name} shelf has nothing new${done ? ` (${done} trial(s) are in the pipeline)` : ''}. `;
+      how = await ask({text: `${sent}${m.name}: ${athletePart ? 'see what the athlete sent, ' : ''}add it here in the chat${names ? `, or bring it from an app or a file (${names})` : ''}?`,
+        chips: [...(athletePart ? [{label: waiting || done ? `What the athlete sent (${waiting + done})` : 'What the athlete sent (nothing yet)', value: 'athlete', primary: true}] : []),
                 {label: 'Here in the chat', value: 'here', primary: !athletePart}, ...(names ? [{label: 'From an app or file', value: 'apps'}] : []), {label: `Skip ${m.name}`, value: 'skip'}]});
       if (how !== 'athlete') break;
-      if (waiting) return fromAthlete(p, m, inbox, r.export_kind);
+      if (waiting || done) { fiTry(() => openFilings(st.intake.athlete_id)); continue; }
       const d = await folderLink(st.intake.athlete_id).catch(() => null);
       const used = d?.last_used_at ? `The folder link last received a file on ${d.last_used_at.slice(0, 10)}, but nothing for this shelf.` : 'No file has come in through the folder link yet.';
       const next = await ask({text: `${athleteName()} has not added anything to the ${p.id} ${m.name} shelf yet. ${used}\nThe athlete opens their folder link, opens the ${p.id} shelf, taps + on ${m.name} and adds each trial with its date (baseline or test). Then press Check again.`,
@@ -3725,202 +3582,13 @@ Thanks,
     return more ? 'here' : 'done';
   }
   // ---- over the season (owner 2026-12-08): the athlete keeps sending trials; the chat offers only what is new
-  // since the coach's last import. The server keeps "imported" per trial, so this holds in any browser.
-  // athlete id -> what the coach already saw (said "Not now" to, or left after "Import everything"); kept with the conversation
+  // since the coach last looked. The server keeps per trial whether it is in the pipelines, so this holds in any browser.
+  // athlete id -> what the coach already saw (said "Not now" to); kept with the conversation
   const newSeen = new Proxy({}, {get: (_, k) => (st.intake.seenNew || {})[k], set: (_, k, v) => { (st.intake.seenNew ||= {})[k] = v; saveIntake(); return true; }});
   const newSig = n => JSON.stringify(n.parts.map(x => [x.pipeline_id, x.module_id, x.baseline, x.testing, x.exports.length]));
-  // "New from the athlete": the connector step again (owner 2026-12-09: imports go through the athlete's Atlas)
+  // "New from the athlete": the connector step again (owner 2026-12-09: through the athlete's Atlas)
   function newFromAthlete() { say('coach', 'Connector'); cancelAsk(); safe(() => intakeGo('folder', true)); }
-  // ---- "Import athlete data": what the athlete put on this part's shelf of their folder, filed through the chat
   const EXPORT_KINDS = {sleep: 'nights', activity: 'sessions', weight: 'weigh-ins'};
-  let presetVals = null;           // field id -> value from the athlete's weigh-in, offered as "Use ..." by the next form
-  let presetFile = null;           // a file from the athlete's folder, used by the next file question of a form
-  // The athlete's folder as the coach sees it from the chat: every pipeline shelf, only the one being filled usable.
-  async function openAthleteFolder(aid, name, pid, mid, exportKind) {
-    const [folder, inbox] = await Promise.all([api('/v3/connectors/folder'), api(`/v3/connectors/athletes/${aid}/inbox`)]);
-    const dlg = $('athlete-folder-dialog'), body = $('af-body');
-    $('af-context').textContent = `THE ATHLETE'S FOLDER · NOW FILLING ${pid}`;
-    $('af-title').textContent = name;
-    $('af-status').textContent = '';
-    const mine = (p2, m2) => inbox.trials.filter(t => t.pipeline_id === p2 && t.module_id === m2);
-    const expFits = inbox.exports.map(e => ({...e, n: exportKind ? (e.counts[exportKind] || 0) : 0})).filter(e => e.n);
-    const firstExp = expFits.find(e => e.unfiled?.[exportKind])?.export_id;     // one export per round (it brings its own test)
-    const partHTML = (sh, x) => {
-      const cur = sh.id === pid && x.module_id === mid, ts = mine(sh.id, x.module_id);
-      const head = `<div class="af-shelf-head"><span>${esc(x.name)}</span><span class="helper">${ts.length} trial(s)${x.mode === 'typed' ? ' · typed by the coach' : x.mode === 'checkin' ? ' · wellness check-in on the athlete\'s page' : ''}</span></div>`;
-      if (!cur) return `<div class="af-part other">${head}</div>`;
-      const fresh = ts.filter(t => !t.imported_at), old = ts.filter(t => t.imported_at);
-      const rows = (fresh.length ? `<p class="af-new-head">New since your last import: ${fresh.length}</p>` : old.length ? '<p class="helper">Nothing new: every trial here is already imported.</p>' : '') + fresh.map(t => `<label class="af-trial"><input type="checkbox" data-af-trial="${esc(t.trial_id)}" checked>
-          <span><strong class="af-role-${esc(t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))}${t.imported_at ? ` · already imported as ${esc(t.imported_role)}` : ''}</span></span>
-          <select data-af-role="${esc(t.trial_id)}" aria-label="File as"><option value="baseline" ${t.role !== 'testing' ? 'selected' : ''}>Baseline</option><option value="testing" ${t.role === 'testing' ? 'selected' : ''}>The test</option></select></label>`).join('')
-        + (old.length ? `<details class="af-old"><summary>Imported earlier: ${old.length} (not imported again)</summary>${old.map(t => `<div class="af-trial done"><span><strong class="af-role-${esc(t.imported_role || t.role || 'baseline')}">${esc(trialName(t))}</strong><br><span class="helper">${esc(t.files.map(f => f.filename).join(', '))} · imported ${esc((t.imported_at || '').slice(0, 10))} as ${esc(t.imported_role)}</span></span></div>`).join('')}</details>` : '');
-      const exps = expFits.map(e => `<label class="af-trial"><input type="checkbox" data-af-export="${esc(e.export_id)}" ${e.export_id === firstExp ? 'checked' : ''}>
-          <span><strong>${esc(e.source_name)}</strong><br><span class="helper">${e.n} ${esc(EXPORT_KINDS[exportKind] || 'items')}, ${esc(e.from || '')} to ${esc(e.to || '')}${e.n - (e.unfiled?.[exportKind] || 0) ? ` · ${e.n - (e.unfiled?.[exportKind] || 0)} already used` : ''}${e.ai_allowed ? '' : ' · no AI'}</span></span><span class="helper">the chat picks</span></label>`).join('');
-      return `<div class="af-part">${head}${rows || exps ? rows + exps : '<p class="helper">The athlete has not added anything here yet.</p>'}</div>`;
-    };
-    body.innerHTML = `<div class="af-head"><span class="af-icon" aria-hidden="true">📁</span><div><strong>${esc(name)}</strong><span class="af-badge">Athlete</span>
-        <p class="helper">What the athlete added, shelf by shelf. Only the ${esc(pid)} shelf can be used now; tick what to import and choose baseline or the test.</p></div></div>`
-      + folder.shelves.map(sh => `<section class="af-shelf ${sh.id === pid ? 'current' : 'locked'}" ${sh.id === pid ? '' : 'aria-disabled="true" inert'}>
-          <div class="af-shelf-head"><span><span class="af-pid">${esc(sh.id)}</span>${esc(sh.name)}</span>${sh.id === pid ? '<span class="status ready">now filling</span>' : ''}</div>
-          ${sh.parts.map(x => partHTML(sh, x)).join('')}</section>`).join('')
-      + `<div class="actions"><button type="button" class="primary-button" id="af-go">Import the ticked ones into the chat</button><button type="button" class="secondary-button" id="af-cancel">Cancel</button></div>`;
-    body.querySelector('.af-shelf.current')?.scrollIntoView?.({block: 'nearest'});
-    return new Promise(resolve => {
-      let out = null;
-      dlg.onclose = () => resolve(out);
-      $('af-close').onclick = () => dlg.close();
-      $('af-cancel').onclick = () => dlg.close();
-      $('af-go').onclick = () => {
-        const trials = [...body.querySelectorAll('[data-af-trial]:checked')].map(c => ({t: inbox.trials.find(t => t.trial_id === c.dataset.afTrial), role: body.querySelector(`[data-af-role="${c.dataset.afTrial}"]`).value}));
-        const exportsSel = [...body.querySelectorAll('[data-af-export]:checked')].map(c => expFits.find(e => e.export_id === c.dataset.afExport));
-        const tests = trials.filter(x => x.role === 'testing').length;
-        if (tests > 1) { $('af-status').textContent = 'One test per round: choose the test for one trial only, then import the next one in the next round.'; $('af-status').className = 'import-status error'; return; }
-        // each app export gives its own newest night / session / weigh-in as a test, so one export per round too
-        if (tests + exportsSel.length > 1) { $('af-status').textContent = 'One test per round: an app export brings its own test, so tick one export (and no test trial) now; the others stay in the folder for the next round.'; $('af-status').className = 'import-status error'; return; }
-        const had = (st.directory?.teams || []).flatMap(t => t.athletes).find(x => x.id === aid)?.shelves?.filter(s2 => s2.module_id === mid && s2.role === 'baseline').length || 0;
-        if (tests && pid !== 'P02' && had + trials.filter(x => x.role === 'baseline').length < 2) { $('af-status').textContent = `A test needs at least 2 baselines: ${had} on file, ${trials.filter(x => x.role === 'baseline').length} ticked.`; $('af-status').className = 'import-status error'; return; }
-        out = {trials, exports: exportsSel}; dlg.close();
-      };
-      dlg.showModal();
-    });
-  }
-  async function fromAthlete(p, m, inbox, exportKind) {
-    let n = 0;
-    const pick = await openAthleteFolder(st.intake.athlete_id, athleteName(), p.id, m.id, EXPORT_KINDS[exportKind] ? exportKind : null);
-    if (!pick || !(pick.trials.length || pick.exports.length)) { say('bot', `${m.name}: nothing was imported from the athlete's folder.`); return 'here'; }
-    if (pick.trials.length) say('coach', `Import from ${athleteName()}'s folder: ${pick.trials.map(x => `${trialName(x.t)} as ${x.role === 'testing' ? 'the test' : 'a baseline'}`).join('; ')}`);
-    const plan = [...pick.trials].sort((a, b) => (a.role === 'testing') - (b.role === 'testing') || String(a.t.date).localeCompare(String(b.t.date)));
-    for (const {t, role} of plan) {
-      try {
-        const now = (await api(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox?pipeline_id=${p.id}&module_id=${m.id}`)).trials.find(x => x.trial_id === t.trial_id);
-        if (!now || now.imported_at) { say('bot', `${trialName(t)}: already imported${now?.imported_at ? ` on ${now.imported_at.slice(0, 10)}` : ''}, skipped.`); continue; }
-        const files = await trialFiles(st.intake.athlete_id, t);
-        const ok = await chatImport(p, m, role, files, t.date);
-        if (ok) { n++; await post(`/v3/connectors/athletes/${st.intake.athlete_id}/inbox/${t.files[0].id}/imported`, {role}); }
-      } catch (e) { if (e instanceof Cancelled) throw e; say('bot', `${trialName(t)}: not imported. ${e.message}`); }
-    }
-    for (const e of pick.exports) n += await chatExport(p, m, e, exportKind);
-    if (n) { st.intake.done[p.id] = 'added'; say('bot', `${m.name}: ${n} session(s) imported from ${athleteName()}'s folder.`); }
-    else say('bot', `${m.name}: nothing was imported from the athlete's folder.`);
-    return 'done';
-  }
-  let presetDate = null;
-  // The athlete's form (owner 2026-12-11) sends a typed part as the entry JSON this app's own form writes (+ its video):
-  // it is filed exactly as a typed session, with the protocol and label the form worked out.
-  const FORM_ENTRY = /_entry_\d{8}\.json$/i;
-  const isFormTrial = t => t.files.some(f => FORM_ENTRY.test(f.filename));
-  async function formEntry(aid, p, m, role, files) {
-    const ej = files.find(f => FORM_ENTRY.test(f.name)), doc = JSON.parse(await ej.text()), meta = doc.atlas_form || {};
-    delete doc.atlas_form;
-    let shelf = null;
-    try {
-      shelf = await post('/v3/shelves', {athlete_id: aid, pipeline_id: p.id, module_id: m.id, role, protocol: (meta.protocol || 'form').slice(0, 40),
-        label: (meta.label || ej.name).slice(0, 120), measurement_date: doc.date || null});
-      const fd = new FormData();
-      fd.append('uploads', new File([JSON.stringify(doc, null, 1)], ej.name, {type: 'application/json'}));
-      files.filter(f => f !== ej).forEach(f => fd.append('uploads', f));
-      await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
-      return true;
-    } catch (e) {
-      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
-      throw e;
-    }
-  }
-  async function chatImport(p, m, role, files, date = null) {
-    const f = files[0], names = files.map(x => x.name).join(', ');
-    if (files.some(x => FORM_ENTRY.test(x.name))) {
-      say('bot', `Importing ${m.name} from the athlete's form${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
-      return formEntry(st.intake.athlete_id, p, m, role, files);
-    }
-    say('bot', `Importing ${names}${date ? ` (${date})` : ''} as ${role === 'testing' ? 'the testing session' : 'a baseline'}.`);
-    if (p.id === 'P02') {
-      const fd = new FormData(); fd.append('classification', role); files.forEach(x => fd.append('uploads', x));
-      const r = await api(`/v2/athletes/${st.intake.athlete_id}/recordings`, {method: 'POST', body: fd});
-      say('bot', `Saved ${r.source_name} in the P02 EEG library.`); return true;
-    }
-    if (m.adapter?.entry_form) {
-      presetFile = f; presetDate = date; st.trialDate = date;
-      try { return (await session(p, m, role, role === 'testing' ? 'Testing session' : 'Baseline')) > 0; }
-      finally { presetFile = null; presetDate = null; st.trialDate = null; }
-    }
-    let shelf = null;
-    try {
-      shelf = await post('/v3/shelves', {athlete_id: st.intake.athlete_id, pipeline_id: p.id, module_id: m.id, role, protocol: protocolFor(m.id),
-        label: f.name.replace(/\.[^.]+$/, '').slice(0, 100) + (files.length > 1 ? ` (+${files.length - 1})` : ''), measurement_date: date || dateInName(f.name)});
-      const fd = new FormData(); files.forEach(x => fd.append('uploads', x));
-      const r = await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
-      say('bot', `Saved ${names} (${r.shelf.status}${r.shelf.missing.length ? `; still needs ${r.shelf.missing.join('; ')}` : ''}).`);
-      await loadDirectory();
-      return true;
-    } catch (e) {
-      if (shelf) await api('/v3/shelves/' + shelf.id, {method: 'DELETE'}).catch(() => null);
-      throw e;
-    }
-  }
-  async function chatExport(p, m, e, kind) {
-    if (kind === 'weight') return chatWeighins(p, m, e);
-    const base = `/v3/connectors/athletes/${st.intake.athlete_id}/exports/${e.export_id}`;
-    let items = (await api(`${base}/items?kind=${kind}&days=3650`)).items.filter(i => !i.imported);
-    const word = EXPORT_KINDS[kind];
-    let event = null;
-    if (kind === 'activity') {
-      // the event with enough sessions, not just the newest session's event (a single 2000 m row last must not hide 7 runs)
-      const byEvent = {};
-      items.forEach(i => { (byEvent[i.suggested_event || ''] ||= []).push(i); });
-      const ok = Object.entries(byEvent).filter(([ev, xs]) => ev && xs.length >= 3).sort((x, y) => y[1].length - x[1].length);
-      if (ok.length > 1) event = await ask({text: `${e.source_name} has sessions of several events. Which event is this round?`,
-        chips: ok.map(([ev, xs], k) => ({label: `${ev} (${xs.length})`, value: ev, primary: !k})).concat({label: 'Leave it', value: null})});
-      else event = ok.length ? ok[0][0] : (items[0]?.suggested_event || null);
-      if (ok.length > 1 && !event) return 0;
-      items = items.filter(i => i.suggested_event === event);
-    }
-    if (items.length < 3) {
-      const set0 = kind === 'sleep' ? (m.adapter?.entry_options?.settings || ['home'])[0] : null;
-      const later = await laterRound(st.intake.athlete_id, p.id, m.id, kind, items, set0);
-      if (later && await ask({text: `${e.source_name} has ${items.length} new ${word}${event ? ` of "${event}"` : ''}. ${later[2]} baseline ${word} are already on file. File the newest (${later[1][0].date}) as this round's test?`,
-        chips: [{label: 'Yes, file the test', value: true, primary: true}, {label: 'Leave it', value: null}]})) {
-        const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [later[1][0].id], event: later[0] || null, setting: set0});
-        say('bot', `Filed the test (${later[1][0].date}) from ${e.source_name}.`);
-        await loadDirectory();
-        return t.created.length;
-      }
-      say('bot', `${e.source_name}: ${items.length} ${word}${event ? ` of ${event}` : ''}, not enough for 2 baselines and a test.`); return 0;
-    }
-    const most = Math.min(items.length - 1, 30);
-    const k = await ask({text: `${e.source_name} (${e.from} to ${e.to}) has ${items.length} ${word}${event ? ` of "${event}"` : ''}. The newest (${items[0].date}) becomes the test. How many ${word} before it are the baselines?`,
-      chips: [...new Set([2, 3, 5, 7, most])].filter(x => x >= 2 && x <= most).map(x => ({label: String(x), value: x, primary: x === Math.min(7, most)})).concat({label: 'Leave it', value: null})});
-    if (!k) return 0;
-    const setting = kind === 'sleep' ? await ask({text: 'Where did the athlete sleep on these nights?', chips: (m.adapter?.entry_options?.settings || ['home']).map((x, i) => ({label: x, value: x, primary: !i}))}) : null;
-    const b = await post(`${base}/import`, {kind, role: 'baseline', item_ids: items.slice(1, k + 1).map(i => i.id), event, setting});
-    const t = await post(`${base}/import`, {kind, role: 'testing', item_ids: [items[0].id], event, setting});
-    say('bot', `Filed ${b.created.length} baseline ${word} and the test (${items[0].date}) from ${e.source_name}${e.ai_allowed ? '' : '. Oura data stays out of the AI analysis'}.`);
-    await loadDirectory();
-    return b.created.length + t.created.length;
-  }
-  // Weigh-ins from the athlete's watch / scale export (P07): each one fills a P07 day's date, weight and body fat;
-  // the coach confirms them and adds the foods. Saved days are recorded so they are not offered again.
-  async function chatWeighins(p, m, e) {
-    const base = `/v3/connectors/athletes/${st.intake.athlete_id}/exports/${e.export_id}`;
-    const items = (await api(`${base}/items?kind=weight&days=3650`)).items.filter(i => !i.imported);
-    if (items.length < 3) { say('bot', `${e.source_name}: ${items.length} weigh-in(s) not used yet, not enough for 2 baselines and a test.`); return 0; }
-    const most = Math.min(items.length - 1, 30);
-    const k = await ask({text: `${e.source_name} (${e.from} to ${e.to}) has ${items.length} weigh-ins not used yet. The newest (${items[0].date}) becomes the test day. How many weigh-ins before it are the baseline days? For each day I fill in the weight and you add the foods eaten.`,
-      chips: [...new Set([2, 3, 5, 7, most])].filter(x => x >= 2 && x <= most).map(x => ({label: String(x), value: x, primary: x === Math.min(3, most)})).concat({label: 'Leave it', value: null})});
-    if (!k) return 0;
-    const plan = [...items.slice(1, k + 1).reverse().map((i, n) => ({i, role: 'baseline', label: `Baseline ${n + 1} of ${k}`})), {i: items[0], role: 'testing', label: 'Testing session'}];
-    let n = 0;
-    for (const {i, role, label} of plan) {
-      const sm = i.summary || {};
-      say('bot', `Weigh-in ${i.date}: ${i.title} from ${e.source_name}.`);
-      presetVals = {'ent-date': i.date, 'ent-bm': sm.body_mass_kg, 'ent-bf': sm.body_fat_pct, 'ent-bfm': sm.body_fat_pct != null ? (sm.body_fat_method || 'bia_scale') : null};
-      st.lastSavedShelf = null;
-      let ok = 0;
-      try { ok = await session(p, m, role, label); } finally { presetVals = null; }
-      if (ok && st.lastSavedShelf) { await post(`${base}/used`, {item_id: i.id, shelf_id: st.lastSavedShelf, role}); n++; }
-    }
-    await loadDirectory();
-    return n;
-  }
   async function runPart(p, m) {
     if (m.adapter?.entry_form !== 'checkin') { const via = await viaApps(p, m); if (via !== 'here') return; }
     const ef = m.adapter?.entry_form, noun = NOUN[ef] || NOUN[m.id] || 'baseline sessions';
@@ -4052,7 +3720,6 @@ Thanks,
       const el = [...body.querySelectorAll('input, select')].find(x => !seen.has(x) && usableField(x));
       if (!el) break;
       const moreBox = el.closest('.atlas-entry-more');
-      if (moreBox && !moreAsked && presetFile && moreBox.querySelector('input[type=file]')) moreAsked = true;   // the athlete's file goes there
       if (moreBox && !moreAsked) {
         moreAsked = true;
         const yes = await ask({text: 'Do you want to add the optional details too?', chips: [{label: 'Yes', value: true}, {label: 'No, save it', value: false, primary: true}]});
@@ -4085,26 +3752,17 @@ Thanks,
     const skip = optional ? [{label: 'Skip', value: null}] : [];
     const text = `${lab}${optional && !/optional/i.test(lab) ? ' (optional)' : ''}?${help ? `\n${help}` : ''}`;
     if (el.tagName === 'SELECT') {
-      if (presetVals && presetVals[el.id] != null && [...el.options].some(o => o.value === presetVals[el.id])) setVal(el, presetVals[el.id]);
       const opts = [...el.options].filter(o => o.value !== '');
       const v = await askF({text, chips: opts.map(o => ({label: o.textContent.trim(), value: o.value, primary: o.selected && el.value !== ''})).concat(el.querySelector('option[value=""]') ? skip : [])});
       if (v !== null) setVal(el, v);
       return;
     }
     if (el.type === 'file') {
-      if (presetFile) {
-        const f = presetFile; presetFile = null;
-        say('bot', `${lab}: using ${f.name} from the athlete's folder.`);
-        const dt = new DataTransfer(); dt.items.add(f); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true}));
-        return;
-      }
       const v = await askF({text, upload: {accept: el.accept, multiple: false, label: 'Add the file'}, chips: skip});
       if (v) { const dt = new DataTransfer(); dt.items.add(v[0]); el.files = dt.files; el.dispatchEvent(new Event('change', {bubbles: true})); }
       return;
     }
     if (el.closest('[data-place]')) return askPlace(el, text, optional, askF);
-    if (presetDate && el.type === 'date') { setVal(el, presetDate); presetDate = null; }
-    if (presetVals && presetVals[el.id] != null && el.tagName !== 'SELECT') setVal(el, String(presetVals[el.id]));
     const def = el.value ? [{label: el.type === 'date' && el.value === today() ? `Today (${el.value})` : `Use ${el.value}`, value: el.value, primary: true}] : [];
     const v = await askF({text, input: ['number', 'date', 'time', 'datetime-local', 'email'].includes(el.type) ? el.type : 'text', min: el.min === '' ? undefined : +el.min, max: el.max === '' ? undefined : +el.max,
       placeholder: el.placeholder || lab, chips: def.concat(skip)});
@@ -4246,7 +3904,7 @@ Thanks,
     const busy = runs.filter(r => INTAKE_ACTIVE.includes(r.status)).length;
     if (announce) say('bot', `That was every pipeline for ${athleteName()}. ${runs.length ? `${runs.length} analysis run(s) started${busy ? `, ${busy} still running` : ''}.` : 'Nothing was analysed.'} Every result is in Reports and on each pipeline page. When the runs finish, the AI report across all pipelines is made automatically.`);
     $('intake-panel').innerHTML = `<table class="atlas-input-table"><thead><tr><th>Pipeline</th><th>Part</th><th>Status</th></tr></thead><tbody>${runs.map(r => `<tr><td>${esc(r.pid)}</td><td>${esc(r.module)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">No runs.</td></tr>'}</tbody></table>
-      <div class="actions"><button type="button" class="secondary-button" data-intake-ai="1" title="The AI report is made by itself after an import; this makes a new one now" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Make the AI report again</button><a class="secondary-button" href="#ai">Open the Advanced Analysis Buddy</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
+      <div class="actions"><button type="button" class="secondary-button" data-intake-ai="1" title="The AI report is made by itself when you open the Advanced Analysis Buddy; this makes a new one now" ${busy || !runs.some(r => r.status === 'completed') ? 'disabled' : ''}>Make the AI report again</button><a class="secondary-button" href="#ai">Open the Advanced Analysis Buddy</a><a class="secondary-button" href="#reports">Open Reports</a><button type="button" class="secondary-button" data-intake-new="1">New from the athlete</button><button type="button" class="secondary-button" data-intake-another="1">Start another athlete</button></div>
       ${busy ? '<p class="helper">The analysis is running by itself; the AI report follows automatically when every run has finished.</p>' : ''}<div id="intake-ai-status"></div>`;
     renderRail();
   }
@@ -4429,6 +4087,198 @@ Thanks,
     if (e.key === 'ArrowRight') { e.preventDefault(); showRW(RW.i + 1); }
   });
   new MutationObserver(() => document.body.classList.toggle('rw-open', $('report-window').open)).observe($('report-window'), {attributes: true, attributeFilter: ['open']});
+
+  // ---- Exercise videos and the workouts they belong to (owner 2026-12-26). The server pairs by its rules; a person settles the rest.
+  const pr = {aid: null, list: [], heart: {}};
+  const prBody = $('pr-body'), prDialog = $('atlas-pairs-dialog');
+  const prStatus = (m, type = '') => { const el = $('pr-status'); if (el) { el.textContent = m; el.className = 'import-status' + (type ? ' ' + type : ''); } };
+  const prUrl = rest => `/v3/connectors/athletes/${encodeURIComponent(pr.aid)}/pairs${rest}`;
+  const PR_STATE = {matched: ['Matched', 'ready'], confirmed: ['Confirmed by you', 'ready'], guessed: ['Best guess', 'warn'], pending: ['Please check', 'warn'], ambiguous: ['Choose the workout', 'warn'],
+    unmatched: ['No workout yet', ''], rejected: ['Kept without a workout', ''], not_shared: ['Waiting for sharing', '']};
+  const PR_SPORT = {strength: 'weight training', other_timed: 'other sport'};
+  const prWorkout = w => [w.synthetic ? 'SYNTHETIC' : '', w.label || w.title || 'Workout without a title', PR_SPORT[w.sport] || w.sport || '', w.local_date + (w.start_local ? ' ' + w.start_local.slice(11, 16) : ''),
+    w.length_s ? `${Math.max(1, Math.round(w.length_s / 60))} min` : ''].filter(Boolean).join(' · ');
+  const prMissing = w => w.label_status === 'incomplete' ? `The label on this workout has no ${esc((w.missing || []).map(k => ({trial: 'trial number', category: 'Sprint, Endurance or Lift', purpose: 'Training or Competition'})[k] || k).join(' and no '))}.`
+    : w.label_status ? '' : 'This workout has no label like “Training - Trial 1 - Sprint” in its title or notes.';
+  const prWhen = v => v.recorded_utc ? `filmed ${esc(v.day)}` : v.day_from === 'name' ? `${esc(v.day)}, from the file name` : `filming time not in the file, arrived ${esc(v.day)}`;
+
+  // The heart rate that belongs to this second of the video: the nearest sample of the watch, never a value in between.
+  function prMoment(h, second) {
+    if (!h?.clip) return '';
+    const at = second * 1000 + h.clip.from_ms, e = h.exercise, near = h.moments.reduce((b, m) => !b || Math.abs(m[0] - at) < Math.abs(b[0] - at) ? m : b, null);
+    const beat = near && Math.abs(near[0] - at) <= 2000 ? `heart rate ${Math.round(near[1])} per minute` : 'the watch recorded nothing here';
+    const into = e ? Math.round((at - e.from_ms) / 1000) : null;
+    return `${into === null ? '' : into < 0 ? `${-into} s before the exercise starts: ` : `${into} s into the exercise: `}${beat}${h.clip.exact ? '' : ' (assumed)'}`;
+  }
+  function prHeart(h) {
+    const L = h.line, W = 1000, HH = 120, end = Math.max(h.length_ms, L.t_ms[L.t_ms.length - 1], 1), lo = h.workout.low - 5, hi = h.workout.high + 5;
+    const x = t => (Math.min(end, Math.max(0, t)) / end * W).toFixed(1), y = v => ((hi - v) / (hi - lo) * HH).toFixed(1);
+    let d = '', last = null; const step = L.t_ms.length > 1 ? L.t_ms.slice(1).map((t, i) => t - L.t_ms[i]).sort((a, b) => a - b)[Math.floor((L.t_ms.length - 1) / 2)] : 1000;
+    L.t_ms.forEach((t, i) => { const gap = last === null || t - last > Math.max(10000, 3 * step); d += `${gap ? 'M' : 'L'}${x(t)} ${y(L.high[i])}` + (L.low[i] !== L.high[i] ? `L${x(t)} ${y(L.low[i])}` : ''); last = t; });
+    const c = h.clip, e = h.exercise, band = c ? `<rect class="pr-clip" x="${x(c.from_ms)}" y="0" width="${Math.max(3, x(c.to_ms) - x(c.from_ms))}" height="${HH}"/>` : '', mark = e ? `<path class="pr-start" d="M${x(e.from_ms)} 0V${HH}"/>` : '';
+    const by = !c ? '' : c.by === 'person' ? ' Lined up on the moment you gave.' : c.by === 'movement' ? ` Lined up on the start of the exercise, to within about ${Math.round(c.u_ms / 1000)} seconds.` : ' Assumed: the watch was started with the first repetition.';
+    const during = (e && e.samples ? `<p><strong>During the exercise: ${e.mean} per minute on average, ${e.low} to ${e.high}.</strong></p>` : '')
+      + (c && c.samples ? `<p>${e ? 'While filming' : '<strong>While filming'}: ${c.mean} per minute on average, ${c.low} to ${c.high}.${e ? '' : '</strong>'}${by}</p>` : '');
+    return `<div class="pr-heart">${during}<p class="helper">Whole workout: ${h.workout.mean} on average, ${h.workout.low} to ${h.workout.high}, ${h.workout.samples} samples.${h.why ? ' ' + esc(h.why) : ''} Heart rate follows the effort with a delay, so a short sprint peaks after it ends.</p>
+      ${h.seconds.length ? `<table class="pr-seconds"><caption>Seconds into the exercise, and heart rate per minute</caption><tr>${h.seconds.map(p => `<th scope="col">${p.s} s</th>`).join('')}</tr><tr>${h.seconds.map(p => `<td>${p.bpm}</td>`).join('')}</tr></table>` : ''}
+      <svg viewBox="0 0 ${W} ${HH}" preserveAspectRatio="none" role="img" aria-label="Heart rate during the workout${c ? ', with the filmed part marked' : ''}${e ? ' and a line where the exercise starts' : ''}">${band}${mark}<path d="${d}"/></svg>
+      <div class="pr-axis"><span>0:00</span><span>${hi - 5} high, ${lo + 5} low, per minute</span><span>${clock(end)}</span></div></div>`;
+  }
+  // ---- what went into the pipelines by itself (owner 2026-12-27), with a way to take it out again or change its role
+  const fi = {aid: null}, fiBody = $('fi-body'), fiDialog = $('atlas-filing-dialog');
+  const fiStatus = (text, kind = '') => { $('fi-status').textContent = text; $('fi-status').className = 'import-status' + (kind ? ' ' + kind : ''); };
+  const fiTry = fn => fn().catch(e => { fiStatus(e.message, 'error'); console.error(e); });
+  const fiRole = r => r === 'testing' ? 'test' : 'baseline';
+  function renderFilings(d) {
+    const btn = (what, x, word, role = '') => `<button type="button" class="secondary-button small-btn" data-fi="${what}" data-id="${esc(x.id)}" data-role="${role}">${word}</button>`;
+    const row = (x, tail) => `<li class="fi-row"><div><strong>${esc(x.name)}</strong><br><span class="helper">${esc([x.part, x.day, x.source && `from ${x.source}`].filter(Boolean).join(' · '))}</span></div>${tail}</li>`;
+    const list = (title, xs, tail) => xs.length ? `<h3>${title} (${xs.length})</h3><ul class="fi-list">${xs.map(x => row(x, tail(x))).join('')}</ul>` : '';
+    // what only a person can settle: each reason with its own way on
+    const both = (x, extra) => ['baseline', 'testing'].map(k => `<button type="button" class="${k === x.role ? 'primary' : 'secondary'}-button small-btn" data-fi="waiting" data-id="${esc(x.ref)}" data-role="${k}"${extra || ''}>File as ${fiRole(k)}</button>`).join('');
+    const lifts = x => `<label class="fi-lift">Lift <select data-lift="${esc(x.ref)}"><option value="">Choose</option>${d.lifts.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('')}</select></label>`;
+    const next = x => x.need === 'match' ? '<button type="button" class="primary-button small-btn" data-fi="pairs">Match exercise videos</button>'
+      : x.need === 'values' ? `<button type="button" class="primary-button small-btn" data-fi="values" data-pid="${esc(x.pipeline_id)}" data-mid="${esc(x.module_id)}">Type the values</button>`
+      : x.need === 'lift' || x.need === 'workout' ? (x.lift ? lifts(x) : '') + both(x) : '';
+    // a filed clip whose workout is a guess or missing, or whose lift nobody named: used already, and put right here
+    const open = x => (x.match ? `<span class="warning-text">${x.match === 'guess' ? 'Its workout is a best guess.' : 'No workout is known for it, so it is not compared.'}</span><button type="button" class="secondary-button small-btn" data-fi="pairs">${x.match === 'guess' ? 'Check the match' : 'Choose the workout'}</button>` : '')
+      + (x.lift ? `<span class="warning-text">The lift is not named, so it is not compared.</span>${lifts({ref: x.id})}<button type="button" class="secondary-button small-btn" data-fi="lift" data-id="${esc(x.id)}" data-role="${x.role}">Save the lift</button>` : '');
+    const use = x => x.can ? ` <button type="button" class="secondary-button small-btn" data-fi="series" data-id="${esc(x.series)}">Use these now</button>` : '';
+    fiBody.innerHTML = (d.held ? `<p class="helper">${esc(d.held)}</p>` : `<p class="helper">${d.on ? 'What the athlete adds goes in by itself within about a minute. New tests are analysed right after.' : 'Filing by itself is switched off on this server.'}</p>${d.on ? '' : '<div class="actions"><button type="button" class="primary-button small-btn" data-fi="now">File everything that is ready</button></div>'}`)
+      + list('Waiting for you', d.waiting.filter(x => x.person), x => `<div class="actions"><span>${esc(x.why)}</span>${next(x)}</div>`)
+      + list('Not in the pipelines', d.out, x => `<div class="actions"><span>${esc(x.note || '')}</span>${btn('file', x, 'File as baseline', 'baseline')}${btn('file', x, 'File as test', 'testing')}</div>`)
+      + list('Going in soon', d.waiting.filter(x => !x.person), x => `<div class="actions"><span>${esc(x.why)}</span></div>`)
+      + (d.collecting.length ? `<h3>Not enough of the same yet</h3><ul class="fi-list">${d.collecting.map(x => `<li class="fi-row"><div><strong>${esc(x.name)}</strong><br><span class="helper">${esc(x.part)}</span></div><span>${x.have} of ${x.need}. The last one becomes the test.${use(x)}</span></li>`).join('')}</ul>` : '')
+      + ((d.left || []).length ? `<h3>Left out</h3><ul class="fi-list">${d.left.map(x => `<li class="fi-row"><div><strong>${esc(x.name)}</strong><br><span class="helper">${esc(x.part)}</span></div><span>${x.n} session${x.n === 1 ? '' : 's'}: ${x.few ? `too few baselines are left to compare with.${x.can ? '' : ' File one above again.'}${use(x)}` : 'older than the last test, or a second one on the same day. You can add them on the page of the pipeline, with From an app or file.'}</span></li>`).join('')}</ul>` : '')
+      + (list('In the pipelines', d.filed, x => `<div class="actions"><span>${x.role === 'testing' ? 'Test' : 'Baseline'}${x.by_person ? ', filed by you' : ''}.${x.note ? ' ' + esc(x.note) : ''}</span>${open(x)}${btn('file', x, `Make it a ${fiRole(x.role === 'testing' ? 'baseline' : 'testing')}`, x.role === 'testing' ? 'baseline' : 'testing')}${btn('undo', x, 'Take it out')}</div>`)
+        || '<p class="helper">Nothing is in the pipelines from the athlete yet.</p>')
+      + (d.filed.length ? '<p class="helper">Taking something out keeps the reports already made from it. Delete those in Reports if they are wrong.</p>' : '');
+  }
+  const fiUrl = tail => `/v3/connectors/athletes/${fi.aid}/filings${tail}`;
+  async function openFilings(aid) {
+    fi.aid = aid; fiBody.innerHTML = ''; fiStatus('Loading…');
+    if (!fiDialog.open) fiDialog.showModal();
+    renderFilings(await api(fiUrl(''))); fiStatus('');
+  }
+  $('fi-close')?.addEventListener('click', () => fiDialog.close());
+  fiBody?.addEventListener('click', e => {
+    const b = e.target.closest('[data-fi]');
+    if (!b) return;
+    if (b.dataset.fi === 'pairs') { fiDialog.close(); prTry(() => openPairs(fi.aid)); return; }
+    if (b.dataset.fi === 'values') { const aid = fi.aid; fiDialog.close(); safe(() => openConnectors(aid, b.dataset.mid, b.dataset.pid, {intake: true})); return; }
+    const kind = b.dataset.fi, lift = ['waiting', 'lift'].includes(kind) ? fiBody.querySelector(`[data-lift="${CSS.escape(b.dataset.id)}"]`) : null;
+    if (lift && !lift.value) { fiStatus('Choose which lift this is.', 'error'); lift.focus(); return; }
+    b.disabled = true;
+    if (['waiting', 'series', 'now'].includes(kind)) return void fiTry(async () => {
+      try {
+        renderFilings(await (kind === 'waiting' ? post(fiUrl(`/waiting/${encodeURIComponent(b.dataset.id)}`), {role: b.dataset.role, lift: lift?.value || null})
+          : kind === 'series' ? post(fiUrl('/series'), {series: b.dataset.id}) : post(fiUrl('/now'), {})));
+        fiStatus(kind === 'waiting' ? `Filed as a ${fiRole(b.dataset.role)}.` : 'Filed.', 'success'); $('fi-close').focus();
+      } finally { b.disabled = false; }
+    });
+    fiTry(async () => {
+      try {
+        renderFilings(await post(fiUrl(`/${encodeURIComponent(b.dataset.id)}`), {action: kind === 'lift' ? 'file' : kind, role: b.dataset.role || null, lift: lift?.value || null}));
+        fiStatus(b.dataset.fi === 'undo' ? 'Taken out. It will not go in again by itself.' : `Filed as a ${fiRole(b.dataset.role)}.`, 'success'); $('fi-close').focus();
+      } finally { b.disabled = false; }
+    });
+  });
+  const prSec = s => clock(Math.round(s * 10) * 100);
+  function prStart(v) {
+    const s = v.start, id = esc(v.id);
+    if (!s) return '';
+    const V = s.video, W = s.watch, run = v.workout.sport === 'running', seen = x => x && x.start_s !== null;
+    const both = seen(V) && seen(W) ? `Running starts <strong>${prSec(V.start_s)}</strong> into the video and <strong>${prSec(W.start_s)}</strong> into the watch recording.`
+      : !seen(V) ? '' : run ? `Running starts <strong>${prSec(V.start_s)}</strong> into the video.` : `About ${V.count} repeated movements begin <strong>${prSec(V.start_s)}</strong> into the video. Check that this is the lift.`;
+    const gap = g => Math.abs(g) < 500 ? 'The watch and the video were started together.' : `The watch was started ${prSec(Math.abs(g) / 1000)} ${g < 0 ? 'after' : 'before'} the video.`;
+    const why = s.reasons.map(esc).join(' ');
+    const say = {waiting: 'Looking for the start of the exercise in the video. This takes a minute or more.', failed: why, none: why || 'The start of the exercise was not found.',
+      video_only: `${both} ${why} Mark one moment that both have, such as the press of the start button.`, aligned: `${both} ${gap(s.gap_ms)} This is right to within about ${Math.round((s.u_ms || 0) / 1000)} seconds. ${why}`,
+      assumed: `${both} ${why} So the first ${run ? 'step' : 'repetition'} in the video is taken as second 0 of the watch. This holds when start is pressed on the watch as the exercise begins. If it was pressed at another moment, mark it below.`,
+      check: `${both} ${why} <strong>Is this right?</strong> Until you say so, it is not used.`,
+      person: s.person ? `You ${s.person.how === 'confirmed' ? 'confirmed' : 'marked'} ${prSec(s.person.video_s)} in the video as ${prSec(s.person.watch_s)} on the watch. ${gap(s.gap_ms)}` : ''}[s.state] || '';
+    const at = s.person ? [s.person.video_s, s.person.watch_s] : [seen(V) ? V.start_s : '', seen(W) ? W.start_s : ''];
+    const button = (what, word, main) => `<button type="button" class="${main ? 'primary' : 'secondary'}-button small-btn" data-pr="${what}" data-id="${id}">${word}</button>`;
+    return `<div class="pr-begin" data-start="${esc(s.state)}"><p>${say}</p>
+      ${s.state === 'check' ? `<div class="actions">${button('start-use', 'Yes, line up on this', true)}</div>` : ''}
+      <details class="pr-change"><summary>${s.state === 'person' ? 'Change the marked moment' : 'Mark the moment yourself'}</summary>
+        <p class="helper">Take one moment that both recordings have. If the video shows the start button of the watch being pressed, enter 0 for the watch.</p>
+        ${v.file ? `<div class="pr-video" data-video="${id}">${button('video', 'Show the video')}</div>` : ''}
+        <div class="pr-pick"><label class="field"><span>Seconds into the video</span><input type="number" min="0" step="0.1" inputmode="decimal" data-at="video" value="${at[0]}"></label>
+          <label class="field"><span>Seconds into the watch recording</span><input type="number" min="0" step="0.1" inputmode="decimal" data-at="watch" value="${at[1]}"></label>${button('start-set', 'Save this moment', true)}</div>
+        <div class="actions">${s.person ? button('start-reset', 'Undo my mark') : ''}${s.state === 'waiting' ? button('start-look', 'Refresh') : ['running', 'strength'].includes(v.workout.sport) ? button('start-again', 'Read the video again') : ''}</div></details></div>`;
+  }
+  function prRow(v) {
+    const [word, tone] = PR_STATE[v.status] || [v.status, ''], w = v.workout, ask = ['pending', 'ambiguous', 'guessed'].includes(v.status), id = esc(v.id);
+    const others = v.options.filter(o => !w || o.id !== w.id), r = v.rhythm;
+    const heart = !w ? '' : v.heart_rate === 'ready' ? (pr.heart[v.id] ? prHeart(pr.heart[v.id]) : `<button type="button" class="secondary-button small-btn" data-pr="heart" data-id="${id}">Show heart rate</button>`)
+      : `<p class="helper">${v.heart_rate === 'not_shared' ? 'The athlete has not shared their heart rate with you. They can do that on their page, under My wearable data.' : 'This workout has no heart rate sample by sample here yet.'}</p>`;
+    const part = v.part.name ? `<p class="helper">Filed under ${esc(v.part.key.split('/')[0])} ${esc(v.part.name)}. ${v.part.imported ? 'It is in the pipeline and is analysed by itself. Then the digital twin can show it.' : 'It goes in by itself. After its analysis the digital twin can show the movement.'}</p>` : '';
+    const choose = `<div class="actions">${w && ask ? `<button type="button" class="primary-button small-btn" data-pr="confirm" data-id="${id}" data-w="${esc(w.id)}">Yes, this workout</button>` : ''}
+      ${w && v.status !== 'confirmed' ? `<button type="button" class="secondary-button small-btn" data-pr="not_this" data-id="${id}" data-w="${esc(w.id)}">Not this workout</button>` : ''}
+      ${v.status === 'confirmed' || v.status === 'rejected' ? `<button type="button" class="secondary-button small-btn" data-pr="reopen" data-id="${id}">Undo my choice</button>` : `<button type="button" class="secondary-button small-btn" data-pr="no_workout" data-id="${id}">Keep without a workout</button>`}</div>
+      ${others.length && v.status !== 'rejected' ? `<div class="pr-pick"><label class="field"><span>${w ? 'Or another workout' : 'Workout'}</span><select data-pick="${id}">${others.map(o => `<option value="${esc(o.id)}">${esc(prWorkout(o))}</option>`).join('')}</select></label><button type="button" class="${w ? 'secondary' : 'primary'}-button small-btn" data-pr="pick" data-id="${id}">Use this workout</button></div>` : ''}`;
+    if (v.status === 'not_shared') return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status">${word}</span></div><p class="helper">${prWhen(v)}</p>${part}</section>`;
+    return `<section class="pr-row" data-row="${id}"><div class="atlas-connect-head"><strong>${esc(v.filename)}</strong> <span class="status ${tone}">${word}</span></div>
+      <p class="helper">${prWhen(v)}${v.duration_s ? `, ${Math.round(v.duration_s)} s long` : ''}</p>
+      ${w ? `<p>${esc(prWorkout(w))}</p>${prMissing(w) ? `<p class="helper">${prMissing(w)}</p>` : ''}` : ''}
+      ${v.status !== 'rejected' && v.status !== 'confirmed' && v.reasons.length ? `<p class="helper">${v.reasons.map(esc).join(' ')}</p>` : ''}
+      ${r ? `<p class="helper">Step rhythm: ${r.video_spm} per minute in the video, ${r.watch_spm} on the watch. ${r.agrees ? 'They agree.' : `They differ by more than ${r.limit_spm}, so check this pair.`}</p>` : ''}
+      ${v.status === 'matched' ? `<details class="pr-change"><summary>Change this match</summary>${choose}</details>` : choose}
+      ${prStart(v)}${heart}${part}</section>`;
+  }
+  function renderPairs(d) {
+    pr.list = d.videos;
+    const order = v => ['ambiguous', 'pending', 'guessed'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
+    const old = d.needs_yes?.length ? `<p class="helper warning-text">${esc(d.needs_yes.join(' and '))} was connected before the app was updated. The athlete has to agree once more, at the top of their own page, before workouts can be matched.</p>` : '';
+    prBody.innerHTML = old + (d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
+      : d.videos.length ? `<p class="helper">${d.to_answer && d.waits ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing has to wait for you.'}${d.guessed ? ` ${d.guessed} ${d.guessed === 1 ? 'match is a best guess' : 'matches are best guesses'}: please check.` : ''}${d.to_answer && !d.waits ? ` ${d.to_answer} ${d.to_answer === 1 ? 'video fits' : 'videos fit'} no single workout, so ${d.to_answer === 1 ? 'it goes' : 'they go'} in without one. Choose it here if you know it.` : ''} A video counts as matched only when its label, the seconds between the recordings of that day, or its filming time settles it.</p>`
+      + [...d.videos].sort((a, b) => order(a) - order(b)).map(prRow).join('')
+      : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>');
+  }
+  const prTry = fn => fn().catch(e => { prStatus(e.message, 'error'); console.error(e); });
+  async function openPairs(aid) {
+    Object.assign(pr, {aid, heart: {}}); prBody.innerHTML = ''; prStatus('Looking for videos and workouts…');
+    if (!prDialog.open) prDialog.showModal();
+    renderPairs(await api(prUrl(''))); prStatus('');
+  }
+  $('atlas-connect-body')?.addEventListener('click', e => { if (e.target.closest('[data-pr-open]')) { const aid = cx.aid; $('atlas-connect-dialog').close(); prTry(() => openPairs(aid)); } });
+  $('pr-close')?.addEventListener('click', () => prDialog.close());
+  prBody?.addEventListener('click', e => {
+    const b = e.target.closest('[data-pr]');
+    if (!b) return;
+    const {pr: what, id} = b.dataset;
+    b.disabled = true;
+    prTry(async () => {
+      try {
+        if (what === 'video') {
+          const box = b.parentElement, film = document.createElement('video');
+          Object.assign(film, {controls: true, playsInline: true, preload: 'metadata', src: '/api/v3' + pr.list.find(x => x.id === id).file});
+          const use = Object.assign(document.createElement('button'), {type: 'button', className: 'secondary-button small-btn', textContent: 'Use the moment shown'});
+          use.addEventListener('click', () => { film.pause(); box.closest('.pr-begin').querySelector('[data-at="video"]').value = Math.round(film.currentTime * 10) / 10; });
+          film.addEventListener('error', () => { box.textContent = 'This browser cannot play this video (iPhone videos often need Safari). Open it on your computer and enter the seconds.'; });
+          const now = Object.assign(document.createElement('p'), {className: 'pr-now'}), v = pr.list.find(x => x.id === id);
+          film.addEventListener('timeupdate', () => { now.textContent = prMoment(pr.heart[id], film.currentTime); });
+          box.replaceChildren(film, now, use);
+          if (v.heart_rate === 'ready') { pr.heart[id] ||= await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`)); now.textContent = prMoment(pr.heart[id], 0); }
+          return;
+        }
+        if (what.startsWith('start-')) {
+          const box = b.closest('.pr-begin'), num = k => { const x = box.querySelector(`[data-at="${k}"]`).value; return x === '' ? null : Number(x); }, act = what.slice(6);
+          const d = act === 'look' ? await api(prUrl('')) : await post(prUrl(`/${encodeURIComponent(id)}/start`), {action: act, video_s: act === 'set' ? num('video') : null, watch_s: act === 'set' ? num('watch') : null});
+          if (pr.heart[id]) pr.heart[id] = await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`));
+          renderPairs(d); prStatus(act === 'look' ? '' : act === 'again' ? 'Reading the video again.' : 'Saved.', act === 'look' ? '' : 'success');
+          prBody.querySelector(`[data-row="${CSS.escape(id)}"] button`)?.focus();
+          return;
+        }
+        if (what === 'heart') pr.heart[id] = await api(prUrl(`/${encodeURIComponent(id)}/heart-rate`));
+        const d = what === 'heart' ? await api(prUrl('')) : await post(prUrl(`/${encodeURIComponent(id)}`),
+          {action: what === 'pick' ? 'confirm' : what, session_id: what === 'pick' ? prBody.querySelector(`[data-pick="${CSS.escape(id)}"]`).value : b.dataset.w || null});
+        if (what !== 'heart') delete pr.heart[id];
+        renderPairs(d); prStatus(what === 'heart' ? '' : 'Saved.', what === 'heart' ? '' : 'success');
+        prBody.querySelector(`[data-row="${CSS.escape(id)}"] button`)?.focus();
+      } finally { b.disabled = false; }
+    });
+  });
 
   // ---- One training session on one clock (person's request 2026-12-26): what the watch recorded, what was calculated, what the
   // video estimates and the weather, with the video itself. The server finds the value of a moment; nothing is filled in here.
