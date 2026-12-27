@@ -684,7 +684,7 @@ def render_ai_report(report_id: str, package: dict, ai: dict, warnings: list[str
     body = []
     if plan is not None:
         from . import report_coach
-        body += ['<div class="eyebrow">Human Performance Intelligence · Advanced Analysis Buddy · coach report</div>',
+        body += ['<div class="eyebrow">Athletic Performance Intelligence · Advanced Analysis Buddy · coach report</div>',
                  f'<h1>{esc(a["name"])}: coach report</h1>',
                  f'<p class="note">Report <code>{esc(report_id)}</code> · team {esc(t["name"])} · generated '
                  f'{esc(package["generated_at"])} · exploratory, not a diagnosis · <a href="#overview">Overview</a> · '
