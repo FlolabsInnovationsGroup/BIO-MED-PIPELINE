@@ -512,11 +512,12 @@ PLACES = {
                                     'deletes (with a confirmation).'},
     'input_pipelines': {'label': 'Pipelines under each athlete', 'hash': 'intake', 'sel': '.convo-pipe',
                         'text': 'Under each athlete the list shows every pipeline that has files, with the number of files, '
-                                'and "N new" when files arrived but are not imported yet. Click a pipeline to open its page.'},
-    'connector_import': {'label': 'Connector and Import', 'hash': 'intake', 'sel': '#intake-actions',
+                                'and "N new" when files arrived but are not in the pipelines yet. Click a pipeline to open its page.'},
+    'connector_import': {'label': 'Connector and What went in', 'hash': 'intake', 'sel': '#intake-actions',
                          'text': "In an athlete's (or team's) conversation, Connector opens the athlete's Atlas: what they "
-                                 'sent, by pipeline and part. Tick and press Import: every pipeline runs, then the AI report. '
-                                 'A new test round later is imported the same way.'},
+                                 'sent, by pipeline and part. There is no Import: files, workouts and matched videos go into the '
+                                 'pipelines by themselves and new tests are analysed. "What went in" lists them, asks what only a '
+                                 'person can answer, and can take something out again.'},
     'reports_tree': {'label': 'Report directory', 'hash': 'reports', 'sel': '#reports-tree',
                      'text': 'Reports lists every finished HTML report under Team, Athlete, Pipeline and part. Click a report '
                              'to preview it; "Baseline and testing files" opens the per-file reports. The bin deletes a report.'},

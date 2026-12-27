@@ -36,7 +36,7 @@ def film(tmp_path):
 def look(w):
     """The coach's list, without the demo's food days (P07), which every connected Intervals.icu demo account brings."""
     got = w.c.get(f'/api/v3/connectors/athletes/{w.aid}/filings').json()
-    return {k: [x for x in v if not x['part'].startswith('P07')] if isinstance(v, list) else v for k, v in got.items()}
+    return {k: [x for x in v if not x.get('part', '').startswith('P07')] if isinstance(v, list) else v for k, v in got.items()}
 
 
 def idle(w):
@@ -396,3 +396,86 @@ def test_a_provisional_weather_day_waits_and_a_typed_day_replaces_the_automatic_
 
 def test_a_model_value_waits_for_the_station_record(ath, wx, monkeypatch):
     test_auto_weather.test_a_model_value_is_replaced_by_the_station_record(ath, wx, monkeypatch)
+
+
+def list_url(w, tail=''):
+    return f'/api/v3/connectors/athletes/{w.aid}/filings{tail}'
+
+
+def test_a_person_names_the_lift_or_files_a_video_without_a_workout(world, film, monkeypatch):
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'none', 'why': 'x'})
+    day = (world.day + dt.timedelta(days=1)).isoformat()
+    world.run('l1', days=1, kind='WeightTraining', title='Evening')
+    world.connect('intervals')
+    film_clip(world, film, f'SYNTHETIC lift {day}.mp4')
+    film_clip(world, film, 'SYNTHETIC treadmill run 2026-01-05.mp4')
+    world.connect('dropbox')
+    waits = {x['need']: x for x in look(world)['waiting']}
+    assert set(waits) == {'match', 'workout'}
+    assert world.c.post(list_url(world, f'/waiting/{waits["match"]["ref"]}'), json={'role': 'baseline'}).status_code == 422
+    assert world.c.post(list_url(world, f'/waiting/{waits["workout"]["ref"]}'), json={'role': 'testing'}).status_code == 200
+    assert [(s['module_id'], s['role']) for s in shelves(world)] == [('gait', 'testing')]
+    v = next(v for v in world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()['videos'] if 'lift' in v['filename'])
+    world.answer(v['id'], 'confirm', v['workout']['id'])
+    x = look(world)
+    ref = next(w for w in x['waiting'] if w['need'] == 'lift')['ref']
+    assert {'id': 'back_squat', 'label': 'Back squat'}.items() <= next(e for e in x['lifts'] if e['id'] == 'back_squat').items()
+    for lift in (None, 'SYNTHETIC'):
+        assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': lift}).status_code == 422
+    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'back_squat'}).status_code == 200
+    assert [s['protocol'] for s in shelves(world, 'lifting')] == ['lift_back_squat']
+    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'back_squat'}).status_code == 409
+
+
+def test_a_person_starts_a_comparison_with_fewer_sessions(world):
+    for k in range(2):
+        world.run(f'r{k}', days=k - 4, distance=5000, title='Easy')
+    world.connect('intervals')
+    x = look(world)['collecting'][0]
+    assert x['can'] is False and world.c.post(list_url(world, '/series'), json={'series': x['series']}).status_code == 422
+    world.run('r2', days=1, distance=5000, title='Easy')
+    world.check('intervals')
+    x = look(world)['collecting'][0]
+    assert x['can'] is True and shelves(world, 'event') == []
+    assert world.c.post(list_url(world, '/series'), json={'series': x['series']}).status_code == 200
+    assert sorted(s['role'] for s in shelves(world, 'event')) == ['baseline', 'baseline', 'testing']
+
+
+def test_a_clip_a_coach_put_in_by_hand_is_not_filed_a_second_time(world, film, monkeypatch):
+    """The old Import, pressed twice, or stopped before it noted the file as imported."""
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'none', 'why': 'x'})
+    world.run('i1')
+    world.connect('intervals')
+    name = f'SYNTHETIC run {world.day.isoformat()}.mp4'
+    s = world.c.post('/api/v3/shelves', json={'athlete_id': world.aid, 'pipeline_id': 'P03', 'module_id': 'cycling', 'role': 'baseline', 'protocol': 'x', 'label': name}).json()
+    assert world.c.post(f'/api/v3/shelves/{s["id"]}/files', files={'uploads': (name, film + name.encode())}).status_code == 201
+    film_clip(world, film, name)
+    world.connect('dropbox')
+    v = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()['videos'][0]
+    world.answer(v['id'], 'confirm', v['workout']['id'])
+    assert [x['id'] for x in shelves(world)] == [s['id']] and [x['role'] for x in look(world)['filed']] == ['baseline']
+
+
+def test_after_old_imports_are_deleted_a_clip_is_matched_and_filed_afresh(world, film, monkeypatch):
+    """The clean-up of a server that ran the old version: its sessions are deleted, then each clip is given back to the folder."""
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'none', 'why': 'x'})
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '0')
+    name = f'SYNTHETIC run {world.day.isoformat()}.mp4'
+    film_clip(world, film, name)
+    world.connect('dropbox')
+    t = world.trials()[0]
+    iid = t['files'][0]['id']
+    s = world.c.post('/api/v3/shelves', json={'athlete_id': world.aid, 'pipeline_id': 'P03', 'module_id': 'cycling', 'role': 'baseline', 'protocol': 'x', 'label': name}).json()
+    world.c.post(f'/api/v3/connectors/athletes/{world.aid}/inbox/{iid}/imported', json={'role': 'baseline'})
+    with db() as con:                                                      # the old version knew no pairs
+        con.execute('DELETE FROM connector_pairs')
+        con.commit()
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '1')
+    world.run('i1')
+    world.connect('intervals')
+    assert world.c.delete(f'/api/v3/shelves/{s["id"]}').status_code == 200 and shelves(world) == []
+    assert world.c.delete(f'/api/v3/connectors/athletes/{world.aid}/inbox/{iid}/imported').status_code == 200
+    v = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()['videos'][0]
+    if v['status'] != 'matched':
+        world.answer(v['id'], 'confirm', v['workout']['id'])
+    assert [(x['module_id'], x['role']) for x in shelves(world)] == [('gait', 'baseline')]

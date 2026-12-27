@@ -25,6 +25,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from .. import strength
 from . import athlete_folder, auto_weather, mapping
 
 SCHEMA = '''
@@ -46,6 +47,17 @@ MODEL_WEATHER_H = 96                                                         # a
 NEW, DONE, LATER = 0, 1, 2                                                   # analysed: not looked at, finished, refused so far (too few baselines)
 
 
+WHY = {                                                                      # why an item waits; PERSON: only a person can go on with it
+    'values': 'This part needs values that a person types.',
+    'match': 'Say which workout this video belongs to, in "Match exercise videos".',
+    'workout': 'No workout from the watch fits this video yet. It goes in when one arrives, or file it without a workout.',
+    'reading': 'The video is being read to find the start of the exercise.',
+    'lift': 'The workout does not say which lift this is. Choose it here, or name it in the title of the workout.',
+    'weather': 'The weather station has no record of this day yet. It goes in when the record is there, or after four days.',
+}
+PERSON = ('values', 'match', 'workout', 'lift')
+
+
 class FilingBody(BaseModel):
     action: str = Field(pattern='^(undo|file)$')
     role: str | None = Field(default=None, pattern='^(baseline|testing)$')
@@ -58,6 +70,15 @@ def enabled() -> bool:
 def settle_s() -> float:
     """Time an athlete has to move a file to another shelf before it is filed."""
     return float(os.environ.get('ATLAS_AUTO_FILE_WAIT_S') or 120)
+
+
+class WaitingBody(BaseModel):
+    role: str = Field(pattern='^(baseline|testing)$')
+    lift: str | None = Field(default=None, max_length=40)
+
+
+class SeriesBody(BaseModel):
+    series: str = Field(max_length=120)
 
 
 class AutoFile:
@@ -241,7 +262,7 @@ class AutoFile:
             return True
 
     def _waiting_files(self, aid, by_person=False):
-        """[(trial, why it needs a person or None)], baselines first, oldest first."""
+        """[(trial, why it waits (a key of WHY) or None)], baselines first, oldest first."""
         with self.database() as db:
             pair = {r['inbox_id']: dict(r) for r in db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p '
                                                               'LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.athlete_id=?', (aid,))}
@@ -260,19 +281,19 @@ class AutoFile:
         ad = self.ctx.adapter(t['pipeline_id'], t['module_id'])
         form = getattr(ad, 'entry_form', None)
         if form and form not in FILE_ONLY and not any(FORM_ENTRY.search(f['filename']) for f in t['files']) and t['pipeline_id'] != 'P02':
-            return 'This part needs values that a person types.'
+            return 'values'
         if p is None or t['pipeline_id'] not in VIDEO_PARTS:
             return None
         if p['from_app']:
             if p['status'] in ('pending', 'ambiguous'):
-                return 'Say which workout this video belongs to, in "Match exercise videos".'
+                return 'match'
             if p['status'] == 'unmatched' and watch and not by_person:
-                return 'No workout from the watch fits this video yet.'
+                return 'workout'
         if p['status'] in ('matched', 'confirmed'):
             if p['start_state'] == 'waiting':
-                return 'The video is being read to find the start of the exercise.'
+                return 'reading'
             if p['from_app'] and t['module_id'] == 'lifting' and not t.get('condition') and not by_person:
-                return 'The workout does not say which lift this is.'
+                return 'lift'
         return None
 
     def _model_weather(self, t) -> str | None:
@@ -283,7 +304,7 @@ class AutoFile:
             kind = json.loads((Path(self.inbox_dir()) / f['id'] / self._stored(f['id'])).read_text(encoding='utf-8'))['weather']['kind']
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        return None if kind == 'observed' else 'The weather station has no record of this day yet. It goes in when the record is there, or after four days.'
+        return None if kind == 'observed' else 'weather'
 
     def _file_trial(self, aid, t, role, by_person) -> dict | None:
         """The filing, or None when somebody else filed this one a moment ago."""
@@ -298,6 +319,11 @@ class AutoFile:
             big = next((n for n, p in files if p.stat().st_size > limit), None)
             if big:
                 raise HTTPException(413, f'{big} is larger than {limit // (1024 * 1024)} MB.')
+            twin = self._same_files(aid, t)
+            if twin and by_person:
+                raise HTTPException(409, 'The same file is in this pipeline already.')
+            if twin:                                                            # put in by hand, or sent twice: one copy counts once
+                return self._keep(aid, row | {'role': twin['role'], 'module_id': twin['module_id']}, 'filed', twin['id'], None, by_person)
             if t['pipeline_id'] == 'P02':
                 target, note = self.ctx.add_recording(aid, role, files), None
             else:
@@ -306,6 +332,18 @@ class AutoFile:
             self.unmark(aid, t['trial_id'])
             return self._keep(aid, row, 'failed', None, _why(exc), by_person)
         return self._keep(aid, row, 'filed', target, note, by_person)
+
+    def _same_files(self, aid, t) -> dict | None:
+        """The session that already holds exactly these files, in this part (a video: in any part of its pipeline)."""
+        want = {f['sha256'] for f in t['files']}
+        with self.database() as db:
+            rows = db.execute('SELECT s.id, s.role, s.module_id, f.sha256 FROM atlas_shelves s JOIN atlas_files f ON f.shelf_id=s.id WHERE s.athlete_id=? AND s.pipeline_id=? '
+                              'ORDER BY s.created_at', (aid, t['pipeline_id'])).fetchall()
+        have = {}
+        for r in rows:
+            if r['module_id'] == t['module_id'] or t['pipeline_id'] in VIDEO_PARTS:
+                have.setdefault(r['id'], (dict(r), set()))[1].add(r['sha256'])
+        return next((r for r, shas in have.values() if shas == want), None)
 
     def _stored(self, iid) -> str:
         with self.database() as db:
@@ -503,16 +541,61 @@ class AutoFile:
         by_hand = {t['trial_id'] for t in self.trials(aid) if t['imported_at']}          # imported by hand after all
         rows = [r for r in rows if r['state'] == 'filed' or r['kind'] != 'file' or r['ref'] not in by_hand]
         known = {(r['kind'], r['ref']) for r in rows if r['state'] in ('failed', 'undone')}
-        waiting = [{'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': why or 'Filed in a moment.', 'person': bool(why) and 'being read' not in why and 'weather station' not in why} | part(t)
+        waiting = [{'ref': t['trial_id'], 'role': 'testing' if t['role'] == 'testing' else 'baseline', 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'need': why,
+                    'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': WHY.get(why, 'Filed in a moment.'), 'person': why in PERSON} | part(t)
                    for t, why in ([] if held else self._waiting_files(aid)) if ('file', t['trial_id']) not in known]
         series = [] if held else [(s, len(self._pick(s, False))) for s in self._series(aid, known) if s['new'] or s['unfiled']]
         few = lambda s: s['baselines'] < MIN_ON_FILE  # noqa: E731
         first = lambda s: few(s) and not s['begun'] and not s['tests']  # noqa: E731
-        name = lambda s: {'name': s['event'] or 'Nights'} | part(s)  # noqa: E731
+        name = lambda s: {'name': s['event'] or 'Nights', 'series': _key(s), 'can': bool(self._pick(s, True))} | part(s)  # noqa: E731
         short = [name(s) | {'have': s['baselines'] + len(s['new']), 'need': s['need'] + 1} for s, n in series if first(s) and not n and s['baselines'] + len(s['new']) <= s['need']]
-        left = [name(s) | {'n': s['unfiled'] - n, 'few': few(s)} for s, n in series if s['unfiled'] > n and (n or not any(x['name'] == name(s)['name'] and x['part'] == part(s)['part'] for x in short))]
+        left = [name(s) | {'n': s['unfiled'] - n, 'few': few(s)} for s, n in series if s['unfiled'] > n and (n or not any(x['series'] == _key(s) for x in short))]
         return {'on': enabled(), 'held': held, 'filed': [show(r) for r in rows if r['state'] == 'filed'][:200],
-                'out': [show(r) for r in rows if r['state'] in ('failed', 'undone')], 'waiting': waiting, 'collecting': short, 'left': left}
+                'out': [show(r) for r in rows if r['state'] in ('failed', 'undone')], 'waiting': waiting, 'collecting': short, 'left': left,
+                'lifts': [{'id': e[0], 'label': e[1]} for e in strength.EXERCISES] if any(x['need'] == 'lift' for x in waiting) else []}
+
+    def _person_may(self, aid):
+        self._tidy(aid)
+        with self.database() as db:
+            held = self.ctx.held(db, aid)
+        if held:
+            raise HTTPException(409, held)
+
+    def file_waiting(self, aid, ref, body: WaitingBody) -> dict:
+        """A person files one waiting item: a video without a workout, or a lift they name."""
+        with self.one(aid):
+            self._person_may(aid)
+            t, why = next(((t, why) for t, why in self._waiting_files(aid) if t['trial_id'] == ref), (None, None))
+            if t is None:
+                raise HTTPException(409, 'This is no longer waiting. Look at the list again.')
+            if why in ('values', 'match', 'reading'):
+                raise HTTPException(422, WHY[why])
+            if why == 'lift':
+                if body.lift not in {e[0] for e in strength.EXERCISES}:
+                    raise HTTPException(422, 'Choose which lift this is.')
+                t['condition'] = f'lift_{body.lift}'[:40]
+            got = self._file_trial(aid, t, body.role, True)
+            if got is None:
+                raise HTTPException(409, 'This was filed by somebody else a moment ago. Look at the list again.')
+            if got['state'] == 'failed':
+                raise HTTPException(422, got['note'])
+        self.kick(aid, delay=1, by_person=True)
+        return self.listing(aid)
+
+    def file_series(self, aid, key) -> dict:
+        """A person starts a comparison with fewer app sessions than were asked for (at least 2 baselines and a newer test)."""
+        with self.one(aid):
+            self._person_may(aid)
+            s = next((s for s in self._series(aid, self._known(aid)) if _key(s) == key), None)
+            picked = self._pick(s, True) if s else []
+            if not picked:
+                raise HTTPException(422, 'This needs at least 2 baselines and one newer session.')
+            got = [self._file_session(aid, s, i, r, role, True) for i, r, role in picked]
+            bad = next((x for x in got if x['state'] == 'failed'), None)
+        self.kick(aid, delay=1, by_person=True)
+        if bad:
+            raise HTTPException(422, bad['note'])
+        return self.listing(aid)
 
     def change(self, aid, fid, body: FilingBody) -> dict:
         """Take a filed item out of its pipeline, or file one again, as a baseline or as a test."""
@@ -562,6 +645,10 @@ class AutoFile:
         raise HTTPException(409, 'The original is no longer in the folder of the athlete, so it cannot be filed again. Ask the athlete to send it again.')
 
 
+def _key(s) -> str:
+    return f"{s['pipeline_id']}/{s['module_id']}/{s['protocol']}"
+
+
 def _utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -609,12 +696,22 @@ def install(router, ctx, auto: AutoFile) -> None:
 
     @router.post('/connectors/athletes/{aid}/filings/now')
     def file_now(aid: str):
-        """The coach's Import: everything that is ready goes in now."""
+        """Everything that is ready goes in now: the button of a server where filing by itself is switched off."""
         athlete(aid)
         got = auto.file_all(aid, by_person=True)
         auto.kick(aid, delay=1, by_person=True)
         return auto.listing(aid) | {'now': [{'name': x['name'], 'pipeline_id': x['pipeline_id'], 'module_id': x['module_id'], 'role': x['role']} for x in got['filed']],
                                     'refused': [{'name': x['name'], 'why': x['note']} for x in got.get('failed', [])]}
+
+    @router.post('/connectors/athletes/{aid}/filings/waiting/{ref}')
+    def file_waiting(aid: str, ref: str, body: WaitingBody):
+        athlete(aid)
+        return auto.file_waiting(aid, ref, body)
+
+    @router.post('/connectors/athletes/{aid}/filings/series')
+    def file_series(aid: str, body: SeriesBody):
+        athlete(aid)
+        return auto.file_series(aid, body.series)
 
     @router.post('/connectors/athletes/{aid}/filings/{fid}')
     def filing(aid: str, fid: str, body: FilingBody):

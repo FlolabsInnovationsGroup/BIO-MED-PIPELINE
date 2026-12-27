@@ -67,7 +67,11 @@ athlete can still move it to another shelf). `ATLAS_AUTO_FILE=0` switches it off
 - A person is still needed for: a video that is not surely matched, or matched to a lift without a name; parts with typed values; lifts read from
   a description; a refused file; anything a coach took out, or deleted on the page of a pipeline.
 - The coach's window "What went in" lists all of it, takes an item out, or files it with the other role (table `connector_filings`,
-  `GET/POST /api/v3/connectors/athletes/{id}/filings[/{item}]`, `POST .../filings/now` is the Import button). Reports already made are kept.
+  `GET/POST /api/v3/connectors/athletes/{id}/filings[/{item}]`). Reports already made are kept.
+- There is no Import button (owner 2026-12-27). What still needs a person has its own button in "What went in": match a video, choose the
+  lift (`POST .../filings/waiting/{ref}` with role and lift), file a video that has no workout (same route), type the values of a typed part,
+  or start a comparison with fewer sessions than planned, never below two baselines (`POST .../filings/series`).
+- The same file never goes in twice: files are compared by content (SHA-256). A file already in the part is taken as filed, not copied.
 - No AI report is started by this.
 
 ## Not checked

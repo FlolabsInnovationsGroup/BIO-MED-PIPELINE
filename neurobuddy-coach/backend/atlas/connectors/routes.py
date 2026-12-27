@@ -2596,12 +2596,13 @@ def install(app, router, ctx):
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}/imported')
     def inbox_not_imported(aid: str, iid: str):
-        """The upload that was announced with the route above failed: the files wait in the folder again."""
+        """The upload that was announced with the route above failed, or its session was deleted: the files wait in the folder again."""
         with database() as db:
             x = inbox_row(db, aid, iid)
             if db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND kind='file' AND ref=? AND state IN ('filing', 'filed')", (aid, x['trial_id'] or iid)).fetchone():
                 raise HTTPException(409, 'This went into the pipelines by itself. Take it out in "What went in".')
         unmark(aid, x['trial_id'] or iid)
+        auto.kick(aid)
         return {'imported': False}
 
     def mark_imported(db, aid, trial, role, batch=None):

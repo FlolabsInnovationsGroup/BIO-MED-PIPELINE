@@ -129,7 +129,7 @@ def export_upload(token: str, s: dict) -> str:
     accept = ','.join(e for e in s['accept'].split(',') if not athlete_folder.is_video('x' + e))
     names = ', '.join(athlete_folder.EXPORT_SOURCES.get(s.get('kind') or '', ())[:4])
     return (f'<div class="orfile"><p class="small"><b>Or upload your app\'s export file</b>{(" (" + escape(names) + ", ...)") if names else ""}. '
-            'It holds many days at once; your coach\'s Import sorts them.</p>'
+            'It holds many days at once; the app sorts them.</p>'
             + _plus(f'/drop/{token}/{s["pipeline_id"]}/{s["module_id"]}', accept, 'Choose the export file', small=True,
                     extra='<input type="hidden" name="back" value="form">') + '</div>')
 
