@@ -175,6 +175,8 @@ def multi_line_svg(series: list[dict], *, title: str, x_label: str, y_label: str
         parts.append(f'<polyline fill="none" stroke="{esc(s.get("color", "#7fb2ff"))}" stroke-width="1.8" points="{path}"/>')
     lx = pad
     for s in series:
+        if s.get('label') == '':                                               # the same line after a gap
+            continue
         parts.append(f'<rect x="{lx}" y="26" width="14" height="4" fill="{esc(s.get("color", "#7fb2ff"))}"/>'
                      f'<text x="{lx + 18}" y="32" fill="#c8cfe6" font-size="12">{esc(s.get("label", ""))}</text>')
         lx += 30 + 7 * len(str(s.get('label', '')))

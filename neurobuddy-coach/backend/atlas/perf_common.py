@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 
-from . import gait
+from . import gait, pose_looks
 from .adapter_base import AdapterInputError
 
 ENTRY_SUFFIXES = ('.json',)
@@ -96,7 +96,7 @@ def read_entry(path: Path, part: str, family: str = 'p04') -> tuple[dict, dict]:
 
 # ------------------------------------------------------------------ video (P03 gait engine)
 VIDEO_SETTINGS = [f for f in gait.GaitAdapter.settings if f['id'] in ('pose_model', 'start_s', 'max_seconds')]
-VIDEO_DEFAULTS = {'pose_model': 'full', 'start_s': 0, 'max_seconds': 20}
+VIDEO_DEFAULTS = {'pose_model': gait.BEST, 'start_s': 0, 'max_seconds': 20}
 
 
 def video_analysis(folder: Path, name: str, params: dict) -> dict:
@@ -110,7 +110,8 @@ def video_analysis(folder: Path, name: str, params: dict) -> dict:
             track = gait.ADAPTER._video_track(path, {**VIDEO_DEFAULTS, **params})
         else:
             track = gait.parse_pose_csv(path.read_text(encoding='utf-8', errors='replace'))
-        res = gait.analyze_track(track)
+        res = gait.read_run(track, params.get('exercise'))
+        res['notes'] += pose_looks.notes(track.get('video'))
     except (AdapterInputError, ValueError) as exc:
         return {'ok': False, 'error': str(exc), 'values': {}, 'quality': 'insufficient', 'notes': [], 'detail': {}, 'tracking_ok': False,
                 'video': None, 'fps': None, 'form': None, 'meta': {}}

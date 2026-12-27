@@ -21,6 +21,7 @@ Video (optional, side view, camera still, whole body in frame): pose tracking wi
   Pendergast 1979), so a change in stroke rate at a similar time is a change in stroke length.
 The movement analysis lives in sport_form.py and is shared with P03 training form (owner 2026-12-11), so a
 competition clip and a training clip are measured the same way.
+Arms, trunk and legs are read for every sport, each from the frames in which it was seen (body_motion.py).
 The "standard" each video is compared with is the athlete's own baseline videos of the same event (same as every
 other pipeline), plus the published reference where one exists.
 """
@@ -29,7 +30,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import gait, render, sport_form
+from . import body_motion, gait, render, sport_form
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .perf_common import VIDEO_DEFAULTS, date as _date, num as _num, read_entry, split_files, truthy  # noqa: F401
@@ -54,13 +55,26 @@ METRICS = [
     MetricConfig('comp.time_s', 'Time', 's'),
     MetricConfig('comp.speed_ms', 'Average speed (shown; time over the same event is flagged)', 'm/s', descriptive=True),
     MetricConfig('comp.pace_s_per_km', 'Pace (shown; time is flagged)', 's/km', descriptive=True),
+    # From the watch, app or file (owner 2026-12-23): shown, never flagged. A change can mean fitness, pacing, heat or fatigue.
+    MetricConfig('comp.avg_hr_bpm', 'Average heart rate (shown, not flagged)', 'bpm', descriptive=True),
+    MetricConfig('comp.max_hr_bpm', 'Highest heart rate in the session (shown, not flagged)', 'bpm', descriptive=True),
+    MetricConfig('comp.avg_power_w', 'Average power (shown, not flagged)', 'W', descriptive=True),
+    MetricConfig('comp.weighted_power_w', 'Normalized (weighted average) power (shown, not flagged)', 'W', descriptive=True),
+    MetricConfig('comp.tss', 'Training Stress Score from the file (shown, not flagged)', 'points', descriptive=True),
+    MetricConfig('comp.icu_load', 'Training load calculated by Intervals.icu (shown, not flagged)', 'points', descriptive=True),
     MetricConfig('comp.weight_kg', 'Weight lifted', 'kg'),
     MetricConfig('comp.e1rm_kg', 'Estimated 1RM (Epley)', 'kg'),
     *[m for sport in ('running', 'cycling', 'weightlifting', 'swimming') for m in sport_form.VIDEO_METRICS[sport]],
     sport_form.SWIM_TYPED_METRICS[1],   # distance per stroke cycle (the speed is comp.speed_ms)
 ]
 KIND_BY_METRIC.update({m.metric_id: 'measured' for m in METRICS})
+KIND_BY_METRIC.update({m: 'measured-derived' for m in ('comp.weighted_power_w', 'comp.tss', 'comp.icu_load')})
 KIND_BY_METRIC.update({'comp.speed_ms': 'measured-derived', 'comp.pace_s_per_km': 'measured-derived', 'comp.e1rm_kg': 'measured-derived'})
+
+# Entry key -> (label, lowest, highest): what a connected app or an activity file adds to a timed result.
+DEVICE_VALUES = {'avg_hr_bpm': ('Average heart rate (bpm)', 30, 230), 'max_hr_bpm': ('Highest heart rate (bpm)', 30, 250),
+                 'avg_power_w': ('Average power (W)', 1, 2500), 'weighted_power_w': ('Normalized power (W)', 1, 2500),
+                 'tss': ('Training Stress Score', 0.1, 2000), 'icu_load': ('Intervals.icu training load', 0.1, 2000)}
 
 
 def best_marks(hist, sess):
@@ -94,7 +108,7 @@ def slug(s: str) -> str:
 class CompetitionAdapter(_TypedAdapter):
     pipeline_id = 'P11'
     module_id, name, part, noun = 'event', 'Sport and event performance', 'event', 'performance'
-    engine_version = 'atlas-competition/1.1.0'
+    engine_version = 'atlas-competition/1.3.0'
     metrics = METRICS
     suffixes = ('.json', '.csv') + gait.VIDEO_SUFFIXES   # pose CSV only for SYNTHETIC athletes (as in P04)
     entry_form = 'event'
@@ -115,6 +129,9 @@ class CompetitionAdapter(_TypedAdapter):
         'Swimming: only the stroke rate is measured, from the arm above the water (side view, camera still, at least 3 '
         'strokes). Joint angles in water are not measured: land-trained pose models lose the limbs under water. Stroke '
         'rate depends on the event and pace: compare the same event.',
+        'Heart rate, power and training load come from the watch, app or file as they are; the Atlas does not recalculate '
+        'them. Training Stress Score depends on the threshold set in the athlete\'s app, and Intervals.icu calculates its own '
+        'training load, so the two are kept apart. All are shown, never flagged.',
         'Estimated 1RM (Epley) only for 10 reps or fewer and never for Olympic lifts; a single counts as the 1RM. The '
         'weight itself is compared only between singles.',
     ]
@@ -142,6 +159,10 @@ class CompetitionAdapter(_TypedAdapter):
             out['distance_m'] = _num(e.get('distance_m'), 'Distance (m)', 1, 1000000)
             out['time_s'] = _num(e.get('time_s'), 'Time (s)', 0.5, 200000, required=True)
             out['weight_kg'] = out['reps'] = None
+            for k, (label, lo, hi) in DEVICE_VALUES.items():
+                x = _num(e.get(k), label, lo, hi)
+                if x is not None:
+                    out[k] = x
         else:
             out['weight_kg'] = _num(e.get('weight_kg'), 'Weight lifted (kg)', 0, 600, required=True)
             out['reps'] = _num(e.get('reps'), 'Reps', 1, 50)
@@ -155,6 +176,8 @@ class CompetitionAdapter(_TypedAdapter):
             if e['distance_m']:
                 v['comp.speed_ms'] = e['distance_m'] / e['time_s']
                 v['comp.pace_s_per_km'] = e['time_s'] / e['distance_m'] * 1000
+            for k in DEVICE_VALUES:
+                v[f'comp.{k}'] = e.get(k)
         notes, mq = [], {}
         if e['weight_kg'] is not None:
             v['comp.weight_kg'] = e['weight_kg']
@@ -202,7 +225,7 @@ class CompetitionAdapter(_TypedAdapter):
                         track = gait.parse_pose_csv((folder / vids[0]).read_text(encoding='utf-8', errors='replace'))
                         video['form'] = 'pose landmark CSV (SYNTHETIC)'
                     video['fps'] = float(track['fps'])
-                    vals, n2, extra = sport_form.movement(track, sport)   # same engine as P03 training form
+                    vals, n2, extra = sport_form.movement(track, sport, e['event'])   # same engine as P03 training form
                     v.update(vals)
                     notes += n2
                     video.update(extra)
@@ -234,7 +257,8 @@ class CompetitionAdapter(_TypedAdapter):
             e = sess['detail']['entry']
             out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {esc(SPORT_LABEL[e["sport"]])} · {esc(e["event"])}</h3>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"][m.metric_id])} {esc(m.unit)}']
-                                                         for m in METRICS if sess['values'].get(m.metric_id) is not None]))
+                                                         for m in METRICS if not m.metric_id.startswith('body.') and sess['values'].get(m.metric_id) is not None]))
+            out.append(body_motion.html(sess['detail']['video'].get('body')))
             out.append(self._best_html(a.get('_history_sessions') or [], sess))
         out.append('<div class="card"><strong>How to read it.</strong> The result and the movement are compared with the '
                    'athlete\'s own baseline performances of the same event. Video angles are 2D estimates: a change of a few '

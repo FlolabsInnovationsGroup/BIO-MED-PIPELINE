@@ -1,6 +1,7 @@
 """P03 training form for lifting, cycling and swimming (owner 2026-12-11): one engine shared with P11 competition."""
 import json
 
+import numpy as np
 import pytest
 
 from backend.atlas import competition as comp, gait, registry, sport_form, synthetic_p11 as sp, training_form as tf
@@ -156,3 +157,38 @@ def test_typed_swim_series_flags_shorter_strokes(cli):
     assert ev['swim.speed_ms']['flag'].startswith('within')
     html = cli.get(f'/api/v3/reports/{j["report_ids"][0]}/html').text
     assert 'Distance per stroke cycle' in html and 'freestyle, 100 m in 61.3 s, 25m pool' in html
+
+
+@pytest.mark.parametrize('part,far', [(p, f) for p in ('lifting', 'cycling') for f in ('left', 'right')])
+def test_one_side_and_no_feet_are_enough_for_joint_angles(tmp_path, part, far):
+    """From the side the near leg hides the far one, and plates or a pedal hide the feet: the known angle is still read back."""
+    pid, ad = PARTS[part]
+    a, k = sp.MULTI[pid], 1
+    track = gait.parse_pose_csv(_clip(tmp_path, pid, k).read_text())
+    near = 'right' if far == 'left' else 'left'
+    for p in ('shoulder', 'hip', 'knee', 'ankle', 'heel', 'foot_index'):
+        track['xy'][f'{near}_{p}'], track['vis'][f'{near}_{p}'] = track['xy'][f'left_{p}'].copy(), track['vis'][f'left_{p}'].copy()
+    for p in ('shoulder', 'hip', 'knee', 'ankle', 'heel', 'foot_index'):
+        track['xy'][f'{far}_{p}'] = track['xy'][f'{far}_{p}'] + 400
+        track['vis'][f'{far}_{p}'] = np.full(len(track['t']), 0.2)
+    for p in ('heel', 'foot_index'):
+        track['vis'][f'{near}_{p}'] = np.full(len(track['t']), 0.2)
+    v, notes = sport_form.angles_from_track(track, part)
+    assert f'{near} side' in notes[0]
+    if part == 'cycling':
+        assert v['vid.cyc_knee_bdc_deg'] == pytest.approx(a['bdc'][k - 1], abs=2.5)
+    else:
+        assert v['vid.lift_knee_max_deg'] == pytest.approx(a['depth'][k - 1], abs=2.5) and all(np.isfinite(x) for x in v.values())
+
+
+@pytest.mark.parametrize('turn', [1, -1])
+@pytest.mark.parametrize('feet', [True, False])
+def test_the_hip_bends_the_right_way_when_the_face_is_hidden(tmp_path, turn, feet):
+    track = gait.parse_pose_csv(_clip(tmp_path, 'MS01lift', 1).read_text())
+    want = sport_form.angles_from_track(track, 'lifting')[0]['vid.lift_hip_max_deg']
+    for k in track['xy']:
+        track['xy'][k] = track['xy'][k] * [turn, 1]
+    low = np.full(len(track['t']), 0.2)
+    for k in ['nose'] + ([] if feet else ['left_heel', 'right_heel', 'left_foot_index', 'right_foot_index']):
+        track['vis'][k] = low
+    assert want > 60 and sport_form.angles_from_track(track, 'lifting')[0]['vid.lift_hip_max_deg'] == pytest.approx(want, abs=1)

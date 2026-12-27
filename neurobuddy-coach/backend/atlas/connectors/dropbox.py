@@ -15,7 +15,7 @@ import hashlib
 import hmac
 import json
 
-from .base import ConnectorError, Provider, TokenSet, utc_now
+from .base import ConnectorError, FileRefused, NotAllowed, Provider, TokenSet, utc_now
 
 AUTH = 'https://www.dropbox.com/oauth2/authorize'
 API = 'https://api.dropboxapi.com'
@@ -41,13 +41,34 @@ class Dropbox(Provider):
                   'approval needed past 50 athletes.')
     history_note = 'Files the athlete saves into the Atlas folder in Dropbox (videos, PDFs, recordings).'
 
+    def _check(self, r, what):
+        """Dropbox says why in the JSON body (error_summary). A missing permission also answers 401, so without the reason it
+        would read as "connect again", which alone does not help."""
+        if r.status_code < 400 or r.status_code == 429:
+            return super()._check(r, what)
+        try:
+            d = r.json()
+        except ValueError:
+            d = {}
+        d = d if isinstance(d, dict) else {}
+        why = str(d.get('error_summary') or '').strip('/. ')[:80]
+        if why.startswith('missing_scope'):
+            need = (d.get('error') or {}).get('required_scope') if isinstance(d.get('error'), dict) else None
+            raise NotAllowed(f'Dropbox does not let the Atlas read {what}: the permission {str(need or "files.content.read")[:60]} is missing. '
+                             'FloLabs switches it on in the Dropbox App Console (Permissions, then Submit). After that, disconnect Dropbox here and connect it again.')
+        if r.status_code in (401, 403) or not why:
+            return super()._check(r, what)
+        raise ConnectorError(f'Dropbox answered {r.status_code} for {what} ({why}).')
+
     def _auth(self, tokens):
         return {'Authorization': f'Bearer {tokens.access_token}'}
 
     def authorize_url(self, redirect_uri, state, code_challenge):
+        # force_reauthentication: Dropbox signs out whoever is signed in to it in this browser and shows its login, so on a
+        # shared computer an athlete can't connect someone else's Dropbox by mistake (owner 2026-12-23).
         cid, _ = self.credentials()
         return self._q(AUTH, {'client_id': cid, 'response_type': 'code', 'redirect_uri': redirect_uri, 'state': state,
-                              'token_access_type': 'offline', 'scope': SCOPE})
+                              'token_access_type': 'offline', 'scope': SCOPE, 'force_reauthentication': 'true'})
 
     def _token(self, data, what):
         cid, secret = self.credentials()
@@ -107,6 +128,6 @@ class Dropbox(Provider):
                 for chunk in r.iter_bytes(8 * 1024 * 1024):
                     size += len(chunk)
                     if size > MAX_FILE:
-                        raise ConnectorError('A file in the Atlas folder is larger than 2 GB; it was skipped.')
+                        raise FileRefused('A file in the Atlas folder is larger than 2 GB; it was skipped.')
                     fh.write(chunk)
         return size

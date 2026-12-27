@@ -132,6 +132,19 @@ def label(p: dict) -> str:
     return f'{p["name"]}, {p["country"]}' + (f' ({p["admin1"]})' if p.get('admin1') and p['country'] in ('US', 'CA', 'AU') else '')
 
 
+def nearest(lat: float, lon: float) -> tuple[dict, float]:
+    """The listed place closest to a position, and how far it is in km. The search happens here: the position goes nowhere."""
+    from math import asin, cos, radians, sin, sqrt
+    t, _ = table()
+
+    def km(p):
+        a, b = radians(lat), radians(p['lat'])
+        h = sin((b - a) / 2) ** 2 + cos(a) * cos(b) * sin(radians(p['lon'] - lon) / 2) ** 2
+        return 2 * 6371.0088 * asin(sqrt(h))
+    best = min(t.values(), key=km)
+    return best, km(best)
+
+
 def search(q: str, limit: int = 15) -> list[dict]:
     """Every query word must start a word of the place name (accents ignored); bigger places first."""
     words = _WORD.findall(_fold(q or ''))[:5]

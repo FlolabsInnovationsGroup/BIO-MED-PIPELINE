@@ -14,12 +14,14 @@ Pose tracking: MediaPipe Pose through the P03 gait engine (2D, one side camera, 
   Land-trained pose models lose the limbs under water (Einfalt et al. 2018; Giulietti et al. 2023,
   SwimmerNET, Sensors 23:2364, needed a swimming-specific model), so no swimming joint angles are reported. Stroke rate x distance per stroke = speed
   (Craig & Pendergast 1979).
+- all: arms, trunk and legs, each measured from the frames in which it was seen (body_motion.py). They also stay when the values above cannot be
+  measured, for example because the ankles are out of the picture.
 """
 from __future__ import annotations
 
 import numpy as np
 
-from . import gait
+from . import body_motion, gait, pose_looks
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 
@@ -45,6 +47,8 @@ VIDEO_METRICS = {
     'swimming': [MetricConfig('vid.swim_stroke_rate_cpm', 'Stroke rate (video)', 'cycles/min')],
 }
 KIND_BY_METRIC.update({m.metric_id: 'video-derived' for ms in VIDEO_METRICS.values() for m in ms})
+for _s in SPORTS:
+    VIDEO_METRICS[_s] += body_motion.metrics(_s)
 
 # Swimming with the coach's typed distance and time (owner 2026-12-11): speed = distance / time, and distance per stroke
 # cycle = speed / stroke frequency (Craig & Pendergast 1979: v = SR x SL). Video-derived stroke rate, speed and stroke
@@ -58,16 +62,26 @@ KIND_BY_METRIC.update({'swim.speed_ms': 'measured-derived', 'swim.dist_per_cycle
 
 def angles_from_track(track: dict, sport: str) -> tuple[dict, list[str]]:
     """Cycling and lifting angles from a pose track (P03 cleaning: gaps, resampling, low-pass)."""
-    t, seg, _, vis = gait._clean(track)
+    t, seg, _, vis = gait._clean(track, feet=False)
     side = 'left' if vis['left_knee'] + vis['left_hip'] >= vis['right_knee'] + vis['right_hip'] else 'right'
+    far = 'right' if side == 'left' else 'left'
+    if np.isnan(seg[f'{side}_knee']).all():                 # only the other side was followed
+        side, far = far, side
+    one = bool(np.isnan(seg[f'{far}_knee']).all())
     face = seg['nose'][:, 0] - (seg['left_ear'][:, 0] + seg['right_ear'][:, 0]) / 2
+    if not np.isfinite(face).any():                         # nose or ears hidden: the toes point forward, and a knee only bends forward
+        face = seg[f'{side}_foot_index'][:, 0] - seg[f'{side}_heel'][:, 0]
+    if not np.isfinite(face).any():
+        face = seg[f'{side}_knee'][:, 0] - (seg[f'{side}_hip'][:, 0] + seg[f'{side}_ankle'][:, 0]) / 2
     d = 1 if np.nanmedian(face) >= 0 else -1
     js = gait.joint_series(seg, d)
     knee = js[f'knee_{side}']
     knee = knee[np.isfinite(knee)]
     if len(knee) < 30:
         raise AdapterInputError('The joints were not tracked long enough (side view, whole body in frame).')
-    notes = [f'Angles from the {side} side (the side nearer the camera).']
+    notes = [f'Angles from the {side} side only: the other side was not followed without interruption. The trunk is taken from that shoulder and '
+             'hip, so trunk and hip angles can differ by a few degrees from a clip in which both sides were followed.' if one else
+             f'Angles from the {side} side (the side nearer the camera).']
     if sport == 'cycling':
         return {'vid.cyc_knee_bdc_deg': float(np.percentile(knee, 5)), 'vid.cyc_knee_tdc_deg': float(np.percentile(knee, 95))}, notes
     hip = js[f'hip_{side}']
@@ -130,7 +144,7 @@ def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
             den = r[L - 1] - 2 * r[L] + r[L + 1]
             frac = 0.5 * (r[L - 1] - r[L + 1]) / den if den < 0 else 0.0
         cand = {'side': side, 'coverage': coverage, 'r': r[L], 'period_s': (L + max(-0.5, min(0.5, frac))) / fps,
-                'cycles_in_clip': float((tu[-1] - tu[0]) * fps / L)}
+                'cycles_in_clip': float((tu[-1] - tu[0]) * fps / L), 'seen': (t[ok], wr[ok, 0] - sh[ok, 0])}
         if best is None or cand['r'] > best['r']:
             best = cand
     if best is None:
@@ -142,6 +156,7 @@ def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
     if best['r'] < 0.4:
         raise AdapterInputError(f'The stroke rhythm is unclear (autocorrelation {best["r"]:.2f}, 0.40 needed).')
     rate = 60.0 / best['period_s']
+    best['cycle_cv_pct'] = body_motion.even_cycles(*best.pop('seen'), best['period_s'])
     notes = [f'Stroke rate from the {best["side"]} arm: {rate:.1f} cycles/min (one cycle = one full turn of that arm; '
              f'arm tracked in {best["coverage"] * 100:.0f} % of the frames, rhythm autocorrelation {best["r"]:.2f}).',
              'Swimming joint angles are not measured: pose models lose the arm and legs under water.']
@@ -175,23 +190,38 @@ def cycling_note(bdc: float) -> str:
             'the same measure, so only a bike fitter should act on it. Changes against your own earlier videos are compared.')
 
 
-def movement(track: dict, sport: str) -> tuple[dict, list[str], dict]:
+def movement(track: dict, sport: str, lift: str | None = None) -> tuple[dict, list[str], dict]:
     """The video values of one clip for one sport -> (values, notes, extra detail). Raises AdapterInputError when the
     movement cannot be measured (the caller decides whether that fails the shelf or only skips the video)."""
     if sport not in SPORTS:
         raise AdapterInputError(f'No movement model for {sport} yet.')
+    body = body_motion.measure(track, sport, lift)
     if sport == 'swimming':
         vals, notes, info = swim_stroke(track)
-        return vals, notes, {'swim': {k: (round(x, 3) if isinstance(x, float) else x) for k, x in info.items()}}
-    if sport == 'running':
-        res = gait.analyze_track(track)
-        vals = {}
-        for k, val in res['values'].items():
-            short = k.split('.')[1] if k.count('.') >= 2 else k
-            if short in RUN_KEYS and val is not None:
-                vals[f'vid.run_{short}'] = val
-        return vals, list(res['notes']), {}
-    vals, notes = angles_from_track(track, sport)
-    if sport == 'cycling':
-        notes.append(cycling_note(vals['vid.cyc_knee_bdc_deg']))
-    return vals, notes, {}
+        body['values'][body_motion.metric_id('swimming', 'arm_cycle_cv_pct')] = info['cycle_cv_pct']
+        return vals | body['values'], notes, {'swim': {k: (round(x, 3) if isinstance(x, float) else x) for k, x in info.items()}, 'body': body}
+    try:
+        if sport == 'running':
+            res = gait.read_run(track, lift)
+            vals, notes = {}, [n for n in res['notes'] if n not in body['notes']]
+            for k, val in res['values'].items():
+                short = k.split('.')[1] if k.count('.') >= 2 else k
+                if short in RUN_KEYS and val is not None:
+                    vals[f'vid.run_{short}'] = val
+        else:
+            usable = body_motion.possible(track, sport, lift)
+            vals, notes = angles_from_track(usable, sport)
+            if gone := body_motion.disagree(vals, usable, lambda one: angles_from_track(one, sport)[0], dict.fromkeys(vals, 'deg')):
+                notes.append(body_motion.not_given([m.label for m in VIDEO_METRICS[sport] if m.metric_id in gone]))
+                vals = {k: None if k in gone else val for k, val in vals.items()}
+            if body_motion.askew(usable):
+                vals = dict.fromkeys(vals)
+                if body_motion.NOT_SIDE not in body['notes']:
+                    notes.append(body_motion.NOT_SIDE)
+            if sport == 'cycling' and vals['vid.cyc_knee_bdc_deg'] is not None:
+                notes.append(cycling_note(vals['vid.cyc_knee_bdc_deg']))
+    except AdapterInputError as exc:
+        if not body['any']:
+            raise
+        vals, notes = {}, [body_motion.partly(exc)]
+    return vals | body['values'], notes + body['notes'] + pose_looks.notes(track.get('video')), {'body': body}

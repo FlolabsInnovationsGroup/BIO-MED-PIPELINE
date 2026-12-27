@@ -58,7 +58,7 @@ def live(c, aid, pid):
 def test_page_lists_the_apps_to_connect(ath):
     c, aid, drop = ath
     html = c.get(drop).text
-    assert 'id="apps"' in html and 'Connect your apps' in html and 'What is shared' in html
+    assert 'id="apps"' in html and 'Connect your apps' in html and 'Before you connect' in html
     for pid, name in (('polar', 'Polar'), ('withings', 'Withings'), ('concept2', 'Concept2 Logbook')):
         assert f'href="{drop}/apps/{pid}/go"' in html and f'Connect {name}' in html     # one tap to the sign-in
 

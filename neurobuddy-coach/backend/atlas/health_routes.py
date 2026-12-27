@@ -18,7 +18,7 @@ from fastapi import File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import adapters, health
+from . import adapters, health, privacy
 
 PROFILE_FIELDS = {   # field -> (label, max characters)
     'birth_year': ('Year of birth', 4), 'sex': ('Sex', 12), 'height_cm': ('Height (cm)', 6),
@@ -179,6 +179,7 @@ def install(router, ns):
         from .. import ai_analysis
         with ns.database() as db:
             ns.must(db, 'athletes', athlete_id, 'Athlete')
+            ns.ai_stop(db, athlete_id)
             out = out or portal(db, athlete_id)
             m = out['markers'].get(metric_id)
             if m is None:
@@ -209,6 +210,8 @@ def install(router, ns):
     def report_one(athlete_id, day, system, out):
         """The AI's plain-English reading of one lab report (one date) for one body system (owner 22:39Z)."""
         from .. import ai_analysis
+        with ns.database() as db:
+            ns.ai_stop(db, athlete_id)
         data = health.report_input(out, day, system)
         if data is None:
             raise HTTPException(404, 'No results for this body system on this date.')
@@ -294,6 +297,9 @@ def install(router, ns):
         from .. import ai_analysis
         if not ai_analysis.is_configured():
             return {'status': 'not_configured'}
+        with ns.database() as db:
+            if privacy.ai_off(db, athlete_id):
+                return {'status': 'ai_off', 'error': privacy.AI_OFF}
         with AUTO_LOCK:
             cur = AUTO.get(athlete_id)
             if cur and cur['status'] == 'running':
@@ -312,6 +318,7 @@ def install(router, ns):
 
     @router.get('/health/athletes/{athlete_id}/explain-status')
     def health_explain_status(athlete_id: str):
+        auto = dict(AUTO.get(athlete_id) or {'status': 'none'})    # read first: 'completed' must never come without the last text
         with ns.database() as db:
             ns.must(db, 'athletes', athlete_id, 'Athlete')
             out = portal(db, athlete_id)
@@ -321,7 +328,7 @@ def install(router, ns):
                 'SELECT metric_id, input_hash, text FROM atlas_health_explain WHERE athlete_id=?', (athlete_id,))
                 if current.get(r['metric_id']) == r['input_hash']}        # only readings of the results as they are now
             reports = report_readings(db, athlete_id, out)
-        return {'auto': AUTO.get(athlete_id) or {'status': 'none'}, 'explanations': rows, 'report_explanations': reports,
+        return {'auto': auto, 'explanations': rows, 'report_explanations': reports,
                 'report_cells': len(health.report_items(out))}
 
     @router.get('/health/athletes/{athlete_id}/profile')

@@ -121,6 +121,7 @@
     const a = H.data.ai_auto || {}, n = Object.values(H.data.markers).length, got = Object.values(H.data.markers).filter(m => m.ai_explanation).length;
     const rn = H.data.report_cells || 0, rg = Object.keys(H.data.report_explanations || {}).length;
     el.textContent = !H.data.ai_configured ? 'The AI is not connected on this server, so the plain-English readings are not written.'
+      : a.status === 'ai_off' ? 'This athlete is left out of AI, so no plain-English readings are written.'
       : a.status === 'running' ? `Claude is writing the plain-English readings: ${got} of ${n} measures and ${rg} of ${rn} lab reports by body system done.`
       : got >= n && rg >= rn ? `Every measure (${n}) and every lab report by body system (${rn}) has its plain-English reading.`
       : `${got} of ${n} measures and ${rg} of ${rn} lab reports have their plain-English reading${a.error ? '. Some could not be written: ' + a.error : ''}. The rest are tried again the next time this athlete is opened.`;
@@ -444,6 +445,7 @@
     const t = (H.data.report_explanations || {})[key];
     if (t) return md(t);
     if (!H.data.ai_configured) return '<p class="helper">The AI is not connected on this server, so this report is not explained.</p>';
+    if ((H.data.ai_auto || {}).status === 'ai_off') return '<p class="helper">This athlete is left out of AI, so this report is not explained.</p>';
     if ((H.data.ai_auto || {}).status === 'running') return '<p class="helper hf-ai-wait">Claude is writing what this report shows…</p>';
     return '<p class="helper">Not written yet. It is tried again the next time this athlete is opened.</p>';
   }
@@ -470,6 +472,7 @@
   function aiCell(m) {
     if (m.ai_explanation) return `<div class="hf-ai-text">${aiBox(m.ai_explanation)}</div>`;
     if (!H.data.ai_configured) return '<span class="helper">The AI is not connected on this server; the written explanation above is shown.</span>';
+    if ((H.data.ai_auto || {}).status === 'ai_off') return '<span class="helper">This athlete is left out of AI; the written explanation above is shown.</span>';
     if ((H.data.ai_auto || {}).status === 'running') return '<p class="helper hf-ai-wait">Claude is writing what this result could mean…</p>';
     return `<button type="button" class="secondary-button small-btn" data-hf-explain="${esc(m.id)}">Write what this result could mean (AI)</button>`;
   }

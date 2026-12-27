@@ -326,6 +326,7 @@ def _anthropic_content(payload: dict) -> list:
 
 
 def call_anthropic(payload: dict) -> dict:
+    refuse_left_out(payload)
     import anthropic
     cfg = settings()
     model = cfg['model'] or ANTHROPIC_DEFAULT_MODEL
@@ -386,6 +387,16 @@ def _pseudonyms():
     return Mapping()
 
 
+def refuse_left_out(*parts) -> None:
+    """Second net (backend/atlas/privacy.py): a request that names an athlete who is left out of AI is never sent."""
+    try:
+        from .atlas import privacy
+    except ImportError:          # the EEG coach app without the Atlas
+        return
+    if privacy.names_left_out(parts):
+        raise AIRequestFailed('This request names an athlete who is left out of AI, so it was not sent.', 409)
+
+
 def guarded(system):
     """The system prompt with INJECTION_GUARD added at the end (a string or a list of blocks)."""
     if isinstance(system, str):
@@ -397,6 +408,7 @@ def call_anthropic_json(system: list, messages: list, schema: dict, max_tokens: 
     """One chat turn with a JSON-schema answer (Atlas coach chat). Same key, model and error messages as call_anthropic."""
     if settings()['provider'] != 'anthropic':
         raise AINotConfigured('The coach chat needs NEUROBUDDY_AI_PROVIDER=anthropic with NEUROBUDDY_AI_API_KEY.')
+    refuse_left_out(system, messages)
     import anthropic
     cfg = settings()
     model = cfg['model'] or ANTHROPIC_DEFAULT_MODEL
@@ -437,6 +449,7 @@ def call_anthropic_json(system: list, messages: list, schema: dict, max_tokens: 
 def call_api(payload: dict) -> dict:
     if settings()['provider'] == 'anthropic':
         return call_anthropic(payload)
+    refuse_left_out(payload)
     import httpx
     cfg = settings()
     headers = {'Accept': 'application/json', 'User-Agent': 'Neurobuddy-Coach'}

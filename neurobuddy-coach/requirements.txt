@@ -19,11 +19,17 @@ opentelemetry-api>=1.44,<1.46
 # downloaded on first use and pinned by SHA-256), video decoding, and Deflate64 members of the Running
 # Injury Clinic archive (read with byte ranges, never downloaded whole)
 mediapipe>=0.10.20,<2
+# The main tracker for exercise videos, RF-DETR Keypoint (Apache-2.0), runs on ONNX Runtime (MIT). Its model file is made once with
+# tools/build_rfdetr_onnx.py and is not in the repository; without it MediaPipe reads alone. Keep it below 1.29: from there on the
+# Linux build reports its use to Microsoft unless told not to (pose_rfdetr.py also switches that off)
+onnxruntime>=1.24,<1.29
 # (OpenCV comes with mediapipe as opencv-contrib-python; it needs the system libraries libgl1, libegl1,
 # libgles2 and libglib2.0-0, which python:3.13-slim does not have)
 inflate64>=1.0,<2
 cryptography>=43
 sqlcipher3-binary>=0.6,<1   # SQLCipher (AES-256) for the encrypted database (ATLAS_DB_ENCRYPTION=1), security plan item 13
 fitdecode>=0.10,<1          # MIT; FIT activity files in connector exports
+pyxdf>=1.18,<2              # BSD-2; Lab Streaming Layer recordings (.xdf) in the wearable store
+fastavro>=1.14,<2           # MIT; Empatica raw data files (.avro)
 # neurokit2 imports pkg_resources-era setuptools; keep it past the 2026 advisories (pip-audit PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w)
 setuptools>=84.1

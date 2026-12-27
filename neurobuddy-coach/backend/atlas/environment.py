@@ -344,6 +344,22 @@ def power_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
             'power_version': ((doc.get('header') or {}).get('api') or {}).get('version')}
 
 
+SOLAR_UNITS = {'Wh/m^2': 1.0, 'W/m^2': 1.0, 'kW-hr/m^2': 1000.0, 'MJ/m^2': 1e6 / 3600}      # to the mean W/m2 of one hour
+
+
+def solar_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
+    """Sunlight on level ground during that UTC hour (NASA POWER, modeled from satellite data, grid cell of 1 degree).
+    Read with the unit the answer itself states; an unknown unit gives nothing rather than a guess."""
+    d = utc_hour.strftime('%Y%m%d')
+    doc = json.loads(_get(f'{POWER_URL}?parameters=ALLSKY_SFC_SW_DWN&community=RE&longitude={place["lon"]:.4f}&latitude={place["lat"]:.4f}'
+                          f'&start={d}&end={d}&format=JSON&time-standard=UTC', opener, timeout=60))
+    v = (((doc.get('properties') or {}).get('parameter') or {}).get('ALLSKY_SFC_SW_DWN') or {}).get(utc_hour.strftime('%Y%m%d%H'))
+    factor = SOLAR_UNITS.get(((doc.get('parameters') or {}).get('ALLSKY_SFC_SW_DWN') or {}).get('units'))
+    if v is None or factor is None or v == (doc.get('header') or {}).get('fill_value', -999.0) or v < 0:
+        return None
+    return {'solar_w_m2': round(v * factor, 1), 'source': 'nasa_power', 'kind': 'model', 'value_time': utc_hour.isoformat().replace('+00:00', 'Z')}
+
+
 def met_hour(place: dict, utc_hour: datetime, opener=None) -> dict | None:
     doc = fetch_met(place['lat'], place['lon'], opener)
     series = (doc.get('properties') or {}).get('timeseries') or []
@@ -469,7 +485,8 @@ class EnvironmentAdapter(_TypedAdapter):
     metrics = METRICS
     entry_form = 'conditions'
     entry_options = {'settings': list(SETTINGS)}
-    intake_note = ('Use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
+    intake_note = ('Outdoor workouts sent by the athletes\' apps get their weather by themselves once the training city is set '
+                   '(Input, team conversation, "Training city"). For other days, or a flight: use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
                    'press "Find the weather" (or type the values), and add the last flight if the athlete travelled.')
     settings = [{'id': 'protocol', 'label': 'Setting (compatibility key)', 'type': 'text', 'default': 'conditions_outdoor',
                  'help': 'Outdoor days are compared with outdoor days, indoor days with indoor days.'}]
@@ -513,7 +530,8 @@ class EnvironmentAdapter(_TypedAdapter):
     def clean(self, e):
         out = {'date': _date(e.get('date')), 'setting': str(e.get('setting') or 'outdoor').strip().lower(),
                'place_id': str(e.get('place_id') or '').strip() or None, 'place': str(e.get('place') or '')[:120],
-               'jet_lag_rating': _num(e.get('jet_lag_rating'), 'Jet lag rating', 0, 10)}
+               'jet_lag_rating': _num(e.get('jet_lag_rating'), 'Jet lag rating', 0, 10),
+               'place_from': 'training_city' if e.get('place_from') == 'training_city' else ''}
         if out['setting'] not in SETTINGS:
             raise AdapterInputError('Setting must be outdoor or indoor.')
         if out['place_id']:
@@ -623,7 +641,8 @@ class EnvironmentAdapter(_TypedAdapter):
         e = a['sessions'][0]['detail']['entry']
         w = e['weather']
         src = weather_source_text(w)
-        return super().qc_rows(a) + [('Place', f'{e["place"] or "not given"}' + (f' · {e.get("timezone")}' if e.get('timezone') else '')),
+        return super().qc_rows(a) + [('Place', f'{e["place"] or "not given"}' + (f' · {e.get("timezone")}' if e.get('timezone') else '')
+                                      + (' · the training city set for the athlete or team, not read from the workout' if e.get('place_from') else '')),
                                      ('Setting', e['setting']), ('Weather values', src),
                                      ('Places', 'GeoNames cities15000 (CC BY 4.0)')] + (
                                          [('Weather stations', 'Meteostat station list (CC BY 4.0)')] if w['source'] == 'meteostat' else [])

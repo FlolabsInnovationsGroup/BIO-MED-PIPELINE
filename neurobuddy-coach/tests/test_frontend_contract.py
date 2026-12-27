@@ -101,7 +101,7 @@ def test_protocol_button_moved_to_the_scheduling_buddy():
     script = (ROOT / 'v2' / 'atlas.js').read_text(encoding='utf-8')
     sched = (ROOT / 'v2' / 'schedule.js').read_text(encoding='utf-8')
     assert 'ai-protocol' not in page and 'Create ideal training protocol' not in page and "'/v3/ai/protocol/'" not in script
-    assert '<title>Human Performance Intelligence</title>' in page and 'id="entry-title">Human Performance Intelligence<' in page
+    assert '<title>Athletic Performance Intelligence</title>' in page and 'id="entry-title">Athletic Performance Intelligence<' in page
     for buddy in ('biomed', 'body', 'schedule', 'health'):
         assert f'data-buddy="{buddy}"' in page
     for label in ('Team Input and Bio-Med Center', '3D Analysis Buddy', 'Scheduling Buddy', 'Health Flo'):
@@ -184,3 +184,10 @@ def test_ai_analysis_is_its_own_buddy():
     assert '<img' not in btn
     # Owner 2026-12-15 20:36Z: the Bio-Med Buddy is now called "Team Input and Bio-Med Center"
     assert '<strong>Team Input and Bio-Med Center</strong>' in page and 'Bio-Med Buddy' not in page
+
+
+def test_session_screen_says_what_kind_of_value_it_shows():
+    page, script = source("Index.html"), source("v2/atlas.js")
+    assert 'id="atlas-session-dialog"' in page and 'data-ses-open' in script
+    for words in ('Recorded by the device', 'Calculated', 'Estimated from video, rough', 'Weather nearby', 'no value', 'They do not say that one causes the other'):
+        assert words in script

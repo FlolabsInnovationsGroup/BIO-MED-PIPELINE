@@ -68,9 +68,9 @@ def fields(key: str) -> list[tuple]:
                 ('daytype', 'Kind of day', 'select', [(x, x.capitalize() + ' day') for x in _opts(pid, mid, 'day_types')]),
                 ('food', 'Foods eaten this day: name and grams', 'food', None)]
     if key == 'P08/conditions':
-        return [('place', 'City where you trained or competed', 'place', None), ('sesstime', 'Session time (local)?', 'clock', None),
+        return [('place', 'City where you trained or competed?', 'place', None), ('sesstime', 'Session time (local)?', 'clock', None),
                 ('setting', 'Setting', 'select', [(x, x.capitalize()) for x in _opts(pid, mid, 'settings')]),
-                ('temp', 'Air temperature (°C)? Leave empty and the Atlas looks it up', 'num', (-50, 60, 0.1)),
+                ('temp', 'Air temperature (°C); leave empty and the Atlas looks it up?', 'num', (-50, 60, 0.1)),
                 ('rh', 'Relative humidity (%)?', 'num', (0, 100, 1)),
                 ('from', 'Flight today or yesterday: from city?', 'place', None), ('dep', 'Departure (local)?', 'datetime', None),
                 ('to', 'Flight: to city?', 'place', None), ('arr', 'Arrival (local)?', 'datetime', None),
@@ -129,7 +129,7 @@ def export_upload(token: str, s: dict) -> str:
     accept = ','.join(e for e in s['accept'].split(',') if not athlete_folder.is_video('x' + e))
     names = ', '.join(athlete_folder.EXPORT_SOURCES.get(s.get('kind') or '', ())[:4])
     return (f'<div class="orfile"><p class="small"><b>Or upload your app\'s export file</b>{(" (" + escape(names) + ", ...)") if names else ""}. '
-            'It holds many days at once; your coach\'s Import sorts them.</p>'
+            'It holds many days at once; the app sorts them.</p>'
             + _plus(f'/drop/{token}/{s["pipeline_id"]}/{s["module_id"]}', accept, 'Choose the export file', small=True,
                     extra='<input type="hidden" name="back" value="form">') + '</div>')
 
@@ -434,7 +434,8 @@ def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error=''
     return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
             f'<p class="small">{escape(s["what"])}. {escape(hint)}'
             + (f' {escape(s["condition"])}.' if s.get('condition') else '') + '</p>'
-            + fed_note(s.get('fed') or []) + sent + (f'<p class="no">{escape(error)}</p>' if error else '') + check
+            + (f'<p class="fed">{escape(s["auto"])}</p>' if s.get('auto') else fed_note(s.get('fed') or [])) + sent
+            + (f'<p class="no">{escape(error)}</p>' if error else '') + check
             + f'<form method="post" enctype="multipart/form-data" action="/drop/{escape(token)}/form/{escape(key)}" class="aform">'
             f'{pick_role}<label>Date it was done<input type="date" name="date" value="{date}" required></label>{body}'
             f'<button type="submit">Send {escape(s["name"])}</button></form>{export_upload(token, s)}</section>')
@@ -473,7 +474,7 @@ def saved(token: str, s: dict, nxt: dict, date: str, label: str, role: str = '')
     which = 'a test' if (role or nxt['role']) == 'testing' else 'a baseline'
     return _page('Saved', f"""<h1>Saved</h1><div class="card"><ul class="got"><li class="ok"><b>Put on {escape(s['pipeline_id'])}
 {escape(s['name'])}</b>: {escape(label)}, as {escape(which)}, dated {escape(date)}.</li></ul>
-<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until your coach imports it.</p>
+<p class="small">It shows as uploaded in your Atlas, in "Uploaded, not imported yet", until it goes into the testing.</p>
 <p><a href="/drop/{escape(token)}/form#f-{escape(s['key'].replace('/', '-'))}">Back to my form</a> · <a href="/drop/{escape(token)}">My folder</a></p></div>""")
 
 

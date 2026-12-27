@@ -1,0 +1,18 @@
+Illinois: agreement about the face scan
+Version: 2026-12-25 (draft, not checked by a lawyer yet)
+
+This is for you if you live or train in Illinois. "We" means FloLabs Innovations Group, which runs Athletic Performance Intelligence.
+
+You have a choice: you can open your page with a face scan or a 6-digit PIN. Both give you the same app. If you choose the PIN, we do not create a face template, and the rest of this agreement applies only if you later choose the face scan.
+
+What we collect with a face scan: your browser measures your face and turns it into a set of numbers called a face template. We collect and store that template. We do not receive or save the picture.
+
+Why: only to check that it is you when you open or close your page.
+
+How long we keep it: until the first of these happens. You delete it or change to the PIN, your coach resets it, your athlete record is deleted, or 12 months pass without you using the face scan. Then we permanently delete it.
+
+Who has it: Railway, the company that hosts our app, stores it for us in encrypted form. Your coach cannot see it, and we do not send it to the AI. We do not sell, lease, trade or make money from it.
+
+If you change your mind: delete the face scan on your page and choose the PIN, or email john@flolabsinnovations.com.
+
+By typing my full name and pressing Sign, I confirm that I have read this. If I choose the face scan, this is my written release: I agree that FloLabs Innovations Group collects, stores and uses my face template, and that Railway stores it for them, as described here.

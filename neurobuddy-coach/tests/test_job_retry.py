@@ -6,7 +6,7 @@ import sys
 
 from fastapi.testclient import TestClient
 
-from tests.test_shelf_workflow import await_job
+from test_shelf_workflow import await_job
 
 
 def _client(tmp_path, monkeypatch):

@@ -39,7 +39,7 @@ def test_nifti_round_trip_keeps_values_spacing_and_orientation():
 @pytest.mark.parametrize('raw, msg', [
     (b'hello', 'too short'), (b'\x00' * 400, 'not a NIfTI'),
     (struct.pack('<i', 540) + b'\x00' * 600, 'NIfTI-2'),
-    (gzip.compress(b'\x00' * 10)[:-4], 'damaged'),
+    (gzip.compress(b'\x00' * 10, mtime=0)[:-4], 'damaged'),
 ])
 def test_bad_nifti_is_refused(raw, msg):
     with pytest.raises(adapter_base.AdapterInputError, match=msg):

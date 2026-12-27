@@ -56,15 +56,15 @@ def compose(to: str, link: str, role: str, expires: str, athlete_name: str) -> E
     return msg
 
 
-def compose_security(to: str, athlete_name: str, what: str) -> EmailMessage:
-    """Security plan item 4: tell the athlete when the face scan on their Atlas is set up or reset, so a takeover is noticed."""
+def compose_security(to: str, athlete_name: str, thing: str, what: str) -> EmailMessage:
+    """Security plan item 4: tell the athlete when the face scan or PIN on their Atlas is set up or reset, so a takeover is noticed."""
     msg = EmailMessage()
-    msg['Subject'] = 'Security notice: the face scan on your Atlas changed'
+    msg['Subject'] = f'Security notice: the {thing} on your Atlas changed'
     msg['To'] = to
     first = athlete_name.split()[0] if athlete_name.strip() else ''
-    msg.set_content(f'Hi{" " + first if first else ""},\n\nThe face scan that opens your athlete Atlas was {what}.\n\n'
+    msg.set_content(f'Hi{" " + first if first else ""},\n\nThe {thing} that opens your athlete Atlas was {what}.\n\n'
                     'If this was you or your coach, there is nothing to do. If it was not, tell your coach today: they can '
-                    'reset the face scan and send you a new link, which stops the old one working.\n')
+                    f'reset the {thing} and send you a new link, which stops the old one working.\n')
     return msg
 
 

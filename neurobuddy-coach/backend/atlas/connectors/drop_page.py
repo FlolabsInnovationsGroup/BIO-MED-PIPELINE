@@ -10,11 +10,12 @@ import datetime as dt
 import re
 from html import escape
 
+from .. import privacy
 from ..checkin_page import _shell
-from . import athlete_folder
+from . import athlete_folder, autofile
 
-ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx'
-SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
+ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
+SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
                '.mp4,.mov,.m4v,.webm,.avi')
 VIDEO_EXT = {'.mp4', '.mov', '.m4v', '.webm', '.avi'}
 WORDS = {'sleep': ('night of sleep', 'nights of sleep'), 'activity': ('workout', 'workouts'), 'weight': ('weigh-in', 'weigh-ins'),
@@ -26,6 +27,9 @@ HOW = [
     {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com/modern/activities',
      'steps': 'One session: open the activity, the gear (or ... ) menu, Export Original. You get a .zip with the .fit file '
               'inside: drop the .zip as it is. Everything: Account settings, Data Management, Export Your Data (emailed).'},
+    {'name': 'TrainingPeaks', 'url': 'https://app.trainingpeaks.com',
+     'steps': 'Account settings, Export Data, Workout Files: pick the dates and drop the .zip here as it is. One session: open '
+              'the workout, Files, and download the uploaded file (.fit or .fit.gz).'},
     {'name': 'Polar Flow', 'url': 'https://flow.polar.com/diary',
      'steps': 'Diary, open the session, Export (top right), FIT.'},
     {'name': 'WHOOP', 'url': 'https://app.whoop.com',
@@ -85,7 +89,10 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .app a.appgo{display:inline-block;background:#1f6feb;color:#fff;border-radius:10px;padding:8px 14px;text-decoration:none;font-weight:600;justify-self:start}
 .app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
 .app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
-.app .warn{color:#8a1c12;font-size:.85rem}
+.app .warn{color:#8a1c12;font-size:.85rem}.app blockquote{margin:2px 0;padding:4px 10px;border-left:3px solid #bfe5cc;background:#fff}.app p,.app ul{margin:2px 0}
+#questions{background:#fff8e6;border-color:#f0b429}#questions .app form button{font-size:.95rem;font-weight:600;border-color:#1f6feb;background:#1f6feb;color:#fff;border-radius:10px;padding:9px 16px;margin-top:6px}
+#questions .app form+form button{background:#fff;color:#1f4fd8;border-color:#9bb8e8}
+.notice{background:#fff;border:1px solid #bfe5cc;border-radius:10px;padding:10px 12px;margin:8px 0}.notice p{margin:4px 0}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
 
@@ -120,6 +127,14 @@ def _trial_form(action: str, accept: str, role: str, n: int) -> str:
             f'<button type="submit">Send {what}</button></form>')
 
 
+AUTO_INTRO = 'It goes into the testing from here by itself, about two minutes later.'
+AUTO_FILES = ("go into the testing by themselves about two minutes after you add them, so check the shelf right away. Some wait here for your "
+              "coach's answer (up to a year). A file is deleted from this folder 30 days after it went in; the testing keeps its copy.</li>"
+              '<li>Your data is compared only with your own earlier data. Your coach can take a file out of the testing again.')
+MANUAL_FILES = ('wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>'
+                '<li>Your coach chooses which ones to use and compares them only with your own earlier data.')
+
+
 def folders(trials: list[dict], batches: list | None = None) -> str:
     """Owner 2026-12-12: what the athlete sent, in folders. Each coach Import is a "Coach test" folder with the baselines and
     tests it took in; what came after sits outside it ("Uploaded, not imported yet") until the next Import. Every report
@@ -146,10 +161,10 @@ def folders(trials: list[dict], batches: list | None = None) -> str:
         n = num.get(b)
         earlier = f' Compared with the baselines here and in Coach test{"s" if n > 2 else ""} 1{"-" + str(n - 1) if n > 2 else ""}.' if n and n > 1 else ''
         out.append(f'<details class="cfolder"><summary>&#128193; Coach test {n or ""} · imported {escape(b[:10])}</summary>'
-                   f'<p class="small">Everything your coach imported in this test.{earlier}</p>{lists(groups[b])}</details>')
+                   f'<p class="small">Everything that went into this test.{earlier}</p>{lists(groups[b])}</details>')
     if None in groups:
         out.append(f'<details class="cfolder new" open><summary>&#128193; Uploaded, not imported yet</summary>'
-                   f'<p class="small">Your coach adds these in the next import.</p>{lists(groups[None])}</details>')
+                   f'<p class="small">These are not in the testing yet.</p>{lists(groups[None])}</details>')
     return '<div class="folders">' + ''.join(out) + '</div>'
 
 
@@ -222,7 +237,69 @@ def _when(iso: str | None, tz: str) -> str:
         return iso[:16].replace('T', ' ') + ' UTC'
 
 
-def _apps(apps: list[dict], token: str, tz: str) -> str:
+def _notice(ai_off: bool) -> str:
+    """What the athlete agrees to with any app below, in plain sight (not folded)."""
+    return (f'<div class="notice"><b>Before you connect</b><p class="small">{escape(privacy.who_text())} If you connect an app, we read '
+            'the data listed under it. It goes to the coaches who use the Atlas for your team, to follow your training and recovery and '
+            f'compare your sessions with your own earlier ones. {escape(privacy.ai_text(ai_off))} {escape(privacy.keep_text())} Connecting is free, and you '
+            f'can disconnect at any time.</p>{privacy.policy_html()}</div>')
+
+
+def privacy_card(token: str, state: dict, face: str) -> str:
+    """The athlete's own choices: AI on or off for them, the face scan, the policy (2026-12-24)."""
+    off = state.get('ai_off')
+    if off:
+        by = {'athlete': 'You', 'parent': 'Your parent or legal guardian'}.get(state.get('set_by'), 'Your coach')
+        text = (f'<b>AI is off for you.</b> {by} switched it off. Nothing about you is sent to the AI. AI reports written before '
+                'that stay until your coach deletes them.')
+        button, value = 'Use AI for my results again', 'on'
+    else:
+        text = f'<b>AI is on for you.</b> {escape(privacy.ai_text())}'
+        text = text.replace(' You can leave yourself out of AI on your athlete page, under Your privacy choices.', '')
+        button, value = 'Leave me out of AI', 'off'
+    scan = {'face': '<p class="small"><b>Face scan:</b> it is used only to check that it is you. It is deleted by itself after 12 months '
+                    'without use. To delete it now or use a PIN instead, press "Log out" at the top of this page, then "Delete my face scan '
+                    'and log out".</p>',
+            'pin': '<p class="small"><b>PIN:</b> you open this page with a PIN, so no face scan is kept. To choose again, press "Delete my PIN '
+                   'and choose again" at the top of this page.</p>'}.get(face, '')
+    switch = (f'<form method="post" action="/drop/{escape(token)}/privacy"><input type="hidden" name="ai" value="{value}">'
+              f'<button type="submit">{button}</button></form>') if not state.get('parent_decides') else (
+        '<p class="small">While you are under 18 this can only change with a newer agreement signed by them.</p>')
+    return (f'<section class="card" id="privacy"><h2>Your privacy choices</h2>'
+            f'<p class="small">{text}</p>{switch}{scan}{_agreement(token) if state.get("signup") else ""}{privacy.policy_html()}</section>')
+
+
+def _agreement(token: str) -> str:
+    base = f'/drop/{escape(token)}/signup'
+    return (f'<p class="small"><b>Your agreement:</b> <a href="{base}/record">read what you agreed to</a>. Did you move, or do you train in another '
+            f'state now? <a href="{base}">Agree again</a>.</p><details class="small"><summary>Take back my agreement</summary><p>Your page closes, nothing new '
+            'is collected or shared, nothing goes to the AI, and a face scan is deleted. What your coach already has stays until your coach deletes it '
+            f'or you ask {escape(privacy.CONTACT)} to delete it.</p><form method="post" action="{base}/leave"><button type="submit">Take back my agreement</button></form></details>')
+
+
+def _questions(q: dict, token: str) -> str:
+    """What only the athlete can answer, at the top of the page, so nobody has to look for it. One button for each answer."""
+    if not q or not (q['apps'] or q['share']):
+        return ''
+    base, out = f'/drop/{escape(token)}', []
+    kept_off = (f'<span class="small">You stopped storing this: {escape(", ".join(q["stopped"]))}. That stays off until you switch it on under '
+                f'<a href="{base}/wearables">My wearable data</a>.</span>') if q.get('stopped') else ''
+    for a in q['apps']:
+        out.append(f'<div class="app"><b>Use my {escape(a["name"])} data</b><span class="small">You connected {escape(a["name"])} before the app was updated. It is still connected, '
+                   'but nothing from it is stored for your videos until you agree to this:</span>'
+                   f'<ul class="small">{"".join(f"<li>{escape(t)}</li>" for t in a["text"])}</ul>{kept_off}'
+                   f'<div><form method="post" action="{base}/apps/{escape(a["id"])}/agree"><button type="submit">I agree, use my {escape(a["name"])} data</button></form></div></div>')
+    for d, words in q['share']:
+        yes, no = (f'<form method="post" action="{base}/wearables/share/set"><input type="hidden" name="domain" value="{d}"><input type="hidden" name="allow" value="{v}">'
+                   f'<input type="hidden" name="back" value="page"><button type="submit">{t}</button></form>' for v, t in ((1, 'Share with my coach'), (0, 'Do not share')))
+        out.append(f'<div class="app"><b>{escape(words)}</b><span class="small">Your coach cannot see this yet. You can change your answer at any time under '
+                   f'<a href="{base}/wearables">My wearable data</a>.</span><div>{yes}{no}</div></div>')
+    n = len(out)
+    return (f'<section class="apps-connect" id="questions"><h2>{n} {"answer" if n == 1 else "answers"} needed from you</h2>'
+            f'<p class="small">Nothing changes until you press a button.</p>{"".join(out)}</section>')
+
+
+def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
         return ''
@@ -245,25 +322,32 @@ def _apps(apps: list[dict], token: str, tz: str) -> str:
             badge = '<span class="off">Coming soon</span>'
         else:
             again = a['status'] in ('expired', 'revoked')
-            # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; what is
-            # shared is right above it, and tapping Connect is the agreement (the consent text is recorded with the account)
+            # one tap (owner 2026-12-11 "simply connect"): the button goes straight to the provider's sign-in; who runs the
+            # app, what is read, why, the AI, how long and the policy are in plain sight above it, never folded away
+            # (Intervals.icu API terms 5.2). Tapping Connect is the agreement; the consent text is recorded with the account.
             terms = ''.join(f'<li>{escape(t)}</li>' for t in a.get('consent') or [])
-            body = ((f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
-                    + (f'<details class="from"><summary>What is shared</summary><ul class="small">{terms}</ul></details>' if terms else '')
-                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{"Connect " + escape(a["name"]) + " again" if again else "Connect " + escape(a["name"])}</a>'
+            steps = f'<span class="small">{escape(a["steps"])}</span>' if a.get('steps') else ''
+            reads = f'<span class="small"><b>Reads</b> {escape(a["reads"])}.</span>' if a.get('reads') else ''
+            reads += '' if a.get('ai_allowed', True) else f'<span class="small">{escape(a["name"])} data is never sent to the AI.</span>'
+            body = (steps + reads + (f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
+                    + (f'<details class="from"><summary>All the details</summary><ul class="small">{terms}</ul></details>' if terms else '')
+                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{escape(a.get("connect_label") or "Connect " + a["name"])}{" again" if again else ""}</a>'
                     + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
             badge = '<span class="off">Not connected</span>'
-        rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
-                    f'<span class="small">Sends {escape(what)}.</span>{body}</div>')
-    return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small">Connect once. After that, what you '
+        rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
+                    f'{f"<span class=small>Sends {escape(what)}.</span>" if what else ""}{body}</div>')
+    return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small"><a href="/drop/{escape(token)}/wearables">My wearable data</a>: '
+            f'what is stored, what your coach may see, and your phone.</p><p class="small">Connect once. After that, what you '
             f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'
+            f'{_notice(ai_off) if any(a["ready"] and a["status"] != "connected" for a in apps) else ""}'
             f'{"".join(rows)}</section>')
 
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
-         face: bool = False, apps: list | None = None, tz: str = 'UTC', batches: list | None = None) -> str:
+         face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
+         privacy_state: dict | None = None, questions: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -314,15 +398,15 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                           f'{" <span class=req>asked by your coach</span>" if req else ""}'
                           f'{f" <span class=sent>{n_sent} sent</span>" if n_sent else ""}{_shelf_platforms(sh)}</summary>{"".join(rows)}</details>')
     return _page('My athlete folder', f"""
-{face_bar(token) if face else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
+{face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
-{_apps(apps or [], token, tz)}
+{_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
-testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. Your coach imports it from here.</p>
+testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. {AUTO_INTRO if autofile.enabled() else 'Your coach imports it from here.'}</p>
 {''.join(parts_html)}
 <section class="anyfile" id="any-file"><h2>Add any file: the Atlas puts it on the right shelf</h2>
 <p class="small">A lab report, a heart rate or RR file, a lactate or VO2 test, an EEG or sleep-lab recording, a video, or the whole
@@ -333,12 +417,14 @@ it with one tap.</p>
 {_platforms([{'name': a['name'], 'url': a['url'], 'how': a['steps']} for a in HOW]).replace('<details class="from" open>', '<details class="from">').replace('Where to get it', 'How to get the whole export from your app')}
 <p class="small">Up to {max_files} files at a time, {max_mb} MB each.</p></section></div>
 <section class="card"><h2>What happens to your files</h2><ul class="small">
-<li>Files for a watch or ring app are read for the nights, sessions and weigh-ins, then deleted. Other files (videos, lab PDFs,
-recordings) wait in your folder until your coach imports them (up to a year), and are deleted from it 30 days after the import.</li>
-<li>Your coach chooses which ones to use and compares them only with your own earlier data.</li>
+<li>Files from a watch or ring app are read for the nights, sessions and weigh-ins. The original file is kept, encrypted, until you delete it
+under <a href="/drop/{token}/wearables">My wearable data</a>; your coach sees it only if you share it there. Other files (videos, lab PDFs,
+recordings) {AUTO_FILES if autofile.enabled() else MANUAL_FILES}</li>
 <li>{escape(ai_note)}</li>
-<li>This is health data. You can ask your coach to export or delete it at any time. Do not share this link: anyone who
-has it can send files to your coach (they cannot see your data).</li></ul></section>""",
+<li>{escape(privacy.keep_text())}</li>
+<li>Do not share this link: anyone who
+has it can send files to your coach (they cannot see your data).</li></ul></section>
+{privacy_card(token, privacy_state or {}, face)}""",
                  manifest=f'/drop/{token}/manifest.webmanifest')
 
 
@@ -397,6 +483,7 @@ def coach_view(html: str) -> str:
     html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
     html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
     html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = re.sub(r'<a href="/drop/coach-view/[^"]*">(.*?)</a>', r'\1', html, flags=re.S)          # these pages open only with the athlete's own address
     html = re.sub(r'<a class="appgo"[^>]*>.*?</a>', '<span class="small">(the athlete connects it on their page)</span>', html, flags=re.S)
     html = html.replace('<details class="shelf', '<details open class="shelf')
     return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)
@@ -448,6 +535,9 @@ padding:12px 18px;background:#2f5bd3;color:#fff;cursor:pointer}.face button[disa
 .facebar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#eef6f1;border:1px solid #b8e3c9;
 border-radius:12px;padding:8px 12px;margin:0 0 12px;font-size:.9rem}.facebar button{font:inherit;font-weight:700;border:0;border-radius:10px;
 padding:8px 12px;background:#2f5bd3;color:#fff;cursor:pointer}.facebar .link{background:none;color:#2f5bd3;text-decoration:underline;padding:0;font-weight:500}
+.face.way{border:1px solid #c9d2e0;border-radius:14px;padding:14px 16px;margin:14px auto;text-align:left}.face.way h2{margin:0 0 6px}
+.face.pin label{display:block;font-weight:600;margin:10px 0}.face.pin input{display:block;font:inherit;font-size:1.2rem;letter-spacing:.3em;
+width:9em;padding:9px 11px;border:1px solid #b9c3cf;border-radius:9px;margin-top:4px;background:#fff}.facebar form{display:inline}
 .facepanel{margin:0 0 12px}.facepanel[hidden]{display:none}
 """
 
@@ -460,27 +550,66 @@ def _face_widget(token: str, mode: str, button: str) -> str:
             '<script type="module" src="/v2/face-lock.js"></script>')
 
 
-def face_page(athlete_name: str, token: str, mode: str) -> str:
-    """mode 'enrol' (first visit: consent, then 3 scans) or 'unlock'."""
+FACE_CONSENT_VERSION = 'atlas-face-consent/2'
+FACE_CONSENT = ('I agree that the app keeps and uses my face template for one purpose: checking that it is me when I open or close my page.')
+
+
+def face_facts() -> list[str]:
+    """What the athlete reads before they agree to the face scan."""
+    return ['Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.',
+            'The template is used only to check that it is you when you open or close this page. It is not used to find or recognise you anywhere '
+            'else, not shown to your coach, not sent to the AI and not used to train anything. It is kept encrypted.',
+            'Your face template is biometric data. You can take your consent back at any time: open your page and delete the face scan, then use '
+            'a PIN. Your coach can also reset it. It is deleted with your page, and by itself after 12 months without use.',
+            'Limit: a good photo or video of you might pass the scan. Keep your link private.']
+
+
+def _hi(athlete_name: str) -> str:
     first = _first(athlete_name)
-    if mode == 'enrol':
-        body = f"""<h1>Set up your face scan</h1>
-<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Your Atlas opens with a scan of your face, and you scan again to log out.
-Only {escape(first or 'the athlete')} should do this, on your own phone or computer.</p>
-<div class="face"><div class="consent"><b>What is kept</b><ul class="small">
-<li>Your browser turns the camera picture into 128 numbers that describe your face (a face template). No photo or video is sent or kept.</li>
-<li>The Atlas keeps your template encrypted and uses it only to open and close your Atlas. It is not shown to your coach and not sent to the AI.</li>
-<li>Your face template is biometric data. You can delete it at any time (Delete my face scan, after you log in), and your coach can reset it.
-It is deleted with your Atlas.</li>
-<li>Limit: a good photo or video of you might pass the scan. Keep your link private.</li></ul>
-<label><input type="checkbox" id="face-consent"> I agree that the Atlas keeps my face template for opening and closing my Atlas.</label></div></div>
-{_face_widget(token, 'enrol', 'Start the face scan')}"""
-        return _face_doc('Set up your face scan', body)
-    body = f"""<h1>Scan your face to open your Atlas</h1>
-<p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}Look at the camera in good light, without sunglasses or a mask.</p>
+    return f'Hi {escape(first)}. ' if first else ''
+
+
+def _pin_error(error: str) -> str:
+    return f'<p class="status err" role="alert">{escape(error)}</p>' if error else ''
+
+
+def choose_page(athlete_name: str, token: str, face_ok: bool, error: str = '') -> str:
+    """First visit: a PIN or a face scan, the athlete's own choice (owner 2026-12-25). face_ok False: under 18 and no yes from the parent."""
+    who = escape(_first(athlete_name) or 'the athlete')
+    pin = f"""<section class="face way pin" id="pin"><h2>Use a PIN</h2>{_pin_error(error)}
+<form method="post" action="/drop/{escape(token)}/pin/set">
+<label>Choose 6 digits<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="new-password" required></label>
+<label>Type them again<input type="password" name="again" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="new-password" required></label>
+<button type="submit">Use this PIN</button></form>
+<p class="small">No camera and no face data. If you forget the PIN, your coach can reset it.</p></section>"""
+    other = (f'<p class="small">{escape(privacy.who_text())} <a href="{privacy.POLICY_URL}" target="_blank" rel="noopener noreferrer">Privacy policy</a>. '
+             f'Need another way to show that it is you? Ask your coach or write to {escape(privacy.CONTACT)}.</p>')
+    if not face_ok:
+        return _face_doc('Choose a PIN', f"""<h1>Choose a PIN to open your page</h1><p class="intro">{_hi(athlete_name)}Only {who} should do this.</p>{pin}{other}""")
+    facts = ''.join(f'<li>{escape(x)}</li>' for x in face_facts())
+    return _face_doc('Choose how you open your page', f"""<h1>Choose how you open your page</h1>
+<p class="intro">{_hi(athlete_name)}Pick one way to show that it is you. Both open the same page with everything in it, and you can change it later.
+You do not have to use the face scan. Only {who} should do this.</p>
+{pin}
+<section class="face way"><h2>Use a face scan</h2><div class="consent"><b>Before you agree</b><ul class="small">{facts}</ul>
+<label><input type="checkbox" id="face-consent"> {escape(FACE_CONSENT)}</label></div>
+{_face_widget(token, 'enrol', 'Start the face scan')}</section>{other}""")
+
+
+def pin_page(athlete_name: str, token: str, error: str = '') -> str:
+    return _face_doc('Open your page', f"""<h1>Type your PIN to open your page</h1><p class="intro">{_hi(athlete_name)}</p>
+<section class="face way pin">{_pin_error(error)}<form method="post" action="/drop/{escape(token)}/pin/open">
+<label>Your PIN<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="current-password" required autofocus></label>
+<button type="submit">Open</button></form><p class="small">Forgot it? Ask your coach to reset it. Then you choose again.</p></section>""")
+
+
+def face_page(athlete_name: str, token: str) -> str:
+    """Every later visit of an athlete who chose the face scan."""
+    return _face_doc('Open your Atlas', f"""<h1>Scan your face to open your Atlas</h1>
+<p class="intro">{_hi(athlete_name)}Look at the camera in good light, without sunglasses or a mask.</p>
 {_face_widget(token, 'unlock', 'Scan my face')}
-<p class="small">The scan runs on this device: no picture is sent. Not working? Ask your coach to reset your face scan.</p>"""
-    return _face_doc('Open your Atlas', body)
+<p class="small">The scan runs on this device: no picture is sent. Not working, or do you want a PIN instead? Ask your coach to reset your face scan.
+Then you choose again.</p>""")
 
 
 def _face_doc(title: str, body: str) -> str:
@@ -491,9 +620,16 @@ def face_bar(token: str) -> str:
     return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your face scan.</span>
 <span><button type="button" id="face-out">Log out (scan your face)</button></span></div>
 <div class="facepanel" id="face-panel" hidden>{_face_widget(token, 'logout', 'Scan my face to log out')}
-<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button></p></div>"""
+<p class="small" style="text-align:center"><button type="button" class="link" id="face-forget" form="none">Delete my face scan and log out</button><br>Then you can choose a PIN instead.</p></div>"""
+
+
+def pin_bar(token: str) -> str:
+    act = f'/drop/{escape(token)}/pin'
+    return f"""<style>{FACE_STYLE}</style><div class="facebar"><span>&#128274; Opened with your PIN.</span>
+<span><form method="post" action="{act}/change"><button type="submit" class="link">Delete my PIN and choose again</button></form>
+<form method="post" action="{act}/logout"><button type="submit">Log out</button></form></span></div>"""
 
 
 def face_needed(token: str) -> str:
-    return _page('Scan your face first', f'<h1>Scan your face first</h1><p class="intro">Your Atlas is locked. '
-                 f'<a href="/drop/{escape(token)}">Open it with your face scan</a>, then send your file again.</p>')
+    return _page('Open your page first', f'<h1>Open your page first</h1><p class="intro">Your page is locked. '
+                 f'<a href="/drop/{escape(token)}">Open it with your face scan or PIN</a>, then send your file again.</p>')

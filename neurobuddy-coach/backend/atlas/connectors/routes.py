@@ -11,7 +11,7 @@ Coach side (the import window in the pipeline view):
   DELETE /connectors/athletes/{aid}/{pid}              disconnect: tell the provider, delete tokens and cached data
 Provider side:
   GET    /connectors/{pid}/callback                    OAuth redirect target (the sign-in window lands here)
-  POST   /connectors/garmin/push                       Garmin push / ping notifications
+  POST   /connectors/garmin/push/{key}                 Garmin push / ping notifications (key: GET /connectors/setup)
   POST   /connectors/polar/webhook                     Polar AccessLink webhook (signed) -> check that athlete's account
   HEAD/POST /connectors/withings/notify?k=             Withings notifications -> check that athlete's account
   POST   /connectors/concept2/webhook                  Concept2 Logbook webhook -> check that athlete's account
@@ -31,30 +31,37 @@ import io
 from html import escape
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
 import threading
 import time
 import zipfile
+from typing import Literal
 from xml.etree import ElementTree as ET
 from email.message import EmailMessage
 from uuid import uuid4
 
+import httpx
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from .. import mailer
-from . import athlete_folder, athlete_form, demo, drop_page, exports, face_lock, fhir, mapping, mindmonitor, pages, sorter, vault
-from .. import nutrition_apps
-from .base import ConnectorError, Item, TokenSet
+from .. import age_gate, mailer, privacy, signup
+from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
+               lifts as lift_mod, mapping, mindmonitor, pages, pairing, sorter, vault, video_time)
+from . import weighins as auto_weighins
+from .. import environment, nutrition_apps
+from ..adapter_base import AdapterInputError
+from .base import ConnectorError, FileRefused, Item, NotAllowed, RateLimited, TokenSet, suspended
+from . import gateway, labfiles, wearables
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
 
 STATE_TTL_MIN = 15
-CONSENT_VERSION = 'atlas-connector-consent/1'
+CONSENT_VERSION = 'atlas-connector-consent/3'      # /3 (2026-12-25): encrypted originals are kept, and coaches see new wearable data only when shared
 PAGE_HEADERS = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
                 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
                 'X-Content-Type-Options': 'nosniff'}
@@ -141,6 +148,41 @@ class MessageBody(BaseModel):
 class InboxDone(BaseModel):
     role: str = Field(pattern='^(baseline|testing)$')
     batch: str | None = Field(default=None, max_length=40)     # one coach Import = one "Coach test" folder (owner 2026-12-12)
+    shelf_id: str | None = Field(default=None, max_length=40)  # the session that a person typed for this file
+
+
+class TrainingPlaceBody(BaseModel):
+    place_id: str | None = Field(default=None, max_length=20)       # a GeoNames id from /places; null = clear it
+
+
+class LiftBody(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    item_id: str = Field(min_length=1, max_length=200)
+    digest: str = Field(min_length=1, max_length=64)
+    unit: str | None = Field(default=None, pattern='^(kg|lb)$')      # what the weights typed without a unit are in
+    use: bool = True
+
+
+class ParentAgreementBody(BaseModel):
+    received: bool                                   # False: a no, or the agreement was taken back
+    refused_by: Literal['parent', 'company'] = 'parent'
+    company_agreed: bool = False                     # case by case: the company decided yes for this athlete
+    company_has_paper: bool = False
+    talked_with: str = Field(default='', max_length=200)    # the direct conversation with the parent
+    talked_by: str = Field(default='', max_length=200)
+    talked_on: str = Field(default='', max_length=10)
+    parent_name: str = Field(default='', max_length=200)    # who signed
+    relation: str = Field(default='', max_length=20)
+    signed_on: str = Field(default='', max_length=10)
+    birth_month: str = Field(default='', max_length=7)      # only for a child under 13, from the paper
+    states: list[str] | None = None                  # 'WA', 'IL': where the athlete lives or trains; [] = neither
+    state_pages_signed: bool = False
+    ai: bool = False
+    face: bool = False
+
+
+class PrivacyBody(BaseModel):
+    ai_off: bool
 
 
 class UsedBody(BaseModel):
@@ -221,6 +263,10 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS athlete_faces (
           athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), template TEXT NOT NULL, scans INTEGER NOT NULL,
           consent_at TEXT NOT NULL, created_at TEXT NOT NULL, last_match_at TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_pins (
+          athlete_id TEXT PRIMARY KEY REFERENCES athletes(id), pin TEXT NOT NULL, created_at TEXT NOT NULL, last_match_at TEXT);
+        CREATE TABLE IF NOT EXISTS athlete_verify_choices (
+          id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), at TEXT NOT NULL, choice TEXT NOT NULL, consent TEXT);
         CREATE TABLE IF NOT EXISTS athlete_face_sessions (
           sid_hash TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), created_at TEXT NOT NULL,
           expires_at TEXT NOT NULL, ended_at TEXT, ended_how TEXT);
@@ -232,6 +278,9 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS connector_synced (
           account_id TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, item_date TEXT, at TEXT NOT NULL,
           PRIMARY KEY(account_id, kind, item_id));
+        CREATE TABLE IF NOT EXISTS connector_files (
+          account_id TEXT NOT NULL, item_id TEXT NOT NULL, name TEXT NOT NULL, problem TEXT, at TEXT NOT NULL,
+          PRIMARY KEY(account_id, item_id));
         CREATE TABLE IF NOT EXISTS connector_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS fhir_launch (
           state TEXT PRIMARY KEY, iss TEXT NOT NULL, system TEXT NOT NULL, vendor TEXT NOT NULL, token_endpoint TEXT NOT NULL,
@@ -256,6 +305,11 @@ def install(app, router, ctx):
         cols = {r[1] for r in db.execute('PRAGMA table_info(connector_exports)')}
         if 'via' not in cols:
             db.execute("ALTER TABLE connector_exports ADD COLUMN via TEXT NOT NULL DEFAULT 'coach'")
+    gw = gateway.Gateway(database=database, lock=LOCK, now=ctx.now, root=ctx.data_root, held=age_gate.held)
+    # a restart can leave an unsealed upload behind; nothing waits here longer than a day
+    for left in (ctx.data_root / '_export_tmp').glob('*'):
+        if left.is_file() and time.time() - left.stat().st_mtime > 86400:
+            left.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ helpers
     def utc():
@@ -323,6 +377,11 @@ def install(app, router, ctx):
         db.execute('INSERT OR REPLACE INTO connector_cache VALUES(?,?,?,?,?)',
                    (key, account_id, kind, vault.seal(rec, key), ctx.now()))
 
+    def age_stop(db, aid):
+        why = age_gate.held(db, aid)
+        if why:
+            raise HTTPException(409, why + ' Nothing new can be added until then.')
+
     def new_state(db, aid, pid, via, invite_token=None):
         p = provider(pid)
         state = secrets.token_urlsafe(32)
@@ -344,6 +403,8 @@ def install(app, router, ctx):
 
     def file_items(aid, ath, src_id, src_name, account_key, found, body, ai_allowed=True, via='connector'):
         """File chosen Items as baseline / testing shelves: the same entry file a typed session makes."""
+        with database() as db:
+            age_stop(db, aid)
         pipeline_id, module_id = mapping.TARGET[body.kind]
         family = f'{pipeline_id.lower()}.{module_id}'
         created, errors = [], []
@@ -384,10 +445,14 @@ def install(app, router, ctx):
                             'module_id': module_id, 'date': item.date, 'item_id': item.id})
         if not created and errors:
             raise HTTPException(422, '; '.join(e['error'] for e in errors[:3]))
+        weather.queue(aid, [found[c['item_id']] for c in created])       # P08
         return {'created': created, 'errors': errors, 'athlete': ath['id']}
 
 
     # ------------------------------------------------------------------ coach side
+    STRAVA_OWN = ('The athlete connects Strava from their own Atlas (Connect your apps). Strava allows an app to show the data only to '
+                  'the athlete it belongs to, so nothing from Strava appears here.')
+
     @router.get('/connectors')
     def list_providers():
         out = []
@@ -420,6 +485,8 @@ def install(app, router, ctx):
         if pid == 'googlehealth':
             raise HTTPException(422, 'The athlete connects Google Health from their own Atlas (Connect your apps); their food '
                                      'days then arrive on the P07 shelf by themselves.')
+        if pid == 'strava':
+            raise HTTPException(422, STRAVA_OWN)
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet: FloLabs needs a {p.name} developer app '
                                      f'({", ".join(p.describe()["env"])}).')
@@ -427,6 +494,7 @@ def install(app, router, ctx):
             raise HTTPException(422, 'Tick that the athlete has read what is shared and agrees.')
         with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
+            age_stop(db, aid)
             state, challenge = new_state(db, aid, pid, 'coach_window')
         return {'authorize_url': auth_url(request, pid, state, challenge), 'expires_in_s': STATE_TTL_MIN * 60}
 
@@ -438,6 +506,8 @@ def install(app, router, ctx):
                                      'where they pick their health system and sign in to their patient portal.')
         if pid == 'googlehealth':
             raise HTTPException(422, 'The athlete connects Google Health from their own Atlas (Connect your apps).')
+        if pid == 'strava':
+            raise HTTPException(422, STRAVA_OWN)
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet.')
         email = (body.email or '').strip() or None
@@ -458,7 +528,7 @@ def install(app, router, ctx):
             msg['To'] = email
             first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
             msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach asks to connect your {p.name} account to the '
-                            f'Bio-Med Pipeline Atlas. The page explains what is shared before you sign in on {p.name}:\n\n{link}\n\n'
+                            f'{privacy.APP_NAME}. The page explains what is shared before you sign in on {p.name}:\n\n{link}\n\n'
                             f'The link works once, until {exp[:16].replace("T", " ")} UTC.\n')
             delivery = mailer.send(msg)
             with LOCK, database() as db:
@@ -483,13 +553,14 @@ def install(app, router, ctx):
                 if pid == 'withings' and a.get('notify'):      # stop the notifications first (needs the key)
                     p.unsubscribe(t, vault.open_(a['notify'], f'notify:{a["id"]}')['callback'])
                 p.revoke(t)
-                notified = pid in ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox')
+                notified = pid in pages.TOLD
             except (ConnectorError, Exception) as exc:   # never keep the tokens because the provider call failed
                 note = f'{p.name} could not be told ({exc}); the Atlas deleted its key anyway.'
         if pid in ('withings', 'concept2'):
             note = f'The Atlas deleted its key. The athlete can also remove the Atlas in their {p.name} account settings.'
         with LOCK, database() as db:
             db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+            db.execute('DELETE FROM connector_backoff WHERE account_id=?', (a['id'],))
             db.execute('DELETE FROM connector_accounts WHERE id=?', (a['id'],))
         return {'disconnected': True, 'provider_notified': notified, 'note': note, 'shelves_kept': True}
 
@@ -564,7 +635,8 @@ def install(app, router, ctx):
         return {i['id']: Item(**i) for i in vault.open_(r['items'], r['id'])}
 
     def ingest(aid, stream, name, tz, via='coach', ttl_h=EXPORT_TTL_H, max_bytes=None):
-        """Read a whole-account export once; keep only the sessions it holds (sealed), never the file."""
+        """Read a whole-account export: its sessions wait (sealed) for a person to file them, and the gateway keeps the
+        original file encrypted with every value read from it."""
         tmp_dir = ctx.data_root / '_export_tmp'
         tmp_dir.mkdir(parents=True, exist_ok=True)
         tmp = tmp_dir / f'{uuid4()}.upload'
@@ -578,11 +650,26 @@ def install(app, router, ctx):
                         raise HTTPException(413, f'The file is larger than {max_bytes // 1024 ** 2} MB.')
                     fh.write(chunk)
             try:
-                res = exports.read(tmp, name, tz[:64])
+                try:
+                    res = exports.read(tmp, name, tz[:64])
+                except exports.ExportError:
+                    if not labfiles.is_lab(tmp, name):
+                        raise
+                    res = labfiles.listing(name)
             except exports.ExportError as exc:
-                raise HTTPException(422, str(exc)) from None
+                gw.quarantine(aid, 'activity_file', str(exc), name=name, sha=file_sha(tmp))
+                more = ' A CSV or TXT table from another device can be added under WEARABLES, where you say what each column is.' if name.lower().endswith(('.csv', '.txt', '.tsv')) else ''
+                raise HTTPException(422, str(exc) + more) from None
             except Exception as exc:  # noqa: BLE001 - malformed archives must not 500
+                gw.quarantine(aid, 'activity_file', f'Could not be read ({type(exc).__name__}).', name=name, sha=file_sha(tmp))
                 raise HTTPException(422, f'Could not read this file: {type(exc).__name__}.') from None
+            with database() as db:
+                held = age_gate.held(db, aid)
+            if not held:
+                store = tmp.with_suffix('.store')
+                os.replace(tmp, store)
+                # a season of FIT files takes minutes: the upload answers first
+                background(keep_original, aid, store, name, res, via, name='atlas-connector-original')
         finally:
             tmp.unlink(missing_ok=True)
         eid = str(uuid4())
@@ -595,6 +682,9 @@ def install(app, router, ctx):
                        (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
                         int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
                         (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        if via == 'athlete':
+            auto.kick(aid)
+            weather.queue(aid, res['items'])           # P08 (a coach's own upload: only the sessions they file, below)
         counts = {}
         for i in res['items']:
             counts[i.kind] = counts.get(i.kind, 0) + 1
@@ -603,6 +693,26 @@ def install(app, router, ctx):
                 'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
                 'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
                 'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
+
+    def file_sha(path):
+        h = hashlib.sha256()
+        with open(path, 'rb') as fh:
+            while block := fh.read(4 * 1024 * 1024):
+                h.update(block)
+        return h.hexdigest()
+
+    def keep_original(aid, path, name, res, via):
+        """The gateway's part of an upload. Whatever goes wrong here never loses the sessions the import window lists."""
+        run = gw.run_start(aid, 'file', None, f'file from the {via}')
+        try:
+            got = gw.take_file(aid, path, name, res, via)
+            gw.run_end(run, 'partial' if got.get('quarantined') else 'ok', got)
+            look_at_pairs(aid)
+        except Exception as exc:  # noqa: BLE001
+            gw.run_end(run, 'failed', error=f'{type(exc).__name__}: {exc}')
+            print(f'[atlas connectors] keeping an original: {type(exc).__name__}: {exc}', flush=True)
+        finally:
+            path.unlink(missing_ok=True)
 
     @router.post('/connectors/athletes/{aid}/exports', status_code=201)
     def upload_export(aid: str, upload: UploadFile = File(...), tz: str = Form('UTC')):
@@ -669,6 +779,14 @@ def install(app, router, ctx):
                               (account, item.id, aid)).fetchone():
                 db.execute('INSERT INTO connector_imports VALUES(?,?,?,?,?,?,?,?,?)',
                            (str(uuid4()), account, aid, r['source'], item.id, 'weight', body.shelf_id, body.role, ctx.now()))
+            if not r['ai_allowed'] or item.summary.get('no_ai'):      # Withings, Oura: the day the weigh-in filled stays out of AI too
+                try:
+                    pv = json.loads(sh['provenance'] or '{}')
+                except ValueError:
+                    pv = {}
+                pv = {**(pv if isinstance(pv, dict) else {}), 'ai_allowed': False, 'provider': r['source_name'],
+                      'ai_note': f"Weigh-in from {r['source_name']}, whose terms forbid using its data in AI."}
+                db.execute('UPDATE atlas_shelves SET provenance=? WHERE id=?', (json.dumps(pv), body.shelf_id))
         return {'ok': True, 'item_id': item.id, 'shelf_id': body.shelf_id}
 
     @router.delete('/connectors/athletes/{aid}/exports/{eid}')
@@ -741,7 +859,7 @@ def install(app, router, ctx):
             msg['Subject'] = 'Your link to send training data to your coach'
             msg['To'] = email
             first = (ath['name'] or '').split()[0] if (ath['name'] or '').strip() else ''
-            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses the Bio-Med Pipeline Atlas. This is your '
+            msg.set_content(f'Hi{" " + first if first else ""},\n\nYour coach uses {privacy.APP_NAME}. This is your '
                             f'personal page to send files from Garmin, WHOOP, Oura, Apple Health, Polar Flow or Fitbit. It explains '
                             f'how to download each file and what happens to it:\n\n{link}\n\nKeep the link to yourself. It works '
                             f'until your coach replaces it, and it cannot show your data to anyone.\n')
@@ -801,8 +919,9 @@ def install(app, router, ctx):
         return r
 
     def drop_ai_note(aid):
-        return ('If your coach runs the Atlas AI analysis, your figures and your name are sent to Anthropic, a US AI provider. '
-                'Oura data never is (Oura\'s terms).')
+        with database() as db:
+            off = privacy.ai_off(db, aid)
+        return privacy.ai_text(off) + ('' if off else ' Oura and Withings data is never sent to the AI.')
 
     def inbox_dir():
         d = ctx.data_root / '_athlete_inbox'
@@ -822,7 +941,7 @@ def install(app, router, ctx):
                 "SELECT COALESCE(import_batch, substr(imported_at,1,16)) b, MIN(imported_at) m FROM athlete_inbox "
                 "WHERE athlete_id=? AND imported_at IS NOT NULL AND kind='file' GROUP BY b ORDER BY m", (aid,))]
 
-    def drop_form(r, token, face=False):
+    def drop_form(r, token, face='', lift_error='', lift_done=''):
         since = (utc() - dt.timedelta(hours=DROP_TTL_H)).isoformat()
         with database() as db:
             sent = {f"{x['pipeline_id']}/{x['module_id']}": x['n'] for x in db.execute(
@@ -839,17 +958,48 @@ def install(app, router, ctx):
             plan = latest_plan(db, r['athlete_id'])
             msgs = messages_of(db, r['athlete_id'])
             cstate = checkin_state(db, r['athlete_id'], plan)
+            choices = privacy.state(db, r['athlete_id'])
+            choices['signup'] = signup.enabled() and not age_gate.is_minor(db, r['athlete_id'])
+            choices['parent_decides'] = choices['set_by'] == 'parent' and choices['ai_off'] and age_gate.is_minor(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
-                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']))
+                              apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
+                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices,
+                              questions=None if token == 'coach-view' else open_questions(r['athlete_id']))
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
 
     def face_template(db, aid):
         row = db.execute('SELECT * FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and (row['last_match_at'] or row['created_at']) >= face_cutoff() else None
+
+    def verify_way(db, aid):
+        """How this athlete opens their page: 'face', 'pin', or None when they have not chosen yet."""
+        if face_template(db, aid):
+            return 'face'
+        return 'pin' if db.execute('SELECT 1 FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone() else None
+
+    def verify_note(db, aid, choice, consent=None):
+        """Proof of what the athlete chose and agreed to, kept with the athlete."""
+        db.execute('INSERT INTO athlete_verify_choices VALUES(?,?,?,?,?)', (str(uuid4()), aid, ctx.now(), choice, json.dumps(consent) if consent else None))
+
+    def face_cutoff():
+        return (utc() - dt.timedelta(days=face_lock.keep_days())).isoformat()
+
+    def face_expire():
+        """Delete every face template that opened or closed nothing for 12 months (privacy policy, section 8), with its
+        sessions and tries. Runs with the hourly check and before a template is read, so an old one is never used."""
+        cut = face_cutoff()
+        with LOCK, database() as db:
+            old = [x[0] for x in db.execute('SELECT athlete_id FROM athlete_faces WHERE COALESCE(last_match_at, created_at) < ?', (cut,))]
+            for aid in old:
+                for t in ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries'):
+                    db.execute(f'DELETE FROM {t} WHERE athlete_id=?', (aid,))
+        for aid in old:
+            security_event(aid, 'face_expired')
+        return old
 
     def face_session(request, token, aid):
         sid = request.cookies.get(FACE_COOKIE) or ''
@@ -861,7 +1011,7 @@ def install(app, router, ctx):
         return dict(row) if row else None
 
     def face_gate(request, r, token):
-        """None when the athlete may use their Atlas: the lock is off, or they scanned their face in this browser."""
+        """None when the athlete may use their Atlas: the lock is off, or they scanned their face or typed their PIN in this browser."""
         if not face_lock.enabled() or face_session(request, token, r['athlete_id']):
             return None
         return 'locked'
@@ -919,10 +1069,14 @@ def install(app, router, ctx):
                            "WHERE d.athlete_id=? AND d.email IS NOT NULL AND d.email<>'' ORDER BY d.created_at DESC LIMIT 1", (aid,)).fetchone()
         if not r:
             return
-        what = {'face_enrolled': 'set up just now', 'face_reset': 'reset by your coach just now'}.get(kind, 'changed')
+        what = {'face_enrolled': ('face scan', 'set up just now'), 'face_reset': ('face scan', 'reset by your coach just now'),
+                'face_expired': ('face scan', 'deleted by itself because it was not used for 12 months'),
+                'pin_set': ('PIN', 'set just now'), 'pin_reset': ('PIN', 'reset by your coach just now')}.get(kind)
+        if not what:                     # age and parent events are recorded, not emailed as a face-scan notice
+            return
 
         def run():
-            res = mailer.send(mailer.compose_security(r['email'], r['name'] or '', what))
+            res = mailer.send(mailer.compose_security(r['email'], r['name'] or '', *what))
             if res.get('sent'):
                 with LOCK, database() as db:
                     db.execute('UPDATE security_events SET emailed=1 WHERE id=?', (eid,))
@@ -940,6 +1094,10 @@ def install(app, router, ctx):
         aid = r['athlete_id']
         if not body.consent:
             raise HTTPException(422, 'Tick the box to agree before the face scan is kept.')
+        with database() as db:
+            if not age_gate.face_allowed(db, aid):
+                raise HTTPException(403, 'A parent or legal guardian has not agreed to the face scan.')
+        face_expire()
         face_wait(aid)
         ds = face_descriptors(body)
         if len(ds) < face_lock.ENROL_SCANS:
@@ -948,10 +1106,11 @@ def install(app, router, ctx):
             face_try(aid, False, 'enrol')
             raise HTTPException(422, 'The scans do not look like the same face. Hold still, face the camera, and start again.')
         with LOCK, database() as db:
-            if face_template(db, aid):
-                raise HTTPException(409, 'A face scan is already set up for this Atlas. Ask your coach to reset it to set it up again.')
+            if verify_way(db, aid):
+                raise HTTPException(409, 'A face scan or PIN is already set up for this Atlas. Ask your coach to reset it to choose again.')
             db.execute('INSERT INTO athlete_faces VALUES(?,?,?,?,?,NULL)',
                        (aid, vault.seal({'scans': ds}, f'face:{aid}'), len(ds), ctx.now(), ctx.now()))
+            verify_note(db, aid, 'face', {'version': drop_page.FACE_CONSENT_VERSION, 'text': drop_page.FACE_CONSENT, 'kept': drop_page.face_facts()})
         face_try(aid, True, 'enrol')
         security_event(aid, 'face_enrolled', client_ip(request))
         return face_open_session(JSONResponse({'ok': True}, status_code=201), request, token, aid)
@@ -982,38 +1141,381 @@ def install(app, router, ctx):
 
     @app.post('/drop/{token}/face/forget', include_in_schema=False)
     def face_forget(token: str, request: Request):
-        """The athlete withdraws consent: the template and every session go; the next visit asks to set it up again."""
+        """The athlete withdraws consent: the template and every session go; the next visit asks to choose again, face scan or PIN."""
         r = drop_or_410(token)
         aid = r['athlete_id']
         if not face_session(request, token, aid):
             raise HTTPException(401, 'Open your Atlas with your face scan first.')
         resp = face_end(request, token, aid, 'deleted')
         with LOCK, database() as db:
-            db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,))
+            if db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,)).rowcount:
+                verify_note(db, aid, 'face_withdrawn')
             db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'deleted', aid))
+        return resp
+
+    # ---- the PIN, for athletes who do not want a face scan (owner 2026-12-25). See pin_lock.py. Same sessions, same page.
+    def verify_page(r, token, error='', code=200):
+        """Choose a face scan or a PIN, or open the page with the one that was chosen."""
+        with database() as db:
+            way, face_ok = verify_way(db, r['athlete_id']), age_gate.face_allowed(db, r['athlete_id'])
+        html = (drop_page.face_page(r['athlete_name'], token) if way == 'face' else drop_page.pin_page(r['athlete_name'], token, error)
+                if way == 'pin' else drop_page.choose_page(r['athlete_name'], token, face_ok, error))
+        return HTMLResponse(html, status_code=code, headers=FACE_HEADERS)
+
+    async def pin_form(token, request):
+        if not face_lock.enabled():
+            raise HTTPException(404, 'Not found.')
+        return drop_or_410(token), await request.form(max_files=0, max_fields=4)
+
+    def pin_opened(request, token, aid):
+        return face_open_session(RedirectResponse(f'/drop/{token}', status_code=303), request, token, aid)
+
+    def pin_save(r, token, form, request):
+        aid = r['athlete_id']
+        try:
+            pin = pin_lock.clean(form.get('pin'), form.get('again'))
+        except ValueError as exc:
+            return verify_page(r, token, str(exc), 422)
+        face_expire()
+        sealed = vault.seal(pin_lock.make(pin), f'pin:{aid}')
+        with LOCK, database() as db:
+            taken = verify_way(db, aid)
+            if not taken:
+                db.execute('INSERT INTO athlete_pins VALUES(?,?,?,NULL)', (aid, sealed, ctx.now()))
+                verify_note(db, aid, 'pin')
+        if taken:
+            return verify_page(r, token, '', 409)
+        security_event(aid, 'pin_set', client_ip(request))
+        return pin_opened(request, token, aid)
+
+    def pin_check(r, token, form, request):
+        aid, now, tid = r['athlete_id'], utc(), str(uuid4())
+        with LOCK, database() as db:                 # the try is counted before the PIN is checked: parallel guesses count too
+            row = db.execute('SELECT pin FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone()
+            wrong = [db.execute("SELECT COUNT(*) FROM athlete_face_tries WHERE athlete_id=? AND what='pin' AND ok=0 AND at>?",
+                                (aid, (now - ago).isoformat())).fetchone()[0] for ago in (dt.timedelta(minutes=15), dt.timedelta(hours=24))]
+            wait = wrong[0] >= pin_lock.TRIES_SHORT or wrong[1] >= pin_lock.TRIES_DAY
+            if row and not wait:
+                db.execute('INSERT INTO athlete_face_tries VALUES(?,?,?,0,?)', (tid, aid, ctx.now(), 'pin'))
+        if row is None:
+            return verify_page(r, token, '', 409)
+        if wait:
+            return verify_page(r, token, 'Too many wrong PINs. ' + ('Wait until tomorrow' if wrong[1] >= pin_lock.TRIES_DAY else 'Wait 15 minutes')
+                               + ', or ask your coach to reset it.', 429)
+        if not pin_lock.matches(vault.open_(row['pin'], f'pin:{aid}'), form.get('pin')):
+            return verify_page(r, token, 'That PIN is not right. Try again.', 403)
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_face_tries SET ok=1 WHERE id=?', (tid,))
+            db.execute('UPDATE athlete_pins SET last_match_at=? WHERE athlete_id=?', (ctx.now(), aid))
+        return pin_opened(request, token, aid)
+
+    @app.post('/drop/{token}/pin/set', include_in_schema=False)
+    async def pin_set(token: str, request: Request):
+        r, form = await pin_form(token, request)
+        return await run_in_threadpool(pin_save, r, token, form, request)
+
+    @app.post('/drop/{token}/pin/open', include_in_schema=False)
+    async def pin_open(token: str, request: Request):
+        r, form = await pin_form(token, request)
+        return await run_in_threadpool(pin_check, r, token, form, request)
+
+    @app.post('/drop/{token}/pin/{what}', include_in_schema=False)
+    def pin_leave(token: str, what: Literal['logout', 'change'], request: Request):
+        """Log out, or delete the PIN and choose again. Only from an open page."""
+        r = drop_or_410(token)
+        aid = r['athlete_id']
+        if not face_session(request, token, aid):
+            return RedirectResponse(f'/drop/{token}', status_code=303)
+        face_end(request, token, aid, 'pin' if what == 'logout' else 'deleted')
+        if what == 'change':
+            with LOCK, database() as db:
+                db.execute('DELETE FROM athlete_pins WHERE athlete_id=?', (aid,))
+                db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'deleted', aid))
+        resp = RedirectResponse(f'/drop/{token}', status_code=303)
+        resp.delete_cookie(FACE_COOKIE, path=f'/drop/{token}')
         return resp
 
     @router.get('/athletes/{aid}/face-scan')
     def face_state(aid: str):
         with database() as db:
             must(db, 'athletes', aid, 'Athlete')
-            row = face_template(db, aid)
+            row, way = face_template(db, aid), verify_way(db, aid)
+            pin = db.execute('SELECT created_at, last_match_at FROM athlete_pins WHERE athlete_id=?', (aid,)).fetchone()
             live = db.execute('SELECT COUNT(*) FROM athlete_face_sessions WHERE athlete_id=? AND ended_at IS NULL AND expires_at>?',
                               (aid, ctx.now())).fetchone()[0]
-        return {'lock_on': face_lock.enabled(), 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
-                'last_match_at': row['last_match_at'] if row else None, 'open_sessions': live}
+        used = row or pin
+        return {'lock_on': face_lock.enabled(), 'way': way, 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
+                'pin_at': pin['created_at'] if pin else None, 'last_match_at': used['last_match_at'] if used else None, 'open_sessions': live}
 
     @router.delete('/athletes/{aid}/face-scan')
     def face_reset(aid: str):
-        """The coach resets an athlete's face scan (new phone, scans that no longer match): the next visit sets it up again."""
+        """The coach resets an athlete's face scan or PIN (new phone, scans that no longer match, forgotten PIN): the next visit
+        asks to choose again."""
         with LOCK, database() as db:
             must(db, 'athletes', aid, 'Athlete')
             n = db.execute('DELETE FROM athlete_faces WHERE athlete_id=?', (aid,)).rowcount
+            p = db.execute('DELETE FROM athlete_pins WHERE athlete_id=?', (aid,)).rowcount
             db.execute('UPDATE athlete_face_sessions SET ended_at=?, ended_how=? WHERE athlete_id=? AND ended_at IS NULL', (ctx.now(), 'reset', aid))
             db.execute('DELETE FROM athlete_face_tries WHERE athlete_id=?', (aid,))
+        if n or p:
+            security_event(aid, 'face_reset' if n else 'pin_reset')
+        return {'reset': bool(n or p)}
+
+    # ---- age and a parent's written agreement (owner 2026-12-24 and 25, age_gate.py)
+    AGE_PAGE = re.compile(r'^/(drop|checkin|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
+    AGE_FREE = ('/age', '/signup', '/signup/where', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget', '/pin/open', '/pin/logout', '/pin/change')
+
+    def page_athlete(kind, token):
+        if kind == 'drop':
+            r = drop_row(token)
+        elif kind == 'connect':
+            r = invite_row(token)
+        else:
+            with database() as db:
+                r = db.execute('SELECT athlete_id FROM atlas_checkin_requests WHERE token=?', (token,)).fetchone()
+        return r['athlete_id'] if r else None
+
+    def age_view(aid, base, error='', code=None):
+        with database() as db:
+            name = (db.execute('SELECT name FROM athletes WHERE id=?', (aid,)).fetchone() or {'name': ''})['name']
+            row, first = age_gate.row_of(db, aid), (name.split() or [''])[0]
+            html = (signup.where_page(first, base, signup.status(db, aid), error) if age_gate.is_open(db, aid)
+                    else age_gate.athlete_page(age_gate.status_of(row), first, base, error))
+        return HTMLResponse(html, status_code=code or 200, headers=DROP_HEADERS)
+
+    def age_closed(kind, token, rest, request):
+        """The page to show instead, or None when this page may open."""
+        aid = page_athlete(kind, token)
+        if aid is None or rest in AGE_FREE:
+            return None
+        with database() as db:
+            if age_gate.is_open(db, aid) and signup.is_open(db, aid):
+                return None
+            locked = kind == 'drop' and face_lock.enabled() and verify_way(db, aid) is not None
+        if locked and not face_session(request, token, aid):
+            return None                              # set up before the age question existed: the face scan or PIN comes first, as on every visit
+        return age_view(aid, f'/{kind}/{token}', code=200 if request.method == 'GET' and not rest else 403)
+
+    @app.middleware('http')
+    async def age_first(request: Request, call_next):
+        m = AGE_PAGE.match(request.url.path) if age_gate.enabled() or signup.enabled() else None
+        if m:
+            stop = await run_in_threadpool(age_closed, m[1], m[2], (m[3] or '').rstrip('/'), request)
+            if stop is not None:
+                return stop
+        return await call_next(request)
+
+    def age_athlete(kind, token, request, on=age_gate.enabled):
+        aid = page_athlete(kind, token) if kind in ('drop', 'checkin', 'connect') and on() else None
+        if aid is None:
+            raise HTTPException(404, 'Not found.')
+        if kind == 'drop' and face_lock.enabled():
+            with database() as db:
+                known = verify_way(db, aid) is not None
+            if known and not face_session(request, token, aid):
+                raise HTTPException(401, 'Open your Atlas with your face scan or PIN first.')
+        return aid
+
+    @app.post('/{kind}/{token}/age', include_in_schema=False)
+    async def age_answer(kind: str, token: str, request: Request):
+        aid = age_athlete(kind, token, request)
+        form = await request.form(max_files=0, max_fields=4)
+        try:
+            birth = age_gate.clean_birth(form.get('month'), form.get('year'))
+        except ValueError as exc:
+            return age_view(aid, f'/{kind}/{token}', str(exc), 422)
+        with LOCK, database() as db:
+            state = age_gate.save_birth(db, aid, birth, ctx.now())
+            if state in age_gate.HELD:               # a face scan set up earlier by someone under 18 goes now
+                drop_face(db, aid)
+        return RedirectResponse(f'/{kind}/{token}', status_code=303)
+
+    # ---- agreement at sign-up, with a signed section for Washington and Illinois (owner 2026-12-25, signup.py)
+    async def signup_form(kind, token, request):
+        aid = age_athlete(kind, token, request, signup.enabled)
+        with database() as db:
+            if not age_gate.is_open(db, aid):
+                raise HTTPException(403, 'Answer the age question on your page first.')
+            if age_gate.is_minor(db, aid):
+                raise HTTPException(409, 'Under 18 your parent or legal guardian agrees for you, on paper.')
+            name = db.execute('SELECT name FROM athletes WHERE id=?', (aid,)).fetchone()['name']
+        return aid, (name.split() or [''])[0], dict(await request.form(max_files=0, max_fields=20))
+
+    def had_face(db, aid):
+        return db.execute('SELECT 1 FROM athlete_faces WHERE athlete_id=?', (aid,)).fetchone() is not None
+
+    def signup_html(html, code=200):
+        return HTMLResponse(html, status_code=code, headers=DROP_HEADERS)
+
+    @app.post('/{kind}/{token}/signup/where', include_in_schema=False)
+    async def signup_where(kind: str, token: str, request: Request):
+        aid, first, form = await signup_form(kind, token, request)
+        try:
+            signup.clean_places(form)
+        except signup.Again as exc:
+            return signup_html(signup.where_page(first, f'/{kind}/{token}', 'none', str(exc)), 422)
+        only = {k: v for k, v in form.items() if k == 'live' or k.startswith('train_')}
+        return signup_html(signup.agree_page(first, f'/{kind}/{token}', only))
+
+    @app.post('/{kind}/{token}/signup', include_in_schema=False)
+    async def signup_join(kind: str, token: str, request: Request):
+        aid, first, form = await signup_form(kind, token, request)
+        base = f'/{kind}/{token}'
+        try:
+            signup.clean_places(form)
+        except signup.Again as exc:
+            return signup_html(signup.where_page(first, base, 'none', str(exc)), 422)
+        try:
+            record = signup.clean(form)
+        except signup.Again as exc:
+            return signup_html(signup.agree_page(first, base, form, str(exc)), 422)
+        illinois = any(x['state'] == 'IL' for x in record['signed'])
+        with LOCK, database() as db:
+            before = signup.current(db, aid)
+            signed = before and any(x['state'] == 'IL' for x in before['record'].get('signed', []))
+            signup.join(db, aid, record, ctx.now())
+            if illinois and not signed and had_face(db, aid):              # a face scan made before the Illinois section was signed goes: choose again
+                drop_face(db, aid)
+        security_event(aid, 'signup_agreed', client_ip(request))
+        return RedirectResponse(base, status_code=303)
+
+    @app.get('/drop/{token}/signup', include_in_schema=False)
+    def signup_again(token: str, request: Request):
+        """Moved, or wants to read and sign again."""
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        with database() as db:
+            if not signup.enabled() or not age_gate.is_open(db, r['athlete_id']) or age_gate.is_minor(db, r['athlete_id']):
+                return RedirectResponse(f'/drop/{token}', status_code=303)
+        return signup_html(signup.where_page('', f'/drop/{token}'))
+
+    @app.get('/drop/{token}/signup/record', include_in_schema=False)
+    def signup_mine(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        with database() as db:
+            return signup_html(signup.record_page(r['athlete_name'], signup.rows(db, r['athlete_id']), f'/drop/{token}'))
+
+    @app.post('/drop/{token}/signup/leave', include_in_schema=False)
+    def signup_leave(token: str, request: Request):
+        """The athlete takes the agreement back: the page closes, nothing new is added, nothing goes to the AI, the face scan goes."""
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        aid = r['athlete_id']
+        with LOCK, database() as db:
+            if signup.enabled() and not age_gate.is_minor(db, aid) and signup.status(db, aid) in ('joined', 'renew'):
+                signup.leave(db, aid, ctx.now())
+                if had_face(db, aid):                # a PIN stays, so the closed page keeps its lock
+                    verify_note(db, aid, 'face_withdrawn')
+                    drop_face(db, aid)
+        security_event(aid, 'signup_taken_back')
+        return RedirectResponse(f'/drop/{token}', status_code=303)
+
+    @router.get('/athletes/{aid}/signup')
+    def signup_state(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            now, minor, all_rows = signup.current(db, aid), age_gate.is_minor(db, aid), signup.rows(db, aid)
+            out = {'check_on': signup.enabled(), 'status': 'paper' if minor else signup.status(db, aid), 'agreements': len(all_rows)}
+        if now and now['event'] == 'joined':
+            x = now['record']
+            out |= {'at': now['at'], 'version': now['version'], 'places': [signup.PLACES[p] for p in x['places']], 'ai_at_signup': x['ai']['yes'],
+                    'signed': [{'state': signup.SIGNED[s['state']][0], 'name': s['name'], 'version': s['version']} for s in x['signed']]}
+        elif now:
+            out['at'] = now['at']
+        return out
+
+    @router.get('/athletes/{aid}/signup/record', include_in_schema=False)
+    def signup_record(aid: str):
+        with database() as db:
+            name = must(db, 'athletes', aid, 'Athlete')['name']
+            return signup_html(signup.record_page(name, signup.rows(db, aid)))
+
+    def drop_face(db, aid):
+        for t in ('athlete_faces', 'athlete_face_sessions', 'athlete_face_tries'):
+            db.execute(f'DELETE FROM {t} WHERE athlete_id=?', (aid,))
+
+    @router.get('/athletes/{aid}/age')
+    def age_state(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            r = age_gate.row_of(db, aid)
+        out = {'check_on': age_gate.enabled(), 'status': age_gate.status_of(r)}
+        if r:
+            out |= {k: r[k] for k in ('answered_at', 'talked_with', 'talked_by', 'talked_on', 'parent_name', 'relation', 'signed_on',
+                                      'refused_by', 'decided_at')}
+            out |= {'states': json.loads(r['consent'] or '{}').get('states', []), 'face_ok': bool(r['face_ok']), 'under_13': bool(r['under_13']), 'birth_known': bool(r['birth_month']),
+                    'age': age_gate.age_from(r['birth_month']) if r['birth_month'] else None}
+        return out
+
+    @router.put('/athletes/{aid}/age/agreement')
+    def age_agreement(aid: str, body: ParentAgreementBody):
+        """Records that the company talked with a parent, decided yes and has the signed paper with its choices; or a no."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            if not age_gate.is_minor(db, aid):
+                raise HTTPException(409, 'No parent\'s agreement can be recorded: this athlete has not given an age under 18.')
+            if body.received:
+                if not (body.company_agreed and body.company_has_paper):
+                    raise HTTPException(422, f'First {privacy.COMPANY} has to talk with the parent, decide yes and have the signed agreement.')
+                try:
+                    agreement = age_gate.clean_agreement(age_gate.row_of(db, aid), body.model_dump())
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                age_gate.record(db, aid, agreement, body.ai, body.face, ctx.now())
+            else:
+                age_gate.refuse(db, aid, body.refused_by, ctx.now())
+            if not (body.received and body.face):
+                drop_face(db, aid)
+        security_event(aid, 'parent_agreed' if body.received else f'{body.refused_by}_declined')
+        return age_state(aid)
+
+    @router.delete('/athletes/{aid}/age')
+    def age_reset(aid: str):
+        """Clears a wrong answer, with any agreement: the athlete is asked again the next time."""
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            n = db.execute('DELETE FROM athlete_age WHERE athlete_id=?', (aid,)).rowcount
         if n:
-            security_event(aid, 'face_reset')
+            security_event(aid, 'age_reset')
         return {'reset': bool(n)}
+
+    # ---- privacy choices (2026-12-24): leave one athlete out of AI, set by the athlete or by the coach. See privacy.py.
+    @app.post('/drop/{token}/privacy', include_in_schema=False)
+    async def drop_privacy(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        want = str((await request.form(max_files=0, max_fields=4)).get('ai') or '')
+        if want not in ('on', 'off'):
+            raise HTTPException(422, 'Choose on or off.')
+        with LOCK, database() as db:
+            try:
+                privacy.set_ai(db, r['athlete_id'], want == 'off', 'athlete', ctx.now())
+            except privacy.AthleteDecides as exc:
+                raise HTTPException(409, str(exc)) from exc
+            signup.add(db, r['athlete_id'], f'ai_{want}', ctx.now(), {'text': signup.ai_box()})
+        return RedirectResponse(f'/drop/{token}#privacy', status_code=303)
+
+    @router.get('/athletes/{aid}/privacy')
+    def privacy_get(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            return privacy.state(db, aid) | {'held': age_gate.held(db, aid) or (signup.AI_WAITS if signup.ai_waits(db, aid) else None)}
+
+    @router.put('/athletes/{aid}/privacy')
+    def privacy_put(aid: str, body: PrivacyBody):
+        with LOCK, database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+            if not body.ai_off and signup.ai_waits(db, aid):
+                raise HTTPException(409, signup.AI_WAITS)
+            try:
+                return privacy.set_ai(db, aid, body.ai_off, 'coach', ctx.now())
+            except privacy.AthleteDecides as exc:
+                raise HTTPException(409, str(exc)) from exc
 
     @app.get('/drop/{token}', include_in_schema=False)
     def drop_landing(token: str, request: Request):
@@ -1021,10 +1523,10 @@ def install(app, router, ctx):
         if r is None:
             return page(drop_page.gone(), 410)
         if face_gate(request, r, token):
-            with database() as db:
-                set_up = face_template(db, r['athlete_id']) is not None
-            return HTMLResponse(drop_page.face_page(r['athlete_name'], token, 'unlock' if set_up else 'enrol'), headers=FACE_HEADERS)
-        return HTMLResponse(drop_form(r, token, face=face_lock.enabled()), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
+            return verify_page(r, token)
+        with database() as db:
+            way = verify_way(db, r['athlete_id']) if face_lock.enabled() else ''
+        return HTMLResponse(drop_form(r, token, face=way or ''), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
 
     @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)
     def drop_manifest(token: str):
@@ -1062,11 +1564,14 @@ def install(app, router, ctx):
                        (iid, aid, part['pipeline_id'], part['module_id'], 'file', name, safe, size, h.hexdigest(),
                         now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat(),
                         trial.get('role'), trial.get('id') or iid, trial.get('date'), source))
+        auto.kick(aid)
         return {'ok': True, 'filename': name, 'source_name': f"{part['pipeline_id']} {part['name']}", 'counts': {'file': 1}, 'iid': iid}
 
     # ---- the box for any file (owner 2026-12-10): sorter.py says what it is; it goes on the right shelf by itself
-    def shelf_counts(aid):
+    def shelf_counts(aid, leave_out=None):
         with database() as db:
+            days = db.execute("SELECT DISTINCT pipeline_id, module_id, trial_date FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL "
+                              "AND trial_date IS NOT NULL AND COALESCE(role, 'baseline')<>'testing' AND id IS NOT ?", (aid, leave_out)).fetchall()
             rows = db.execute("SELECT pipeline_id, module_id, role, COUNT(DISTINCT COALESCE(trial_id, id)) n, "
                               "SUM(CASE WHEN imported_at IS NULL THEN 1 ELSE 0 END) waiting FROM athlete_inbox "
                               "WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL GROUP BY pipeline_id, module_id, role", (aid,)).fetchall()
@@ -1075,6 +1580,8 @@ def install(app, router, ctx):
         for x in rows:
             c = counts.setdefault(f"{x['pipeline_id']}/{x['module_id']}", {})
             c[x['role'] or 'baseline'] = x['n'] if x['role'] != 'testing' else x['waiting']
+        for x in days:
+            counts.setdefault(f"{x['pipeline_id']}/{x['module_id']}", {}).setdefault('days', set()).add(x['trial_date'])
         asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
         return counts, asked
 
@@ -1140,8 +1647,13 @@ def install(app, router, ctx):
         aid = r['athlete_id']
         counts, asked = shelf_counts(aid)
         key = sorter.choose(parts, asked, counts)
-        role = sorter.role_for(key, asked, counts)
-        date = c['date'] or dt.date.today().isoformat()
+        film = athlete_folder.is_video(name)
+        if film:                                  # the day where the athlete was, not the UTC day (video_time.py)
+            fh.seek(0)
+            c['date'] = video_time.filmed_day(name, video_time.facts(fh), r['tz'])[0]
+        date = c['date'] or (video_time.local_day(utc().isoformat(), None, r['tz']) if film else dt.date.today().isoformat())
+        role = sorter.role_for(key, asked, counts, date if film else None)
+        fh.seek(0)
         part = fits(key, name)
         if mm and source:
             source = f'{source} (Muse)'
@@ -1208,7 +1720,7 @@ def install(app, router, ctx):
     def _one_file(r, part, f, name, trial=None):
         if part is None:
             if not name.lower().endswith(DROP_EXT):
-                return {'filename': name, 'error': 'Only .zip, .fit, .tcx, .gpx, .csv, .xml or .json files from a watch, ring or rowing app.'}
+                return {'filename': name, 'error': 'Only .zip, .fit, .fit.gz, .tcx, .gpx, .csv, .xml or .json files from a watch, ring or rowing app.'}
             got = ingest(r['athlete_id'], f.file, name, r['tz'], 'athlete', WAIT_TTL_H, DROP_MAX_BYTES)
         else:
             if not name.lower().endswith(tuple(part['accept'].split(','))):
@@ -1289,6 +1801,8 @@ def install(app, router, ctx):
                         db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
         finally:
             await form.close()
+        if any(x.get('ok') and athlete_folder.is_video(x['filename']) for x in results):
+            await run_in_threadpool(look_at_pairs, r['athlete_id'])
         code = 201 if any(x.get('ok') for x in results) else 422
         back = 'form' if str(form.get('back') or '') == 'form' else ''
         return HTMLResponse(drop_page.received(token, results, back), status_code=code, headers=PAGE_HEADERS)
@@ -1320,9 +1834,11 @@ def install(app, router, ctx):
             return page(drop_page.received(token, [{'filename': row['filename'] if row else 'file', 'error':
                         'This file cannot be moved there (your coach may have imported it already).'}]), 409)
         counts, asked = shelf_counts(aid)
-        role = sorter.role_for(to, asked, counts)
+        role = sorter.role_for(to, asked, counts, row['trial_date'] if athlete_folder.is_video(row['filename']) else None)
         with LOCK, database() as db:
-            db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=?', (part['pipeline_id'], part['module_id'], role, iid))
+            moved = db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=? AND imported_at IS NULL', (part['pipeline_id'], part['module_id'], role, iid)).rowcount
+        if not moved:                                                          # it went in a moment ago
+            return page(drop_page.received(token, [{'filename': row['filename'], 'error': 'This file is in your pipelines already. Ask your coach to move it.'}]), 409)
         return RedirectResponse(f"/drop/{token}#{part['pipeline_id']}-{part['module_id']}", status_code=303)
 
     @app.post('/drop/{token}', include_in_schema=False)
@@ -1426,6 +1942,12 @@ def install(app, router, ctx):
         fed = app_fed(aid)
         for s in secs:
             s['fed'] = fed.get(s['key'], [])
+            if s['key'] == auto_weather.KEY:
+                with database() as db:
+                    pl = weather.place(db, aid)
+                s['auto'] = (f'The weather of your outdoor workouts fills in by itself (training city: {pl["label"]}) when they come from '
+                             'a connected app or an app export. Use this only for a flight, for jet lag, or when you trained in another city.'
+                             if pl else '')
         return secs, nexts
 
     def app_fed(aid):
@@ -1452,6 +1974,8 @@ def install(app, router, ctx):
                         out.setdefault(f"{x['pipeline_id']}/{x['module_id']}", []).append(
                             {'name': name, 'n': r['n'], 'unit': unit[r['kind']][r['n'] != 1], 'newest': r['newest']})
         for r in files:
+            if r['source'].endswith(auto_weighins.SUFFIX):
+                continue                      # counted above, with the app's weigh-ins
             out.setdefault(f"{r['pipeline_id']}/{r['module_id']}", []).append(
                 {'name': r['source'], 'n': r['n'], 'unit': 'file' if r['n'] == 1 else 'files', 'newest': r['newest']})
         return out
@@ -1535,7 +2059,7 @@ def install(app, router, ctx):
                     trial = {'id': str(uuid4()), 'role': role, 'date': date}
                     await run_in_threadpool(keep_file, aid, part, io.BytesIO(data), fname, trial)
                     msg = f'{label}, dated {date}, as {"a test" if role == "testing" else "a baseline"}.'
-                msg += ' It shows in your Atlas until your coach imports it into the biomarkers pipeline.'
+                msg += ' It shows in your Atlas until it goes into the biomarkers pipeline.'
             elif what == 'history':
                 data = {k: str(form.get(k) or '').strip() for k in H.profile_fields}
                 with LOCK, database() as db:
@@ -1609,8 +2133,9 @@ def install(app, router, ctx):
                 picks = athlete_form.unresolved(key, form)
                 if picks:
                     return out(athlete_form.one_section(token, s, nxt, form, picks), headers=DROP_HEADERS)
-                from .. import environment
                 entry, protocol, label = await run_in_threadpool(athlete_form.build, key, form, today, environment.weather_at)
+                if key == auto_weather.KEY:
+                    entry = await run_in_threadpool(weather.complete, aid, entry, inbox_dir())
                 doc = athlete_form.entry_file(key, {**entry, 'submitted_at': ctx.now()}, protocol, label)
                 date = entry['date']
             else:
@@ -1622,6 +2147,8 @@ def install(app, router, ctx):
             trial = {'id': str(uuid4()), 'role': role, 'date': date}
             if doc:
                 await run_in_threadpool(keep_file, aid, s, io.BytesIO(doc[1]), doc[0], trial)
+                if key == auto_weather.KEY:
+                    await run_in_threadpool(weather.typed_day, aid, date)
             for f in files:
                 name = f.filename.replace('\\', '/').split('/')[-1][:200]
                 await run_in_threadpool(keep_file, aid, s, f.file, name, trial)
@@ -2008,6 +2535,12 @@ def install(app, router, ctx):
             t['number'] = n[k]
         return list(out.values())
 
+    def with_conditions(aid, trials):
+        named = pairs.conditions(aid)
+        for t in trials:                               # what the paired workout says was done; stored with the clip
+            t['condition'] = next((named[f['id']] for f in t['files'] if f['id'] in named), None) if t['pipeline_id'] == 'P03' else None
+        return trials
+
     @router.get('/connectors/athletes/{aid}/inbox')
     def inbox(aid: str, pipeline_id: str | None = None, module_id: str | None = None):
         """What the athlete put in their folder: files waiting per part, and the exports whose sessions fit it."""
@@ -2035,7 +2568,8 @@ def install(app, router, ctx):
                 n = sum(e['counts'].get(k, 0) for k in kinds if k != 'hrv')
                 if n:
                     sessions.append({**e, 'fits_here': n})
-        return {'files': files, 'trials': trials_of([x for x in rows if x['kind'] == 'file']), 'exports': sessions, 'waiting': counts,
+        trials = with_conditions(aid, trials_of([x for x in rows if x['kind'] == 'file']))
+        return {'files': files, 'trials': trials, 'exports': sessions, 'waiting': counts,
                 'waiting_total': sum(counts.values()) + sum(1 for e in sessions if not e['filed'])}
 
     def inbox_row(db, aid, iid):
@@ -2051,7 +2585,8 @@ def install(app, router, ctx):
         path = inbox_dir() / x['id'] / x['stored_name']
         if not path.is_file():
             raise HTTPException(404, 'The file is missing.')
-        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream',
+        film = athlete_folder.is_video(x['filename'])                 # named as a video, so the browser can play it for the coach
+        return FileResponse(path, filename=x['filename'], media_type='application/octet-stream' if not film else 'video/webm' if x['filename'].lower().endswith('.webm') else 'video/mp4',
                             headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @router.post('/connectors/athletes/{aid}/inbox/{iid}/imported')
@@ -2060,11 +2595,23 @@ def install(app, router, ctx):
             x = inbox_row(db, aid, iid)
             if x['imported_at']:
                 return {'imported': True, 'already': True, 'imported_at': x['imported_at'], 'role': x['imported_role']}
-            keep = (utc() + dt.timedelta(hours=IMPORTED_TTL_H)).isoformat()
-            now = ctx.now()
-            db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, import_batch=?, expires_at=MIN(expires_at, ?) '
-                       'WHERE athlete_id=? AND (id=? OR trial_id=?)', (now, body.role, body.batch or now[:16], keep, aid, iid, x['trial_id'] or iid))
+            mark_imported(db, aid, x['trial_id'] or iid, body.role, body.batch)
+        if body.shelf_id:
+            auto.typed(aid, x['trial_id'] or iid, body.role, body.shelf_id)
         return {'imported': True, 'already': False}
+
+    @router.delete('/connectors/athletes/{aid}/inbox/{iid}/imported')
+    def inbox_not_imported(aid: str, iid: str):
+        """The upload that was announced with the route above failed, or its session was deleted: the files wait in the folder again."""
+        with database() as db:
+            x = inbox_row(db, aid, iid)
+        auto.back(aid, x['trial_id'] or iid)
+        return {'imported': False}
+
+    def mark_imported(db, aid, trial, role, batch=None):
+        now, keep = ctx.now(), (utc() + dt.timedelta(hours=IMPORTED_TTL_H)).isoformat()
+        return db.execute('UPDATE athlete_inbox SET imported_at=?, imported_role=?, import_batch=?, expires_at=MIN(expires_at, ?) '
+                   'WHERE athlete_id=? AND (id=? OR trial_id=?) AND imported_at IS NULL AND deleted_at IS NULL', (now, role, batch or now[:16], keep, aid, trial, trial)).rowcount > 0
 
     def new_files(db, aid):
         """What the athlete sent that the coach has not imported yet, per part, and when the coach last imported."""
@@ -2153,7 +2700,7 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')  # garmin: only when set up
+    ATHLETE_APPS = ('intervals', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava')  # garmin: only when set up
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export
@@ -2194,6 +2741,21 @@ def install(app, router, ctx):
             set_setting('notify_key', k)
         return k
 
+    def garmin_key():
+        """A random key in the Garmin push address: Garmin signs nothing and its client id is public."""
+        k = setting('garmin_push_key')
+        if not k:
+            k = secrets.token_urlsafe(24)
+            set_setting('garmin_push_key', k)
+        return k
+
+    def strava_key():
+        key = setting('strava_verify_token')
+        if not key:
+            key = secrets.token_urlsafe(24)
+            set_setting('strava_verify_token', key)
+        return key
+
     def concept2_key():
         k = os.environ.get('ATLAS_CONCEPT2_WEBHOOK_KEY', '').strip() or setting('concept2_webhook_key')
         if not k:
@@ -2212,7 +2774,8 @@ def install(app, router, ctx):
             items = {i['id']: i for i in vault.open_(r['items'], eid)} if r else {}
             for i in fresh:
                 items[i.id] = i.__dict__ | {'raw': None}
-            keep = sorted(items.values(), key=lambda x: x['date'], reverse=True)[:SYNC_KEEP]
+            oldest = (now - dt.timedelta(hours=WAIT_TTL_H)).date().isoformat()     # a waiting session goes after 366 days, like a file
+            keep = sorted((x for x in items.values() if x['date'] >= oldest), key=lambda x: x['date'], reverse=True)[:SYNC_KEEP]
             synthetic = int(bool(keep) and all(x.get('synthetic') for x in keep))
             exp = (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()
             notes = json.dumps([f'Sent automatically from the athlete\'s connected {p.name} account.'])
@@ -2224,14 +2787,71 @@ def install(app, router, ctx):
                            'synthetic, created_at, expires_at, via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                            (eid, aid, p.id, f'{p.name} (connected account)', 'connected account', vault.seal(keep, eid), notes,
                             int(p.ai_allowed), synthetic, now.isoformat(), exp, 'athlete'))
+        auto.kick(aid)
 
-    def sync_account(acc_id, why='poll', min_gap_s=0.0) -> dict:
+    def live_items(aid, pid) -> list[dict]:
+        eid = live_id(aid, pid)
+        with database() as db:
+            r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
+        return vault.open_(r['items'], eid) if r else []
+
+    def live_changed(aid, p, item) -> bool:
+        old = next((x for x in live_items(aid, p.id) if x['id'] == item.id), None)
+        return old is not None and old['summary'] != item.summary
+
+    HUB = 'intervals'                 # Intervals.icu passes on workouts from watches that may also be connected directly
+
+    def from_other_app(aid, p, item) -> bool:
+        """The same workout already came through the other route: same date and sport, started within 2 minutes."""
+        def minute(s):
+            h, _, m = str(s.get('start_local') or '').partition(':')
+            return int(h) * 60 + int(m[:2]) if h.isdigit() and m[:2].isdigit() else None
+        at = minute(item.summary) if item.kind == 'activity' else None
+        if at is None:
+            return False
+        others = [x for x in ATHLETE_APPS if x != HUB] if p.id == HUB else [HUB]
+        for pid in others:
+            for x in live_items(aid, pid):
+                if x['kind'] == 'activity' and x['date'] == item.date and x['summary'].get('sport') == item.summary.get('sport'):
+                    other = minute(x['summary'])
+                    if other is not None and abs(other - at) <= 2:
+                        return True
+        return False
+
+    def sync_account(acc_id, why='poll', min_gap_s=0.0, whole=False) -> dict:
+        """whole: read the full first-check window again; waits for a check that is running, which would move the cursor back."""
         with sync_guard:
             lock = sync_locks.setdefault(acc_id, threading.Lock())
-        if not lock.acquire(blocking=False):
+        if not (lock.acquire(timeout=300) if whole else lock.acquire(blocking=False)):
             return {'skipped': 'a check is already running'}
         try:
-            return _sync(acc_id, why, min_gap_s)
+            if whole:
+                with LOCK, database() as db:
+                    db.execute('UPDATE connector_accounts SET last_sync_at=NULL WHERE id=?', (acc_id,))
+            with database() as db:
+                a = db.execute('SELECT athlete_id, provider FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
+            wait = gw.waiting(acc_id)
+            if wait and (wait['rate_limited'] or why == 'hourly check'):       # a person may try again before the pause ends, unless the provider asked for it
+                return {'skipped': f'waiting until {wait["next_try_at"][:16]} UTC after an error', 'new': 0}
+            if a and suspended(a['provider']):
+                return {'skipped': 'this connector is switched off for now', 'new': 0}
+            run = gw.run_start(a['athlete_id'], a['provider'], acc_id, why) if a else None
+            try:
+                res = _sync(acc_id, why, min_gap_s)
+            except BaseException as exc:
+                if run:
+                    gw.run_end(run, 'failed', error=type(exc).__name__)
+                raise
+            errors = res.get('errors') or ([res['error']] if res.get('error') else [])
+            failed = bool(res.get('error')) or res.get('failed', False)
+            if run:
+                gw.run_end(run, 'skipped' if 'skipped' in res else 'failed' if failed else 'partial' if errors else 'ok',
+                           {**(res.get('counts') or {}), **({'gateway': res['gateway']} if res.get('gateway') else {})}, res.get('skipped') or '; '.join(errors[:3]))
+            if failed or res.get('retry_after') is not None:
+                gw.failed(acc_id, res.get('retry_after'))
+            elif 'skipped' not in res:
+                gw.worked(acc_id)
+            return res
         finally:
             lock.release()
 
@@ -2241,6 +2861,9 @@ def install(app, router, ctx):
         if row is None or row['status'] != 'connected':
             return {'skipped': 'not connected'}
         a = dict(row)
+        with database() as db:
+            if age_gate.held(db, a['athlete_id']):
+                return {'skipped': 'no agreement for this athlete', 'new': 0}
         p = provider(a['provider'])
         now = utc()
         if min_gap_s and a['last_sync_at'] and (now - dt.datetime.fromisoformat(a['last_sync_at'])).total_seconds() < min_gap_s:
@@ -2255,18 +2878,22 @@ def install(app, router, ctx):
             return sync_labs(a, p, t, why, now)
         if getattr(p, 'nutrition_source', False):
             return sync_nutrition(a, p, t, why, now)
+        if getattr(p, 'activity_source', False):
+            return sync_strava(a, p, t, why, now)
+
+        def stored(kind):
+            with database() as db:
+                return cached(db, a['id'], kind)
+        # last_sync_at is the cursor: it moves only after something was read
+        got = p.fetch_incremental(t, a['last_sync_at'], now.date(), SYNC_BACKFILL_DAYS, SYNC_OVERLAP_DAYS, stored)
+        found, errors = got.items, got.errors
         start = (now.date() - dt.timedelta(days=SYNC_BACKFILL_DAYS) if not a['last_sync_at'] else
                  dt.datetime.fromisoformat(a['last_sync_at']).date() - dt.timedelta(days=SYNC_OVERLAP_DAYS))
-        found, errors = [], []
-        for kind in p.kinds:
-            try:
-                with database() as db:
-                    rec = cached(db, a['id'], kind) if p.push_only else None
-                found += p.list_items(t, kind, start, now.date(), rec)
-            except ConnectorError as exc:
-                errors.append(str(exc))
-            except Exception as exc:  # noqa: BLE001 - one odd record must not stop the other kinds
-                errors.append(f'{p.name} {kind}: {type(exc).__name__}')
+        kept = {}
+        try:
+            kept = gw.take_items(a['athlete_id'], p, a['id'], found)
+        except Exception as exc:  # noqa: BLE001 - the shelves go on even if the gateway cannot store
+            errors.append(f'Originals were not kept this time ({type(exc).__name__}).')
         key = f'{a["athlete_id"]}:{p.id}'
         with database() as db:
             seen = {(x['kind'], x['item_id']) for x in db.execute('SELECT kind, item_id FROM connector_synced WHERE account_id=?', (key,))}
@@ -2274,11 +2901,24 @@ def install(app, router, ctx):
                                                        (a['athlete_id'], p.id))}
         new = [i for i in found if (i.kind, i.id) not in seen]
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
+        aid = a['athlete_id']
+        n_weigh, handled = weighins.file(aid, p, [i for i in found if i.kind == 'weight' and i.id not in filed])
+        waiting = [i for i in fresh if i.id not in handled and not from_other_app(aid, p, i)]
+        if p.push_only:                           # Garmin sends a night again once it has scored it
+            waiting += [i for i in found if (i.kind, i.id) in seen and i.id not in filed and i.id not in handled and live_changed(aid, p, i)]
+        if waiting:
+            merge_live(aid, p, waiting)
         if fresh:
-            merge_live(a['athlete_id'], p, fresh)
+            weather.queue(a['athlete_id'], fresh)          # P08: the weather of each workout
         counts = {}
         for i in fresh:
             counts[i.kind] = counts.get(i.kind, 0) + 1
+        if n_weigh and not counts.get('weight'):
+            counts['weight'] = n_weigh            # a corrected reading
+        warn = p.warning(t)
+        if warn:
+            errors.append(warn)
+            found = found or [warn]               # not a failed check: the account works, one switch is off
         if hasattr(p, 'nutrition_days'):           # Intervals.icu: the day's macros also become P07 app days
             start_n, end_n = nutrition_window(a, now)
             try:
@@ -2289,6 +2929,34 @@ def install(app, router, ctx):
                     counts['nutrition'] = n_sent
             except ConnectorError as exc:
                 errors.append(str(exc))
+        if hasattr(p, 'lift_sessions'):            # weight and reps typed in the description: they wait for a check (P04)
+            try:
+                n_lifts = lift_box.take(a['athlete_id'], p, p.lift_sessions(t, start, now.date()))
+                if n_lifts:
+                    counts['lifts_to_check'] = n_lifts
+                if pairing.guesses() and not privacy.athlete_form():          # an athlete who was asked was promised this check
+                    lift_box.file_clear(a['athlete_id'])
+            except ConnectorError as exc:
+                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
+                errors.append(f'{p.name} lifts: {type(exc).__name__}')
+        wait = got.retry_after
+        if hasattr(p, 'workouts'):                 # titles, notes and samples, for the videos of these workouts (pairing.py)
+            try:
+                pairs.take_workouts(aid, p, a['id'], p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date()))
+                pairs.refresh(aid)                 # first: which days have a video
+                n_samples, problems, pause = pairs.fetch_samples(aid, p, t)
+                errors += problems
+                wait = pause if pause is not None else wait
+                if n_samples:
+                    counts['heart_rate'] = n_samples
+                    pairs.refresh(aid)             # what the watch recorded can stop an automatic match
+            except ConnectorError as exc:
+                errors.append(str(exc))
+                if isinstance(exc, RateLimited):
+                    wait = exc.retry_after or 0
+            except Exception as exc:  # noqa: BLE001 - one odd workout must not stop the sync
+                errors.append(f'{p.name} titles: {type(exc).__name__}')
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
         with LOCK, database() as db:
             for i in new:
@@ -2299,40 +2967,116 @@ def install(app, router, ctx):
             else:
                 db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), acc_id))
-        return {'new': len(fresh) + counts.get('nutrition', 0), 'counts': counts, 'errors': errors}
+        auto.kick(aid)
+        return {'new': len(fresh) + counts.get('nutrition', 0), 'counts': counts, 'errors': errors, 'gateway': kept,
+                'failed': bool(errors) and not found, 'retry_after': wait}
+
+    def sync_strava(a, p, t, why, now):
+        """Strava: only the athlete's own list, replaced at every check, never older than 7 days (strava.py says why)."""
+        from . import strava
+        strava_expire()
+        errors, rows, wait = [], [], None
+        on = strava.workflows()['athlete_list']['enabled']
+        if on:
+            try:
+                rows = p.activities(t)
+            except ConnectorError as exc:
+                errors.append(str(exc))
+                wait = getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
+        note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {}, 'errors': errors})
+        with LOCK, database() as db:
+            if not errors:
+                db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+                for r in rows:
+                    key = f'{a["id"]}:strava:{r["id"]}'
+                    db.execute('INSERT OR REPLACE INTO connector_cache VALUES(?,?,?,?,?)', (key, a['id'], 'strava', vault.seal(r, key), ctx.now()))
+            db.execute('UPDATE connector_accounts SET last_sync_at=COALESCE(?, last_sync_at), last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
+                       (None if errors else now.isoformat(), '; '.join(errors) or None, note, ctx.now(), a['id']))
+        return {'new': 0, 'counts': {'listed_for_athlete': len(rows)} if on else {}, 'errors': errors, 'failed': bool(errors), 'retry_after': wait}
+
+    def strava_expire():
+        from .strava import KEEP_DAYS
+        with LOCK, database() as db:
+            db.execute("DELETE FROM connector_cache WHERE kind='strava' AND received_at<?", ((utc() - dt.timedelta(days=KEEP_DAYS)).isoformat(),))
+
+    def strava_list(aid) -> list[dict]:
+        strava_expire()
+        with database() as db:
+            a = account(db, aid, 'strava')
+            rows = cached(db, a['id'], 'strava') if a and a['status'] == 'connected' else []
+        return sorted(rows, key=lambda r: str(r.get('start_date_local')), reverse=True)
 
     class _Upload:          # what auto_file expects from an upload: .file
         def __init__(self, fh):
             self.file = fh
 
+    def file_arrived(aid, app, name) -> bool:
+        """Did this file app's file reach the athlete's Atlas (also when it was imported or removed since)?"""
+        stem = name.rsplit('.', 1)[0]                     # a Muse CSV is kept as EDF
+        with database() as db:
+            rows = db.execute('SELECT filename FROM athlete_inbox WHERE athlete_id=? AND (source=? OR source LIKE ?)', (aid, app, f'{app} (%')).fetchall()
+            rows += db.execute('SELECT filename FROM connector_exports WHERE athlete_id=?', (aid,)).fetchall()
+        return any((r['filename'] or '').rsplit('.', 1)[0] == stem for r in rows)
+
+    def file_ended(key, fid, name, problem):
+        with LOCK, database() as db:
+            db.execute('INSERT OR REPLACE INTO connector_files VALUES(?,?,?,?,?)', (key, fid, name, problem, ctx.now()))
+
+    def file_unseen(key, fids):
+        """Not fetched: it must not count as sent. A file that ended well or was refused for itself keeps its row."""
+        with LOCK, database() as db:
+            db.executemany("DELETE FROM connector_synced WHERE account_id=? AND kind='file' AND item_id=? AND NOT EXISTS "
+                           '(SELECT 1 FROM connector_files f WHERE f.account_id=connector_synced.account_id AND f.item_id=connector_synced.item_id)',
+                           [(key, x) for x in fids])
+
     def sync_files(a, p, t, why, now):
         """A file app (Dropbox): each new file in the athlete's Atlas folder goes through the any-file sorter, like a file
-        the athlete drops on their page. Sent once per version (file id + content hash)."""
+        the athlete drops on their page. Sent once per version (file id + content hash). connector_files keeps how each one
+        ended, so a file the Atlas could not use stays listed as a problem for as long as it is in the folder."""
         key = f'{a["athlete_id"]}:{p.id}'
-        errors, sent = [], 0
+        errors, kept, sent, wait = [], [], 0, None
         with database() as db:
             link = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
                               (a['athlete_id'],)).fetchone()
             seen = {x['item_id'] for x in db.execute("SELECT item_id FROM connector_synced WHERE account_id=? AND kind='file'", (key,))}
+            ended = {x['item_id']: x['problem'] for x in db.execute('SELECT item_id, problem FROM connector_files WHERE account_id=?', (key,))}
         try:
             files = p.list_files(t) if link else []
             if not link:
                 errors.append('The athlete has no Atlas link: files wait in Dropbox until the coach makes one.')
         except ConnectorError as exc:
-            files, errors = [], [str(exc)]
-        for f in files:
-            fid = f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}'
-            if fid in seen:
-                continue
+            files, errors, wait = [], [str(exc)], getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
+        ids = [f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}' for f in files]
+        for f, fid in zip(files, ids):              # rows of an older version, which kept no outcome: the ones that arrived are done
+            if fid in seen and fid not in ended and file_arrived(a['athlete_id'], p.name, str(f.get('name') or 'file')[:200]):
+                file_ended(key, fid, str(f.get('name') or 'file')[:200], None)
+                ended[fid] = None
+        for f, fid in zip(files, ids):
             name = str(f.get('name') or 'file')[:200]
+            if fid in ended:
+                if ended[fid]:
+                    kept.append(f'{name}: {ended[fid]}')
+                continue
+            # new, or marked as seen by an older version, which did that with failed downloads too: fetched (again)
             res = {}
             try:
                 with tempfile.TemporaryFile() as fh:
                     p.download(t, str(f.get('id')), fh)
                     fh.seek(0)
                     res = auto_file(dict(link), _Upload(fh), name, p.name)
-            except (ConnectorError, HTTPException) as exc:
+            except (FileRefused, HTTPException) as exc:
                 res = {'error': str(getattr(exc, 'detail', exc))}
+            except NotAllowed as exc:
+                errors.append(str(exc))
+                file_unseen(key, ids)
+                break
+            except (ConnectorError, httpx.HTTPError) as exc:         # the download failed, not the file: it stays new and is fetched at the next check
+                errors.append(f'{name}: {exc if isinstance(exc, ConnectorError) else "no answer in time."} It is tried again.')
+                file_unseen(key, [fid])
+                if isinstance(exc, RateLimited):
+                    wait = exc.retry_after or 0
+                    break
+                continue
             if res.get('ok'):
                 sent += 1
             elif res.get('error'):
@@ -2340,11 +3084,13 @@ def install(app, router, ctx):
             with LOCK, database() as db:          # sent once: a file the Atlas cannot sort is not fetched again either
                 db.execute('INSERT OR IGNORE INTO connector_synced VALUES(?,?,?,?,?)',
                            (key, 'file', fid, str(f.get('client_modified') or now.isoformat())[:10], now.isoformat()))
+            file_ended(key, fid, name, res.get('error'))
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {'file': sent} if sent else {}, 'errors': errors[:3]})
         with LOCK, database() as db:
             db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
-                       (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
-        return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors}
+                       (now.isoformat(), '; '.join((errors + kept)[:3]) or None, note, ctx.now(), a['id']))
+        look_at_pairs(a['athlete_id'])
+        return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors, 'retry_after': wait}
 
     BLOOD_SHELVES = ('P01/biomarkers', 'P05/recovery_blood', 'P09/injury_blood')
 
@@ -2396,6 +3142,7 @@ def install(app, router, ctx):
                     continue
                 role = None
                 if old and old['iid']:
+                    auto.release(aid, old['iid'])
                     with LOCK, database() as db:
                         r = db.execute('SELECT imported_at, role FROM athlete_inbox WHERE id=?', (old['iid'],)).fetchone()
                         if r and r['imported_at']:
@@ -2457,6 +3204,7 @@ def install(app, router, ctx):
                 continue
             role = None
             if old and old['iid']:
+                auto.release(aid, old['iid'])
                 with LOCK, database() as db:
                     r = db.execute('SELECT imported_at, role FROM athlete_inbox WHERE id=?', (old['iid'],)).fetchone()
                     if r and r['imported_at']:
@@ -2508,7 +3256,7 @@ def install(app, router, ctx):
                            (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
         return {'new': sent, 'counts': {'nutrition': sent} if sent else {}, 'errors': errors, 'notes': notes}
 
-    def kick(acc_id):
+    def kick(acc_id, why='webhook'):
         """A webhook said there is something new: check this account once, a few seconds later (bursts collapse)."""
         with sync_guard:
             if acc_id in pending:
@@ -2518,23 +3266,250 @@ def install(app, router, ctx):
         def run():
             with sync_guard:
                 pending.discard(acc_id)
-            sync_account(acc_id, 'webhook')
+            sync_account(acc_id, why)
         background(run, delay=0 if INLINE else KICK_S, name='atlas-connector-webhook')
+
+    # ---- videos and their workouts (owner 2026-12-26), pairing.py
+    def video_role(aid, key, day, iid):
+        counts, asked = shelf_counts(aid, leave_out=iid)
+        return sorter.role_for(key, asked, counts, day)
+
+    def drop_tz(aid):
+        with database() as db:
+            row = db.execute('SELECT tz FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC', (aid,)).fetchone()
+        return row['tz'] if row else None
+
+    def video_cadence(sha):
+        """Steps per minute the running analysis measured in this video, from its own report."""
+        with database() as db:
+            rows = [r['id'] for r in db.execute(
+                "SELECT r.id FROM atlas_reports r JOIN atlas_files f ON f.shelf_id=json_extract(r.inputs, '$.test_shelf_id') "
+                "WHERE f.sha256=? AND r.pipeline_id='P03' AND r.module_id='gait' ORDER BY r.created_at DESC LIMIT 3", (sha,))]
+        for rid in rows:
+            try:
+                doc = json.loads((ctx.report_dir(rid) / 'evidence.json').read_text(encoding='utf-8'))
+                got = [s['values'].get('gait.cadence_spm.pose2d') for s in doc['sessions']]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if len(got) == 1 and got[0]:
+                return float(got[0])
+        return None
+
+    pairs = pairing.Pairing(ctx, gw, inbox_dir=inbox_dir, role_for=video_role, tz_of=drop_tz, video_cadence=video_cadence,
+                            background=lambda fn, *a: background(fn, *a, name='atlas-start-of-exercise'))
+
+    def fetch_missing(aid):
+        """A video of a day whose workout has no samples here yet: check that connected app now."""
+        with database() as db:
+            acc = [dict(x) for x in db.execute("SELECT id, provider FROM connector_accounts WHERE athlete_id=? AND status='connected'", (aid,))]
+        for x in acc:
+            if pairs.missing_samples(aid, x['provider']):
+                kick(x['id'], 'heart rate for a video')
+
+    # ---- everything goes into the pipelines by itself (owner 2026-12-27), autofile.py
+    def folder_trials(aid):
+        with database() as db:
+            rows = [dict(x) for x in db.execute("SELECT * FROM athlete_inbox WHERE athlete_id=? AND kind='file' AND deleted_at IS NULL AND expires_at>=?", (aid, utc().isoformat()))]
+        return with_conditions(aid, trials_of(rows))
+
+    def folder_exports(aid):
+        with database() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM connector_exports WHERE athlete_id=? AND via='athlete' AND expires_at>=? ORDER BY created_at DESC", (aid, utc().isoformat()))]
+
+    def file_one(aid, r, item, kind, role, event):
+        with database() as db:
+            ath = must(db, 'athletes', aid, 'Athlete')
+        body = ImportBody(kind=kind, role=role, item_ids=[item.id], event=event)
+        return file_items(aid, ath, r['source'], r['source_name'], f'export:{r["source"]}', {item.id: item}, body, True, via='export')['created'][0]['shelf_id']
+
+    def mark(aid, trial, role, batch):
+        with LOCK, database() as db:
+            return mark_imported(db, aid, trial, role, batch)
+
+    def unmark(aid, trial):
+        with LOCK, database() as db:
+            db.execute('UPDATE athlete_inbox SET imported_at=NULL, imported_role=NULL, import_batch=NULL, expires_at=? WHERE athlete_id=? AND (id=? OR trial_id=?) AND deleted_at IS NULL',
+                       ((utc() + dt.timedelta(hours=WAIT_TTL_H)).isoformat(), aid, trial, trial))
+
+    auto = autofile.AutoFile(ctx, gw, pairs, inbox_dir=inbox_dir, trials=folder_trials, exports=folder_exports, export_items=export_items, file_items=file_one,
+                             plan=lambda aid: {k: v.get('baselines') for k, v in shelf_counts(aid)[1].items()}, mark=mark, unmark=unmark,
+                             background=lambda fn, *a, delay=0.0: background(fn, *a, delay=delay, name='atlas-auto-file'))
+
+    def video_was_read(pair_id):
+        with database() as db:
+            r = db.execute('SELECT athlete_id FROM connector_pairs WHERE id=?', (pair_id,)).fetchone()
+        if r:
+            auto.kick(r['athlete_id'], delay=1)
+    pairs.when_read = video_was_read
+
+    def look_at_pairs(aid):
+        """After new files or recordings. A problem here never loses a file."""
+        try:
+            pairs.refresh(aid)
+            fetch_missing(aid)
+            auto.kick(aid)                                  # a workout can name what a waiting video shows
+        except Exception as exc:  # noqa: BLE001
+            print(f'[atlas connectors] pairing videos: {type(exc).__name__}: {exc}', flush=True)
+
+    def person_decided(aid):
+        fetch_missing(aid)
+        auto.kick(aid, delay=1)
+
+    pairing.install(router, ctx, pairs, fetch_missing, person_decided)
+    autofile.install(router, ctx, auto)
+
+    NOT_ASKED = 'first full check'
+
+    def read_unasked():
+        """Where athletes are not asked (privacy.athlete_form), apps connected on a version before the wearable store are read once from
+        the start, because nothing of them was kept. Nothing is recorded as the athlete's yes."""
+        if privacy.athlete_form():
+            return
+        with database() as db:
+            rows = [dict(r) for r in db.execute("SELECT id, athlete_id, provider FROM connector_accounts WHERE status='connected'")]
+            rows = [r for r in rows if r['provider'] in ATHLETE_APPS and not gw.held(db, r['athlete_id']) and not gw.asked(db, r['athlete_id'], r['provider'])
+                    and set(wearables.domains_of(provider(r['provider']))) - set(stopped(db, r['athlete_id']))
+                    and not db.execute("SELECT 1 FROM connector_sync_runs WHERE account_id=? AND mode=? AND status IN ('ok', 'partial')", (r['id'], NOT_ASKED)).fetchone()]
+        for r in rows:
+            if gw.waiting(r['id']):
+                continue
+            try:
+                sync_account(r['id'], NOT_ASKED, 0.0, True)
+            except Exception as exc:  # noqa: BLE001 - one account never stops the checks of the others
+                gw.failed(r['id'], None)
+                print(f'[atlas connectors] {NOT_ASKED}: {type(exc).__name__}', flush=True)
+    app.state.atlas_read_unasked = read_unasked                 # run by the poller; tests call it
 
     def poller():
         time.sleep(90)
         while True:
             try:
+                read_unasked()                              # first, so that a waiting video finds its workout
                 cutoff = (utc() - dt.timedelta(minutes=POLL_MIN)).isoformat()
                 with database() as db:
                     rows = db.execute("SELECT id, last_sync_at FROM connector_accounts WHERE status='connected'").fetchall()
                 for x in rows:
                     if not x['last_sync_at'] or x['last_sync_at'] < cutoff:
                         sync_account(x['id'], 'hourly check')
+                weather.fill_due()
+                strava_expire()
+                sessions.sweep()                            # videos whose time is over
+                auto.sweep()
             except Exception as exc:  # noqa: BLE001
                 print(f'[atlas connectors] hourly check: {type(exc).__name__}: {exc}', flush=True)
             time.sleep(max(60.0, min(300.0, POLL_MIN * 60 / 4)))
 
+    # ---- P08 weather by itself (owner 2026-12-23), auto_weather.py
+    def weather_baselines(aid):
+        return (shelf_counts(aid)[1].get(auto_weather.KEY) or {}).get('baselines') or 2
+
+    weighins = auto_weighins.WeighIns(
+        release=lambda aid, iid: auto.release(aid, iid), database=database, lock=LOCK, now=ctx.now, keep_file=keep_file, part=lambda: athlete_folder.part('P07', 'intake'),
+        baselines=lambda aid: (shelf_counts(aid)[1].get(auto_weighins.KEY) or {}).get('baselines') or 2)
+
+    weather = auto_weather.AutoWeather(
+        release=lambda aid, iid: auto.release(aid, iid), database=database, lock=LOCK, now=ctx.now, utc=utc, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
+        part=lambda: athlete_folder.part('P08', 'conditions'), baselines=weather_baselines, background=background)
+
+    # ---- P04 lifts typed in a workout's description (owner 2026-12-23), lifts.py: a person checks them first
+    def lift_baselines(aid):
+        return (shelf_counts(aid)[1].get(lift_mod.KEY) or {}).get('baselines') or 2
+
+    lift_box = lift_mod.Lifts(release=lambda aid, iid: auto.release(aid, iid), database=database, lock=LOCK, now=ctx.now, seal=vault.seal, open_=vault.open_, keep_file=keep_file,
+                              part=lambda: athlete_folder.part('P04', 'strength'), baselines=lift_baselines, inbox_dir=inbox_dir)
+
+    def lift_card(aid, token, error='', done=''):
+        with database() as db:
+            linked = db.execute("SELECT 1 FROM connector_accounts WHERE athlete_id=? AND provider='intervals' AND status='connected'", (aid,)).fetchone()
+        return lift_mod.card(token, lift_box.waiting(aid), bool(linked), error, done)
+
+    def lift_answer(aid, body: LiftBody, by) -> dict:
+        if not body.use:
+            lift_box.leave(aid, body.provider, body.item_id, body.digest)
+            return {'filed': [], 'skipped': []}
+        return lift_box.confirm(aid, body.provider, body.item_id, body.digest, body.unit, by)
+
+    @router.get('/connectors/athletes/{aid}/lifts')
+    def lifts_waiting(aid: str):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        return {'waiting': lift_box.waiting(aid)}
+
+    @router.post('/connectors/athletes/{aid}/lifts')
+    def lifts_answer(aid: str, body: LiftBody):
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        try:
+            return lift_answer(aid, body, 'coach')
+        except lift_mod.LiftError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post('/drop/{token}/lifts', include_in_schema=False)
+    async def drop_lifts(token: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        form = await request.form(max_files=0, max_fields=8)
+        g = lambda k: str(form.get(k) or '')  # noqa: E731
+        try:
+            body = LiftBody(provider=g('provider'), item_id=g('item'), digest=g('digest'), unit=g('unit') or None, use=g('answer') == 'yes')
+            res = await run_in_threadpool(lift_answer, r['athlete_id'], body, 'athlete')
+        except ValueError as exc:                # LiftError, or a field that does not fit
+            msg = str(exc) if isinstance(exc, lift_mod.LiftError) else 'That answer could not be read. Try again.'
+            return HTMLResponse(drop_form(r, token, lift_error=msg), status_code=409, headers=DROP_HEADERS)
+        done = ('Sent to your coach: ' + ', '.join(res['filed']) + '.' if res['filed'] else 'Nothing was added.' if body.use else 'Left out.')
+        if res['skipped']:
+            done += f' Already in your Atlas for that date, not added again: {", ".join(res["skipped"])}.'
+        return HTMLResponse(drop_form(r, token, lift_done=done), headers=DROP_HEADERS)
+
+    def team_athletes(db, tid):
+        return [dict(r) for r in db.execute('SELECT id, name FROM athletes WHERE team_id=? ORDER BY created_at', (tid,))]
+
+    @router.get('/teams/{tid}/training-place')
+    def team_place_get(tid: str):
+        """The team's training city and, per athlete, the city used and what the automatic weather has done."""
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            r = db.execute('SELECT place_id, label FROM weather_team_place WHERE team_id=?', (tid,)).fetchone()
+            return {'place': dict(r) if r else None,
+                    'athletes': [{'athlete_id': a['id'], 'name': a['name'], **weather.status(db, a['id'])} for a in team_athletes(db, tid)]}
+
+    @router.put('/teams/{tid}/training-place')
+    def team_place_set(tid: str, body: TrainingPlaceBody):
+        with database() as db:
+            must(db, 'teams', tid, 'Team')
+            own = {r['athlete_id'] for r in db.execute('SELECT athlete_id FROM weather_athlete_place')}
+            aids = [a['id'] for a in team_athletes(db, tid) if a['id'] not in own]
+        try:
+            weather.set_place('weather_team_place', 'team_id', tid, body.place_id, aids)
+        except AdapterInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return team_place_get(tid)
+
+    @router.put('/athletes/{aid}/training-place')
+    def athlete_place_set(aid: str, body: TrainingPlaceBody):
+        """This athlete trains somewhere else than the team (null: back to the team's city)."""
+        with database() as db:
+            must(db, 'athletes', aid, 'Athlete')
+        try:
+            weather.set_place('weather_athlete_place', 'athlete_id', aid, body.place_id, [aid])
+        except AdapterInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        with database() as db:
+            return {'athlete_id': aid, **weather.status(db, aid)}
+
+    def face_cleaner():
+        """Its own thread, so the promise to delete unused face scans does not depend on the hourly app check being on."""
+        time.sleep(60)
+        while True:
+            try:
+                face_expire()
+            except Exception as exc:  # noqa: BLE001 - tried again in 6 hours
+                print(f'[atlas connectors] face scan expiry: {type(exc).__name__}: {exc}', flush=True)
+            time.sleep(6 * 3600)
+
+    if not INLINE:
+        threading.Thread(target=face_cleaner, daemon=True, name='atlas-face-expiry').start()
     if POLL_MIN > 0 and not INLINE:
         threading.Thread(target=poller, daemon=True, name='atlas-connector-poll').start()
 
@@ -2607,6 +3582,51 @@ def install(app, router, ctx):
         if acc:
             kick(acc)
         return {'ok': True}
+
+    @router.get('/connectors/strava/webhook', include_in_schema=False)
+    def strava_webhook_check(request: Request):
+        """Strava asks once, when the subscription is made, whether this address is ours."""
+        q = request.query_params
+        if q.get('hub.mode') != 'subscribe' or not secrets.compare_digest((q.get('hub.verify_token') or '').encode(), strava_key().encode()):
+            raise HTTPException(403, 'Not the expected token.')
+        return {'hub.challenge': (q.get('hub.challenge') or '')[:200]}
+
+    @router.post('/connectors/strava/webhook', include_in_schema=False)
+    async def strava_webhook(request: Request):
+        """Strava does not sign its events, so nothing in one is believed: it only says whose account to look at again."""
+        try:
+            d = await request.json()
+        except ValueError:
+            raise HTTPException(400, 'Not JSON.') from None
+        d = d if isinstance(d, dict) else {}
+        want = os.environ.get('ATLAS_STRAVA_SUBSCRIPTION_ID', '').strip()
+        if want and str(d.get('subscription_id')) != want:
+            raise HTTPException(401, 'Not our subscription.')
+        acc = account_by_ext('strava', d.get('owner_id'))
+        if acc and d.get('object_type') == 'athlete':
+            background(strava_gone, acc, name='atlas-strava-deauthorization')
+        elif acc:
+            kick(acc)
+        return {'ok': True}
+
+    def strava_gone(acc_id):
+        """Ask Strava itself whether the athlete removed the Atlas. If so, the key and the list go at once (policy 7.4: within 30 days)."""
+        p = provider('strava')
+        with database() as db:
+            a = db.execute('SELECT * FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
+        if a is None or a['status'] != 'connected':
+            return
+        try:
+            if p.grant_active(tokens_of(p, dict(a))):
+                return
+        except RateLimited:
+            return
+        except HTTPException:
+            pass
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_cache WHERE account_id=?', (acc_id,))
+            db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, last_error='The athlete removed the Atlas in Strava.' WHERE id=?",
+                       (ctx.now(), acc_id))
 
     @router.api_route('/connectors/withings/notify', methods=['GET', 'HEAD', 'POST'], include_in_schema=False)
     async def withings_notify(request: Request, k: str = ''):
@@ -2709,19 +3729,25 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir'):
+        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
         out['polar']['webhook_url'] = f'{base}/api/v3/connectors/polar/webhook (the Atlas registers it by itself)'
         out['withings']['notify_url'] = f'{base}/api/v3/connectors/withings/notify (the Atlas subscribes each athlete by itself)'
         out['concept2']['webhook_url'] = f'{base}/api/v3/connectors/concept2/webhook?k={concept2_key()}'
+        out['garmin']['push_url'] = f'{base}/api/v3/connectors/garmin/push/{garmin_key()}'
+        out['garmin']['note'] = ('Garmin developer portal, API Tools > Endpoints: this same address, delivery type "push", for Sleeps, '
+                                 'Activities, Body Compositions, Deregistrations and User Permissions. Keep the address secret.')
         out['intervals']['webhook_url'] = (f'{base}/api/v3/connectors/intervals/webhook (paste on the Intervals.icu Manage App page; '
                                            'copy its webhook secret to ATLAS_INTERVALS_WEBHOOK_SECRET)')
         out['wahoo']['webhook_url'] = (f'{base}/api/v3/connectors/wahoo/webhook (paste in the Wahoo developer portal; '
                                        'put the same webhook token in ATLAS_WAHOO_WEBHOOK_TOKEN)')
         out['dropbox']['webhook_url'] = f'{base}/api/v3/connectors/dropbox/webhook (paste in the Dropbox app console; signed with the app secret)'
-        out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read.'
+        out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read, then Submit. An athlete connected before a permission was added connects again.'
+        out['strava']['webhook_url'] = f'{base}/api/v3/connectors/strava/webhook'
+        out['strava']['note'] = (f'Subscribe once (Strava API, push_subscriptions) with this callback_url and verify_token {strava_key()}, then put the answer\'s id '
+                                 'in ATLAS_STRAVA_SUBSCRIPTION_ID. ATLAS_STRAVA_WORKFLOWS=athlete_list switches on the athlete\'s own list.')
         out['fhir']['jwks_url'] = f'{base}/api/v3/connectors/fhir/jwks.json (fhir.epic.com: Non-Production and Production JWK Set URL)'
         out['fhir']['auth'] = fhir.SmartFhir.client('epic')['auth']
         out['fhir']['sandbox'] = fhir.sandbox_on()
@@ -2754,7 +3780,10 @@ def install(app, router, ctx):
             tokens = p.after_connect(tokens, acc_id)
         except ConnectorError as exc:
             return page(pages.result(False, p.name, str(exc), drop_back(row['invite_token'])), 502)
-        text = pages.athlete_text(p, SYNC_BACKFILL_DAYS) if row['via'] == 'athlete_page' else pages.consent_text(p)
+        with database() as db:
+            off = privacy.ai_off(db, row['athlete_id'])
+        days = FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS
+        text = pages.athlete_text(p, days, off) if row['via'] == 'athlete_page' else pages.consent_text(p, off)
         consent = {'version': CONSENT_VERSION, 'via': row['via'], 'at': ctx.now(), 'text': text,
                    'demo': demo.enabled()}
         with LOCK, database() as db:
@@ -2778,6 +3807,9 @@ def install(app, router, ctx):
                 for key, kind in (('sleeps', 'sleep'), ('activities', 'activity'), ('bodyComps', 'weight')):
                     for rec in payload[key]:
                         store_cache(db, acc_id, kind, rec)
+        domains = wearables.domains_of(p)
+        if domains:
+            gw.set_consent(row['athlete_id'], pid, domains, 'collect', True, row['via'], CONSENT_VERSION)
         background(after_connected, acc_id, pid, base_url(request), name='atlas-connector-first-check')
         back = drop_back(row['invite_token'])
         if back:      # connected from the athlete's own Atlas: back there (a page of this site, so the face-scan cookie goes along)
@@ -2788,44 +3820,87 @@ def install(app, router, ctx):
     def callback(pid: str, request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
         return finish(request, pid, code, state, error)
 
-    @router.post('/connectors/garmin/push', include_in_schema=False)
-    async def garmin_push(request: Request):
+    @router.post('/connectors/garmin/push/{key}', include_in_schema=False)
+    async def garmin_push(key: str, request: Request):
+        """Store what Garmin sent, answer at once (Garmin gives up after 30 s and pauses slow endpoints), then check the
+        accounts it named so the data reaches the athlete's Atlas within seconds."""
         p = provider('garmin')
         cid, _ = p.credentials()
-        if not cid or request.headers.get('garmin-client-id') != cid:
+        sent_id = request.headers.get('garmin-client-id')
+        if not cid or not secrets.compare_digest(key.encode(), garmin_key().encode()) or (sent_id and sent_id != cid):
             raise HTTPException(401, 'Not from Garmin.')
         try:
             body = await request.json()
         except ValueError:
             raise HTTPException(400, 'Not JSON.') from None
-        stored = 0
+        body = body if isinstance(body, dict) else {}
+
+        def records(name):
+            v = body.get(name)
+            return [r for r in v if isinstance(r, dict)] if isinstance(v, list) else []
         with database() as db:
             accounts = {r['external_user_id']: dict(r) for r in
                         db.execute("SELECT * FROM connector_accounts WHERE provider='garmin' AND status='connected'")}
-        from .garmin import PUSH_KINDS
-        for key, kind in PUSH_KINDS.items():
-            for rec in body.get(key) or []:
-                a = accounts.get(str(rec.get('userId')))
-                if not a:
-                    continue
-                recs = [rec]
-                if rec.get('callbackURL'):          # PING: fetch what was announced
-                    try:
-                        recs = p.fetch_callback(tokens_of(p, a), rec['callbackURL'])
-                    except (ConnectorError, HTTPException):
+        from .garmin import PUSH_KINDS, permission_list
+        stored, touched, pings = 0, set(), []
+        with LOCK, database() as db:
+            for name, kind in PUSH_KINDS.items():
+                for rec in records(name):
+                    a = accounts.get(str(rec.get('userId')))
+                    if not a:
                         continue
-                with LOCK, database() as db:
-                    for r in recs:
-                        store_cache(db, a['id'], kind, r)
-                        stored += 1
-        for d in body.get('deregistrations') or []:
-            a = accounts.get(str(d.get('userId')))
+                    if rec.get('callbackURL'):          # PING: what was announced is fetched after answering
+                        pings.append((a, kind, str(rec['callbackURL'])))
+                        continue
+                    store_cache(db, a['id'], kind, rec)
+                    stored += 1
+                    touched.add(a['id'])
+            for rec in records('userPermissionsChange'):
+                a, perms = accounts.get(str(rec.get('userId'))), permission_list(rec)
+                row = db.execute('SELECT tokens FROM connector_accounts WHERE id=?', (a['id'],)).fetchone() if a and perms is not None else None
+                if row and row['tokens']:
+                    t = vault.open_(row['tokens'], a['id'])
+                    t['extra'] = {**(t.get('extra') or {}), 'permissions': perms}
+                    db.execute('UPDATE connector_accounts SET tokens=? WHERE id=?', (vault.seal(t, a['id']), a['id']))
+                    touched.add(a['id'])
+        for a, kind, url in pings:
+            background(garmin_fetch, a, kind, url, name='atlas-garmin-ping')
+        for rec in records('deregistrations'):
+            a = accounts.get(str(rec.get('userId')))
             if a:
-                with LOCK, database() as db:
-                    db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
-                    db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, "
-                               "last_error='The athlete removed the Atlas in Garmin Connect.' WHERE id=?", (ctx.now(), a['id']))
+                background(garmin_gone, a, name='atlas-garmin-deregistration')
+        for acc_id in touched:
+            kick(acc_id)
         return {'stored': stored}
+
+    def garmin_fetch(a, kind, url):
+        p = provider('garmin')
+        try:
+            recs = p.fetch_callback(tokens_of(p, a), url)
+        except (ConnectorError, HTTPException) as exc:
+            print(f'[atlas connectors] garmin ping: {getattr(exc, "detail", exc)}', flush=True)
+            return
+        with LOCK, database() as db:
+            for r in recs:
+                store_cache(db, a['id'], kind, r)
+        kick(a['id'])
+
+    def garmin_gone(a):
+        """The athlete removed the Atlas in Garmin Connect, unless this notice is about an earlier connection."""
+        p = provider('garmin')
+        with database() as db:
+            now_ = db.execute('SELECT * FROM connector_accounts WHERE id=?', (a['id'],)).fetchone()
+        if now_ is None or now_['status'] != 'connected':
+            return
+        try:
+            if p.grant_active(tokens_of(p, dict(now_))):
+                return
+        except HTTPException:
+            pass
+        with LOCK, database() as db:
+            db.execute('DELETE FROM connector_cache WHERE account_id=?', (a['id'],))
+            db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, updated_at=?, "
+                       "last_error='The athlete removed the Atlas in Garmin Connect.' WHERE id=?", (ctx.now(), a['id']))
 
     # ------------------------------------------------------------------ athlete link
     def invite_row(token):
@@ -2852,20 +3927,71 @@ def install(app, router, ctx):
         with database() as db:
             accs = {x['provider']: dict(x) for x in db.execute('SELECT * FROM connector_accounts WHERE athlete_id=?', (aid,))}
             sent = {x['account_id'].split(':', 1)[1]: dict(x) for x in db.execute(
-                'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced WHERE account_id LIKE ? GROUP BY account_id',
+                'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced s WHERE account_id LIKE ? AND NOT EXISTS '
+                '(SELECT 1 FROM connector_files f WHERE f.account_id=s.account_id AND f.item_id=s.item_id AND f.problem IS NOT NULL) GROUP BY account_id',
                 (f'{aid}:%',))}
+            off = privacy.ai_off(db, aid)
         out = []
         for pid in ATHLETE_APPS:
             p = provider(pid)
             if pid == 'garmin' and not ready(p):
                 continue          # Garmin needs Garmin's approval first: not offered until it is set up
             a = accs.get(pid)
-            out.append({'id': pid, 'name': p.name, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
+            out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,
+                        'steps': p.athlete_steps, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
                         'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
                         'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
                         'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),
-                        'consent': pages.athlete_text(p, SYNC_BACKFILL_DAYS)})
+                        'reads': pages.data_text(p), 'ai_allowed': p.ai_allowed,
+                        'consent': pages.athlete_text(p, FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS, off)})
         return out
+
+    def stopped(db, aid):
+        return [d for d in wearables.DOMAINS if gw._latest(db, aid, '*', d, 'collect') is False]
+
+    def unasked(aid, workouts=False):
+        """Apps connected on a version before the wearable store: they stay connected, but nothing of them is stored until the
+        athlete agrees to the text of today. The earlier yes did not cover keeping the original records, so it is not carried over.
+        Not asked when the athlete stopped storing all of it. workouts: only the apps that bring workouts."""
+        with database() as db:
+            if gw.held(db, aid) or not privacy.athlete_form():
+                return []
+            pids = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected' ORDER BY provider", (aid,))]
+            return [(pid, provider(pid).name) for pid in pids if pid in ATHLETE_APPS and set(wearables.domains_of(provider(pid))) - set(stopped(db, aid))
+                    and not gw.asked(db, aid, pid) and (not workouts or 'activity' in provider(pid).kinds)]
+
+    gw.unasked = lambda aid: unasked(aid, workouts=True)
+
+    def open_questions(aid) -> dict:
+        """What only the athlete can answer before their watch data can be used: shown at the top of their page."""
+        apps = unasked(aid)
+        with database() as db:
+            off = privacy.ai_off(db, aid)
+            off_for = [wearables.WORDS[d].split(' (')[0] for d in stopped(db, aid)]
+            on = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected'", (aid,))]
+        brings = {d for pid in on if pid in ATHLETE_APPS for d in wearables.domains_of(provider(pid))}
+        return {'apps': [{'id': pid, 'name': name, 'text': pages.athlete_text(provider(pid), SYNC_BACKFILL_DAYS, off)} for pid, name in apps],
+                'stopped': off_for, 'share': [(d, wearables.WORDS[d]) for d in gw.undecided(aid) if d in brings and privacy.athlete_form()]}
+
+    @app.post('/drop/{token}/apps/{pid}/agree', include_in_schema=False)
+    def drop_app_agree(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        aid = r['athlete_id']
+        with database() as db:
+            age_stop(db, aid)
+            a, off = account(db, aid, pid), privacy.ai_off(db, aid)
+        if a and pid in dict(unasked(aid)):
+            p = provider(pid)
+            consent = json.loads(a['consent'] or '{}')
+            now = {'version': CONSENT_VERSION, 'via': 'athlete_page', 'at': ctx.now(), 'text': pages.athlete_text(p, SYNC_BACKFILL_DAYS, off),
+                   'demo': consent.get('demo', False), 'before': consent}          # the earlier agreement stays readable
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_accounts SET consent=?, last_sync_at=NULL WHERE id=?', (json.dumps(now), a['id']))
+            gw.set_consent(aid, pid, wearables.domains_of(p), 'collect', True, 'athlete_page', CONSENT_VERSION)
+            background(sync_account, a['id'], 'athlete', 0.0, True, name='atlas-connector-agreed')
+        return RedirectResponse(f'/drop/{token}', status_code=303)
 
     def drop_gate(token, request):
         r = drop_row(token)
@@ -2885,6 +4011,8 @@ def install(app, router, ctx):
         p = provider(pid)
         if not ready(p):
             return page(pages.result(False, p.name, f'Your coach\'s Atlas is not set up for {p.name} yet.', f'/drop/{token}#apps'), 409)
+        with database() as db:
+            off = privacy.ai_off(db, r['athlete_id'])
         if pid == 'fhir':
             q = (request.query_params.get('q') or '').strip()[:60]
             found, problem = [], None
@@ -2894,9 +4022,9 @@ def install(app, router, ctx):
                 except ConnectorError as exc:
                     problem = str(exc)
             return page(pages.fhir_connect((r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/fhir', f'/drop/{token}#apps',
-                                           q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS)))
+                                           q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS, off)))
         return page(pages.athlete_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/go', f'/drop/{token}#apps',
-                                          SYNC_BACKFILL_DAYS))
+                                          SYNC_BACKFILL_DAYS, off))
 
     @app.get('/drop/{token}/apps/{pid}/go', include_in_schema=False)
     def drop_app_go(token: str, pid: str, request: Request):
@@ -3023,7 +4151,9 @@ def install(app, router, ctx):
             return page(pages.result(False, 'App', 'This link has expired or was already used. Ask your coach for a new one.'), 410)
         p = provider(r['provider'])
         first = (r['athlete_name'] or '').split()[0] if (r['athlete_name'] or '').strip() else ''
-        return page(pages.landing(p, first, f'/connect/{token}/go', r['expires_at'][:16].replace('T', ' ')))
+        with database() as db:
+            off = privacy.ai_off(db, r['athlete_id'])
+        return page(pages.landing(p, first, f'/connect/{token}/go', r['expires_at'][:16].replace('T', ' '), off))
 
     @app.get('/connect/{token}/go', include_in_schema=False)
     def connect_go(token: str, request: Request):
@@ -3033,3 +4163,8 @@ def install(app, router, ctx):
         with LOCK, database() as db:
             state, challenge = new_state(db, r['athlete_id'], r['provider'], 'athlete_link', token)
         return RedirectResponse(auth_url(request, r['provider'], state, challenge), status_code=303)
+
+    # ------------------------------------------------------------------ wearables: devices, status, unified data, phones (wearables.py)
+    sessions = wearables.install(app, router, ctx, wearables.Hooks(
+        gw=gw, provider=provider, account=account, tokens_of=tokens_of, drop_gate=drop_gate, age_stop=age_stop,
+        strava_list=strava_list))

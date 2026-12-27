@@ -80,7 +80,7 @@ def garmin_push(today=None, user_id='SYNTHETIC-GARMIN-USER'):
         if i % 3 == 0:
             start = dt.datetime.combine(d, dt.time(7, 0), dt.timezone.utc)
             acts.append({'userId': user_id, 'summaryId': f'syn-act-{i}', 'activityId': 9000 + i, 'activityName': 'Morning run',
-                         'activityType': 'RUNNING', 'deviceName': 'SYNTHETIC Forerunner', 'manual': False,
+                         'activityType': 'RUNNING', 'deviceName': 'SYNTHETIC Garmin Forerunner', 'manual': False,
                          'startTimeInSeconds': int(start.timestamp()) - 3600, 'startTimeOffsetInSeconds': 3600,
                          'durationInSeconds': int(1480 + r.uniform(-50, 50)), 'distanceInMeters': 5000.0,
                          'averageHeartRateInBeatsPerMinute': 152 + r.randint(-5, 5), 'synthetic': True})
@@ -137,10 +137,30 @@ def intervals_activities(today=None):
                      'name': 'Morning run' if garmin else 'Endurance ride', 'moving_time': secs if garmin else secs * 2,
                      'elapsed_time': secs + 60, 'distance': 5000.0 if garmin else 20000.0,
                      'average_heartrate': 150 + r.randint(-5, 5), 'device_name': 'SYNTHETIC Garmin Forerunner' if garmin
-                     else 'SYNTHETIC COROS PACE', 'source': 'GARMIN_CONNECT' if garmin else 'COROS', 'synthetic': True})
+                     else 'SYNTHETIC COROS PACE', 'source': 'GARMIN_CONNECT' if garmin else 'COROS', 'synthetic': True,
+                     **({} if garmin else {'max_heartrate': 171, 'icu_average_watts': 196 + i % 5, 'icu_weighted_avg_watts': 207 + i % 5,
+                                           'icu_training_load': 56 + i % 5})})
     rows.append({'id': 'i-strava', 'start_date_local': f'{_days(2, today)[0].isoformat()}T18:00:00', 'type': 'Run',
                  'source': 'STRAVA', '_note': 'Strava stub: not available via the API', 'synthetic': True})
     return rows
+
+
+def intervals_lifts(today=None):
+    """SYNTHETIC weight training activities added by hand in Intervals.icu, with the lifts typed in the description."""
+    ds, texts = _days(28, today), ('Squat 95 kg x 5, Bench 75 kg x 8', 'Squat 3x5 @ 97.5 kg\nBench 75 kg x 8, 8, 7\nFelt good', 'Squat 100 kg x 5, Bench 80x8')
+    return [{'id': f'i-lift{k}', 'start_date_local': f'{ds[i].isoformat()}T18:00:00', 'type': 'WeightTraining', 'name': 'Lift',
+             'moving_time': 3000, 'elapsed_time': 3000, 'description': t, 'source': 'MANUAL', 'synthetic': True}
+            for k, (i, t) in enumerate(zip((2, 9, 16), texts))]
+
+
+def intervals_streams(activity_id, types, today=None):
+    """SYNTHETIC samples of one activity, one per second: heart rate 100 + t / 30 per minute (known values for the tests), 3 m/s."""
+    x = next((a for a in intervals_activities(today) + intervals_lifts(today) if a['id'] == activity_id and a.get('moving_time')), None)
+    if x is None:
+        return []
+    n = x['moving_time']
+    data = {'time': list(range(n)), 'heartrate': [100 + t // 30 for t in range(n)], 'velocity_smooth': [3.0] * n, 'cadence': [85] * n}
+    return [{'type': k, 'data': data[k]} for k in types if k in data and (k in ('time', 'heartrate') or x['type'] != 'WeightTraining')]
 
 
 def intervals_wellness(today=None):
@@ -254,6 +274,20 @@ def _mp4(day: dt.date) -> bytes:
             + struct.pack('>II', secs, secs) + b'\x00' * 92)
 
 
+def timed_mp4(when_utc: dt.datetime | None, seconds: float = 10, apple_offset: str | None = None, salt: str = '') -> bytes:
+    """A SYNTHETIC MP4 header that says when it was filmed and how long it is: enough for the pairing, not a playable clip.
+    apple_offset ("-0500") adds the iPhone's own start time with its zone."""
+    import struct
+    at = int((when_utc.replace(tzinfo=None) - dt.datetime(1904, 1, 1)).total_seconds()) if when_utc else 0
+    box = lambda kind, body: struct.pack('>I4s', 8 + len(body), kind) + body  # noqa: E731
+    moov = box(b'mvhd', struct.pack('>IIIII', 0, at, at, 1000, round(seconds * 1000)) + b'\x00' * 80)
+    if apple_offset:
+        hours = int(apple_offset[:3]) * 60 + int(apple_offset[0] + apple_offset[3:])
+        local = when_utc + dt.timedelta(minutes=hours)
+        moov += box(b'meta', b'com.apple.quicktime.creationdate' + b'\x00' * 8 + local.strftime('%Y-%m-%dT%H:%M:%S').encode() + apple_offset.encode())
+    return box(b'ftyp', b'isom' + b'\x00' * 8) + box(b'mdat', b'SYNTHETIC ' + salt.encode()) + box(b'moov', moov)
+
+
 def dropbox_files(today=None):
     """The athlete's Atlas folder in Dropbox: two SYNTHETIC sprint clips and a Muse recording saved by Mind Monitor."""
     days = _days(6, today)
@@ -331,6 +365,8 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                               'refresh_token_expires_in': 7775998, 'scope': 'HEALTH_EXPORT ACTIVITY_EXPORT'}) if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/wellness-api/rest/user/id':
                 return _json({'userId': 'SYNTHETIC-GARMIN-USER'})
+            if path == '/wellness-api/rest/user/permissions':
+                return _json(['ACTIVITY_EXPORT', 'HEALTH_EXPORT'])
             if path == '/wellness-api/rest/user/registration':
                 return httpx.Response(204)
         if provider_id == 'withings':
@@ -360,12 +396,14 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                               'token_type': 'bearer', 'account_id': 'dbid:SYNTHETIC', 'scope': 'files.metadata.read files.content.read'}) \
                     if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/2/files/list_folder':
-                return _json({'entries': dropbox_files(today), 'cursor': 'c1', 'has_more': False})
+                return _json({'entries': [{k: v for k, v in f.items() if k != '_bytes'} for f in dropbox_files(today)], 'cursor': 'c1', 'has_more': False})
             if path == '/2/files/download':
                 want = json.loads(request.headers.get('dropbox-api-arg') or '{}').get('path')
                 f = next((x for x in dropbox_files(today) if x['id'] == want), None)
                 if f and f.get('_muse'):
                     return httpx.Response(200, content=mind_monitor_csv(dt.datetime.fromisoformat(f['_day'] + 'T07:30:00'), seconds=90))
+                if f and f.get('_bytes'):
+                    return httpx.Response(200, content=f['_bytes'])
                 return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
             if path == '/2/auth/token/revoke':
                 return _json(None)
@@ -387,11 +425,25 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return _json({'token_type': 'Bearer', 'access_token': 'syn-icu-token', 'scope': 'ACTIVITY:READ,WELLNESS:READ',
                               'athlete': {'id': 'i777', 'name': 'SYNTHETIC athlete'}}) if token_ok else _json({'error': 'invalid_grant'}, 400)
             if path == '/api/v1/athlete/0/activities':
-                return _json(intervals_activities(today))
+                return _json(intervals_activities(today) + intervals_lifts(today))
+            if path.startswith('/api/v1/activity/') and path.endswith('/streams.json'):
+                got = intervals_streams(path.split('/')[4], (request.url.params.get('types') or '').split(','), today)
+                return _json(got) if got else _json({'error': 'not found'}, 404)
             if path == '/api/v1/athlete/0/wellness':
                 return _json(intervals_nutrition(intervals_wellness(today), today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':
                 return httpx.Response(200)
+        if provider_id == 'strava':
+            if path == '/oauth/token':
+                return _json({'token_type': 'Bearer', 'access_token': 'syn-strava-token', 'refresh_token': 'syn-strava-refresh',
+                              'expires_at': int(dt.datetime.now().timestamp()) + 21600, 'athlete': {'id': 909}}) if token_ok else _json({'message': 'Bad Request'}, 400)
+            if path == '/oauth/revoke':
+                return httpx.Response(200)
+            if path == '/api/v3/athlete':
+                return _json({'id': 909})
+            if path == '/api/v3/athlete/activities':
+                return _json([{'id': 7001, 'name': 'Morning ride', 'sport_type': 'Ride', 'start_date_local': f'{_days(2, today)[0].isoformat()}T07:00:00Z',
+                               'distance': 30250.0, 'moving_time': 3725, 'average_heartrate': 141.0, 'synthetic': True}])
         if provider_id == 'googlehealth':
             if url.startswith('https://oauth2.googleapis.com/token'):
                 return _json({'access_token': 'syn-gh-token', 'refresh_token': 'syn-gh-refresh', 'expires_in': 3599, 'token_type': 'Bearer',

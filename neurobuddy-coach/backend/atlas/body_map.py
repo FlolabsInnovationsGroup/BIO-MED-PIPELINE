@@ -178,6 +178,9 @@ RULES = [
     ('P09', 'injury_screen', r'(hop|ybal)', ['legs', 'knees'], 'screen'),
     ('P09', 'injury_screen', r'reaction', ['brain'], 'brain_mind'),
     ('P09', 'injury_screen', r'add_abd', ['adductors', 'hips'], 'screen'),
+    ('*', '*', r'^body\..*_arm_', ['arms'], 'form'),
+    ('*', '*', r'^body\..*_ankle', ['feet'], 'form'),
+    ('*', '*', r'^body\..*_(rep|shoulder)', ['skin'], 'body'),
     ('*', '*', r'knee', ['knees'], 'form'),
     ('*', '*', r'hip_', ['hips'], 'form'),
     ('*', '*', r'trunk', ['spine'], 'form'),
@@ -216,7 +219,8 @@ RULES = [
     ('P09', 'injury_blood', r'', ['blood'], 'blood'),
     # P11 competition
     ('P11', '*', r'^comp\.(weight|e1rm)', ['thighs', 'arms'], 'strength'),
-    ('P11', '*', r'^vid\.run', ['legs'], 'form'),
+    ('P11', '*', r'^(vid|body)\.run', ['legs'], 'form'),
+    ('P11', '*', r'^body\.cyc', ['legs'], 'form'),
     ('P11', '*', r'', ['skin'], 'body'),
 ]
 _RULES = [(p, m, re.compile(rx), parts, why) for p, m, rx, parts, why in RULES]

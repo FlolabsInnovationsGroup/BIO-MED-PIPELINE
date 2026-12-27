@@ -77,10 +77,12 @@ def install(router, ctx):
                                    "drawn on one reference adult body: not the athlete's own anatomy and not a diagnosis. "
                                    'Links mean "flagged together, may be related to", never a cause.')}
 
-    def _site(athlete_id: str, region: str, date: str, off: str):
+    def _site(athlete_id: str, region: str, date: str, off: str, for_ai: bool = False):
         with database() as db:
             must(db, 'athletes', athlete_id, 'Athlete')
-            reports = ctx.body_reports(db, athlete_id)
+            if for_ai:          # left out of AI, or built on data whose source forbids AI (Withings, Oura): never sent
+                ctx.ai_stop(db, athlete_id)
+            reports = (ctx.ai_reports if for_ai else ctx.body_reports)(db, athlete_id)
         hidden = sorted({x.strip().upper() for x in off.split(',') if x.strip()})
         reports = [r for r in reports if str(r.get('pipeline_id') or '').upper() not in hidden]
         facts = body_explain.site_facts(body_map.build(reports), region, date or None, hidden)
@@ -104,7 +106,7 @@ def install(router, ctx):
     def body3d_site_explain(athlete_id: str, region: str, date: str = '', off: str = ''):
         """Claude explains the site's facts in plain English for this part of the body (cached by the facts' hash)."""
         from backend import ai_analysis
-        facts = _site(athlete_id, region, date, off)
+        facts = _site(athlete_id, region, date, off, for_ai=True)
         if not (facts['results'] or facts['related_blood_markers']):
             raise HTTPException(409, 'Nothing is recorded at this site, so there is nothing for the AI to explain.')
         if not _ai_ready():
@@ -124,7 +126,8 @@ def install(router, ctx):
         from backend import ai_analysis
         with database() as db:
             must(db, 'athletes', athlete_id, 'Athlete')
-            reports = ctx.body_reports(db, athlete_id)
+            ctx.ai_stop(db, athlete_id)
+            reports = ctx.ai_reports(db, athlete_id)
         hidden = sorted({x.strip().upper() for x in off.split(',') if x.strip()})
         reports = [r for r in reports if str(r.get('pipeline_id') or '').upper() not in hidden]
         B = body_map.build(reports)
