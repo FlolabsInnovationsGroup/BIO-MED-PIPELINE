@@ -704,7 +704,7 @@
       shelf = await post('/v3/shelves', {athlete_id: athleteId, pipeline_id: st.pipeline.id, module_id: m.id, role, protocol, label, measurement_date: d});
       const fd = new FormData(); fd.append('uploads', f);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
-      shelf = null; await typedDone();
+      const made = shelf.id; shelf = null; await typedDone(made);
       $('atlas-entry-dialog').close(); notify(`Saved: ${label} (${role}).`, 'success');
       if (role === 'testing') await autoProcess(athleteId, m, label, protocol).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
@@ -873,7 +873,7 @@
       fd.append('uploads', new File([JSON.stringify({atlas_entry: `${st.pipeline.id.toLowerCase()}.${part}/1`, ...built.entry}, null, 1)], `${part}_entry_${stamp}.json`, {type: 'application/json'}));
       const vid = $('ent-video')?.files?.[0]; if (vid) fd.append('uploads', vid);
       await api(`/v3/shelves/${shelf.id}/files`, {method: 'POST', body: fd});
-      st.lastSavedShelf = shelf.id; shelf = null; await typedDone();
+      const made = st.lastSavedShelf = shelf.id; shelf = null; await typedDone(made);
       $('atlas-entry-dialog').close(); notify(`Saved: ${built.label} (${role}, compared with ${built.protocol}).`, 'success');
       if (role === 'testing') await autoProcess(athleteId, m, built.label, built.protocol.slice(0, 40)).catch(e => notify(`Saved, but processing did not start: ${e.message}`, 'error'));
     } catch (e) {
@@ -1240,9 +1240,10 @@
     if (how === 'filed') { await typedDone(); await loadDrop(); renderConnectors(); }
   }
   // The form of a file from the athlete's folder was saved: the file is in the pipeline now.
-  async function typedDone() {
+  async function typedDone(shelfId = null) {
     const x = st.typedFor; st.typedFor = null;
-    if (x) await post(`/v3/connectors/athletes/${x.aid}/inbox/${x.iid}/imported`, {role: x.role});
+    // the session is saved by now: a failure here must not look like a failed save, or it is saved twice
+    if (x) await post(`/v3/connectors/athletes/${x.aid}/inbox/${x.iid}/imported`, {role: x.role, shelf_id: shelfId}).catch(() => {});
   }
   async function cxFiles(files, role, date = null, condition = null) {
     if (!files.length) return false;
@@ -4128,7 +4129,7 @@ Thanks,
     const lifts = x => `<label class="fi-lift">Lift <select data-lift="${esc(x.ref)}"><option value="">Choose</option>${d.lifts.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('')}</select></label>`;
     const next = x => x.need === 'match' ? '<button type="button" class="primary-button small-btn" data-fi="pairs">Match exercise videos</button>'
       : x.need === 'values' ? `<button type="button" class="primary-button small-btn" data-fi="values" data-pid="${esc(x.pipeline_id)}" data-mid="${esc(x.module_id)}">Type the values</button>`
-      : x.need === 'lift' ? lifts(x) + both(x) : x.need === 'workout' ? both(x) : '';
+      : x.need === 'lift' || x.need === 'workout' ? (x.lift ? lifts(x) : '') + both(x) : '';
     const use = x => x.can ? ` <button type="button" class="secondary-button small-btn" data-fi="series" data-id="${esc(x.series)}">Use these now</button>` : '';
     fiBody.innerHTML = (d.held ? `<p class="helper">${esc(d.held)}</p>` : `<p class="helper">${d.on ? 'What the athlete adds goes in by itself about two minutes later. New tests are analysed right after.' : 'Filing by itself is switched off on this server.'}</p>${d.on ? '' : '<div class="actions"><button type="button" class="primary-button small-btn" data-fi="now">File everything that is ready</button></div>'}`)
       + list('Waiting for you', d.waiting.filter(x => x.person), x => `<div class="actions"><span>${esc(x.why)}</span>${next(x)}</div>`)

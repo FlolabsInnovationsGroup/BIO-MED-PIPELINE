@@ -55,6 +55,7 @@ WHY = {                                                                      # w
     'lift': 'The workout does not say which lift this is. Choose it here, or name it in the title of the workout.',
     'weather': 'The weather station has no record of this day yet. It goes in when the record is there, or after four days.',
 }
+TYPED = 'typed_values'                                                       # connector_filings.protocol of a file whose values a person typed
 PERSON = ('values', 'match', 'workout', 'lift')
 
 
@@ -205,6 +206,9 @@ class AutoFile:
             for r in rows:
                 if r['state'] == 'filed':
                     if r['target_id'] not in alive:
+                        if r['protocol'] == TYPED:
+                            self._wait_again(aid, r)
+                            continue
                         if r['kind'] == 'file':
                             self.unmark(aid, r['ref'])
                         self._keep(aid, r, 'undone', None, 'Deleted by a coach.', True)
@@ -234,6 +238,32 @@ class AutoFile:
         else:
             x = db.execute('SELECT id FROM atlas_shelves WHERE id=?', (r['target_id'],)).fetchone()
         return x and x[0]
+
+    def _wait_again(self, aid, r):
+        with self.lock, self.database() as db:
+            db.execute('DELETE FROM connector_filings WHERE id=?', (r['id'],))
+        self.unmark(aid, r['ref'])
+
+    def typed(self, aid, ref, role, shelf_id):
+        """A person typed the values of a waiting file: it went in as this session."""
+        with self.one(aid):
+            t = next((t for t in self.trials(aid) if t['trial_id'] == ref), None)
+            with self.database() as db:
+                s = db.execute('SELECT pipeline_id, module_id FROM atlas_shelves WHERE id=? AND athlete_id=?', (shelf_id, aid)).fetchone()
+            if t and s and (s['pipeline_id'], s['module_id']) == (t['pipeline_id'], t['module_id']):
+                self._keep(aid, {'kind': 'file', 'ref': ref, 'name': ', '.join(f['filename'] for f in t['files'])[:200], 'source': t.get('source'), 'pipeline_id': t['pipeline_id'],
+                                 'module_id': t['module_id'], 'role': role, 'day': t['date'], 'protocol': TYPED}, 'filed', shelf_id, None, True, DONE)
+
+    def back(self, aid, ref):
+        """A file goes back to the folder as if it was never filed (its session was deleted)."""
+        with self.one(aid):
+            self._tidy(aid)
+            with self.lock, self.database() as db:
+                if db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND kind='file' AND ref=? AND state IN ('filing', 'filed')", (aid, ref)).fetchone():
+                    raise HTTPException(409, 'This is in a pipeline. Take it out in "What went in".')
+                db.execute("DELETE FROM connector_filings WHERE athlete_id=? AND kind='file' AND ref=?", (aid, ref))
+            self.unmark(aid, ref)
+        self.kick(aid)
 
     def _known(self, aid) -> dict:
         """Refused files and files a coach took out are never filed again without a person."""
@@ -292,9 +322,12 @@ class AutoFile:
         if p['status'] in ('matched', 'confirmed'):
             if p['start_state'] == 'waiting':
                 return 'reading'
-            if p['from_app'] and t['module_id'] == 'lifting' and not t.get('condition') and not by_person:
-                return 'lift'
-        return None
+        return 'lift' if self._ask_lift(t) else None
+
+    @staticmethod
+    def _ask_lift(t) -> bool:
+        """A lifting clip from an app or Dropbox whose lift nobody named: the part would call it a back squat."""
+        return bool(t.get('pair') and t['pair']['from_app'] and t['module_id'] == 'lifting' and not t.get('condition'))
 
     def _model_weather(self, t) -> str | None:
         if t['pipeline_id'] != 'P08' or t.get('source') != auto_weather.SOURCE or (_utc() - _noon(t['date'])).total_seconds() > MODEL_WEATHER_H * 3600:
@@ -310,7 +343,7 @@ class AutoFile:
         """The filing, or None when somebody else filed this one a moment ago."""
         files = [(f['filename'], Path(self.inbox_dir()) / f['id'] / self._stored(f['id'])) for f in t['files']]
         name = ', '.join(n for n, _ in files)[:200]
-        row = {'kind': 'file', 'ref': t['trial_id'], 'name': name, 'source': t.get('source'), 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'role': role, 'day': t['date']}
+        row = {'kind': 'file', 'ref': t['trial_id'], 'name': name, 'source': t.get('source'), 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'role': role, 'day': t['date'], 'protocol': t.get('condition')}
         if not self.mark(aid, t['trial_id'], role, self.now()[:19] if by_person else self.now()[:10]):
             return None
         self._keep(aid, row, 'filing', None, None, by_person)                 # a stop from here on is put right by _tidy
@@ -323,7 +356,8 @@ class AutoFile:
             if twin and by_person:
                 raise HTTPException(409, 'The same file is in this pipeline already.')
             if twin:                                                            # put in by hand, or sent twice: one copy counts once
-                return self._keep(aid, row | {'role': twin['role'], 'module_id': twin['module_id']}, 'filed', twin['id'], None, by_person)
+                other = None if twin['role'] == role else f"This file was in already as {'a test' if twin['role'] == 'testing' else 'a baseline'}, so it was not added again."
+                return self._keep(aid, row | {'role': twin['role'], 'module_id': twin['module_id']}, 'filed', twin['id'], other, by_person)
             if t['pipeline_id'] == 'P02':
                 target, note = self.ctx.add_recording(aid, role, files), None
             else:
@@ -333,14 +367,22 @@ class AutoFile:
             return self._keep(aid, row, 'failed', None, _why(exc), by_person)
         return self._keep(aid, row, 'filed', target, note, by_person)
 
-    def _same_files(self, aid, t) -> dict | None:
-        """The session that already holds exactly these files, in this part (a video: in any part of its pipeline)."""
+    def _same_files(self, aid, t, but=None) -> dict | None:
+        """The session that already holds exactly these files, in this part (a video: in any part of its pipeline). but: leave this one out."""
         want = {f['sha256'] for f in t['files']}
         with self.database() as db:
+            filed = {r['ref']: dict(r) for r in db.execute("SELECT ref, target_id AS id, role, module_id FROM connector_filings WHERE athlete_id=? AND kind='file' AND state='filed' AND pipeline_id=? AND ref<>?",
+                                                          (aid, t['pipeline_id'], t['trial_id']))}
             rows = db.execute('SELECT s.id, s.role, s.module_id, f.sha256 FROM atlas_shelves s JOIN atlas_files f ON f.shelf_id=s.id WHERE s.athlete_id=? AND s.pipeline_id=? '
                               'ORDER BY s.created_at', (aid, t['pipeline_id'])).fetchall()
+        for x in self.trials(aid):                                               # EEG files and typed sessions are stored in another form: compare what was sent
+            r = filed.get(x['trial_id'])
+            if r and r['id'] and r['id'] != but and r['module_id'] == t['module_id'] and {f['sha256'] for f in x['files']} == want:
+                return r
         have = {}
         for r in rows:
+            if r['id'] == but:
+                continue
             if r['module_id'] == t['module_id'] or t['pipeline_id'] in VIDEO_PARTS:
                 have.setdefault(r['id'], (dict(r), set()))[1].add(r['sha256'])
         return next((r for r, shas in have.values() if shas == want), None)
@@ -542,7 +584,7 @@ class AutoFile:
         rows = [r for r in rows if r['state'] == 'filed' or r['kind'] != 'file' or r['ref'] not in by_hand]
         known = {(r['kind'], r['ref']) for r in rows if r['state'] in ('failed', 'undone')}
         waiting = [{'ref': t['trial_id'], 'role': 'testing' if t['role'] == 'testing' else 'baseline', 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'need': why,
-                    'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': WHY.get(why, 'Filed in a moment.'), 'person': why in PERSON} | part(t)
+                    'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': WHY.get(why, 'Filed in a moment.'), 'person': why in PERSON, 'lift': why in ('lift', 'workout') and self._ask_lift(t)} | part(t)
                    for t, why in ([] if held else self._waiting_files(aid)) if ('file', t['trial_id']) not in known]
         series = [] if held else [(s, len(self._pick(s, False))) for s in self._series(aid, known) if s['new'] or s['unfiled']]
         few = lambda s: s['baselines'] < MIN_ON_FILE  # noqa: E731
@@ -552,7 +594,7 @@ class AutoFile:
         left = [name(s) | {'n': s['unfiled'] - n, 'few': few(s)} for s, n in series if s['unfiled'] > n and (n or not any(x['series'] == _key(s) for x in short))]
         return {'on': enabled(), 'held': held, 'filed': [show(r) for r in rows if r['state'] == 'filed'][:200],
                 'out': [show(r) for r in rows if r['state'] in ('failed', 'undone')], 'waiting': waiting, 'collecting': short, 'left': left,
-                'lifts': [{'id': e[0], 'label': e[1]} for e in strength.EXERCISES] if any(x['need'] == 'lift' for x in waiting) else []}
+                'lifts': [{'id': e[0], 'label': e[1]} for e in strength.EXERCISES] if any(x['lift'] for x in waiting) else []}
 
     def _person_may(self, aid):
         self._tidy(aid)
@@ -570,7 +612,7 @@ class AutoFile:
                 raise HTTPException(409, 'This is no longer waiting. Look at the list again.')
             if why in ('values', 'match', 'reading'):
                 raise HTTPException(422, WHY[why])
-            if why == 'lift':
+            if self._ask_lift(t):
                 if body.lift not in {e[0] for e in strength.EXERCISES}:
                     raise HTTPException(422, 'Choose which lift this is.')
                 t['condition'] = f'lift_{body.lift}'[:40]
@@ -611,11 +653,16 @@ class AutoFile:
                 raise HTTPException(409, 'This was changed already. Look at the list again.')
             if body.action == 'file' and held:
                 raise HTTPException(409, held)
+            if body.action == 'file' and r['protocol'] == TYPED:
+                raise HTTPException(409, 'Its values were typed. Take it out, then type them again in the other role.')
             again = self._again(aid, r) if body.action == 'file' else None        # before anything is taken out: is the original still here?
             if r['state'] == 'filed':
                 (self.ctx.drop_recording if r['pipeline_id'] == 'P02' else self.ctx.drop_shelf_checked)(r['target_id'])
                 if r['kind'] == 'file':
                     self.unmark(aid, r['ref'])
+                if r['protocol'] == TYPED:
+                    self._wait_again(aid, r)
+                    return self.listing(aid)
                 self._keep(aid, r, 'undone', None, 'Taken out by a coach.', True)
             if again:
                 got = again(body.role or r['role'])
@@ -630,11 +677,14 @@ class AutoFile:
     def _again(self, aid, r):
         if r['kind'] == 'file':
             t = next((t for t in self.trials(aid) if t['trial_id'] == r['ref']), None)
+            if t and self._same_files(aid, t, but=r['target_id']):
+                raise HTTPException(409, 'The same file is in this pipeline a second time. Delete that copy on the page of the pipeline first.')
             if t:
                 with self.database() as db:
                     p = db.execute('SELECT p.*, s.state AS start_state, s.video AS start_video FROM connector_pairs p LEFT JOIN connector_starts s ON s.pair_id=p.id WHERE p.inbox_id=?',
                                    (t['files'][0]['id'],)).fetchone()
                 t['pair'] = p and dict(p)
+                t['condition'] = t.get('condition') or r['protocol']            # the lift a person chose
                 return lambda role: self._file_trial(aid, t, role, True)
         else:
             for e in self.exports(aid):

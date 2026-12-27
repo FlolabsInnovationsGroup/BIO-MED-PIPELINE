@@ -250,8 +250,9 @@ def test_an_eeg_recording_goes_to_its_own_library(world, monkeypatch):
     import backend.app as app
     monkeypatch.setattr(app, '_run_job', lambda key: None)
     raw = b'0       ' + b' ' * 5000
-    r = world.c.post(f'{world.drop}/P02/eeg', files={'upload': ('SYNTHETIC rest.edf', raw)}, follow_redirects=False)
-    assert r.status_code in (200, 201), r.text[:300]
+    for name in ('SYNTHETIC rest.edf', 'SYNTHETIC rest again.edf'):        # sent twice under two names: one recording
+        r = world.c.post(f'{world.drop}/P02/eeg', files={'upload': (name, raw)}, follow_redirects=False)
+        assert r.status_code in (200, 201), r.text[:300]
     lib = [a for t in world.c.get('/api/v2/library').json()['teams'] for a in t['athletes'] if a['id'] == world.aid][0]
     assert [x['source_name'] for x in lib['recordings']] == ['SYNTHETIC rest.edf']
     x = look(world)['filed'][0]
@@ -422,9 +423,12 @@ def test_a_person_names_the_lift_or_files_a_video_without_a_workout(world, film,
     assert {'id': 'back_squat', 'label': 'Back squat'}.items() <= next(e for e in x['lifts'] if e['id'] == 'back_squat').items()
     for lift in (None, 'SYNTHETIC'):
         assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': lift}).status_code == 422
-    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'back_squat'}).status_code == 200
-    assert [s['protocol'] for s in shelves(world, 'lifting')] == ['lift_back_squat']
-    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'back_squat'}).status_code == 409
+    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'deadlift'}).status_code == 200
+    assert [s['protocol'] for s in shelves(world, 'lifting')] == ['lift_deadlift']
+    assert world.c.post(list_url(world, f'/waiting/{ref}'), json={'role': 'baseline', 'lift': 'deadlift'}).status_code == 409
+    f = next(x for x in look(world)['filed'] if 'lift' in x['name'])         # the lift stays when the coach changes the role
+    assert change(world, f['id'], action='file', role='testing').status_code == 200
+    assert [(s['protocol'], s['role']) for s in shelves(world, 'lifting')] == [('lift_deadlift', 'testing')]
 
 
 def test_a_person_starts_a_comparison_with_fewer_sessions(world):
@@ -479,3 +483,58 @@ def test_after_old_imports_are_deleted_a_clip_is_matched_and_filed_afresh(world,
     if v['status'] != 'matched':
         world.answer(v['id'], 'confirm', v['workout']['id'])
     assert [(x['module_id'], x['role']) for x in shelves(world)] == [('gait', 'baseline')]
+
+
+def by_hand(w, name, data, role='baseline', part=('P01', 'hrv')):
+    s = w.c.post('/api/v3/shelves', json={'athlete_id': w.aid, 'pipeline_id': part[0], 'module_id': part[1], 'role': role, 'protocol': 'x', 'label': name}).json()
+    assert w.c.post(f'/api/v3/shelves/{s["id"]}/files', files={'uploads': (name, data)}).status_code == 201
+    return s['id']
+
+
+def test_changing_the_role_never_loses_a_session_that_exists_twice(world):
+    a = rr('2026-01-05')
+    send(world, a)
+    f = look(world)['filed'][0]
+    by_hand(world, 'SYNTHETIC copy.csv', a[1])
+    before = {s['id'] for s in shelves(world)}
+    assert len(before) == 2 and change(world, f['id'], action='file', role='testing').status_code == 409
+    assert {s['id'] for s in shelves(world)} == before
+
+
+def test_a_test_that_is_on_file_as_a_baseline_says_so(world):
+    a = rr('2026-01-05')
+    by_hand(world, 'SYNTHETIC copy.csv', a[1])
+    world.c.post(f'{world.drop}/P01/hrv', files={'upload': a}, data={'role': 'testing', 'date': '2026-01-05'}, follow_redirects=False)
+    x = look(world)['filed']
+    assert len(shelves(world)) == 1 and [(f['role'], 'already as a baseline' in f['note']) for f in x] == [('baseline', True)]
+
+
+def test_a_file_whose_values_were_typed_comes_back_when_its_session_is_deleted(world, film):
+    """Its values are typed by a person, so it waits again; it is never filed without them."""
+    r = world.c.post(f'{world.drop}/P11/event', files={'upload': ('SYNTHETIC race.mp4', film)}, data={'role': 'baseline', 'date': '2026-01-05'}, follow_redirects=False)
+    assert r.status_code in (200, 201, 303), r.text[:300]
+    t = world.trials()[0]
+    waits = lambda: [w['need'] for w in look(world)['waiting']]  # noqa: E731
+    assert waits() == ['values']
+    done = f'/api/v3/connectors/athletes/{world.aid}/inbox/{t["files"][0]["id"]}/imported'
+    for how in ('deleted', 'taken out'):
+        sid = by_hand(world, 'SYNTHETIC race.mp4', film, part=('P11', 'event'))
+        assert world.c.post(done, json={'role': 'baseline', 'shelf_id': sid}).status_code == 200
+        f = look(world)['filed'][0]
+        assert waits() == [] and change(world, f['id'], action='file', role='testing').status_code == 409
+        if how == 'deleted':
+            assert world.c.delete(f'/api/v3/shelves/{sid}').status_code == 200
+        else:
+            assert change(world, f['id'], action='undo').status_code == 200 and shelves(world, 'event') == []
+        assert waits() == ['values'] and look(world)['out'] == []
+
+
+def test_a_deleted_session_can_be_given_back_to_the_folder(world):
+    send(world, rr('2026-01-05'))
+    idle(world)
+    iid, sid = world.trials()[0]['files'][0]['id'], shelves(world)[0]['id']
+    back = f'/api/v3/connectors/athletes/{world.aid}/inbox/{iid}/imported'
+    assert world.c.delete(back).status_code == 409                          # it is in a pipeline
+    assert world.c.delete(f'/api/v3/shelves/{sid}').status_code == 200
+    assert world.c.delete(back).status_code == 200
+    assert len(look(world)['filed']) == 1 and look(world)['out'] == []

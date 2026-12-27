@@ -148,6 +148,7 @@ class MessageBody(BaseModel):
 class InboxDone(BaseModel):
     role: str = Field(pattern='^(baseline|testing)$')
     batch: str | None = Field(default=None, max_length=40)     # one coach Import = one "Coach test" folder (owner 2026-12-12)
+    shelf_id: str | None = Field(default=None, max_length=40)  # the session that a person typed for this file
 
 
 class TrainingPlaceBody(BaseModel):
@@ -2592,6 +2593,8 @@ def install(app, router, ctx):
             if x['imported_at']:
                 return {'imported': True, 'already': True, 'imported_at': x['imported_at'], 'role': x['imported_role']}
             mark_imported(db, aid, x['trial_id'] or iid, body.role, body.batch)
+        if body.shelf_id:
+            auto.typed(aid, x['trial_id'] or iid, body.role, body.shelf_id)
         return {'imported': True, 'already': False}
 
     @router.delete('/connectors/athletes/{aid}/inbox/{iid}/imported')
@@ -2599,10 +2602,7 @@ def install(app, router, ctx):
         """The upload that was announced with the route above failed, or its session was deleted: the files wait in the folder again."""
         with database() as db:
             x = inbox_row(db, aid, iid)
-            if db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND kind='file' AND ref=? AND state IN ('filing', 'filed')", (aid, x['trial_id'] or iid)).fetchone():
-                raise HTTPException(409, 'This went into the pipelines by itself. Take it out in "What went in".')
-        unmark(aid, x['trial_id'] or iid)
-        auto.kick(aid)
+        auto.back(aid, x['trial_id'] or iid)
         return {'imported': False}
 
     def mark_imported(db, aid, trial, role, batch=None):
