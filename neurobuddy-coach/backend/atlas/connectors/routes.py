@@ -55,7 +55,7 @@ from . import (athlete_folder, athlete_form, auto_weather, demo, drop_page, expo
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
-from .base import ConnectorError, FileRefused, Item, RateLimited, TokenSet, suspended
+from .base import ConnectorError, FileRefused, Item, NotAllowed, RateLimited, TokenSet, suspended
 from . import gateway, labfiles, wearables
 from .registry import PROVIDERS, get as get_provider
 from ..security import client_ip
@@ -277,6 +277,9 @@ def install(app, router, ctx):
         CREATE TABLE IF NOT EXISTS connector_synced (
           account_id TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, item_date TEXT, at TEXT NOT NULL,
           PRIMARY KEY(account_id, kind, item_id));
+        CREATE TABLE IF NOT EXISTS connector_files (
+          account_id TEXT NOT NULL, item_id TEXT NOT NULL, name TEXT NOT NULL, problem TEXT, at TEXT NOT NULL,
+          PRIMARY KEY(account_id, item_id));
         CREATE TABLE IF NOT EXISTS connector_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS fhir_launch (
           state TEXT PRIMARY KEY, iss TEXT NOT NULL, system TEXT NOT NULL, vendor TEXT NOT NULL, token_endpoint TEXT NOT NULL,
@@ -2976,26 +2979,54 @@ def install(app, router, ctx):
         def __init__(self, fh):
             self.file = fh
 
+    def file_arrived(aid, app, name) -> bool:
+        """Did this file app's file reach the athlete's Atlas (also when it was imported or removed since)?"""
+        stem = name.rsplit('.', 1)[0]                     # a Muse CSV is kept as EDF
+        with database() as db:
+            rows = db.execute('SELECT filename FROM athlete_inbox WHERE athlete_id=? AND (source=? OR source LIKE ?)', (aid, app, f'{app} (%')).fetchall()
+            rows += db.execute('SELECT filename FROM connector_exports WHERE athlete_id=?', (aid,)).fetchall()
+        return any((r['filename'] or '').rsplit('.', 1)[0] == stem for r in rows)
+
+    def file_ended(key, fid, name, problem):
+        with LOCK, database() as db:
+            db.execute('INSERT OR REPLACE INTO connector_files VALUES(?,?,?,?,?)', (key, fid, name, problem, ctx.now()))
+
+    def file_unseen(key, fids):
+        """Not fetched: it must not count as sent. A file that ended well or was refused for itself keeps its row."""
+        with LOCK, database() as db:
+            db.executemany("DELETE FROM connector_synced WHERE account_id=? AND kind='file' AND item_id=? AND NOT EXISTS "
+                           '(SELECT 1 FROM connector_files f WHERE f.account_id=connector_synced.account_id AND f.item_id=connector_synced.item_id)',
+                           [(key, x) for x in fids])
+
     def sync_files(a, p, t, why, now):
         """A file app (Dropbox): each new file in the athlete's Atlas folder goes through the any-file sorter, like a file
-        the athlete drops on their page. Sent once per version (file id + content hash)."""
+        the athlete drops on their page. Sent once per version (file id + content hash). connector_files keeps how each one
+        ended, so a file the Atlas could not use stays listed as a problem for as long as it is in the folder."""
         key = f'{a["athlete_id"]}:{p.id}'
-        errors, sent, wait = [], 0, None
+        errors, kept, sent, wait = [], [], 0, None
         with database() as db:
             link = db.execute('SELECT * FROM connector_drop_links WHERE athlete_id=? AND revoked_at IS NULL ORDER BY created_at DESC',
                               (a['athlete_id'],)).fetchone()
             seen = {x['item_id'] for x in db.execute("SELECT item_id FROM connector_synced WHERE account_id=? AND kind='file'", (key,))}
+            ended = {x['item_id']: x['problem'] for x in db.execute('SELECT item_id, problem FROM connector_files WHERE account_id=?', (key,))}
         try:
             files = p.list_files(t) if link else []
             if not link:
                 errors.append('The athlete has no Atlas link: files wait in Dropbox until the coach makes one.')
         except ConnectorError as exc:
             files, errors, wait = [], [str(exc)], getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
-        for f in files:
-            fid = f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}'
-            if fid in seen:
-                continue
+        ids = [f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}' for f in files]
+        for f, fid in zip(files, ids):              # rows of an older version, which kept no outcome: the ones that arrived are done
+            if fid in seen and fid not in ended and file_arrived(a['athlete_id'], p.name, str(f.get('name') or 'file')[:200]):
+                file_ended(key, fid, str(f.get('name') or 'file')[:200], None)
+                ended[fid] = None
+        for f, fid in zip(files, ids):
             name = str(f.get('name') or 'file')[:200]
+            if fid in ended:
+                if ended[fid]:
+                    kept.append(f'{name}: {ended[fid]}')
+                continue
+            # new, or marked as seen by an older version, which did that with failed downloads too: fetched (again)
             res = {}
             try:
                 with tempfile.TemporaryFile() as fh:
@@ -3004,8 +3035,13 @@ def install(app, router, ctx):
                     res = auto_file(dict(link), _Upload(fh), name, p.name)
             except (FileRefused, HTTPException) as exc:
                 res = {'error': str(getattr(exc, 'detail', exc))}
+            except NotAllowed as exc:
+                errors.append(str(exc))
+                file_unseen(key, ids)
+                break
             except (ConnectorError, httpx.HTTPError) as exc:         # the download failed, not the file: it stays new and is fetched at the next check
                 errors.append(f'{name}: {exc if isinstance(exc, ConnectorError) else "no answer in time."} It is tried again.')
+                file_unseen(key, [fid])
                 if isinstance(exc, RateLimited):
                     wait = exc.retry_after or 0
                     break
@@ -3017,10 +3053,11 @@ def install(app, router, ctx):
             with LOCK, database() as db:          # sent once: a file the Atlas cannot sort is not fetched again either
                 db.execute('INSERT OR IGNORE INTO connector_synced VALUES(?,?,?,?,?)',
                            (key, 'file', fid, str(f.get('client_modified') or now.isoformat())[:10], now.isoformat()))
+            file_ended(key, fid, name, res.get('error'))
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': {'file': sent} if sent else {}, 'errors': errors[:3]})
         with LOCK, database() as db:
             db.execute('UPDATE connector_accounts SET last_sync_at=?, last_error=?, last_sync_note=?, updated_at=? WHERE id=?',
-                       (now.isoformat(), '; '.join(errors[:3]) or None, note, ctx.now(), a['id']))
+                       (now.isoformat(), '; '.join((errors + kept)[:3]) or None, note, ctx.now(), a['id']))
         look_at_pairs(a['athlete_id'])
         return {'new': sent, 'counts': {'file': sent} if sent else {}, 'errors': errors, 'retry_after': wait}
 
@@ -3607,7 +3644,7 @@ def install(app, router, ctx):
         out['wahoo']['webhook_url'] = (f'{base}/api/v3/connectors/wahoo/webhook (paste in the Wahoo developer portal; '
                                        'put the same webhook token in ATLAS_WAHOO_WEBHOOK_TOKEN)')
         out['dropbox']['webhook_url'] = f'{base}/api/v3/connectors/dropbox/webhook (paste in the Dropbox app console; signed with the app secret)'
-        out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read.'
+        out['dropbox']['note'] = 'Choose "Scoped access" and "App folder"; permissions files.metadata.read and files.content.read, then Submit. An athlete connected before a permission was added connects again.'
         out['strava']['webhook_url'] = f'{base}/api/v3/connectors/strava/webhook'
         out['strava']['note'] = (f'Subscribe once (Strava API, push_subscriptions) with this callback_url and verify_token {strava_key()}, then put the answer\'s id '
                                  'in ATLAS_STRAVA_SUBSCRIPTION_ID. ATLAS_STRAVA_WORKFLOWS=athlete_list switches on the athlete\'s own list.')
@@ -3790,7 +3827,8 @@ def install(app, router, ctx):
         with database() as db:
             accs = {x['provider']: dict(x) for x in db.execute('SELECT * FROM connector_accounts WHERE athlete_id=?', (aid,))}
             sent = {x['account_id'].split(':', 1)[1]: dict(x) for x in db.execute(
-                'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced WHERE account_id LIKE ? GROUP BY account_id',
+                'SELECT account_id, COUNT(*) n, MAX(item_date) newest FROM connector_synced s WHERE account_id LIKE ? AND NOT EXISTS '
+                '(SELECT 1 FROM connector_files f WHERE f.account_id=s.account_id AND f.item_id=s.item_id AND f.problem IS NOT NULL) GROUP BY account_id',
                 (f'{aid}:%',))}
             off = privacy.ai_off(db, aid)
         out = []

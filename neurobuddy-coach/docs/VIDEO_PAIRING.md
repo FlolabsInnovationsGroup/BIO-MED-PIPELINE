@@ -43,6 +43,9 @@ condition. The coach opens the pairs with "Match exercise videos" in the athlete
 A first clip has nothing to compare with, so Import alone does not analyse it: press Select next to the clip on its P03 page, then Run.
 
 ## Not checked
+Dropbox app settings: access type "App folder" (it cannot be changed later; "Full Dropbox" would read the athlete's whole Dropbox), permissions
+`files.metadata.read` and `files.content.read`, then Submit. A permission added later only counts after the athlete disconnects and connects again.
+
 No real Garmin, Intervals.icu or Dropbox account and no real phone video was used. Garmin through Intervals.icu may be blocked by April 2027.
 Strava workouts are left out (its terms). Which exercise a video shows is not recognised from the picture.
 

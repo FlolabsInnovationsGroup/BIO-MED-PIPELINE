@@ -16,6 +16,10 @@ class ConnectorError(RuntimeError):
     """A provider call failed. The message is shown to the coach, so it never contains tokens."""
 
 
+class NotAllowed(ConnectorError):
+    """The provider's own settings forbid this for every file: asking for the next one would give the same answer."""
+
+
 class FileRefused(ConnectorError):
     """This file can never be taken (too large). Every other failed download is tried again at the next check."""
 

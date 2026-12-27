@@ -406,6 +406,81 @@ def test_a_failed_download_is_tried_again_and_a_refused_file_is_not(world, monke
     assert calls.count('id:IMG_6.mov') == 2 and calls.count('id:IMG_7.mov') == 1
 
 
+def _page(world):
+    import re
+    html = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/atlas-view').text
+    return re.sub(r'<[^>]+>', ' ', re.search(r'id="app-dropbox".*?(?=id="app-|</section>)', html, re.S).group(0))
+
+
+def _marked_by_an_older_version(world):
+    """Older versions wrote only connector_synced, for files that failed as well."""
+    with db() as con:
+        con.execute('DELETE FROM connector_files')
+        for f in demo.dropbox_files():
+            con.execute("INSERT OR IGNORE INTO connector_synced VALUES(?,'file',?,NULL,'2026-01-01T00:00:00+00:00')", (f'{world.aid}:dropbox', f'{f["id"]}:{f["content_hash"]}'))
+        con.commit()
+
+
+def test_files_an_older_version_marked_after_a_failed_download_are_fetched_again(world, monkeypatch):
+    start = world.run('o1')
+    world.clip('IMG_8.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')                       # IMG_8 arrives
+    world.clip('IMG_9.mov', start + dt.timedelta(seconds=90))
+    _marked_by_an_older_version(world)
+    calls, real = [], Dropbox.download
+    monkeypatch.setattr(Dropbox, 'download', lambda self, t, i, fh: (calls.append(i), real(self, t, i, fh))[1])
+    for _ in range(2):
+        world.check('dropbox')
+    assert calls == ['id:IMG_9.mov']                            # the lost one, once; the one that arrived is left alone
+    assert sorted(f['filename'] for f in world.inbox()) == ['SYNTHETIC IMG_8.mov', 'SYNTHETIC IMG_9.mov']
+    assert '2 files sent' in _page(world)
+
+
+def test_a_missing_dropbox_permission_is_said_until_it_is_solved(world, monkeypatch):
+    start = world.run('p1')
+    world.clip('IMG_3.mov', start + dt.timedelta(seconds=60))
+    world.clip('IMG_4.mov', start + dt.timedelta(seconds=90))
+    _marked_by_an_older_version(world)
+    calls, real = [], Dropbox.download
+
+    def refused(self, tokens, file_id, fh):
+        calls.append(file_id)
+        self._check(httpx.Response(401, json={'error_summary': 'missing_scope/..', 'error': {'.tag': 'missing_scope', 'required_scope': 'files.content.read'}}), 'a file')
+    monkeypatch.setattr(Dropbox, 'download', refused)
+    world.connect('intervals', 'dropbox')
+    world.check('dropbox')
+    assert len(calls) == 2                                      # one try per check, not one per file
+    said = _page(world)
+    assert 'files.content.read is missing' in said and 'Nothing new sent yet' in said
+    assert 'files.content.read is missing' in world.c.get(f'/api/v3/connectors/athletes/{world.aid}').text      # the coach's side
+    monkeypatch.setattr(Dropbox, 'download', real)
+    world.check('dropbox')
+    assert len(world.inbox()) == 2 and 'Last problem' not in _page(world) and '2 files sent' in _page(world)
+
+
+def test_a_file_the_atlas_cannot_take_stays_listed(world, monkeypatch):
+    world.clip('IMG_5.mov', None)
+
+    def refused(self, tokens, file_id, fh):
+        raise FileRefused('A file in the Atlas folder is larger than 2 GB; it was skipped.')
+    monkeypatch.setattr(Dropbox, 'download', refused)
+    world.connect('dropbox')
+    for _ in range(2):
+        world.check('dropbox')
+    assert 'larger than 2 GB' in _page(world) and 'Nothing new sent yet' in _page(world)
+
+
+@pytest.mark.parametrize('status, body, said', [
+    (409, {'error_summary': 'path/not_found/..'}, 'answered 409 for a file (path/not_found)'),
+    (401, {'error_summary': 'expired_access_token/.'}, 'refused the access key'),
+    (500, None, 'answered 500 for a file')])
+def test_dropbox_reasons(status, body, said):
+    r = httpx.Response(status, json=body) if body else httpx.Response(status, text='<html>')
+    with pytest.raises(ConnectorError, match='.*') as e:
+        Dropbox()._check(r, 'a file')
+    assert said in str(e.value)
+
+
 def test_a_pause_asked_by_dropbox_stops_the_round(world, monkeypatch):
     world.clip('a.mov', None)
     world.clip('b.mov', None)
