@@ -239,11 +239,11 @@ class Pairing:
                     db.executemany('DELETE FROM connector_pairs WHERE id=?', [(x,) for x in gone])
                     db.executemany('DELETE FROM connector_starts WHERE pair_id=?', [(x,) for x in gone])
             counts: dict = {}
+            known = [self._video(p) | {'id': p['id'], 'confirmed': p['session_id'] if p['status'] == 'confirmed' else None} for p in pairs if p['status'] != 'rejected']
+            answers = rules.arrange(known, lambda v: [w | {'movement': self._movement(aid, v, w)} for w in workouts if w['local_date'] in self._days(v)])
             for p in pairs:
                 if p['status'] not in PERSON:
-                    v = self._video(p)
-                    near = [w | {'movement': self._movement(aid, v, w)} for w in workouts if w['local_date'] in self._days(v)]
-                    got = rules.decide(v, near)
+                    got = answers[p['id']]
                     routed = p['routed'] if p['session_id'] == got['workout'] else 0        # another workout: file it again
                     if (p['status'], p['session_id'], p['answer']) != (got['status'], got['workout'], json.dumps(got)):
                         with self.lock, self.database() as db:
@@ -367,20 +367,22 @@ class Pairing:
 
     def start_of(self, aid, p, v, w) -> dict | None:
         """The start of the exercise in both recordings, and how the video lies on the watch's clock.
-        state: waiting | failed | none | video_only | check | aligned | person"""
-        if w is None or p['status'] not in ('matched', 'confirmed') or w['sport'] not in start_align.KINDS:
+        state: waiting | failed | none | video_only | check | assumed | aligned | person"""
+        if w is None or p['status'] not in ('matched', 'confirmed'):
             return None
+        kind = start_align.KINDS.get(w['sport'] or '')
         with self.database() as db:
             row = db.execute('SELECT * FROM connector_starts WHERE pair_id=?', (p['id'],)).fetchone()
-        video = json.loads(row['video']) if row and row['video'] and row['kind'] == start_align.KINDS[w['sport']] else None
+        video = json.loads(row['video']) if row and row['video'] and row['kind'] == kind else None
         person = json.loads(row['person']) if row and row['person'] else None
         out = {'state': 'waiting', 'gap_ms': None, 'u_ms': None, 'reasons': [], 'video': None, 'watch': None, 'person': None}
-        watch = start_align.in_watch(start_align.KINDS[w['sport']], self._signal(aid, w, 'speed')[:2], self._signal(aid, w, 'cadence')[:2], w['length_s'])
+        if kind is None:
+            out.update(state='none', reasons=['The start is looked for only in running and lifting.'])
+        watch = {} if kind is None else start_align.in_watch(kind, self._signal(aid, w, 'speed')[:2], self._signal(aid, w, 'cadence')[:2], w['length_s'])
         keep = lambda x: {k: x.get(k) for k in ('state', 'start_s', 'end_s', 'count', 'read_s')}  # noqa: E731
         out['watch'] = keep(watch)
         if video:
-            clock = [(s - dt.datetime.fromisoformat(w['start_utc'])).total_seconds() * 1000 for s in rules.clip_starts(v)] if v['recorded_utc'] and w['start_utc'] else []
-            out |= start_align.compare({'start_s': None, 'end_s': None, **video}, watch, clock, rules.slack_s(w) * 1000) | {'video': keep(video)}
+            out |= start_align.compare({'start_s': None, 'end_s': None, **video}, watch, w['length_s']) | {'video': keep(video)}
             if row['state'] == 'failed':
                 out['state'] = 'failed'
         if person and person['session_id'] in w['members']:
@@ -388,14 +390,14 @@ class Pairing:
         return out
 
     @staticmethod
-    def clip_on_watch(v, w, start) -> dict | None:
-        """The filmed part of the workout. by: person | movement (both exercise starts) | clock (filming time against the start on the watch)."""
-        if start and start['state'] in ('person', 'aligned'):
+    def clip_on_watch(v, start) -> dict | None:
+        """The filmed part of the workout, in ms of the watch recording. by: person | movement (both exercise starts) | watch_start (assumed: the
+        watch was started with the first repetition). Never by the time of day."""
+        if start and start['state'] in ('person', 'aligned', 'assumed'):
             length = v['duration_s'] or (start['video'] or {}).get('read_s') or 0             # some files do not say how long they are
-            return {'from_ms': start['gap_ms'], 'to_ms': start['gap_ms'] + round(length * 1000), 'exact': True,
-                    'by': 'person' if start['state'] == 'person' else 'movement', 'u_ms': start['u_ms']}
-        win = rules.window_ms(v, w) if v['recorded_utc'] and rules.inside(v, w) in ('yes', 'maybe') else None
-        return win and {'from_ms': win[0], 'to_ms': win[1], 'exact': v['stamp'] == 'start' and not rules.coarse(w), 'by': 'clock', 'u_ms': None}
+            return {'from_ms': start['gap_ms'], 'to_ms': start['gap_ms'] + round(length * 1000), 'exact': start['state'] != 'assumed',
+                    'by': {'person': 'person', 'aligned': 'movement'}.get(start['state'], 'watch_start'), 'u_ms': start['u_ms']}
+        return None
 
     def set_start(self, aid, pid, body: StartBody) -> dict:
         """A person confirms the suggestion, marks one moment both recordings have, or takes that back."""
@@ -407,8 +409,8 @@ class Pairing:
                 w = next((x for x in self.workouts(db, aid) if p and p['session_id'] in x['members']), None)
             now = self.start_of(aid, p, self._video(p), w) if p and w else None
             if now is None:
-                raise HTTPException(404, 'This video has no running or lifting workout yet.')
-            if body.action == 'again':
+                raise HTTPException(404, 'This video has no workout yet.')
+            if body.action == 'again' and w['sport'] in start_align.KINDS:
                 self._look_for_start(aid, p, w, again=True)
                 return self.listing(aid)
             person = None
@@ -423,7 +425,7 @@ class Pairing:
                 person = {'video_s': body.video_s, 'watch_s': body.watch_s, 'session_id': w['id'], 'how': 'marked'}
             with self.lock, self.database() as db:
                 db.execute("INSERT INTO connector_starts VALUES(?,?,?,'waiting',0,NULL,?,?) ON CONFLICT(pair_id) DO UPDATE SET person=excluded.person, updated_at=excluded.updated_at",
-                           (pid, aid, start_align.KINDS[w['sport']], json.dumps(person) if person else None, self.now()))
+                           (pid, aid, start_align.KINDS.get(w['sport'] or '', 'other'), json.dumps(person) if person else None, self.now()))
             return self.listing(aid)
 
     # ---------------------------------------------------------------- the coach's screen
@@ -440,7 +442,7 @@ class Pairing:
             w = next((x for x in workouts if p['session_id'] and p['session_id'] in x['members']), None)
             part = athlete_folder.part(i.get('pipeline_id') or '', i.get('module_id') or '') or {}
             start = self.start_of(aid, p, v, w) if 'performance' in shared else None
-            clip = self.clip_on_watch(v, w, start) if w else None
+            clip = self.clip_on_watch(v, start) if w else None
             out.append({'id': p['id'], 'filename': p['filename'], 'status': p['status'], 'decided_by': p['decided_by'], 'reasons': answer.get('reasons', []), 'by': answer.get('by'),
                         'recorded_utc': v['recorded_utc'], 'time_is': v['stamp'], 'duration_s': v['duration_s'], 'day': v['day'], 'day_from': v['day_from'],
                         'label': activity_label.text(v['label']), 'received_at': p['received_at'], 'workout': self.public(w) if w else None,
@@ -516,25 +518,27 @@ class Pairing:
         t, x, sid = self._signal(aid, w, 'heart_rate')
         if not t:
             raise HTTPException(404, 'This workout has no heart rate sample by sample.')
-        out = {'unit': METRICS['heart_rate'].unit, 'samples': len(t), 'length_ms': (w['length_s'] or 0) * 1000, 'workout': _stats(x), 'clip': None, 'exercise': None, 'why': None,
+        out = {'unit': METRICS['heart_rate'].unit, 'samples': len(t), 'length_ms': (w['length_s'] or 0) * 1000, 'workout': _stats(x), 'clip': None, 'exercise': None, 'seconds': [], 'moments': [], 'why': None,
                'line': calc.envelope(t, x, 600) if len(t) > 1200 else {'t_ms': t, 'low': x, 'high': x}}
         start = self.start_of(aid, p, v, w) if 'performance' in self.gw.shared(aid) else None
-        clip = self.clip_on_watch(v, w, start)
+        clip = self.clip_on_watch(v, start)
         if clip is None:
-            out['why'] = 'The video does not say when it was filmed within this workout, so only the whole workout is shown.'
+            out['why'] = 'The start of the exercise is not known in both recordings yet, so only the whole workout is shown. Mark one moment that both have.'
             return out
         within = lambda a, b: [y for m, y in zip(t, x) if a <= m <= b]  # noqa: E731
         during = within(clip['from_ms'], clip['to_ms'])
+        out['moments'] = [[m, y] for m, y in zip(t, x) if clip['from_ms'] - 3000 <= m <= clip['to_ms'] + 3000][:7200]        # for the video, second by second
         out['clip'] = clip | (_stats(during) if during else {'samples': 0})
         part, film = None, (start or {}).get('video') or {}
-        if clip['by'] == 'person' and film.get('start_s') is not None:               # the run or set in the video, through the person's mark
+        if clip['by'] in ('person', 'watch_start') and film.get('start_s') is not None:      # the run or set in the video, through the mark or the rule
             part = (film['start_s'] * 1000 + clip['from_ms'], film['end_s'] * 1000 + clip['from_ms'] if film['end_s'] is not None else clip['to_ms'])
         elif clip['by'] == 'movement':                                              # the watch's own account of the run
-            part = (start['watch']['start_s'] * 1000, start['watch']['end_s'] * 1000)
+            part = (start['watch']['start_s'] * 1000, start['watch']['end_s'] * 1000 if start['watch']['end_s'] is not None else w['length_s'] * 1000 if w['length_s'] else t[-1])
         if part:
             a, b = part
             got = within(a, b)
             out['exercise'] = {'from_ms': a, 'to_ms': b, **(_stats(got) if got else {'samples': 0})}
+            out['seconds'] = [{'s': s, 'bpm': round(x[k])} for s in _ticks((b - a) / 1000) for k in [min(range(len(t)), key=lambda i: abs(t[i] - a - 1000 * s))] if abs(t[k] - a - 1000 * s) <= 2000]
         if not during:
             out['why'] = 'The watch recorded no heart rate while this video was filmed.'
         return out
@@ -551,6 +555,11 @@ class Pairing:
             db.execute(f"UPDATE connector_pairs SET status='unmatched', session_id=NULL, decided_by=NULL, answer='{{}}' WHERE session_id IN "
                        f'(SELECT id FROM connector_sessions WHERE athlete_id=?{only})', args)
             db.execute(f'DELETE FROM connector_workouts WHERE athlete_id=?{only}', args)
+
+
+def _ticks(length_s: float) -> range:
+    """Seconds of the exercise at which the heart rate is written out: at most about ten."""
+    return range(0, int(length_s) + 1, next((k for k in (5, 10, 15, 30, 60, 120, 300) if length_s / k <= 10), 600))
 
 
 def _stats(x: list[float]) -> dict:

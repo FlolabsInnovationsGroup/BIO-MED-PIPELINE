@@ -126,15 +126,34 @@ def seen(a, b, state='found'):
 
 
 def test_start_and_stop_must_agree():
-    got = sa.compare(seen(14, 57), seen(9, 51), [-7000], 60_000)
+    got = sa.compare(seen(14, 57), seen(9, 51))
     assert (got['state'], got['gap_ms'], got['u_ms'], got['reasons']) == ('aligned', -5000, 6000, [])
-    assert sa.compare(seen(14, 57), seen(9, 51), [], 60_000)['state'] == 'aligned'
-    assert sa.compare(seen(14, 57), seen(9, 51), [-7000, -62000], 60_000)['state'] == 'aligned'
-    for v, w, clock in ((seen(14, 57), seen(9, 40), [-7000]), (seen(14, None), seen(9, 51), [-7000]), (seen(14, 57), seen(9, 51), [70_000]), (seen(14, 57, 'unsure'), seen(9, 51), [])):
-        got = sa.compare(v, w, clock, 60_000)
+    assert sa.compare(seen(14, 57), seen(9, 51))['state'] == 'aligned'
+    assert sa.compare(seen(14, 57), seen(9, 51))['state'] == 'aligned'
+    for v, w in ((seen(14, 57), seen(9, 40)), (seen(14, 57, 'unsure'), seen(9, 51))):
+        got = sa.compare(v, w)
         assert got['state'] == 'check' and got['gap_ms'] == -5000 and got['reasons']
-    assert sa.compare(seen(14, 57), sa.in_watch('strength', *watch()), [], 60_000)['state'] == 'video_only'
-    assert sa.compare(sa._none('no'), seen(9, 51), [], 60_000)['state'] == 'none'
+    # one recording stops during the run: the starts are lined up, and it is said that the end could not check them
+    got = sa.compare(seen(14, None) | {'read_s': 50}, seen(9, 51), 60)
+    assert (got['state'], got['gap_ms'], got['u_ms'], len(got['reasons'])) == ('aligned', -5000, 6000, 1)
+    assert sa.compare(seen(14, 57), seen(9, None), 52)['state'] == 'aligned'
+    assert sa.compare(seen(14, 57), seen(9, None), 90)['state'] == 'check'               # 81 s on the watch, 43 s in the video
+
+
+def test_a_lift_starts_with_the_watch_by_agreement_and_only_when_that_can_be():
+    lift = sa.in_watch('strength', *watch())
+    got = sa.compare(seen(14, 57), lift, 60)
+    assert (got['state'], got['gap_ms'], got['u_ms']) == ('assumed', -14_000, None) and 'heart rate' in got['reasons'][0]
+    for v, length in ((seen(14, 57), 600), (seen(14, 57), 20), (seen(14, 57), None), (seen(14, 57, 'unsure'), 60)):     # a session, too short, unknown, unclear
+        assert sa.compare(v, lift, length)['state'] == 'video_only'
+    still = sa.in_watch('running', ([1000 * i for i in range(60)], [0.8] * 60), ([1000 * i for i in range(60)], [40] * 60), 60)
+    assert still['state'] == 'none' and sa.compare(seen(14, 57), still, 60)['state'] == 'video_only'      # it recorded, and shows no running
+    quiet = sa.in_watch('running', ([], []), ([], []), 60)
+    assert sa.compare(seen(14, 57), quiet, 60)['state'] == 'assumed'
+
+
+def test_nothing_seen_in_the_video():
+    assert sa.compare(sa._none('no'), seen(9, 51))['state'] == 'none'
 
 
 # ---------------------------------------------------------------- more than one run, pauses, long walks (independent review 2026-12-27)
@@ -144,15 +163,15 @@ def test_two_runs_are_never_lined_up_by_themselves():
     stride(t, xy, 100, 140, 170)
     v = sa.in_video(track(t, xy), 'running', 150)
     assert v['state'] == 'unsure' and 'more than one' in v['why']
-    assert sa.compare(v, seen(10, 50), [], 60_000)['state'] == 'check'
+    assert sa.compare(v, seen(10, 50))['state'] == 'check'
     n = list(range(80))
     w = sa.in_watch('running', ([], []), ([1000 * i for i in n], [85 * (5 <= i <= 15 or 40 <= i <= 44) for i in n]), 80)
     assert w['state'] == 'unsure' and 'more than one' in w['why']
 
 
 def test_a_short_run_needs_a_closer_stop():
-    assert sa.compare(seen(3, 9), seen(5, 15), [], 60_000)['state'] == 'check'
-    assert sa.compare(seen(3, 9), seen(5, 12), [], 60_000)['state'] == 'aligned'
+    assert sa.compare(seen(3, 9), seen(5, 15))['state'] == 'check'
+    assert sa.compare(seen(3, 9), seen(5, 12))['state'] == 'aligned'
 
 
 def test_a_pause_of_the_watch_is_not_running():

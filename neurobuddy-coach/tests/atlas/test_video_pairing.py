@@ -3,8 +3,10 @@ that can be checked by hand, and video headers without a picture."""
 import datetime as dt
 import io
 import json
+import time
 
 import httpx
+import numpy as np
 import pytest
 
 from backend.atlas.connectors import activity_label as lab
@@ -154,6 +156,8 @@ def test_without_a_time_the_day_only_suggests_and_the_label_decides():
 
 def test_an_edited_copy_a_long_clip_a_rejected_workout_and_no_workout():
     got = rules.decide(video('2026-12-20T09:00:00+00:00', label=L1), [workout('a', label=L1)])
+    assert (got['status'], got['by']) == ('matched', 'label')                # the label goes before the clock
+    got = rules.decide(video('2026-12-20T09:00:00+00:00'), [workout('a', label=L1)])
     assert got['status'] == 'pending' and 'outside every workout' in got['reasons'][0]
     assert rules.decide(video(seconds=3600), [workout('a')])['status'] == 'unmatched'
     assert rules.decide(video(rejected=['a']), [workout('a')])['status'] == 'unmatched'
@@ -287,7 +291,12 @@ def test_garmin_workout_and_dropbox_video_in_any_order(world, order):
     world.share('biomedical')
     h = world.heart(got['id']).json()
     # SYNTHETIC heart rate is 100 + t // 30: from 600 s to 630 s (both ends) that is 30 x 120 and one 121
-    assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': False, 'by': 'clock', 'u_ms': None, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
+    # the clocks say 600 s, but only the start of the exercise in both recordings, or a person's mark, places the clip
+    assert h['clip'] is None and h['exercise'] is None and 'Mark one moment' in h['why']
+    url = f'/api/v3/connectors/athletes/{world.aid}/pairs/{got["id"]}/start'
+    assert world.c.post(url, json={'action': 'set', 'video_s': 0, 'watch_s': 600}).status_code == 200
+    h = world.heart(got['id']).json()
+    assert h['clip'] == {'from_ms': 600_000, 'to_ms': 630_000, 'exact': True, 'by': 'person', 'u_ms': None, 'samples': 31, 'mean': round((30 * 120 + 121) / 31, 1), 'low': 120, 'high': 121}
     assert h['workout'] == {'samples': 1500, 'mean': 124.5, 'low': 100, 'high': 149}
 
 
@@ -345,7 +354,7 @@ def test_a_person_decides_and_the_choice_stays(world):
     assert (got['status'], got['workout']['id'], got['decided_by']) == ('confirmed', pick['id'], 'coach')
     world.share('biomedical')
     h = world.heart(got['id']).json()                                       # only the day is known: no second of the workout is claimed
-    assert h['clip'] is None and 'does not say when' in h['why'] and h['workout']['samples'] == 1500
+    assert h['clip'] is None and 'Mark one moment' in h['why'] and h['workout']['samples'] == 1500
     assert world.answer(got['id'], 'no_workout').status_code == 200
     got = world.pairs()[f'{day} a.mp4']
     assert got['status'] == 'rejected' and got['workout'] is None and world.heart(got['id']).status_code == 404
@@ -568,7 +577,9 @@ def test_heart_rate_of_a_second_source_is_read_at_the_same_moment(world):
     world.clip('IMG_1.mov', start + dt.timedelta(seconds=600), 20)
     world.connect('intervals', 'dropbox')
     world.share('biomedical')
-    clip = world.heart(world.pairs()['IMG_1.mov']['id']).json()['clip']
+    pid = world.pairs()['IMG_1.mov']['id']
+    world.c.post(f'/api/v3/connectors/athletes/{world.aid}/pairs/{pid}/start', json={'action': 'set', 'video_s': 0, 'watch_s': 600})
+    clip = world.heart(pid).json()['clip']
     assert (clip['samples'], clip['low'], clip['high'], clip['mean']) == (21, 120, 120, 120.0)
 
 
@@ -717,15 +728,16 @@ def test_heart_rate_is_lined_up_on_the_first_running_step(world, monkeypatch):
     assert (h['clip']['by'], h['clip']['from_ms'], h['clip']['to_ms'], h['clip']['exact']) == ('movement', -5000, 55_000, True)
     # heart rate is 100 + t: from 9 s to 50 s that is 109 to 150
     assert h['exercise'] == {'from_ms': 9000, 'to_ms': 50_000, 'samples': 42, 'mean': 129.5, 'low': 109, 'high': 150}
+    assert h['seconds'] == [{'s': s, 'bpm': 109 + s} for s in range(0, 45, 5)]
 
 
 def test_an_uncertain_start_waits_for_a_person_who_can_confirm_mark_and_undo(world, monkeypatch):
-    _sprint(world, monkeypatch, {'start_s': 14.0, 'end_s': None})
+    _sprint(world, monkeypatch, {'start_s': 14.0, 'end_s': 56.0, 'state': 'unsure', 'why': 'SYNTHETIC doubt.'})
     say = lambda **k: world.c.post(f'/api/v3/connectors/athletes/{world.aid}/pairs/{pid}/start', json=k)  # noqa: E731
     got = world.pairs()['RUN.mov']
     pid = got['id']
     assert got['start']['state'] == 'check' and got['start']['gap_ms'] == -5000 and got['start']['reasons']
-    assert world.heart(pid).json()['clip']['by'] == 'clock'                                       # nothing is lined up on a guess
+    assert world.heart(pid).json()['clip'] is None                                               # nothing is lined up on a guess
     assert say(action='use').status_code == 200
     assert world.heart(pid).json()['clip']['from_ms'] == -5000 and world.pairs()['RUN.mov']['start']['state'] == 'person'
     assert say(action='use').status_code == 409
@@ -748,8 +760,24 @@ def test_a_lift_says_what_the_watch_cannot(world, monkeypatch):
     begin = world.run('l1', kind='Workout', title='Training - Trial 1 - Lift')
     world.clip('LIFT.mov', begin + dt.timedelta(seconds=30), 40)
     world.connect('intervals', 'dropbox')
-    s = world.pairs()['LIFT.mov']['start']
-    assert s['state'] == 'video_only' and s['gap_ms'] is None and s['video']['count'] == 5 and 'heart rate' in s['reasons'][0]
+    got = world.pairs()['LIFT.mov']
+    s = got['start']
+    assert s['state'] == 'video_only' and s['gap_ms'] is None and s['video']['count'] == 5 and 'heart rate' in s['reasons'][0]       # a 26 min recording
+    world.rows[0].update(moving_time=20, elapsed_time=20)
+    n = list(range(20))
+    monkeypatch.setattr(demo, 'intervals_streams', lambda i, types, today=None: [{'type': 'time', 'data': n}, {'type': 'heartrate', 'data': [100 + t for t in n]}])
+    world.c.post(world.drop + '/wearables/forget/set', data={'connector': 'intervals'}, follow_redirects=False)
+    world.clips.clear()
+    world.clip('LIFT2.mov', begin + dt.timedelta(hours=2), 40)                             # filmed at another time of day
+    world.check('intervals', 'dropbox')
+    world.share('performance', 'biomedical')
+    got = world.pairs()['LIFT2.mov']
+    world.answer(got['id'], 'confirm', got['options'][0]['id'])
+    assert world.pairs()['LIFT2.mov']['start']['state'] == 'assumed'
+    h = world.heart(got['id']).json()                                                     # second 0 of the watch is second 15 of the video
+    assert (h['clip']['from_ms'], h['clip']['exact'], h['clip']['by']) == (-15_000, False, 'watch_start')
+    assert (h['exercise']['from_ms'], h['exercise']['to_ms'], h['exercise']['low'], h['exercise']['high']) == (0, 15_000, 100, 115)
+    assert h['seconds'] == [{'s': 0, 'bpm': 100}, {'s': 5, 'bpm': 105}, {'s': 10, 'bpm': 110}, {'s': 15, 'bpm': 115}]
 
 
 @pytest.mark.parametrize('late', [0, 20, 40, 59])
@@ -770,7 +798,7 @@ def test_a_start_time_typed_to_the_minute_still_pairs(world, monkeypatch, late):
 
 
 def test_a_start_time_corrected_later_is_used(world, monkeypatch):
-    """The watch clock was 10 h 39 min behind; the athlete corrects the time in Garmin and the workout is listed again."""
+    """One video, one workout and no label: the watch clock was 10 h 39 min behind; the athlete corrects the time in Garmin and the workout is listed again."""
     begin = world.run('s1', kind='VirtualRun', moving_time=43, elapsed_time=52)
     right = dict(world.rows[0])
     wrong = begin - dt.timedelta(hours=10, minutes=39)
@@ -811,8 +839,8 @@ def test_the_video_is_read_once_and_again_when_asked(world, monkeypatch):
 
 def test_a_video_file_without_a_length_uses_what_was_read():
     start = {'state': 'aligned', 'gap_ms': -5000, 'u_ms': 6000, 'video': {'read_s': 30.9}}
-    assert pairing.Pairing.clip_on_watch({'duration_s': None}, {}, start)['to_ms'] == 25_900
-    assert pairing.Pairing.clip_on_watch({'duration_s': None}, {}, start | {'state': 'person', 'video': None})['to_ms'] == -5000
+    assert pairing.Pairing.clip_on_watch({'duration_s': None}, start)['to_ms'] == 25_900
+    assert pairing.Pairing.clip_on_watch({'duration_s': None}, start | {'state': 'person', 'video': None})['to_ms'] == -5000
 
 
 def test_a_marked_moment_decides_which_run_the_heart_rate_is_of(world, monkeypatch):
@@ -833,3 +861,107 @@ def test_a_marked_moment_decides_which_run_the_heart_rate_is_of(world, monkeypat
     assert r.status_code in (200, 303)
     with db() as con:
         assert con.execute('SELECT person FROM connector_starts').fetchone()[0] is None
+
+
+# ---------------------------------------------------------------- seconds instead of the time of day (owner 2026-12-27)
+def _at(clock, seconds, i, **k):
+    return video(f'2026-12-20T{clock}+00:00', seconds, id=i, **k)
+
+
+def _trial(clock, seconds, i, **k):
+    return workout(i, f'2026-12-20T{clock}+00:00', seconds / 60, **k)
+
+
+def _arrange(videos, workouts):
+    return {k: (a['status'], a['workout'], a['by']) for k, a in rules.arrange(videos, lambda v: workouts).items()}
+
+
+# the owner's evening as it was filmed: two treadmill runs, then five clips of lifts, with a watch 10 h 39 min behind
+EVENING = [_at(*x) for x in (('20:05:21', 55, 'v86'), ('20:07:18', 92, 'v87'), ('20:13:39', 82, 'v88'), ('20:27:18', 68, 'v89'), ('20:38:19', 49, 'v90'), ('20:44:11', 36, 'v91'), ('20:45:19', 40, 'v92'))]
+
+
+def test_a_watch_that_is_hours_off_keeps_the_seconds_between_recordings():
+    runs = [_trial('09:26:29', 46, 'sprint', label=L1), _trial('09:28:31', 80, 'endurance')]
+    got = _arrange(EVENING, runs)
+    assert got.pop('v86') == ('matched', 'sprint', 'gaps') and got.pop('v87') == ('matched', 'endurance', 'gaps')
+    assert {s for s, _, _ in got.values()} == {'ambiguous'}                                 # the lifts are not here yet: never given a run
+    lifts = [_trial('09:34:52', 75, 'l1', sport='strength'), _trial('09:48:28', 60, 'l2', sport='strength'), _trial('09:59:33', 45, 'l3', sport='strength'), _trial('10:05:20', 33, 'l4', sport='strength')]
+    got = _arrange(EVENING, runs + lifts)
+    assert {k: w for k, (s, w, _) in got.items() if s == 'matched'} == {'v86': 'sprint', 'v87': 'endurance', 'v88': 'l1', 'v89': 'l2', 'v90': 'l3', 'v91': 'l4'}
+    assert got['v92'][0] != 'matched'                                                       # five clips, four lifts
+
+
+def test_a_watch_a_few_minutes_off_does_not_give_a_clip_the_next_trial():
+    """3 minutes off with trials 3 minutes apart: by the time of day clip 1 lies exactly in workout 2."""
+    vs = [_at('10:00:00', 60, 'a'), _at('10:03:00', 80, 'b'), _at('10:07:00', 50, 'c')]
+    ws = [_trial('10:03:02', 55, '1'), _trial('10:06:03', 75, '2'), _trial('10:10:01', 45, '3')]
+    assert {k: v[1] for k, v in _arrange(vs, ws).items()} == {'a': '1', 'b': '2', 'c': '3'}
+
+
+def test_gaps_that_agree_by_chance_are_only_a_suggestion():
+    vs, ws = [_at('10:00:00', 60, 'a'), _at('10:05:00', 80, 'b')], [_trial('15:00:10', 110, '1'), _trial('15:05:12', 170, '2')]
+    assert _arrange(vs, ws) == {'a': ('pending', '1', 'gaps'), 'b': ('pending', '2', 'gaps')}
+    # three trials 5 minutes apart and two clips 5 minutes apart: two answers are equally good
+    ws = [_trial('15:00:10', 60, '1'), _trial('15:05:12', 80, '2'), _trial('15:10:11', 80, '3')]
+    assert {s for s, _, _ in _arrange(vs, ws).values()} == {'ambiguous'}
+    # one answer of the coach settles the other
+    vs[0]['confirmed'] = '2'
+    assert _arrange(vs, ws) == {'b': ('matched', '3', 'gaps')}
+
+
+def test_evenly_spaced_sets_are_never_matched_by_their_gaps():
+    """Every 3 minutes: one set further fits as well, also while one workout has not arrived yet, or the watch missed a set."""
+    vs = [_at(f'10:{3 * k:02d}:00', 40, f'v{k}') for k in range(3)]
+    for hour in (10, 7):                                                                    # the right clock, and 3 hours off
+        ws = [_trial(f'{hour:02d}:{3 * k:02d}:07', 40, f'w{k}') for k in range(1, 4)]
+        got = _arrange(vs, ws)
+        assert all(s != 'matched' or (k, w) in (('v1', 'w1'), ('v2', 'w2')) for k, (s, w, _) in got.items()), got
+        got = _arrange(vs[:2], ws[:2])
+        assert all(s != 'matched' or (k, w) == ('v1', 'w1') or hour == 7 for k, (s, w, _) in got.items()), got
+
+
+def test_the_same_routine_on_the_next_day_is_only_suggested():
+    vs = [_at('10:00:00', 40, 'a'), _at('10:07:00', 50, 'b'), _at('10:11:00', 45, 'c')]
+    ws = [workout(i, f'2026-12-21T17:{m}:05+00:00', 45 / 60) for i, m in (('1', '00'), ('2', '07'), ('3', '11'))]
+    for v in vs:
+        v['uploaded_utc'] = '2026-12-23T00:00:00+00:00'
+    assert {s for s, _, _ in _arrange(vs, ws).values()} == {'pending'}
+
+
+def test_a_confirmed_answer_does_not_carry_a_clip_of_another_length_or_a_second_clip():
+    vs = [_at('10:00:00', 40, 'a', confirmed='1'), _at('10:05:00', 30, 'b')]
+    assert _arrange(vs, [_trial('07:00:07', 40, '1'), _trial('07:05:07', 140, '2')])['b'][0] == 'pending'
+    assert _arrange([vs[0], _at('10:00:50', 30, 'b')], [_trial('10:00:07', 40, '1')])['b'][0] == 'pending'
+
+
+def test_unrelated_recordings_are_rarely_matched_by_chance():
+    r = np.random.default_rng(7)
+    def some(n, lo, hi, make, tag):  # noqa: E306
+        return [make(f'{10 + s // 3600:02d}:{s // 60 % 60:02d}:{max(1, s % 60):02d}', int(r.integers(lo, hi)), f'{tag}{k}') for k, s in enumerate(sorted(int(x) for x in r.integers(0, 7200, n)))]
+    wrong = 0
+    for k in range(200):
+        vs = some(3 + k % 3, 20, 60, _at, 'v')
+        ws = [w | {'start_utc': w['start_utc'].replace('T1', 'T0')} for w in some(3 + k % 9, 20, 90, _trial, 'w')]        # 10 hours apart
+        wrong += any(s == 'matched' for s, _, _ in _arrange(vs, ws).values())
+    assert wrong <= 4, wrong                                                                # 2 %
+
+
+def test_many_recordings_in_one_day_are_not_tried_one_by_one():
+    vs, ws = [_at(f'10:{k:02d}:00', 30, f'v{k}') for k in range(60)], [_trial(f'07:{k:02d}:05', 30, f'w{k}') for k in range(60)]
+    began = time.monotonic()
+    assert not any(s == 'matched' for s, _, _ in _arrange(vs, ws).values()) and time.monotonic() - began < 3
+
+
+def test_the_order_that_day_is_a_suggestion():
+    vs = [_at('10:00:00', 60, 'a'), _at('10:05:00', 80, 'b'), _at('10:20:00', 50, 'c')]
+    ws = [_trial('15:00:10', 60, '1'), _trial('15:12:00', 80, '2'), _trial('15:14:00', 50, '3')]
+    assert {k: v[:2] for k, v in _arrange(vs, ws).items()} == {'a': ('pending', '1'), 'b': ('pending', '2'), 'c': ('pending', '3')}
+    assert _arrange(vs, ws)['b'][2] == 'order'
+    assert {s for s, _, _ in _arrange(vs, ws[:2]).values()} == {'ambiguous'}
+
+
+def test_a_coach_answer_that_the_clocks_contradict_switches_the_clocks_off():
+    vs = [_at('10:00:00', 600, 'a', confirmed='1'), _at('12:00:00', 30, 'b')]
+    ws = [_trial('07:00:00', 1800, '1'), _trial('11:59:00', 1800, '2')]
+    assert _arrange(vs, ws)['b'][0] == 'ambiguous'
+    assert _arrange([vs[1]], ws)['b'] == ('matched', '2', 'clock')

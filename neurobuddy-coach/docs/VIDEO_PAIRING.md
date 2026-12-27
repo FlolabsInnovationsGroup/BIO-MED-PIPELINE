@@ -12,17 +12,27 @@ dates of the uploads, and the actual data patterns." Exercise videos and Garmin 
 of that day, then Sprint, Endurance or Lift. Lifts go on the lines below. One watch recording per trial. The video needs no name;
 a video named with the same label can also be paired when its filming time was lost.
 
-## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/2`)
+## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/3`)
+Owner 2026-12-27: "dont make the video recordings based on the time, make them based on seconds". A watch can be hours off, so the time of
+day is the last evidence and is switched off for a day as soon as an answer of the coach, or the gaps, show that the clocks disagree.
+All videos of a day are looked at together. Strongest first:
 | What is known | Result |
 |---|---|
-| Filmed while exactly one workout was recorded (60 s of slack) | matched |
-| The same, but the label, sport or movement on the watch contradicts it | a person checks |
-| Filmed at the edge of a workout, or while two were recorded | a person checks or chooses |
-| No filming time; day in the file name and the same label on exactly one workout that day | matched |
+| The file name carries the same label as exactly one workout that day | matched |
+| The seconds between the videos of a day are the seconds between its workouts, the lengths agree within 30 s, every video or every workout of the day is accounted for, and no other shift fits two of them (sets at even gaps never pass) | matched |
+| Only two recordings: as above, the gap within 10 s, and the clock does not point to another workout | matched |
+| One video the coach confirmed, and another with the same shift and alike length | matched |
+| The same with lengths that differ more, a start typed to the minute, or workouts of the next day | suggested |
+| Two answers with equally many agreeing gaps | not used |
+| Filmed while exactly one workout was recorded (60 s of slack), and nothing shows that the clocks disagree | matched |
+| Any of these, but label, sport or movement on the watch contradicts it | a person checks |
+| As many videos as workouts are left that day: first to first, second to second | suggested |
 | Only the day, one workout / several | suggested / a person chooses |
 | Only the upload day | suggested at most, never matched by itself |
 | Nothing that day | waits, and is tried again when a workout or video arrives |
 
+- The gaps count only for recordings of alike length (within 120 s), one per trial: the start of a whole session says nothing about a clip.
+  A clip that the clock puts in a short workout another video already has is asked about. Allowance 20 s, because phone and watch are not started equally far apart each time. Chosen before any real evening was tried; not validated.
 - Workouts that began after the video arrived are left out, and so is a workout shorter than the clip.
 - Watch data only stops an automatic match (standing still while a run was filmed). Heart rate is not used to pair: it lags.
 - Step rhythm of the analysed video against the watch is shown as supporting information (limit 3 per minute, as in MOVEMENT_SESSIONS.md).
@@ -34,13 +44,20 @@ a video named with the same label can also be paired when its filming time was l
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
 
-## Start of the exercise (`connectors/start_align.py`, `atlas-start/1`)
-Phone and watch are never started at the same moment, so the filming time alone places the heart rate only roughly.
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/2`)
+Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
+there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
   Running starts at the first of steady steps (130 to 240 a minute, 5 s or longer); lifting at the first of 3 or more similar repeated movements.
-- On the watch: the first lasting running cadence, or speed. A lift has no usable start there: heart rate is all there is, and it rises late.
-- `aligned` only when both starts are clear, each recording has one run, the stops give the same gap within 5 s (a short run: a quarter of it), and the clocks do not contradict it. The 6 s allowance is
-  a guess for how late a watch shows pace, not a measurement. Otherwise `check`: shown as a suggestion, used only after a person says yes.
+- On the watch: the first lasting running cadence, or speed.
+- `aligned` when both starts are clear and each recording has one run. Where both have the stop, it must give the same gap within 5 s (a short run: a
+  quarter of it); where one does not, that is said. The 6 s allowance is a guess for how late a watch shows pace, not a measurement.
+- `assumed` for a lift: Garmin gives only heart rate, which rises late, so a start cannot be read from it. The rule agreed with the athlete is: press
+  start on the watch as the first repetition begins. Second 0 of the watch is then the first repetition in the video. Shown as assumed, and used only
+  when the recording is at most 60 s longer than the set. The same holds for a run without any cadence or speed.
+- Otherwise `check`: shown as a suggestion, used only after a person says yes.
+- "Show the video" writes the heart rate of the second shown under it (nearest sample within 2 s, nothing in between is filled in).
+- Cycling and swimming: no start is looked for; a person can mark the moment.
 - A person can mark one moment both recordings have. Pressing start on the watch in view of the camera is best: that is 0 on the watch.
   Their mark always wins, belongs to that workout only, and can be undone. Table `connector_starts`; `POST .../pairs/{pair}/start`.
 - A workout that starts on a whole minute was probably typed by hand: its true start may be up to 60 s later, and the pairing allows for that.

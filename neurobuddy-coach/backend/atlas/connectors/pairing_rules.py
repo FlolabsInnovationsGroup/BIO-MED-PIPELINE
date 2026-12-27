@@ -1,9 +1,11 @@
 """Which workout does a video belong to? The rules, without a database (owner 2026-12-26).
 
-What decides, strongest first:
-1. The clock: the video was filmed while exactly one workout was being recorded.
-2. The label: the video's file name carries the same label as exactly one workout of that day.
-3. The day: one workout that day is a suggestion, never a match. The upload day is weaker still.
+What decides, strongest first (owner 2026-12-27: "dont make the video recordings based on the time, make them based on seconds"):
+1. The label: the video's file name carries the same label as exactly one workout of that day.
+2. The gaps: the seconds between the videos of a day are the seconds between its workouts (same_gaps). A watch that is hours off keeps
+   its gaps, so neither clock has to be right.
+3. The clock: the video was filmed while exactly one workout was being recorded, unless something above shows that the clocks disagree.
+4. The order that day, when there are as many videos as workouts, and the day itself: suggestions, never a match. The upload day is weaker still.
 What the watch recorded during the clip (standing still, or moving) can only stop an automatic match, never make one.
 Everything uncertain waits for a person. No score is given: nothing here was tested on enough real videos to have one.
 """
@@ -13,7 +15,12 @@ import datetime as dt
 
 from . import activity_label
 
-RULES_VERSION = 'atlas-video-pairing/2'
+RULES_VERSION = 'atlas-video-pairing/3'
+GAP_S = 20                        # the phone and the watch are not started equally far apart each time
+TRIAL_S = 120                     # one recording per trial: a workout this much longer than the clip is a whole session, whose start says nothing
+ALIKE_S = 30                      # gaps can agree by chance, so the lengths must agree as well
+TWO_S = 10                        # with only two recordings the gap must agree this closely
+MOST_PAIRS = 400                  # more combinations than this in one day: the gaps say nothing, and trying them all takes too long
 SLACK_S = 60                      # phone and watch clocks, and pressing two buttons, are not exactly together
 COARSE_S = 60                     # a start corrected by hand is often known to the minute only: the real one lies up to this much later
 MOVING_MS, STILL_MS = 1.0, 0.5    # m/s: slower than a walk, and standing
@@ -98,10 +105,94 @@ def _doubts(v, w) -> list[str]:
     return out
 
 
-def decide(v: dict, workouts: list[dict]) -> dict:
+def _fits(v, w) -> bool:
+    """Clip and workout can be one trial, by their lengths and by what both say about themselves."""
+    return bool(v['recorded_utc'] and w['start_utc'] and v['duration_s'] and w['length_s'] and abs(w['length_s'] - v['duration_s']) <= TRIAL_S
+                and not {w['id'], *w.get('members', ())} & set(v['rejected']) and not _doubts(v, w | {'movement': None}))
+
+
+def same_gaps(videos: list[dict], workouts: list[dict]) -> dict:
+    """One shift of the clock that lays two or more videos of a day on workouts. -> {video: {workout, n, sure}}, empty when two answers are equally good.
+    videos: as in decide, with id and confirmed (the workout a person chose, or None). A person's choice fixes the shift.
+    sure: no other shift lays two videos on workouts (trials at even gaps fit one place further as well), the lengths agree, every video or
+    every workout is accounted for, and the clocks do not point elsewhere (three or more recordings may overrule them)."""
+    def look(which):
+        diff = {}
+        for v in videos:
+            for w in workouts:
+                own = v.get('confirmed')
+                if _fits(v, w) and (own is None or own in {w['id'], *w.get('members', ())}):
+                    s = clip_starts(v)
+                    diff[v['id'], w['id']] = (_t(w['start_utc']) - s[min(which, len(s) - 1)]).total_seconds() + (COARSE_S / 2 if coarse(w) else 0)
+        if len(diff) > MOST_PAIRS:
+            return {}
+        fixed = {k for k in diff if next(v for v in videos if v['id'] == k[0]).get('confirmed')}
+        found = set()
+        for at in ([diff[k] for k in fixed] or diff.values()):
+            got, used = {}, set()
+            for (v, w), d in sorted(diff.items(), key=lambda x: (x[0] not in fixed, abs(x[1] - at))):
+                if abs(d - at) <= GAP_S + (COARSE_S / 2 if coarse(by_id[w]) else 0) and v not in got and w not in used:
+                    got[v] = w
+                    used.add(w)
+            found.add(frozenset(got.items()))
+        most = max(map(len, found), default=0)
+        best = [f for f in found if len(f) == most]
+        if most < 2 or len(best) != 1:
+            return {}
+        top, length = best[0], {v['id']: v['duration_s'] for v in videos}
+        rival = any(len(f - top) > 1 for f in found)
+        every = most == len({v for v, _ in diff}) == len(videos) or most == len(trials)
+        clock = any(inside(by_v[v], by_id[w]) != 'yes' and any(inside(by_v[v], x) == 'yes' for x in workouts if x['id'] != w) for v, w in top)
+        apart = [diff[k] for k in top]
+        fine = bool(fixed) or every and not rival and (most > 2 or not clock and max(apart) - min(apart) <= TWO_S)
+        alike = {v: abs(length[v] - by_id[w]['length_s']) <= ALIKE_S and not coarse(by_id[w]) for v, w in top}
+        return {v: {'workout': w, 'n': most, 'sure': fine and (alike[v] if fixed else all(alike.values()))} for v, w in top}
+    by_id, by_v = {w['id']: w for w in workouts}, {v['id']: v for v in videos}
+    longest = max((v['duration_s'] or 0 for v in videos), default=0)
+    trials = [w for w in workouts if not w['length_s'] or w['length_s'] <= longest + TRIAL_S]
+    first, second = look(0), look(1)                                 # a file's time can be its start or its end: the same for all, and it may not matter
+    return first if first == second or not second else second if not first else {}
+
+
+def arrange(videos: list[dict], near) -> dict:
+    """Every video of an athlete at once. near(video): the workouts around its day. -> {video: answer of decide}, without those a person confirmed."""
+    out, days = {}, {}
+    for v in videos:
+        days.setdefault(v['day'], []).append(v)
+    for group in days.values():
+        around = {v['id']: near(v) for v in group}
+        every = list({w['id']: w for ws in around.values() for w in ws}.values())
+        same_day = [w for w in every if any(v['day'] and w['local_date'] == _day_for(v, w) for v in group)]
+        # a watch that is hours off can be on another day, but so can the same routine: that is only suggested
+        gaps = same_gaps(group, same_day) or {k: g | {'sure': False} for k, g in same_gaps(group, every).items()}
+        at = {w['id']: w for w in every}
+        own = {v['id']: next((w for w in every if v.get('confirmed') in {w['id'], *w.get('members', ())}), None) for v in group}
+        off = any(own[v['id']] and v['recorded_utc'] and inside(v, own[v['id']]) == 'no' or gaps.get(v['id'], {}).get('sure') and inside(v, at[gaps[v['id']]['workout']]) == 'no' for v in group)
+        got = {v['id']: decide(v, around[v['id']], gaps.get(v['id']), off) for v in group if not v.get('confirmed')}
+        firm = {w['id'] for w in own.values() if w} | {a['workout'] for a in got.values() if a['status'] == MATCHED and a['by'] != 'clock'}
+        for v in group:                                              # one recording per trial: a second clip of a short workout is asked about
+            a = got.get(v['id'])
+            if a and a['status'] == MATCHED and a['by'] == 'clock' and a['workout'] in firm and _fits(v, at[a['workout']]):
+                got[v['id']] = a | {'status': PENDING, 'reasons': [*a['reasons'], 'Another video belongs to this workout already.']}
+        taken = {w['id'] for w in own.values() if w} | {a['workout'] for a in got.values() if a['status'] == MATCHED}
+        open_v = sorted((v for v in group if v['id'] in got and got[v['id']]['by'] in ('day', 'gaps') and got[v['id']]['status'] != MATCHED and v['recorded_utc']), key=lambda v: _t(v['recorded_utc']))
+        open_w = sorted((w for w in same_day if w['id'] not in taken and w['start_utc']), key=lambda w: _t(w['start_utc']))
+        if len(open_v) == len(open_w) > 1 and all(_fits(v, w) for v, w in zip(open_v, open_w)):
+            for n, (v, w) in enumerate(zip(open_v, open_w), 1):
+                a = got[v['id']]
+                if a['by'] == 'gaps' and a['workout'] == w['id']:
+                    continue                                            # the gaps say the same
+                got[v['id']] = a | {'status': PENDING, 'workout': w['id'], 'by': 'order', 'options': [w['id'], *(x for x in a['options'] if x != w['id'])],
+                                    'reasons': [f'Number {n} of the {len(open_v)} videos and of the {len(open_w)} workouts of that day that are left.']}
+        out |= got
+    return out
+
+
+def decide(v: dict, workouts: list[dict], gaps: dict | None = None, clocks_off: bool = False) -> dict:
     """v: recorded_utc, stamp, duration_s, day, day_from ('video' | 'name' | 'upload'), uploaded_utc, label, shows, rejected (ids).
     workouts: id, start_utc, length_s, local_date, utc_offset_min, sport, label, movement (during this clip).
-    -> {status, workout, by: 'clock' | 'label' | 'day' | 'upload_day' | None, options: [ids], reasons: [text]}"""
+    gaps: this video in same_gaps. clocks_off: another video of the day shows that the phone and the watch do not have the same time.
+    -> {status, workout, by: 'label' | 'gaps' | 'clock' | 'order' | 'day' | 'upload_day' | None, options: [ids], reasons: [text]}"""
     def answer(status, by, options, reasons):
         return {'status': status, 'workout': options[0]['id'] if len(options) == 1 and status != UNMATCHED else None, 'by': by,
                 'options': [w['id'] for w in options], 'reasons': reasons, 'rules': RULES_VERSION}
@@ -109,13 +200,27 @@ def decide(v: dict, workouts: list[dict]) -> dict:
     for w in workouts:
         if {w['id'], *w.get('members', ())} & set(v['rejected']):         # also when another source of it leads now
             continue
-        if v['uploaded_utc'] and w['start_utc'] and _t(w['start_utc']) > _t(v['uploaded_utc']):
+        if v['uploaded_utc'] and w['start_utc'] and _t(w['start_utc']) > _t(v['uploaded_utc']) and not gaps:
             continue                                                 # filmed before the workout began
         if v['duration_s'] and w['length_s'] and v['duration_s'] > w['length_s'] + 2 * SLACK_S:
             continue
         left.append(w)
     reasons = []
-    if v['recorded_utc']:
+    named = [w for w in left if same_label(v, w) and v['day'] and w['local_date'] == _day_for(v, w)]
+    if len(named) == 1 and v['day_from'] != 'upload' and not _doubts(v, named[0] | {'movement': None}):
+        return answer(MATCHED, 'label', named, ['The video and this workout have the same label on the same day.'])
+    by_gaps = [w for w in left if gaps and w['id'] == gaps['workout']]
+    if by_gaps and (gaps['sure'] or clocks_off or inside(v, by_gaps[0]) != 'yes'):      # otherwise the clock says the same, and more firmly
+        w = by_gaps[0]
+        doubts = _doubts(v, w | {'movement': None})
+        say = f'The seconds between {gaps["n"]} videos of that day are the same as between their workouts.'
+        other = [x for x in left if x is not w and v['recorded_utc'] and inside(v, x) == 'yes'] if inside(v, w) == 'no' else []
+        if other and not gaps['sure']:
+            return answer(AMBIGUOUS, 'gaps', [w, *other], [say, 'The time in the video file points to another workout.'])
+        return answer(MATCHED if gaps['sure'] and not doubts else PENDING, 'gaps', [w], [say, *doubts])
+    if v['recorded_utc'] and clocks_off:
+        reasons.append('The phone and the watch do not have the same time, so the time in the video file is not used.')
+    elif v['recorded_utc']:
         fit = {w['id']: inside(v, w) for w in left}
         sure, maybe = [w for w in left if fit[w['id']] == 'yes'], [w for w in left if fit[w['id']] == 'maybe']
         both = sorted(sure + maybe, key=lambda w: -overlap_s(v, w))         # the likeliest is offered first
@@ -141,8 +246,7 @@ def decide(v: dict, workouts: list[dict]) -> dict:
     named = [w for w in same_day if same_label(v, w)]
     if len(named) == 1:
         doubts = _doubts(v, named[0])
-        sure = v['day_from'] == 'name' and not v['recorded_utc'] and not doubts
-        return answer(MATCHED if sure else PENDING, 'label', named, [*reasons, 'The video and this workout have the same label on the same day.', *doubts])
+        return answer(PENDING, 'label', named, [*reasons, 'The video and this workout have the same label on the same day.', *doubts])
     if len(same_day) == 1:
         return answer(PENDING, by, same_day, [*reasons, 'It is the only workout of that day.', *_doubts(v, same_day[0])])
     return answer(AMBIGUOUS, by, same_day, [*reasons, f'There are {len(same_day)} workouts that day.'])

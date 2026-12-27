@@ -6,21 +6,26 @@ repetition. The start of the exercise is the one moment both have. With it:
 
     watch_ms = video_ms + gap_ms        gap_ms = start on the watch - start in the video
 
+Everything here is in seconds of the two recordings. The time of day is not used (owner 2026-12-27: "dont make the video recordings based
+on the time, make them based on seconds"): a watch can be hours off.
+
 Video (body points of MediaPipe, sampled about 15 times a second):
 - running: the first step of a run of steps at 130 to 240 per minute that lasts 5 s or longer. Walking to the treadmill is slower.
 - weight training: the first of at least three repeated movements of alike size (hips, shoulders or hands).
 Watch:
 - running: the same 130 steps per minute in the cadence, or, without cadence, the speed. It lags by some seconds (LAG_MS).
-- weight training: nothing usable. Heart rate rises late, so it is never read as a start.
+- weight training: nothing usable. Heart rate rises late, so it is never read as a start. The rule for a lift is therefore an agreement with
+  the athlete: press start on the watch as the first repetition begins. Second 0 of the watch is then the first repetition in the video.
+  It is shown as assumed, never as measured, and only when the watch recording is not much longer than the set.
 
-A gap counts as aligned only when each recording has one run, the stop of the run gives the same gap and the clocks do not contradict
-it. Everything else is a suggestion for a person. The limits below were chosen before any real video was seen; they are not validated.
+A gap counts as aligned only when each recording has one clear start and the stop of the run, where both have it, gives the same gap.
+Everything else is a suggestion for a person. The limits below were chosen before any real video was seen; they are not validated.
 """
 from __future__ import annotations
 
 import numpy as np
 
-VERSION = 'atlas-start/1'
+VERSION = 'atlas-start/2'
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
@@ -31,6 +36,7 @@ AGREE_MS = 5000.0               # start and stop may give gaps this far apart, f
 OTHER_S = 2.0                   # another run this long means it is not clear which one both recordings have
 PAUSE_MS = 10_000.0             # no samples for longer than this is a pause of the watch
 MIN_SPEED = 1.5                 # m/s, only without cadence
+REST_S = 60.0                   # a watch recording this much longer than the set did not start with the first repetition
 KINDS = {'running': 'running', 'strength': 'strength'}
 SEEN = ('found', 'unsure')
 
@@ -210,7 +216,7 @@ def _leaves(z, peak, back):
 def in_watch(kind: str, speed: tuple, cadence: tuple, length_s: float | None) -> dict:
     """speed, cadence: (ms after the start of the recording, values in m/s and per minute)."""
     if kind != 'running':
-        return _none('For weight training the watch gives only heart rate, which rises late, so the start of the exercise cannot be read from it.')
+        return _none('For weight training the watch gives only heart rate, which rises late, so the start of the exercise cannot be read from it.') | {'silent': True}
     t, v = (np.asarray(x, float) for x in cadence)
     factor, by = _steps_factor(v), 'cadence'
     if factor:
@@ -219,8 +225,9 @@ def in_watch(kind: str, speed: tuple, cadence: tuple, length_s: float | None) ->
         t, v = (np.asarray(x, float) for x in speed)
         by = 'speed'
         if not (v > 0).any():
-            return _none('The watch recorded no cadence or speed for this workout.' if factor is None and not (np.asarray(cadence[1], float) > 0).any()
-                         else 'The watch recorded no speed, and its cadence shows no clear running.')
+            if factor is None and not (np.asarray(cadence[1], float) > 0).any():
+                return _none('The watch recorded no cadence or speed for this workout.') | {'silent': True}
+            return _none('The watch recorded no speed, and its cadence shows no clear running.')
         on = v >= max(MIN_SPEED, 0.6 * float(np.median(v[v > 0])))
     runs = []
     cuts = np.flatnonzero(np.diff(t) > PAUSE_MS) + 1
@@ -247,19 +254,26 @@ def _steps_factor(v):
 
 
 # ---------------------------------------------------------------- both
-def compare(video: dict, watch: dict, clock_ms: list[float], slack_ms: float) -> dict:
-    """clock_ms: where the clocks put the first picture on the watch (one or two values, or none).
-    -> {state: aligned | check | video_only | none, gap_ms, u_ms, reasons}"""
+def compare(video: dict, watch: dict, length_s: float | None = None) -> dict:
+    """length_s: of the watch recording. -> {state: aligned | assumed | check | video_only | none, gap_ms, u_ms, reasons}"""
     out = {'state': 'none', 'gap_ms': None, 'u_ms': None, 'reasons': [x['why'] for x in (video, watch) if x['why']], 'version': VERSION}
     if video['state'] not in SEEN:
         return out
     if watch['state'] not in SEEN:
+        last = video['end_s'] or video.get('read_s') or video['start_s']
+        if watch.get('silent') and video['state'] == 'found' and length_s and -AGREE_MS / 1000 <= length_s - (last - video['start_s']) <= REST_S:
+            return out | {'state': 'assumed', 'gap_ms': round(-video['start_s'] * 1000)}
         return out | {'state': 'video_only'}
     gap = (watch['start_s'] - video['start_s']) * 1000
     out.update(state='check', gap_ms=round(gap), u_ms=LAG_MS)
     if video['end_s'] is None or watch['end_s'] is None:
         out['reasons'].append('The end of the run is not in both recordings, so the start could not be checked against it.')
-        stop = False
+        # the run that a recording stopped in lasted at least until then, which must fit the other one
+        least = [(end or 0) - x['start_s'] for x, end in ((video, video['end_s'] or video.get('read_s')), (watch, watch['end_s'] or length_s))]
+        whole = [x['end_s'] and x['end_s'] - x['start_s'] for x in (video, watch)]
+        stop = not any(b and not whole[1 - k] and least[1 - k] > b + AGREE_MS / 1000 for k, b in enumerate(whole))
+        if not stop:
+            out['reasons'].append('One recording shows running for longer than the whole run in the other.')
     else:
         off = abs((watch['end_s'] - video['end_s']) * 1000 - gap)
         shorter = 1000 * min(video['end_s'] - video['start_s'], watch['end_s'] - watch['start_s'])
@@ -267,9 +281,6 @@ def compare(video: dict, watch: dict, clock_ms: list[float], slack_ms: float) ->
         out['u_ms'] = max(LAG_MS, off)
         if not stop:
             out['reasons'].append(f'The run lasts {video["end_s"] - video["start_s"]:.0f} s in the video and {watch["end_s"] - watch["start_s"]:.0f} s on the watch.')
-    clock = not clock_ms or min(abs(gap - c) for c in clock_ms) <= slack_ms
-    if not clock:
-        out['reasons'].append(f'The clocks of the phone and the watch are {min(abs(gap - c) for c in clock_ms) / 1000:.0f} s away from this.')
-    if stop and clock and video['state'] == watch['state'] == 'found':
+    if stop and video['state'] == watch['state'] == 'found':
         out['state'] = 'aligned'
     return out
