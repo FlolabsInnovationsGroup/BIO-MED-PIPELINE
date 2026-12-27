@@ -965,3 +965,97 @@ def test_a_coach_answer_that_the_clocks_contradict_switches_the_clocks_off():
     ws = [_trial('07:00:00', 1800, '1'), _trial('11:59:00', 1800, '2')]
     assert _arrange(vs, ws)['b'][0] == 'ambiguous'
     assert _arrange([vs[1]], ws)['b'] == ('matched', '2', 'clock')
+
+
+# ---------------------------------------------------------------- an app connected before the wearable store existed (owner 2026-12-27)
+def _older(w):
+    """As the version before the wearable store left it: connected, an older agreement, nothing asked and nothing stored."""
+    with db() as con:
+        for t in ('connector_workouts', 'connector_measurements', 'connector_signals', 'connector_sessions', 'connector_originals', 'connector_consents'):
+            con.execute(f'DELETE FROM {t}')
+        con.execute("UPDATE connector_accounts SET consent=? WHERE provider='intervals'", (json.dumps({'version': 'atlas-connector-consent/1', 'text': ['old text']}),))
+        con.commit()
+
+
+def _filings(w):
+    return w.c.get(f'/api/v3/connectors/athletes/{w.aid}/filings').json()
+
+
+def test_an_app_connected_before_the_update_asks_once_more_and_then_works(world):
+    when = world.run('r1', days=-7)                                                            # 10 days ago: older than what a later check looks back
+    world.clip('a.mp4', when, 30)
+    for a in ('intervals', 'dropbox'):
+        connect(world.c, world.drop, a)
+    _older(world)
+    world.check('intervals', 'dropbox')
+    stored = lambda: world.c.get(f'/api/v3/connectors/athletes/{world.aid}/wearables').json()['counts']  # noqa: E731
+    html = world.c.get(world.drop).text
+    assert stored() == [] and '3 answers needed from you' in html and 'I agree, use my Intervals.icu data' in html and 'The original records and every value' in html
+    assert 'use my Dropbox data' not in html                                                   # a folder of files brings no watch data
+    coach = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()
+    assert coach['needs_yes'] == ['Intervals.icu'] and coach['not_shared'] == ['performance', 'biomedical']
+    assert 'agree once more' in next(x for x in _filings(world)['waiting'] if x['need'] == 'workout')['why']
+
+    # sharing alone does not store anything: the yes for the app is a separate answer
+    for d in ('performance', 'biomedical'):
+        r = world.c.post(f'{world.drop}/wearables/share/set', data={'domain': d, 'allow': '1', 'back': 'page'}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers['location'] == world.drop
+    world.check('intervals')
+    assert stored() == [] and '1 answer needed from you' in world.c.get(world.drop).text
+
+    r = world.c.post(f'{world.drop}/apps/intervals/agree', follow_redirects=False)
+    assert r.status_code == 303 and stored() != []                                             # the first check starts by itself
+    assert world.pairs()['a.mp4']['status'] == 'matched' and world.pairs()['a.mp4']['workout']
+    assert 'needed from you' not in world.c.get(world.drop).text
+    with db() as con:
+        rows = con.execute("SELECT domain, allowed, text_version FROM connector_consents WHERE connector_id='intervals' ORDER BY domain").fetchall()
+        kept = json.loads(con.execute("SELECT consent FROM connector_accounts WHERE provider='intervals'").fetchone()[0])
+    assert [tuple(x) for x in rows] == [('biomedical', 1, 'atlas-connector-consent/3'), ('performance', 1, 'atlas-connector-consent/3')]
+    assert kept['version'] == 'atlas-connector-consent/3' and kept['before']['text'] == ['old text']      # what was agreed first stays readable
+    assert world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()['needs_yes'] == []
+    world.c.post(f'{world.drop}/apps/intervals/agree', follow_redirects=False)                  # a second tap adds nothing
+    with db() as con:
+        assert con.execute("SELECT COUNT(*) FROM connector_consents WHERE connector_id='intervals'").fetchone()[0] == 2
+
+
+def test_a_no_is_an_answer_and_is_not_asked_again(world):
+    connect(world.c, world.drop, 'intervals')
+    assert '2 answers needed from you' in world.c.get(world.drop).text                         # connected today: only the sharing is open
+    for d in ('performance', 'biomedical'):
+        world.c.post(f'{world.drop}/wearables/share/set', data={'domain': d, 'allow': '0', 'back': 'page'}, follow_redirects=False)
+    assert 'needed from you' not in world.c.get(world.drop).text
+    assert world.c.get(f'/api/v3/connectors/athletes/{world.aid}/wearables').json()['shared'] == []
+
+
+def test_the_questions_are_for_the_athlete_only(world):
+    assert 'needed from you' not in world.c.get(world.drop).text                               # nothing connected, nothing to ask
+    connect(world.c, world.drop, 'intervals')
+    view = world.c.get(f'/api/v3/connectors/athletes/{world.aid}/atlas-view').text
+    assert 'needed from you' not in view and 'My wearable data' in view and 'href="/drop/coach-view/' not in view
+    assert world.c.post('/drop/' + 'x' * 43 + '/apps/intervals/agree', follow_redirects=False).status_code == 410
+
+
+def test_a_scale_is_not_blamed_for_a_missing_workout(world):
+    world.clip('a.mp4', dt.datetime.now(UTC) - dt.timedelta(days=3), 30)
+    for a in ('withings', 'intervals', 'dropbox'):
+        connect(world.c, world.drop, a)
+    with db() as con:
+        con.execute("DELETE FROM connector_consents WHERE connector_id='withings'")
+        con.commit()
+    assert 'I agree, use my Withings data' in world.c.get(world.drop).text                     # the athlete is asked about it all the same
+    assert world.c.get(f'/api/v3/connectors/athletes/{world.aid}/pairs').json()['needs_yes'] == []
+    assert not any('agree once more' in x['why'] for x in _filings(world)['waiting'])
+
+
+def test_what_the_athlete_stopped_stays_stopped(world):
+    connect(world.c, world.drop, 'intervals')
+    _older(world)
+    stop = lambda d, allow='0': world.c.post(f'{world.drop}/wearables/collect/set', data={'domain': d, 'allow': allow}, follow_redirects=False)  # noqa: E731
+    stop('biomedical')
+    html = world.c.get(world.drop).text
+    assert 'I agree, use my Intervals.icu data' in html and 'You stopped storing this: Body and health' in html
+    stop('performance')
+    assert 'I agree, use my' not in world.c.get(world.drop).text                               # a yes would store nothing
+    world.c.post(f'{world.drop}/apps/intervals/agree', follow_redirects=False)
+    with db() as con:
+        assert con.execute("SELECT COUNT(*) FROM connector_consents WHERE connector_id='intervals'").fetchone()[0] == 0

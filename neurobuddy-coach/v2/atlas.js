@@ -4226,10 +4226,11 @@ Thanks,
   function renderPairs(d) {
     pr.list = d.videos;
     const order = v => ['ambiguous', 'pending'].includes(v.status) ? 0 : v.status === 'unmatched' ? 1 : 2;
-    prBody.innerHTML = d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
+    const old = d.needs_yes?.length ? `<p class="helper warning-text">${esc(d.needs_yes.join(' and '))} was connected before the app was updated. The athlete has to agree once more, at the top of their own page, before workouts can be matched.</p>` : '';
+    prBody.innerHTML = old + (d.videos.length && d.not_shared.includes('performance') ? '<p class="helper">The athlete has not shared their training data with you, so the workouts are not shown. They can do that on their page, under My wearable data.</p>' + d.videos.map(prRow).join('')
       : d.videos.length ? `<p class="helper">${d.to_answer ? `${d.to_answer} ${d.to_answer === 1 ? 'video needs' : 'videos need'} your answer.` : 'Nothing needs your answer.'} A video is matched by itself only when its label, the seconds between the recordings of that day, or its filming time settles it.</p>`
       + [...d.videos].sort((a, b) => order(a) - order(b)).map(prRow).join('')
-      : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>';
+      : '<p class="helper">No exercise video has arrived yet. The athlete connects Dropbox on their page and saves the original video in the Atlas folder.</p>');
   }
   const prTry = fn => fn().catch(e => { prStatus(e.message, 'error'); console.error(e); });
   async function openPairs(aid) {

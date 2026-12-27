@@ -965,7 +965,8 @@ def install(app, router, ctx):
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
                               apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
-                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices)
+                              lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices,
+                              questions=None if token == 'coach-view' else open_questions(r['athlete_id']))
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
@@ -2815,12 +2816,16 @@ def install(app, router, ctx):
                         return True
         return False
 
-    def sync_account(acc_id, why='poll', min_gap_s=0.0) -> dict:
+    def sync_account(acc_id, why='poll', min_gap_s=0.0, whole=False) -> dict:
+        """whole: read the full first-check window again; waits for a check that is running, which would move the cursor back."""
         with sync_guard:
             lock = sync_locks.setdefault(acc_id, threading.Lock())
-        if not lock.acquire(blocking=False):
+        if not (lock.acquire(timeout=300) if whole else lock.acquire(blocking=False)):
             return {'skipped': 'a check is already running'}
         try:
+            if whole:
+                with LOCK, database() as db:
+                    db.execute('UPDATE connector_accounts SET last_sync_at=NULL WHERE id=?', (acc_id,))
             with database() as db:
                 a = db.execute('SELECT athlete_id, provider FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
             wait = gw.waiting(acc_id)
@@ -3913,6 +3918,53 @@ def install(app, router, ctx):
                         'reads': pages.data_text(p), 'ai_allowed': p.ai_allowed,
                         'consent': pages.athlete_text(p, FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS, off)})
         return out
+
+    def stopped(db, aid):
+        return [d for d in wearables.DOMAINS if gw._latest(db, aid, '*', d, 'collect') is False]
+
+    def unasked(aid, workouts=False):
+        """Apps connected on a version before the wearable store: they stay connected, but nothing of them is stored until the
+        athlete agrees to the text of today. The earlier yes did not cover keeping the original records, so it is not carried over.
+        Not asked when the athlete stopped storing all of it. workouts: only the apps that bring workouts."""
+        with database() as db:
+            if gw.held(db, aid):
+                return []
+            pids = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected' ORDER BY provider", (aid,))]
+            return [(pid, provider(pid).name) for pid in pids if pid in ATHLETE_APPS and set(wearables.domains_of(provider(pid))) - set(stopped(db, aid))
+                    and not gw.asked(db, aid, pid) and (not workouts or 'activity' in provider(pid).kinds)]
+
+    gw.unasked = lambda aid: unasked(aid, workouts=True)
+
+    def open_questions(aid) -> dict:
+        """What only the athlete can answer before their watch data can be used: shown at the top of their page."""
+        apps = unasked(aid)
+        with database() as db:
+            off = privacy.ai_off(db, aid)
+            off_for = [wearables.WORDS[d].split(' (')[0] for d in stopped(db, aid)]
+            on = [x['provider'] for x in db.execute("SELECT provider FROM connector_accounts WHERE athlete_id=? AND status='connected'", (aid,))]
+        brings = {d for pid in on if pid in ATHLETE_APPS for d in wearables.domains_of(provider(pid))}
+        return {'apps': [{'id': pid, 'name': name, 'text': pages.athlete_text(provider(pid), SYNC_BACKFILL_DAYS, off)} for pid, name in apps],
+                'stopped': off_for, 'share': [(d, wearables.WORDS[d]) for d in gw.undecided(aid) if d in brings]}
+
+    @app.post('/drop/{token}/apps/{pid}/agree', include_in_schema=False)
+    def drop_app_agree(token: str, pid: str, request: Request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        aid = r['athlete_id']
+        with database() as db:
+            age_stop(db, aid)
+            a, off = account(db, aid, pid), privacy.ai_off(db, aid)
+        if a and pid in dict(unasked(aid)):
+            p = provider(pid)
+            consent = json.loads(a['consent'] or '{}')
+            now = {'version': CONSENT_VERSION, 'via': 'athlete_page', 'at': ctx.now(), 'text': pages.athlete_text(p, SYNC_BACKFILL_DAYS, off),
+                   'demo': consent.get('demo', False), 'before': consent}          # the earlier agreement stays readable
+            with LOCK, database() as db:
+                db.execute('UPDATE connector_accounts SET consent=?, last_sync_at=NULL WHERE id=?', (json.dumps(now), a['id']))
+            gw.set_consent(aid, pid, wearables.domains_of(p), 'collect', True, 'athlete_page', CONSENT_VERSION)
+            background(sync_account, a['id'], 'athlete', 0.0, True, name='atlas-connector-agreed')
+        return RedirectResponse(f'/drop/{token}', status_code=303)
 
     def drop_gate(token, request):
         r = drop_row(token)

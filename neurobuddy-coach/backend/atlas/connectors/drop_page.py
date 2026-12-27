@@ -90,6 +90,8 @@ form.trial .date{display:none;margin-top:8px;font-size:.9rem}form.trial:has(inpu
 .app form{display:inline;margin:0 6px 0 0}.app form button{font:inherit;font-size:.85rem;border:1px solid #9bb8e8;background:#fff;color:#1f4fd8;border-radius:999px;padding:4px 12px;cursor:pointer}
 .app .on{font-size:.78rem;font-weight:700;color:#136c2e;background:#e8f6ec;border-radius:999px;padding:1px 8px}.app .off{font-size:.78rem;color:#5b6577}
 .app .warn{color:#8a1c12;font-size:.85rem}.app blockquote{margin:2px 0;padding:4px 10px;border-left:3px solid #bfe5cc;background:#fff}.app p,.app ul{margin:2px 0}
+#questions{background:#fff8e6;border-color:#f0b429}#questions .app form button{font-size:.95rem;font-weight:600;border-color:#1f6feb;background:#1f6feb;color:#fff;border-radius:10px;padding:9px 16px;margin-top:6px}
+#questions .app form+form button{background:#fff;color:#1f4fd8;border-color:#9bb8e8}
 .notice{background:#fff;border:1px solid #bfe5cc;border-radius:10px;padding:10px 12px;margin:8px 0}.notice p{margin:4px 0}
 .item.requested{background:#fffdf5}.asked{background:#fff6dc;border-radius:8px;padding:6px 10px;font-size:.88rem;margin:6px 0}
 """
@@ -275,6 +277,28 @@ def _agreement(token: str) -> str:
             f'or you ask {escape(privacy.CONTACT)} to delete it.</p><form method="post" action="{base}/leave"><button type="submit">Take back my agreement</button></form></details>')
 
 
+def _questions(q: dict, token: str) -> str:
+    """What only the athlete can answer, at the top of the page, so nobody has to look for it. One button for each answer."""
+    if not q or not (q['apps'] or q['share']):
+        return ''
+    base, out = f'/drop/{escape(token)}', []
+    kept_off = (f'<span class="small">You stopped storing this: {escape(", ".join(q["stopped"]))}. That stays off until you switch it on under '
+                f'<a href="{base}/wearables">My wearable data</a>.</span>') if q.get('stopped') else ''
+    for a in q['apps']:
+        out.append(f'<div class="app"><b>Use my {escape(a["name"])} data</b><span class="small">You connected {escape(a["name"])} before the app was updated. It is still connected, '
+                   'but nothing from it is stored for your videos until you agree to this:</span>'
+                   f'<ul class="small">{"".join(f"<li>{escape(t)}</li>" for t in a["text"])}</ul>{kept_off}'
+                   f'<div><form method="post" action="{base}/apps/{escape(a["id"])}/agree"><button type="submit">I agree, use my {escape(a["name"])} data</button></form></div></div>')
+    for d, words in q['share']:
+        yes, no = (f'<form method="post" action="{base}/wearables/share/set"><input type="hidden" name="domain" value="{d}"><input type="hidden" name="allow" value="{v}">'
+                   f'<input type="hidden" name="back" value="page"><button type="submit">{t}</button></form>' for v, t in ((1, 'Share with my coach'), (0, 'Do not share')))
+        out.append(f'<div class="app"><b>{escape(words)}</b><span class="small">Your coach cannot see this yet. You can change your answer at any time under '
+                   f'<a href="{base}/wearables">My wearable data</a>.</span><div>{yes}{no}</div></div>')
+    n = len(out)
+    return (f'<section class="apps-connect" id="questions"><h2>{n} {"answer" if n == 1 else "answers"} needed from you</h2>'
+            f'<p class="small">Nothing changes until you press a button.</p>{"".join(out)}</section>')
+
+
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
@@ -323,7 +347,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
          face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
-         privacy_state: dict | None = None) -> str:
+         privacy_state: dict | None = None, questions: dict | None = None) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -377,7 +401,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
@@ -459,6 +483,7 @@ def coach_view(html: str) -> str:
     html = re.sub(r'<form\b.*?</form>', '', html, flags=re.S)
     html = re.sub(r'<a class="btn checkin"[^>]*>.*?</a>', '<span class="small">(the athlete fills it in on their page)</span>', html, flags=re.S)
     html = re.sub(r'<link rel="manifest"[^>]*>', '', html)
+    html = re.sub(r'<a href="/drop/coach-view/[^"]*">(.*?)</a>', r'\1', html, flags=re.S)          # these pages open only with the athlete's own address
     html = re.sub(r'<a class="appgo"[^>]*>.*?</a>', '<span class="small">(the athlete connects it on their page)</span>', html, flags=re.S)
     html = html.replace('<details class="shelf', '<details open class="shelf')
     return html.replace('<body>', '<body><p class="small" style="text-align:center;margin:6px 0">Coach view of the athlete\'s Atlas (read only)</p>', 1)

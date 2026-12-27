@@ -583,8 +583,10 @@ class AutoFile:
         by_hand = {t['trial_id'] for t in self.trials(aid) if t['imported_at']}          # imported by hand after all
         rows = [r for r in rows if r['state'] == 'filed' or r['kind'] != 'file' or r['ref'] not in by_hand]
         known = {(r['kind'], r['ref']) for r in rows if r['state'] in ('failed', 'undone')}
+        old = ' and '.join(name for _, name in self.gw.unasked(aid))
+        whys = WHY | ({'workout': f'{old} was connected before the app was updated. The athlete has to agree once more, at the top of their own page, before workouts can be matched.'} if old else {})
         waiting = [{'ref': t['trial_id'], 'role': 'testing' if t['role'] == 'testing' else 'baseline', 'pipeline_id': t['pipeline_id'], 'module_id': t['module_id'], 'need': why,
-                    'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': WHY.get(why, 'Filed in a moment.'), 'person': why in PERSON, 'lift': why in ('lift', 'workout') and self._ask_lift(t)} | part(t)
+                    'name': ', '.join(f['filename'] for f in t['files']), 'day': t['date'], 'why': whys.get(why, 'Filed in a moment.'), 'person': why in PERSON, 'lift': why in ('lift', 'workout') and self._ask_lift(t)} | part(t)
                    for t, why in ([] if held else self._waiting_files(aid)) if ('file', t['trial_id']) not in known]
         series = [] if held else [(s, len(self._pick(s, False))) for s in self._series(aid, known) if s['new'] or s['unfiled']]
         few = lambda s: s['baselines'] < MIN_ON_FILE  # noqa: E731

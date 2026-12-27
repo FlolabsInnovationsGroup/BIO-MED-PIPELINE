@@ -143,6 +143,7 @@ class Gateway:
     def __init__(self, *, database, lock, now, root: Path, held=lambda db, aid: None):
         self.database, self.lock, self.now, self.held = database, lock, now, held
         self.root = Path(root) / '_connector_originals'
+        self.unasked = lambda aid: []          # set by routes.py: [(id, name)] of connected apps whose workouts wait for a yes
         self.on_forget = []                    # called with (athlete, connector or None) before sessions are deleted
         with lock, database() as db:
             db.executescript(SCHEMA + tables.SCHEMA)
@@ -169,6 +170,16 @@ class Gateway:
             return False
         got = self._latest(db, aid, connector, domain, 'collect')
         return got is not False if by_file else bool(got)
+
+    @staticmethod
+    def asked(db, aid, connector) -> bool:
+        """Was this athlete ever asked whether this connection may store data here? Not when it was made by a version before this store."""
+        return db.execute("SELECT 1 FROM connector_consents WHERE athlete_id=? AND connector_id=? AND purpose='collect' LIMIT 1", (aid, connector)).fetchone() is not None
+
+    def undecided(self, aid) -> list[str]:
+        """The domains this athlete never said yes or no about, for the coach."""
+        with self.database() as db:
+            return [d for d in DOMAINS if self._latest(db, aid, '*', d, 'share_coach') is None]
 
     def shared(self, aid) -> list[str]:
         """The domains this athlete shares with the coach. None until they say so: being a coach gives no access."""

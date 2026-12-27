@@ -91,6 +91,14 @@ athlete can still move it to another shelf). `ATLAS_AUTO_FILE=0` switches it off
 - The same file never goes in twice: files are compared by content (SHA-256). A file already in the part is taken as filed, not copied.
 - No AI report is started by this.
 
+## What only the athlete can answer
+
+The top of the athlete's page lists open answers, one button each; nothing is ticked or carried over for them.
+
+- An app connected before the wearable store existed: agree to today's text. Until then nothing of it is stored and no workout can be matched.
+  After the yes the last 30 days are read again. Sharing alone does not replace this answer.
+- Share, or do not share, training and body data. Matching works without it, but the coach sees no workout or heart rate until it is shared.
+
 ## Not checked
 Dropbox app settings: access type "App folder" (it cannot be changed later; "Full Dropbox" would read the athlete's whole Dropbox), permissions
 `files.metadata.read` and `files.content.read`, then Submit. A permission added later only counts after the athlete disconnects and connects again.

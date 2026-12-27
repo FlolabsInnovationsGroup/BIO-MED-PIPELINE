@@ -455,7 +455,7 @@ class Pairing:
             for x in out:
                 x.update(status='not_shared', decided_by=None, reasons=[], by=None, workout=None, options=[], rhythm=None, start=None, heart_rate='none')
         ask = sum(x['status'] in ('pending', 'ambiguous') for x in out)
-        return {'videos': out, 'to_answer': ask, 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
+        return {'videos': out, 'to_answer': ask, 'needs_yes': [name for _, name in self.gw.unasked(aid)], 'not_shared': [d for d in ('performance', 'biomedical') if d not in shared], 'rules': rules.RULES_VERSION}
 
     @staticmethod
     def public(w) -> dict:
