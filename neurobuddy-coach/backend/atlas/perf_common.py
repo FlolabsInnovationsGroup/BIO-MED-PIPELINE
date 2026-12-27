@@ -96,7 +96,7 @@ def read_entry(path: Path, part: str, family: str = 'p04') -> tuple[dict, dict]:
 
 # ------------------------------------------------------------------ video (P03 gait engine)
 VIDEO_SETTINGS = [f for f in gait.GaitAdapter.settings if f['id'] in ('pose_model', 'start_s', 'max_seconds')]
-VIDEO_DEFAULTS = {'pose_model': 'full', 'start_s': 0, 'max_seconds': 20}
+VIDEO_DEFAULTS = {'pose_model': gait.BEST, 'start_s': 0, 'max_seconds': 20}
 
 
 def video_analysis(folder: Path, name: str, params: dict) -> dict:

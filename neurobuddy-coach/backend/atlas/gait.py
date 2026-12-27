@@ -50,13 +50,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import body_motion, pose_looks, render
+from . import body_motion, pose_looks, pose_rfdetr, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-gait/1.1.1'             # body tracking and gait values: part of the key of every kept pose track
-REPORT_VERSION = 'atlas-gait/1.2.0'             # with two looks at every frame (pose_looks.py) and the form of the exercise (exercise_form.py)
+ENGINE_VERSION = 'atlas-gait/1.2.0'             # body tracking and gait values: part of the key of every kept pose track
+REPORT_VERSION = 'atlas-gait/1.3.0'             # with two trackers (pose_rfdetr.py, pose_looks.py) and the form of the exercise (exercise_form.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
              'right_elbow': 14, 'left_wrist': 15, 'right_wrist': 16, 'left_hip': 23,
@@ -69,7 +69,10 @@ MODELS = {   # MediaPipe Pose Landmarker task files (Apache-2.0), pinned by SHA-
              '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1'),
     'lite': ('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
              '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
+    'heavy': ('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task',
+              '64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b'),
 }
+BEST = 'best'                      # two trackers: RF-DETR Keypoint reads the joints, MediaPipe heavy checks them and adds heels and toes
 MODEL_DIR: Path | None = None      # set by api.install(); ATLAS_POSE_MODEL_DIR overrides
 MIN_FPS_CONTACT = 50.0
 VIS_OK = 0.5                       # a landmark is used in a frame only above this visibility
@@ -225,9 +228,19 @@ def parse_pose_csv(text: str) -> dict:
     return {'fps': fps, 't': t, 'xy': xy, 'vis': vis, 'meta': meta, 'form': 'pose landmark CSV'}
 
 
+def _model_folder() -> Path:
+    return Path(os.environ.get('ATLAS_POSE_MODEL_DIR') or (MODEL_DIR or Path.home() / '.atlas-models'))
+
+
+def main_tracker() -> str:
+    """Which main tracker this server has: the start of the SHA-256 of its file, or '' when it is not there. Part of the key of kept points, of jobs and of clips that went in by
+    themselves, so a clip is read again when the tracker arrives later."""
+    return pose_rfdetr.SHA256[:12] if pose_rfdetr.tracker(_model_folder()) else ''
+
+
 def _model_path(name: str) -> Path:
     url, sha = MODELS[name]
-    folder = Path(os.environ.get('ATLAS_POSE_MODEL_DIR') or (MODEL_DIR or Path.home() / '.atlas-models'))
+    folder = _model_folder()
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / Path(url).name.replace('.task', f'_{name}.task')
     if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha:
@@ -318,7 +331,8 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
     """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip from ``start_s``. Pixel coordinates of the
     resized frame; time from the decoder's frame timestamps. sample_fps: look at about this many frames a second instead of all.
     looks=2: read every frame twice; what is measured uses this. scout: find the athlete among other people first, always
-    with two looks. With either of them a dark picture is made brighter first (pose_looks.py)."""
+    with two looks. With either of them a dark picture is made brighter first (pose_looks.py).
+    model='best' with looks=2: RF-DETR finds the people and reads the joints, MediaPipe heavy is the cross-check (pose_looks.settle). Without the RF-DETR file: MediaPipe heavy alone."""
     try:
         import cv2
         import mediapipe as mp
@@ -331,6 +345,9 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
     scale = min(1.0, max_width / max(1, info['width']))
     scout = looks == 2 if scout is None else scout
     careful = scout or looks == 2
+    asked, main, lost = model, None, False
+    if model == BEST:
+        model, main = 'heavy', pose_rfdetr.tracker(_model_folder()) if looks == 2 else None
 
     def landmarker(mode):
         try:
@@ -349,13 +366,13 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
 
     as_mp = lambda img: mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB))  # noqa: E731
     box, who, along, seen_at = None, None, None, []
-    if scout:
-        cap, people = _open_at(path, info, start_s), []
+    while scout:
+        cap, people, seen_at = _open_at(path, info, start_s), [], []
         try:
-            with landmarker(vision.RunningMode.IMAGE) as lm:
+            with contextlib.nullcontext() if main else landmarker(vision.RunningMode.IMAGE) as lm:
                 for t_ms, frame in _frames(cap, info, start_s, max_seconds, pose_looks.SCOUT_FPS):
                     img, *_ = picture(frame, max_width)
-                    found = pose_looks.everyone(img, lambda view: _bodies(lm.detect(as_mp(view)), view.shape[1], view.shape[0]))
+                    found = main(img)[:pose_looks.PEOPLE] if main else pose_looks.everyone(img, lambda view: _bodies(lm.detect(as_mp(view)), view.shape[1], view.shape[0]))
                     whole = frame.shape[1], frame.shape[0]
                     for b in found:
                         b[:, :2] *= frame.shape[1] / img.shape[1]
@@ -363,10 +380,15 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
                     seen_at.append(t_ms / 1000.0)
         finally:
             cap.release()
+        if main and sum(map(bool, people)) < pose_looks.LEAST * len(people):              # the main tracker does not see a person here: MediaPipe does the whole clip, and the report says so
+            main, lost = None, True
+            continue
         who = pose_looks.athlete(people)
         box = pose_looks.part_of(who['bodies'] + who['maybe'], *whole) if people and not who['unclear'] else None
         along = pose_looks.moving_part(who, seen_at, *whole) if people and box is None else None
+        break
     first, second, ts, lights, textures, around = [], [], [], [], [], []
+    at, joints, last, due = [], [], None, 0.0                                         # the frames the main tracker read
     cap = _open_at(path, info, start_s)
     try:
         with landmarker(vision.RunningMode.VIDEO) as lm, (landmarker(vision.RunningMode.VIDEO) if looks == 2 else contextlib.nullcontext()) as lm2:
@@ -379,9 +401,18 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
                     found = _bodies(tracker.detect_for_video(as_mp(view), t_ms), w, h)
                     if not found:
                         return np.full((33, 3), np.nan)
-                    row = back(found[0])
-                    row[:, :2] = (row[:, :2] / k + [x0, y0]) * scale            # in the picture of the whole frame, whatever part was read
+                    return whole_frame(back(found[0]))
+
+                def whole_frame(row, k=k, x0=x0, y0=y0, to=scale):                          # in the picture of the whole frame, whatever part was read
+                    row[:, :2] = (row[:, :2] / k + [x0, y0]) * to
                     return row
+
+                if main and t_ms / 1000.0 >= due - 0.5 / info['fps']:
+                    due = max(due + 1 / pose_looks.READ_FPS, t_ms / 1000.0)
+                    body = pose_looks.pick([whole_frame(x, to=1.0) for x in main(img, pose_rfdetr.HIDDEN)], t_ms / 1000.0, who, seen_at, last)
+                    at.append(len(ts))
+                    last = last if body is None else body
+                    joints.append(np.full((33, 4), np.nan) if body is None else body * [scale, scale, 1, scale / k])
 
                 first.append(look(lm, img))
                 if lm2 is not None:
@@ -405,7 +436,14 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         for body in (*who['bodies'], *who['maybe'], *(b for _, b in who['others'])):
             body[:, :2] *= scale
         gone = pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
-    found = int(np.isfinite(a[:, 0, 0]).sum())
+        if main:
+            joints = np.asarray(joints)
+            gone = pose_looks.follow(t[at], [joints], who, seen_at)
+            has = lambda x: float(np.isfinite(x[:, 0, 0]).mean())  # noqa: E731
+            if has(joints) < pose_looks.LEAST * has(a[at]):                                   # it saw people while searching, but then mostly not the athlete
+                main, lost = None, True
+                gone = pose_looks.follow(t, [a, b], who, seen_at)
+    found = int(np.isfinite(a[:, 0, 0]).sum()) if not main else round(len(t) * float(np.isfinite(joints[:, 0, 0]).mean()))
     points = lambda arr: {k: arr[:, j, :2].copy() for k, j in LANDMARKS.items()}  # noqa: E731
     out = {'fps': info['fps'], 't': t, 'meta': {}, 'form': 'video (MediaPipe Pose)',
            'video': {**info, 'analysed_s': round(float(t[-1] - t[0]), 2) if len(t) > 1 else 0, 'analysed_from_s': round(float(start_s), 2), 'analysed_frames': len(t),
@@ -415,9 +453,16 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         bright, levels = (float(x) for x in np.median(lights, axis=0))
         levels = max(levels, float(np.median(around)) if around else 0.0)
         grain, blur = (float(x) for x in np.median(textures, axis=0))
-        a_xy, b_xy = points(a), points(b)
-        a, how = pose_looks.combine(t, a, b, info['fps'])
-        out['looks'] = [a_xy, b_xy]
+        if main:
+            a, alone, how = pose_looks.settle(t, a, b, at, joints)
+            out['looks'] = [points(x) for x in alone]
+            out['form'] = 'video (RF-DETR Keypoint + MediaPipe Pose)'
+            out['video'] |= {'main': 'RF-DETR Keypoint preview, 384 px', 'main_sha256': pose_rfdetr.SHA256, 'main_pictures': len(at)}
+        else:
+            out['looks'] = [points(a), points(b)]
+            a, how = pose_looks.combine(t, a, b, info['fps'])
+            if asked == BEST:
+                out['video']['main_lost' if lost else 'main_missing'] = True
         out['video']['picture'] = {'bright': round(bright), 'levels': round(levels, 1), 'brightened': bright < pose_looks.BRIGHT, 'too_dark': levels < pose_looks.TOO_DARK and bright < pose_looks.BRIGHT,
                                    'grain_pct': round(100 * grain / max(levels, 1.0), 1), 'blur': round(blur, 2),
                                    'people': who['people'] if who else None, 'unclear': bool(who and who['unclear']), 'part': 'along' if along else list(box) if box else None,
@@ -890,17 +935,18 @@ class GaitAdapter(Adapter):
     settings = [
         {'id': 'protocol', 'label': 'Running condition', 'type': 'text', 'default': 'treadmill_easy_run',
          'help': 'Only sessions with the same condition are compared (surface, speed band, shoes). Example: treadmill_12kmh.'},
-        {'id': 'pose_model', 'label': 'Pose model (video)', 'type': 'select', 'default': 'full',
-         'options': [{'value': 'full', 'label': 'MediaPipe Pose full (more accurate)'},
-                     {'value': 'lite', 'label': 'MediaPipe Pose lite (faster)'}],
+        {'id': 'pose_model', 'label': 'Pose model (video)', 'type': 'select', 'default': BEST,
+         'options': [{'value': BEST, 'label': 'Two trackers: RF-DETR + MediaPipe heavy (most accurate, slowest)'},
+                     {'value': 'full', 'label': 'MediaPipe Pose full (faster)'},
+                     {'value': 'lite', 'label': 'MediaPipe Pose lite (fastest)'}],
          'help': 'Only used for video. Changing it makes a new report revision.'},
         {'id': 'start_s', 'label': 'Start of the analysed part (s)', 'type': 'number', 'default': 0, 'min': 0, 'max': 3600,
          'step': 1, 'help': 'Skip a lead-in (getting on the treadmill, speeding up). Use the same rule for every session.'},
         {'id': 'max_seconds', 'label': 'Video seconds analysed', 'type': 'number', 'default': 20, 'min': 4, 'max': 60, 'step': 1,
-         'help': 'From the start above. Longer parts take longer: about 0.5-1 s of compute per video second on the '
-                 'preview server (full model, frames scaled to 960 px).'},
+         'help': 'From the start above. Longer parts take longer: with two trackers about 10 s of compute per video second on four '
+                 'processor cores, with MediaPipe full alone about 3 s.'},
     ]
-    default_params = {'protocol': 'treadmill_easy_run', 'pose_model': 'full', 'max_seconds': 20, 'start_s': 0}
+    default_params = {'protocol': 'treadmill_easy_run', 'pose_model': BEST, 'max_seconds': 20, 'start_s': 0}
     limitations = [
         'Video values are 2D projections from one side camera: joint angles change with camera height and angle, and '
         'the far leg is partly hidden. Film every session the same way (camera at hip height, perpendicular to the '
@@ -985,7 +1031,7 @@ class GaitAdapter(Adapter):
         """Pose tracking is the slow step: cache the landmarks next to the video, keyed by file hash + settings."""
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         key = hashlib.sha256(f'{digest}|{params["pose_model"]}|{float(params["max_seconds"]):g}|{float(params.get("start_s") or 0):g}|'
-                             f'{ENGINE_VERSION}'.encode()).hexdigest()[:16]
+                             f'{ENGINE_VERSION}|{main_tracker() if params["pose_model"] == BEST else ""}'.encode()).hexdigest()[:16]
         cache = path.with_name(f'.pose-{key}.json')
         points = lambda xy: {k: np.asarray(v, float).reshape(-1, 2) for k, v in xy.items()}  # noqa: E731
         plain = lambda xy: {k: np.where(np.isfinite(v), np.round(v, 2), None).tolist() for k, v in xy.items()}  # noqa: E731
@@ -1029,12 +1075,14 @@ class GaitAdapter(Adapter):
         v = s.get('video')
         if v:
             rows += [('Video', f'{v["width"]} x {v["height"]} px, {num(v["fps"])} frames/s, {num(v["duration_s"])} s'),
-                     ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s{f", from {num(v['analysed_from_s'])} s into the video" if v.get("analysed_from_s") else ""}), pose found in {v["frames_with_pose"]}'),
-                     ('Pose model', f'{v["model"]}, SHA-256 {v["model_sha256"][:12]}...')]
+                     ('Analysed', f'{v["analysed_frames"]} frames ({num(v["analysed_s"])} s{f", from {num(v['analysed_from_s'])} s into the video" if v.get("analysed_from_s") else ""}), pose found in {"about " if v.get("main") else ""}{v["frames_with_pose"]}'),
+                     *([('Main tracker', f'{v["main"]}, {v["main_pictures"]} pictures read, SHA-256 {v["main_sha256"][:12]}...')] if v.get('main') else []),
+                     ('Second tracker' if v.get('main') else 'Pose model', f'{v["model"]}, SHA-256 {v["model_sha256"][:12]}...')]
             q = v.get('picture') or {}
             if q:
                 rows.append(('How the clip was read', f'{q["people"] or 0} people at most in one picture, the athlete seen in {q.get("athlete_pct", 100)} % of the pictures with people; '
-                             f'{q.get("other_pct", 0)} % of the frames left out because the tracker was on somebody else, {q["off_pct"]} % because the two looks did not agree on the body; '
+                             f'{q.get("other_pct", 0)} % of the frames left out because the tracker was on somebody else, {q["off_pct"]} % because {"the body was not found or jumped" if "alone_pct" in q else "the two looks did not agree on the body"}; '
+                             + (f'{q["agree_pct"]} % of the joints the main tracker saw count, {q["alone_pct"]} % of these on its own sureness, the others confirmed by the second tracker; ' if 'alone_pct' in q else '')
                              + ('only a part of the picture was read' if q.get('part') else 'the whole picture was read')))
         if d.get('partly'):
             return rows + [('Frame rate', f'{num(d["fps"])} frames/s'), ('Measured', 'only a part of the body. ' + d['partly'])]

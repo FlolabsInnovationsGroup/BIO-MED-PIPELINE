@@ -19,6 +19,10 @@ opentelemetry-api>=1.44,<1.46
 # downloaded on first use and pinned by SHA-256), video decoding, and Deflate64 members of the Running
 # Injury Clinic archive (read with byte ranges, never downloaded whole)
 mediapipe>=0.10.20,<2
+# The main tracker for exercise videos, RF-DETR Keypoint (Apache-2.0), runs on ONNX Runtime (MIT). Its model file is made once with
+# tools/build_rfdetr_onnx.py and is not in the repository; without it MediaPipe reads alone. Keep it below 1.29: from there on the
+# Linux build reports its use to Microsoft unless told not to (pose_rfdetr.py also switches that off)
+onnxruntime>=1.24,<1.29
 # (OpenCV comes with mediapipe as opencv-contrib-python; it needs the system libraries libgl1, libegl1,
 # libgles2 and libglib2.0-0, which python:3.13-slim does not have)
 inflate64>=1.0,<2

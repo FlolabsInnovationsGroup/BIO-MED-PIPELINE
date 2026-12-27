@@ -315,7 +315,7 @@ class AutoFile:
     def _refile(self, aid) -> int:
         """Clips that went in by themselves under a workout or a lift that is known better now go back to the folder, so this look files
         them in the right place. Also clips measured in another part of the video than where the exercise is, or before arms, trunk
-        and legs were read (body_motion.VERSION). What a person filed stays. -> how many are still being analysed (tried again soon)"""
+        and legs were read (body_motion.reading). What a person filed stays. -> how many are still being analysed (tried again soon)"""
         if not guesses():
             return 0
         with self.database() as db:
@@ -337,7 +337,7 @@ class AutoFile:
             workout, lift = r['session_id'] if r['status'] in PAIRED else None, named.get(r['inbox_id'])
             part, was = _part_with_exercise(r, r['module_id']), json.loads(r['provenance'] or '{}')
             elsewhere = part and part[:2] != (was.get('exercise_start_s'), was.get('exercise_read_s'))
-            if elsewhere or was.get('reading') != body_motion.VERSION or r['from_app'] and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
+            if elsewhere or was.get('reading') != body_motion.reading() or r['from_app'] and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
                 move.append(r)
         kind = lambda r: (r['pipeline_id'], r['module_id'], r['protocol'])  # noqa: E731
         changed = {kind(r) for r in move if r['role'] == 'baseline'}            # their tests are compared once more, with the baselines of now
@@ -483,7 +483,7 @@ class AutoFile:
             label = re.sub(r'\.[^.]+$', '', first)[:100] + (f' (+{len(files) - 1})' if len(files) > 1 else '')
             part = _part_with_exercise(t.get('pair'), mid)
             if t.get('pair') and pid in VIDEO_PARTS:
-                prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'reading': body_motion.VERSION}
+                prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'reading': body_motion.reading()}
                 if part:
                     prov |= {'record': f'· exercise starts at {"" if part[2] else "about "}{part[0]} s', 'exercise_start_s': part[0], 'exercise_read_s': part[1]}
         return self.ctx.file_shelf(aid, pid, mid, role, protocol[:40], label[:120], day or _day_in(first), payload, prov, made)

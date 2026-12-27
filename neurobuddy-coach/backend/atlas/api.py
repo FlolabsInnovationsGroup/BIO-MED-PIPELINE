@@ -989,7 +989,8 @@ def install(app, base):
                     db, athlete_id=aid, pipeline_id='P01', include_references=False, include_children=True)
                     if r['module_id'] == 'hrv')])
         raw = json.dumps([body.mode, body.target_id, body.module_id, ids, check['params'], check.get('version'),
-                          ad.engine_version if ad else hrv.ENGINE_VERSION] + ([cross] if cross else []), sort_keys=True)
+                          ad.engine_version if ad else hrv.ENGINE_VERSION] + ([cross] if cross else [])
+                         + ([gait.main_tracker()] if check['params'].get('pose_model') == gait.BEST and gait.main_tracker() else []), sort_keys=True)
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @router.post('/jobs', status_code=202)
@@ -1154,7 +1155,7 @@ def install(app, base):
                     'synthetic': bool(prov.get('synthetic')), 'values': {}, 'detail': {}, 'method': None, 'error': None}
             try:
                 # the reference clip's own defaults (not the test's start/length), same pose model as the test
-                rp = ad.clean_params({'protocol': r['protocol'], 'pose_model': params.get('pose_model', 'full')})
+                rp = ad.clean_params({'protocol': r['protocol'], 'pose_model': params.get('pose_model', gait.BEST)})
                 _, _, res = _analyze_generic(db, ad, r['id'], rp)
                 sess = res['sessions'][0]
                 item.update(values=sess['values'], detail=sess.get('detail') or {}, method=res['source'].get('method'),

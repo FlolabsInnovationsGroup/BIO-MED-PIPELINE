@@ -22,6 +22,11 @@ Only the start of the exercise (connectors/start_align.py), which is a time and 
    clear one. Running was not: the tracker cannot keep up with fast limbs in such a picture and draws every swing too small, by a quarter to a half, and both looks do so
    alike. So in poor footage of running only the rhythm and the trunk are given, never the size of a swing or a bend (poor, FAST).
 
+With the main tracker (pose_rfdetr.py, "Two trackers" in the settings) the two looks of MediaPipe are the cross-check and settle() decides instead of 4: RF-DETR reads READ_FPS pictures a
+second and gives the place of the joints; a joint counts when RF-DETR is very sure of it (SURE), or fairly sure and MediaPipe has it at the same place (FAIR and AGREE). Between those pictures the
+movement comes from MediaPipe, shifted to where RF-DETR has the joint, as long as it stays near the way of RF-DETR, so nothing is cut off a fast swing. Heels and toes exist only in MediaPipe: they count when its two looks
+agree on them and RF-DETR confirms the ankle. SURE and FAIR were set on 1 third of 334 photos of people with hand-marked joints and checked on the other two thirds.
+
 Two looks that agree are not a proof: both come from the same model, so an error they share stays unseen. The limits were set with drawn SYNTHETIC clips
 (synthetic_form_video.py) with known joints. They have not been checked on people against a motion-capture system.
 """
@@ -42,6 +47,11 @@ JUMP, JUMP_S = 0.6, 0.5         # trunk lengths away from where the hips are in 
 WIDTHS = 1.3                    # trunk length / shoulder width, from the usual proportions of a body
 LEAST = 0.5                     # of the pictures with people: an athlete on one spot who was found less often was not really followed
 SHOULDER, HIP = (11, 12), (23, 24)
+READ_FPS = 15.0                 # pictures a second for the main tracker: it is slow, and MediaPipe carries the movement between them
+SURE, FAIR = 0.08, 0.20         # error the main tracker expects of itself, of the trunk length: counts alone up to SURE, together with MediaPipe up to FAIR
+BRIDGE_S = 0.2                  # longest time between two pictures in which the main tracker has a joint that is carried over: one missed picture, not two
+MAIN = (0, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)     # what is used of the main tracker: nose, ears, arms, hips, legs down to the ankle
+FEET = {29: 27, 30: 28, 31: 27, 32: 28}                               # heel and toe -> the ankle they hang on
 
 
 def light(img) -> tuple[float, float]:
@@ -141,15 +151,21 @@ def _somebody_else(ranked, size) -> list[tuple[int, np.ndarray]]:
     A piece that never shares a picture with the athlete can be the athlete, found again after a gap."""
     mine, place = {i for i, _ in ranked[0]}, lambda tr: np.median([_trunk(b)[0] for _, b in tr], axis=0)
     proven = [tr for tr in ranked[1:] if mine & {i for i, _ in tr}]
-    spots = [place(tr) for tr in proven]
-    same = [tr for tr in ranked[1:] if not mine & {i for i, _ in tr} and any(np.linalg.norm(place(tr) - x) < 0.8 * size for x in spots)]
+    big = lambda tr: float(np.median([_trunk(b)[1] for _, b in tr]))  # noqa: E731
+    spots = [(place(tr), big(tr)) for tr in proven]
+    same = [tr for tr in ranked[1:] if not mine & {i for i, _ in tr} and any(np.linalg.norm(place(tr) - x) < 0.8 * size and _alike(big(tr), y) for x, y in spots)]
     return [x for tr in proven + same for x in tr]
+
+
+def _alike(size, other):
+    """Can be the same person by size: somebody far behind the athlete is at the same place in the picture, but much smaller."""
+    return (size > 0.6 * other) & (size < 1.67 * other)
 
 
 def _link(tr, i, b) -> float | None:
     """How badly body b in picture i continues this person's way, in trunk lengths. None: not the same person."""
     (hip, size), (last, was) = _trunk(b), _trunk(tr[-1][1])
-    if min(size, was) <= 0 or not 0.6 < size / was < 1.67:
+    if min(size, was) <= 0 or not _alike(size, was):
         return None
     limit = LINK_NEW if i - tr[-1][0] == 1 else LINK
     if len(tr) > 1:
@@ -194,12 +210,13 @@ def follow(t, looks: list[np.ndarray], who: dict, at_s: list[float]) -> int:
     way, big = np.column_stack([np.interp(t, ts, hips[:, c]) for c in (0, 1)]), np.interp(t, ts, size)
     near = np.abs(t[:, None] - ts).min(axis=1) <= 0.6
     there, when = np.array([_trunk(b)[0] for _, b in who['others']]).reshape(-1, 2), at_s[[i for i, _ in who['others']]]
+    their = np.array([_trunk(b)[1] for _, b in who['others']])
     had = gone = 0
     for x in looks:
         hip = x[:, list(HIP), :2].mean(axis=1)
         with np.errstate(invalid='ignore'):
             own = np.linalg.norm(hip - way, axis=1) / big
-            far = np.where(np.abs(t[:, None] - when) <= 0.6, np.linalg.norm(hip[:, None] - there, axis=2), np.inf) / big[:, None]
+            far = np.where((np.abs(t[:, None] - when) <= 0.6) & _alike(_size(x)[:, None], their), np.linalg.norm(hip[:, None] - there, axis=2), np.inf) / big[:, None]
             other = far.min(axis=1, initial=np.inf)
             bad = (own >= 0.8) & (near | (other < 0.8))
         found = np.isfinite(hip[:, 0])
@@ -274,6 +291,100 @@ def combine(t, a, b, fps: float):
     return out, {'agree_pct': round(100 * float(ok[:, body].sum() / max(1, seen.sum()))), 'off_pct': round(100 * float(1 - same.mean()))}
 
 
+def pick(found: list[np.ndarray], when: float, who: dict, at_s: list[float], last=None):
+    """The athlete among the people the main tracker found in one picture: nearest to the way that was scouted; when it is not clear who the athlete is,
+    whoever continues the last one, else the largest. found, who and last: in the same pixels. -> body or None"""
+    if not found:
+        return None
+    if who and who['people'] > 1 and not who['unclear'] and len(who['bodies']) >= 2:
+        ts = np.asarray(at_s, float)[who['at']]
+        x, y, size = (float(np.interp(when, ts, v)) for v in zip(*((*_trunk(b)[0], _trunk(b)[1]) for b in who['bodies'])))
+        found = [b for b in found if _alike(_trunk(b)[1], size)]                # somebody small in the background is not taken for the athlete
+        off = lambda b: float(np.linalg.norm(_trunk(b)[0] - (x, y)))  # noqa: E731
+        near = min(found, key=off, default=None)
+        seen = float(np.abs(ts - when).min()) <= 0.6                            # scouted at about this moment: whoever is elsewhere is somebody else
+        return None if near is None or seen and off(near) > LINK * size else near
+    if len(found) > 1 and last is not None:
+        near = min(found, key=lambda b: float(np.linalg.norm(_trunk(b)[0] - _trunk(last)[0])))
+        if np.linalg.norm(_trunk(near)[0] - _trunk(last)[0]) < _trunk(last)[1]:
+            return near
+    return max(found, key=lambda b: _trunk(b)[1])
+
+
+def settle(t, a, b, at, main):
+    """Two trackers. a, b: the two looks of MediaPipe, (n, 33, 3). main: RF-DETR in the frames with the numbers at, (m, 33, 4): x, y, how likely the point can be placed, expected
+    error in pixels; empty where nobody was found. All in the same pixels.
+    -> (n, 33, 3) points, visibility 0 where a joint does not count; [MediaPipe alone, RF-DETR alone], for how far a value moves from one tracker to the other; and how it went:
+    {'agree_pct': of the joints the main tracker could place, 'alone_pct': of those that count, without MediaPipe, 'off_pct': of its pictures that were left out as a whole}"""
+    from scipy.interpolate import CubicSpline
+    t, at, n = np.asarray(t, float), np.asarray(at, int), len(t)
+    out, one, two = a.copy(), np.full((n, 33, 2), np.nan), np.full((n, 33, 2), np.nan)
+    out[..., 2] = 0
+    size = _size(main) if len(main) else np.zeros(0)
+    good = np.isfinite(size) & (size > 0)
+    if good.sum() < 3:
+        return out, [one, two], {'agree_pct': 0, 'alone_pct': 0, 'off_pct': 100}
+    trunk = float(np.median(size[good]))
+    with np.errstate(invalid='ignore'):
+        good &= (size > LENGTH[0] * trunk) & (size < LENGTH[1] * trunk)
+        good &= ~_jumps(t[at], main[:, list(HIP), :2].mean(axis=1), good, trunk)
+        same = [np.linalg.norm(x[at, :, :2] - main[..., :2], axis=-1) < AGREE * trunk for x in (a, b)]
+        placed = good[:, None] & (main[..., 2] >= 0.5)
+        ok = placed & ((main[..., 3] < SURE * trunk) | (main[..., 3] < FAIR * trunk) & (same[0] | same[1]))
+    mutual = np.linalg.norm(a[..., :2] - b[..., :2], axis=-1) < AGREE * trunk   # the two looks of MediaPipe with each other
+    steps, ankles = np.arange(n), {}
+    for j in MAIN:
+        good_at = np.flatnonzero(ok[:, j])
+        if not len(good_at):
+            continue
+        xy, frames = main[good_at, j, :2], at[good_at]
+        left = np.searchsorted(frames, steps, side='right') - 1                # the pictures with this joint just before and after each frame
+        right = np.minimum(left + (frames[np.maximum(left, 0)] != steps), len(frames))
+        use = (left >= 0) & (right < len(frames))
+        left, right = np.where(use, left, 0), np.where(use, right, 0)
+        span = t[frames[right]] - t[frames[left]]
+        use &= span <= BRIDGE_S
+        part = np.where(span > 0, (t - t[frames[left]]) / np.where(span > 0, span, 1), 0.0)[:, None]
+        for run in np.split(np.arange(len(frames)), np.flatnonzero(np.diff(t[frames]) > BRIDGE_S) + 1):
+            k = np.flatnonzero(use & (left >= run[0]) & (right <= run[-1]))
+            two[k, j] = CubicSpline(t[frames[run]], xy[run])(t[k]) if len(run) >= 4 else np.column_stack([np.interp(t[k], t[frames[run]], xy[run, c]) for c in (0, 1)])
+        moved = []
+        for x, agree in zip((a, b), same):
+            shift = np.where(agree[good_at, j, None], xy - x[frames, j, :2], np.nan)
+            y = x[:, j, :2] + shift[left] + part * (shift[right] - shift[left])           # empty unless this look has the joint in the pictures before and after
+            with np.errstate(invalid='ignore'):                                 # and between them it may not leave the way of the main tracker
+                y[~(use & (np.linalg.norm(y - two[:, j], axis=1) < AGREE * trunk))] = np.nan
+            moved.append(y)
+        mine = [np.where(np.isfinite(y), x[:, j, :2], np.nan) for x, y in zip((a, b), moved)]
+        # what MediaPipe says when it is asked alone: where its two looks agree, also when RF-DETR has the joint elsewhere, so that a real conflict shows in the values
+        one[:, j] = np.where((use & mutual[:, j])[:, None], (a[:, j, :2] + b[:, j, :2]) / 2, _middle(mine))
+        if j in FEET.values():
+            ankles[j] = mine
+        both = _middle(moved)
+        out[use, j, :2] = np.where(np.isfinite(both), both, two[:, j])[use]
+        out[use, j, 2] = np.minimum(main[good_at][left, j, 2], main[good_at][right, j, 2])[use]
+    feet, _ = combine(t, a, b, 0)
+    for j, ankle in FEET.items():
+        if ankle not in ankles:
+            continue
+        soles = [x[:, j, :2] - y for x, y in zip((a, b), ankles[ankle])]        # the foot on its ankle, only from a look that has this ankle right
+        sole = _middle(soles)
+        use = (feet[:, j, 2] >= 0.5) & np.isfinite(sole).all(axis=1) & (out[:, ankle, 2] >= 0.5)
+        first, second = np.where(np.isfinite(soles[0]), soles[0], sole), np.where(np.isfinite(soles[1]), soles[1], sole)
+        one[use, j], two[use, j] = (one[:, ankle] + first)[use], (two[:, ankle] + second)[use]
+        out[use, j, :2], out[use, j, 2] = (out[:, ankle, :2] + sole)[use], feet[use, j, 2]
+    body = list(MAIN)
+    alone = ok & ~(same[0] | same[1])
+    return out, [one, two], {'agree_pct': round(100 * float(ok[:, body].sum() / max(1, placed[:, body].sum()))), 'alone_pct': round(100 * float(alone[:, body].sum() / max(1, ok[:, body].sum()))),
+                             'off_pct': round(100 * float(1 - good.mean()))}
+
+
+def _middle(xs):
+    """The mean of what is there: (n, 2) each."""
+    has = np.array([np.isfinite(x) for x in xs])
+    return np.where(has.any(axis=0), np.where(has, xs, 0).sum(axis=0) / np.maximum(has.sum(axis=0), 1), np.nan)
+
+
 def _jumps(t, hip, use, trunk):
     """Frames in which the hips are far from where they are just before and after. Even running through the picture is not a jump."""
     out = np.zeros(len(t), bool)
@@ -294,14 +405,21 @@ def notes(video: dict | None) -> list[str]:
     if not q:
         return []
     out = []
+    rule = ('Joints count only where the main tracker was very sure, or fairly sure and the second tracker had them at the same place.' if 'alone_pct' in q else
+            'Joints count only where two separate looks agreed.')
+    if (video or {}).get('main_missing'):
+        out.append('The main tracker (RF-DETR) is not installed on this server or does not start, so the clip was read by MediaPipe alone, twice. Expect fewer values, above all in dark or unclear clips.')
+    if (video or {}).get('main_lost'):
+        out.append('The main tracker (RF-DETR) did not see the athlete in most of the clip, so the clip was read by MediaPipe alone, twice. Check in the video that the right body was followed.')
     if q['brightened']:
-        out.append(f'The clip is dark (only {q["levels"]:.0f} grey levels between dark and light, 150 or more is normal), so the picture was made brighter before reading it. '
-                   'Joints count only where two separate looks agreed.')
+        out.append(f'The clip is dark (only {q["levels"]:.0f} grey levels between dark and light, 150 or more is normal), so the picture was made brighter before reading it. ' + rule)
     elif bad := poor(video):
-        out.append(f'The picture is {" and ".join(bad)}. Joints count only where two separate looks agreed.')
+        out.append(f'The picture is {" and ".join(bad)}. ' + rule)
     if (q['people'] or 0) > 1:
         out.append(f'Up to {q["people"]} people are in the picture. ' + ('It is not clear who the athlete is: check in the video that the right person was followed.' if q['unclear'] else
                                                                         'The one who is largest, there the longest and moving the most was followed.'))
+    if q.get('alone_pct', 0) >= 20:
+        out.append(f'{q["alone_pct"]} % of the joints that count were found by the main tracker alone, because MediaPipe had them elsewhere or not at all. Values that rest on them were not confirmed by a second tracker.')
     if q['off_pct'] >= 10:
-        out.append(f'In {q["off_pct"]} % of the frames nobody was found, the two looks were not on the same body, or the body jumped. Those frames are not used.')
+        out.append(f'In {q["off_pct"]} % of the frames nobody was found, {"the tracker was on somebody else, the body was suddenly larger or smaller" if "alone_pct" in q else "the two looks were not on the same body"}, or the body jumped. Those frames are not used.')
     return out
