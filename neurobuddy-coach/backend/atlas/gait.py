@@ -364,14 +364,44 @@ def pose_to_csv(track: dict, extra_meta: dict | None = None) -> str:
 
 
 # ------------------------------------------------------------------ 2D gait analysis
-def _clean(track: dict):
-    """Visibility mask, short-gap interpolation (<= 0.15 s), resampling to a uniform clock, zero-lag low-pass."""
+def _longest(valid) -> tuple[int, int]:
+    """The longest stretch of True as (first, last + 1)."""
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], np.asarray(valid, int), [0]])))
+    return max(zip(edge[::2], edge[1::2]), key=lambda r: r[1] - r[0], default=(0, 0))
+
+
+def _mid(seg: dict, name: str):
+    """The middle of a left/right pair, or the side that was kept when _clean left the hidden one out."""
+    left, right = seg[f'left_{name}'], seg[f'right_{name}']
+    return right if np.isnan(left).all() else left if np.isnan(right).all() else (left + right) / 2
+
+
+def _too_short(track: dict, seconds: float, parts) -> str:
+    """Why the clip cannot be measured: how long the body was followed and which points were seen least."""
+    length = float(track['t'][-1] - track['t'][0]) if len(track['t']) else 0.0
+    if length < 3:
+        return f'Only {length:.1f} s of the clip can be analysed; at least 3 s are needed.'
+    pose = np.mean([np.isfinite(track['xy'][k]).all(axis=1) for k in CORE], axis=0) > 0
+    seen = {s: {p: float(np.mean(np.isfinite(track['xy'][f'{s}_{p}']).all(axis=1) & (track['vis'][f'{s}_{p}'] >= VIS_OK))) for p in parts}
+            for s in ('left', 'right')}
+    side = max(seen, key=lambda s: sum(seen[s].values()))
+    least = sorted(seen[side].items(), key=lambda x: x[1])[:3]
+    return (f'The body is tracked for only {seconds:.1f} s without interruption; at least 3 s (side view, whole body in frame, one person) '
+            f'are needed. A person was found in {100 * float(pose.mean()):.0f} % of the frames. Seen least on the clearer ({side}) side: '
+            + ', '.join(f'{p.replace("foot_index", "toe")} {100 * v:.0f} %' for p, v in least) + ' of the frames.')
+
+
+def _clean(track: dict, feet: bool = True):
+    """Visibility mask, short-gap interpolation (<= 0.15 s), resampling to a uniform clock, zero-lag low-pass.
+    Both sides are used while both are seen for 3 s or more. From the side the near leg hides the far one, so otherwise only the
+    side that is followed longest is used and every point of the other side is empty: a hidden joint is never filled in.
+    feet=False: a movement that is measured without the feet (lifting, cycling) does not need to see them on that one side."""
     from scipy.signal import butter, filtfilt
     t = track['t']
     fps = track['fps']
     n = len(t)
     tu = t[0] + np.arange(int(round((t[-1] - t[0]) * fps)) + 1) / fps if n > 1 else t
-    out, valid = {}, np.ones(len(tu), bool)
+    out = {}
     gap_max = max(1, int(round(0.15 * fps)))
     for k in LANDMARKS:
         xy = track['xy'][k].copy()
@@ -394,23 +424,19 @@ def _clean(track: dict):
                         res[start:start + run] = np.nan
                     run = 0
         out[k] = res
-        if k in CORE:
-            valid &= np.isfinite(res).all(axis=1)
     # longest valid stretch of the core landmarks
-    best, cur, bs = (0, 0), 0, 0
-    for i, v in enumerate(valid):
-        if v:
-            if cur == 0:
-                bs = i
-            cur += 1
-            if cur > best[1] - best[0]:
-                best = (bs, i + 1)
-        else:
-            cur = 0
-    a, b = best
+    stretch = lambda names: _longest(np.all([np.isfinite(out[k]).all(axis=1) for k in names], axis=0))  # noqa: E731
+    a, b = stretch(CORE)
     if (b - a) / fps < 3.0:
-        raise AdapterInputError(f'The runner is tracked for only {(b - a) / fps:.1f} s without interruption; at least 3 s '
-                                '(side view, whole body in frame, one runner) are needed.')
+        parts = ('shoulder', 'hip', 'knee', 'ankle') + (('heel', 'foot_index') if feet else ())
+        runs = {s: stretch([f'{s}_{p}' for p in parts]) for s in ('left', 'right')}
+        near = max(runs, key=lambda s: (runs[s][1] - runs[s][0], sum(float(np.mean(track['vis'][f'{s}_{p}'])) for p in parts)))
+        a, b = runs[near]
+        if (b - a) / fps < 3.0:
+            raise AdapterInputError(_too_short(track, (b - a) / fps, parts))
+        for k in CORE:
+            if not k.startswith(near):
+                out[k] = np.full_like(out[k], np.nan)
     cutoff = min(8.0, 0.4 * fps)
     bb, aa = butter(2, cutoff / (fps / 2.0))
     seg = {}
@@ -450,12 +476,11 @@ def joint_series(seg: dict, d: int) -> dict:
         a, b = hip - knee, ank - knee
         cosang = np.sum(a * b, axis=1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
         out[f'knee_{s}'] = 180.0 - np.degrees(np.arccos(np.clip(cosang, -1, 1)))
-        sh = (seg['left_shoulder'] + seg['right_shoulder']) / 2
+        sh = _mid(seg, 'shoulder')
         out[f'hip_{s}'] = _ang(knee - hip, d) - _ang(hip - sh, d)       # + flexion (knee ahead of trunk line)
         heel, toe = seg[f'{s}_heel'], seg[f'{s}_foot_index']
         out[f'foot_{s}'] = np.degrees(np.arctan2(-(toe[:, 1] - heel[:, 1]), d * (toe[:, 0] - heel[:, 0])))
-    pel = (seg['left_hip'] + seg['right_hip']) / 2
-    sh = (seg['left_shoulder'] + seg['right_shoulder']) / 2
+    pel, sh = _mid(seg, 'hip'), _mid(seg, 'shoulder')
     out['trunk'] = np.degrees(np.arctan2(d * (sh[:, 0] - pel[:, 0]), pel[:, 1] - sh[:, 1]))
     return out
 
@@ -471,7 +496,8 @@ def analyze_track(track: dict) -> dict:
     else:
         foot = np.concatenate([seg[f'{s}_foot_index'][:, 0] - seg[f'{s}_heel'][:, 0] for s in ('left', 'right')])
         d = 1 if np.nanmedian(foot) > 0 else -1
-    pel = (seg['left_hip'] + seg['right_hip']) / 2
+    pel = _mid(seg, 'hip')
+    one = next((s for s, o in (('left', 'right'), ('right', 'left')) if np.isnan(seg[f'{o}_hip']).all()), None)     # the only side that was followed
     leg = np.nanmedian([np.linalg.norm(seg[f'{s}_hip'] - seg[f'{s}_knee'], axis=1)
                         + np.linalg.norm(seg[f'{s}_knee'] - seg[f'{s}_ankle'], axis=1) for s in ('left', 'right')])
     if not np.isfinite(leg) or leg < 20:
@@ -483,6 +509,10 @@ def analyze_track(track: dict) -> dict:
     events, legs = {}, {}
     dist = max(2, int(0.4 * fps))
     for s in ('left', 'right'):
+        if one and s != one:
+            events[s], legs[s] = [], {'strides': [], 'visibility': float(np.mean([vis[f'{s}_{p}'] for p in ('hip', 'knee', 'ankle', 'heel', 'foot_index')])),
+                                      'contacts': 0, 'toe_offs': 0, 'zeni_contacts': 0}
+            continue
         heel = d * (seg[f'{s}_heel'][:, 0] - pel[:, 0]) / leg
         toe = d * (seg[f'{s}_foot_index'][:, 0] - pel[:, 0]) / leg
         cand, _ = find_peaks(heel, distance=dist, prominence=0.15)
@@ -546,6 +576,7 @@ def analyze_track(track: dict) -> dict:
     for a, b in zip(hs_idx, hs_idx[1:]):
         if b - a >= 3:
             vo.append((np.max(pel[a:b, 1]) - np.min(pel[a:b, 1])) / leg * 100.0)
+    rise = _mean(vo)                                       # one hip also moves with the pelvic tilt: good enough to notice bad tracking, not to report
     contact_ok = fps >= MIN_FPS_CONTACT
     ct = _mean([x['contact_s'] for x in allstr]) if contact_ok else None
     stride_t = _mean([x['stride_s'] for x in allstr])
@@ -563,7 +594,7 @@ def analyze_track(track: dict) -> dict:
         'gait.hip_ext_peak_deg.pose2d': _mean([x['hip_ext'] for x in allstr]),
         'gait.trunk_lean_deg.pose2d': float(np.mean(J['trunk'])),
         'gait.foot_angle_contact_deg.pose2d': foot,
-        'gait.vertical_osc_pct_leg.pose2d': _mean(vo),
+        'gait.vertical_osc_pct_leg.pose2d': None if one else rise,
         'gait.step_time_si_pct.pose2d': si(st_l, st_r) if both else None,
         'gait.knee_flex_si_pct.pose2d': si(knee_l, knee_r) if both else None,
     }
@@ -580,13 +611,16 @@ def analyze_track(track: dict) -> dict:
         far = [s for s in ('left', 'right') if s not in good or legs[s]['visibility'] < VIS_LEG]
         notes.append(f'The {", ".join(far)} leg is not tracked well enough (side view hides the far leg): '
                      'left/right symmetry is not computed; values come from the visible leg.')
+    if one:
+        notes.append(f'Only the {one} side was followed without interruption. The trunk is taken from that shoulder and hip, and the '
+                     'up-and-down movement of the pelvis is not reported, because it needs both hips.')
     if n_str < 5:
         quality = 'limited'
         reasons.append('few_strides')
         notes.append(f'Only {n_str} complete strides per leg: values are less stable. Film 10-20 s of steady running.')
     implausible = []
-    if v['gait.vertical_osc_pct_leg.pose2d'] is not None and v['gait.vertical_osc_pct_leg.pose2d'] > 25:
-        implausible.append(f'pelvis moves {v["gait.vertical_osc_pct_leg.pose2d"]:.0f} % of leg length up and down per step')
+    if rise is not None and rise > 25:
+        implausible.append(f'pelvis moves {rise:.0f} % of leg length up and down per step')
     if v['gait.step_time_si_pct.pose2d'] is not None and abs(v['gait.step_time_si_pct.pose2d']) > 25:
         implausible.append(f'left and right step times differ by {abs(v["gait.step_time_si_pct.pose2d"]):.0f} %')
     if implausible:
@@ -611,7 +645,7 @@ def analyze_track(track: dict) -> dict:
                            'stride_rows': [{k: (round(val, 4) if isinstance(val, float) else val) for k, val in x.items()
                                             if not k.startswith('curve')} for x in legs[s]['strides'][:12]]}
                        for s in ('left', 'right')},
-              'legs_used': good, 'symmetry': both, 'strike': strike_pattern(foot), 'curves': curves,
+              'legs_used': good, 'one_side': one, 'symmetry': both, 'strike': strike_pattern(foot), 'curves': curves,
               'steps': len(steps), 'pelvis_y': [round(float(y), 1) for y in pel[:, 1][:: max(1, int(fps / 30))]],
               'knee_trace': [round(float(y), 1) for y in J[f'knee_{good[0]}'][:: max(1, int(fps / 30))]],
               'trace_dt_s': max(1, int(fps / 30)) / fps,   # real time between trace points (fps need not be 30 or a multiple)

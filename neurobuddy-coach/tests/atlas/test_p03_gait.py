@@ -357,3 +357,62 @@ def test_lab_sessions_get_the_literature_table_but_not_video_reference_clips(cli
     ath, j, res = _series(cli, 'figshare-ric-running', '100290', 'treadmill_self_selected')
     html = cli.get(f'/api/v3/reports/{j["report_ids"][0]}/html').text
     assert 'Published reference' in html and 'Reference clips mean' not in html
+
+
+# ------------------------------------------------------------------ a side view hides the far leg (2026-12-27)
+CORE_PARTS = ('shoulder', 'hip', 'knee', 'ankle', 'heel', 'foot_index')
+
+
+def _track(pid='SR01', k=1):
+    return gait.parse_pose_csv(synthetic_gait.pose_csv(pid, k))
+
+
+def _hide(track, side, frames=slice(None), parts=CORE_PARTS):
+    """The hidden joints are also moved far away, so a value that still used them would be clearly wrong."""
+    out = {**track, 'xy': {k: v.copy() for k, v in track['xy'].items()}, 'vis': {k: v.copy() for k, v in track['vis'].items()}}
+    for p in parts:
+        out['xy'][f'{side}_{p}'][frames] += 400
+        out['vis'][f'{side}_{p}'][frames] = 0.2
+    return out
+
+
+@pytest.mark.parametrize('far', ['left', 'right'])
+def test_a_hidden_far_leg_does_not_stop_the_analysis_and_is_never_used(far):
+    near = 'right' if far == 'left' else 'left'
+    full, one = gait.analyze_track(_track()), gait.analyze_track(_hide(_track(), far))
+    assert full['detail']['one_side'] is None and one['detail']['one_side'] == near
+    assert one['detail']['legs_used'] == [near] and one['detail']['legs'][far]['strides'] == 0
+    v, w = full['values'], one['values']
+    assert w['gait.cadence_spm.pose2d'] == pytest.approx(v['gait.cadence_spm.pose2d'], abs=1.5)
+    knee = np.mean([x['knee_peak'] for x in full['detail']['legs'][near]['stride_rows']])
+    assert w['gait.knee_flex_peak_deg.pose2d'] == pytest.approx(knee, abs=1)
+    assert w['gait.trunk_lean_deg.pose2d'] == pytest.approx(v['gait.trunk_lean_deg.pose2d'], abs=1)
+    for m in ('vertical_osc_pct_leg', 'step_time_si_pct', 'knee_flex_si_pct'):                    # these need both sides
+        assert w[f'gait.{m}.pose2d'] is None
+    assert any(f'Only the {near} side was followed' in n for n in one['notes'])
+
+
+def test_a_far_foot_that_disappears_every_stride_does_not_cut_the_clip():
+    t = _track()
+    fps = t['fps']
+    gone = np.arange(len(t['t'])) % int(0.7 * fps) < int(0.25 * fps)
+    out = gait.analyze_track(_hide(t, 'right', gone, ('heel', 'foot_index')))
+    assert out['detail']['one_side'] == 'left' and out['detail']['analysed_s'] == pytest.approx(t['t'][-1] - t['t'][0], abs=0.1)
+
+
+def test_a_body_that_is_not_followed_is_refused_with_what_was_missing():
+    t = _hide(_hide(_track(), 'left', parts=('foot_index',)), 'right')
+    with pytest.raises(gait.AdapterInputError, match=r'only 0\.0 s .*100 % of the frames.*\(left\) side: toe 0 %'):
+        gait.analyze_track(t)
+
+
+def test_bad_tracking_is_still_noticed_with_one_side_and_a_short_clip_is_called_short():
+    t = _hide(_track(), 'right')
+    for k in t['xy']:
+        t['xy'][k][:, 1] += 150 * np.sin(2 * np.pi * 0.5 * t['t'])                     # a camera that bounces
+    out = gait.analyze_track(t)
+    assert out['quality'] == 'limited' and 'implausible' in out['detail']['quality_reasons']
+    t, n = _track(), int(2 * _track()['fps'])
+    short = {**t, 't': t['t'][:n], 'xy': {k: v[:n] for k, v in t['xy'].items()}, 'vis': {k: v[:n] for k, v in t['vis'].items()}}
+    with pytest.raises(gait.AdapterInputError, match=r'Only 2\.0 s of the clip'):
+        gait.analyze_track(short)

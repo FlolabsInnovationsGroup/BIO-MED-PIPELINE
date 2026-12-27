@@ -91,6 +91,13 @@ athlete can still move it to another shelf). `ATLAS_AUTO_FILE=0` switches it off
 - The same file never goes in twice: files are compared by content (SHA-256). A file already in the part is taken as filed, not copied.
 - No AI report is started by this.
 
+## Following the body from the side
+
+From the side the near leg hides the far one. Both sides are used while both are seen for 3 s or more. Otherwise only the side that is followed
+longest is measured, and nothing is filled in for the other: no left/right symmetry and no pelvis rise and fall. Lifting and cycling then need
+the shoulder, hip, knee and ankle of that side, not the foot; running also needs the heel and toe. A clip that still fails says how long the body
+was followed and which points were seen least. Checked with SYNTHETIC body tracks only, not with a real gym or treadmill video.
+
 ## What only the athlete can answer
 
 The top of the athlete's page lists open answers, one button each; nothing is ticked or carried over for them.

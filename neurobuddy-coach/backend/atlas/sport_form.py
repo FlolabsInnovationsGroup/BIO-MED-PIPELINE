@@ -58,16 +58,26 @@ KIND_BY_METRIC.update({'swim.speed_ms': 'measured-derived', 'swim.dist_per_cycle
 
 def angles_from_track(track: dict, sport: str) -> tuple[dict, list[str]]:
     """Cycling and lifting angles from a pose track (P03 cleaning: gaps, resampling, low-pass)."""
-    t, seg, _, vis = gait._clean(track)
+    t, seg, _, vis = gait._clean(track, feet=False)
     side = 'left' if vis['left_knee'] + vis['left_hip'] >= vis['right_knee'] + vis['right_hip'] else 'right'
+    far = 'right' if side == 'left' else 'left'
+    if np.isnan(seg[f'{side}_knee']).all():                 # only the other side was followed
+        side, far = far, side
+    one = bool(np.isnan(seg[f'{far}_knee']).all())
     face = seg['nose'][:, 0] - (seg['left_ear'][:, 0] + seg['right_ear'][:, 0]) / 2
+    if not np.isfinite(face).any():                         # nose or ears hidden: the toes point forward, and a knee only bends forward
+        face = seg[f'{side}_foot_index'][:, 0] - seg[f'{side}_heel'][:, 0]
+    if not np.isfinite(face).any():
+        face = seg[f'{side}_knee'][:, 0] - (seg[f'{side}_hip'][:, 0] + seg[f'{side}_ankle'][:, 0]) / 2
     d = 1 if np.nanmedian(face) >= 0 else -1
     js = gait.joint_series(seg, d)
     knee = js[f'knee_{side}']
     knee = knee[np.isfinite(knee)]
     if len(knee) < 30:
         raise AdapterInputError('The joints were not tracked long enough (side view, whole body in frame).')
-    notes = [f'Angles from the {side} side (the side nearer the camera).']
+    notes = [f'Angles from the {side} side only: the other side was not followed without interruption. The trunk is taken from that shoulder and '
+             'hip, so trunk and hip angles can differ by a few degrees from a clip in which both sides were followed.' if one else
+             f'Angles from the {side} side (the side nearer the camera).']
     if sport == 'cycling':
         return {'vid.cyc_knee_bdc_deg': float(np.percentile(knee, 5)), 'vid.cyc_knee_tdc_deg': float(np.percentile(knee, 95))}, notes
     hip = js[f'hip_{side}']
