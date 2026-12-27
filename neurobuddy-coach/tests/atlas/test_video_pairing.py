@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from backend.atlas.connectors import activity_label as lab
-from backend.atlas.connectors import demo, pairing, video_time
+from backend.atlas.connectors import demo, lift_text, lifts, pairing, video_time
 from backend.atlas.connectors import pairing_rules as rules
 from backend.atlas.connectors.base import ConnectorError, FileRefused, RateLimited
 from backend.atlas.connectors.dropbox import Dropbox
@@ -502,7 +502,7 @@ def test_a_corrected_match_moves_the_clip_to_the_right_part(world):
     got = world.pairs()['IMG_1.mov']
     assert got['part']['key'] == 'P03/cycling'
     world.answer(got['id'], 'confirm', next(o['id'] for o in got['options'] if o['sport'] == 'strength'))
-    assert world.pairs()['IMG_1.mov']['part']['key'] == 'P03/lifting' and world.condition() == 'lift_squat'
+    assert world.pairs()['IMG_1.mov']['part']['key'] == 'P03/lifting' and world.condition() == 'lift_back_squat'
 
 
 def test_a_rejected_workout_stays_rejected_when_a_second_source_brings_it(world):
@@ -570,3 +570,44 @@ def test_a_file_of_endless_small_boxes_is_given_up():
             return super().read(*a)
     fh = Counted(b'\0\0\0\x08free' * 50_000)
     assert video_time.facts(fh)['recorded_utc'] is None and fh.reads <= video_time.MAX_BOXES + 1
+
+
+# ---------------------------------------------------------------- lifts a Garmin saves as "Cardio" (owner's own watch, 2026-12-27)
+@pytest.mark.parametrize('title, notes, want', [
+    ('Back Squat', '', 'back_squat'), ('Bench', '', 'bench_press'), ('OHP', '', 'overhead_press'), ('Barbell Row', '', 'bent_over_row'),
+    ('Cardio', 'Squat 100 kg x 5', 'back_squat'), ('Gym', 'Squat 100 kg x 5\nBench 80 kg x 8', 'several'),
+    ('Row', '', None), ('Cardio', '', None), ('Cardio', '20 min easy, felt good', None), ('Treadmill Running', '', None), ('', None, None)])
+def test_which_untyped_workouts_are_lifts(title, notes, want):
+    assert lift_text.lift_of(title, notes) == want
+
+
+@pytest.mark.parametrize('kind', ['Workout', 'Cardio'])
+def test_a_lift_saved_as_cardio_goes_to_the_lifting_part(world, kind):
+    first = world.run('i1', hour=8, title='Back Squat', kind=kind)
+    second = world.run('i2', hour=11, title='Row', kind=kind, description='Training - Trial 1 - Lift')
+    third = world.run('i3', hour=14, title='Cardio', kind=kind)
+    for n, s in (('a.mov', first), ('b.mov', second), ('c.mov', third)):
+        world.clip(n, s + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()
+    assert {n: (v['status'], v['part']['key'], v['workout']['sport']) for n, v in got.items()} == {
+        'a.mov': ('matched', 'P03/lifting', 'strength'), 'b.mov': ('matched', 'P03/lifting', 'strength'), 'c.mov': ('matched', 'P03/gait', None)}
+    named = {t['files'][0]['filename'][-5:]: t['condition'] for t in world.trials() if t['files'][0]['filename'].endswith('.mov')}
+    assert named == {'a.mov': 'lift_back_squat', 'b.mov': 'lift', 'c.mov': None}
+
+
+def test_a_run_with_the_name_of_a_lift_stays_a_run_and_is_questioned(world):
+    start = world.run('i1', title='Training - Trial 1 - Lift', kind='Run')
+    world.clip('a.mov', start + dt.timedelta(seconds=60))
+    world.connect('intervals', 'dropbox')
+    assert (world.pairs()['a.mov']['status'], world.pairs()['a.mov']['workout']['sport']) == ('pending', 'running')
+
+
+def test_the_title_names_the_lift_and_the_description_the_sets():
+    s = {'date': '2026-12-26', 'name': 'Back Squat', 'text': '100 kg x 5\n110 kg x 3', 'loose': True}
+    got = lifts.reading(s)['lifts']
+    assert [(y['exercise'], [(z['load_kg'], z['reps']) for z in y['sets']]) for y in got] == [('back_squat', [(100, 5), (110, 3)])]
+    assert lifts.worth_keeping(s) and lifts.digest(s) != lifts.digest(s | {'name': 'Bench'})
+    assert not lifts.worth_keeping(s | {'name': 'Cardio'}) and not lifts.worth_keeping(s | {'text': ''})
+    own = s | {'text': 'Bench 80 kg x 8'}                                   # a lift named in the description wins over the title
+    assert [y['exercise'] for y in lifts.reading(own)['lifts']] == ['bench_press'] and lifts.digest(own) == lifts.digest(own | {'name': 'x'})

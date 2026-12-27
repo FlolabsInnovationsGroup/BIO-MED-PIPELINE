@@ -32,12 +32,19 @@ class LiftError(ValueError):
 
 
 def digest(s: dict) -> str:
-    return hashlib.sha256(json.dumps([s['date'], s.get('text') or '', s.get('strength')], sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([s['date'], s.get('text') or '', s.get('strength'), *([s['name']] if titled(s) else [])], sort_keys=True).encode()).hexdigest()[:16]
 
 
 def reading(s: dict, unit: str | None = None) -> dict:
     """The sets the app keeps itself win over the text; without them the description is read."""
-    return lift_text.read_sets(s.get('strength')) or lift_text.read(s.get('text') or '', unit)
+    text = s.get('text') or ''
+    return lift_text.read_sets(s.get('strength')) or lift_text.read(f'{s["name"]}\n{text}' if titled(s) else text, unit)
+
+
+def titled(s: dict) -> bool:
+    """The title names the lift ("Back Squat") and the description holds only the sets ("100 kg x 5")."""
+    text = s.get('text') or ''
+    return bool(text.strip() and lift_text.named(s.get('name')) and not lift_text.read(text)['lifts'])
 
 
 def worth_keeping(s: dict) -> bool:

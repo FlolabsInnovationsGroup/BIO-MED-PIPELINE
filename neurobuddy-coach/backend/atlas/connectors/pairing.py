@@ -25,7 +25,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import activity_label, athlete_folder, canonical, video_time
+from . import activity_label, athlete_folder, canonical, lift_text, video_time
 from . import movement_calc as calc
 from . import pairing_rules as rules
 from .base import ConnectorError, RateLimited
@@ -42,7 +42,7 @@ VIDEO_PARTS = ('P03', 'P04')       # a video already on another shelf (P11 event
 ON_FOOT_ONE_LEG, ON_FOOT_STEPS = (50, 115), (120, 240)      # per minute: strides of one leg, or steps
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS connector_workouts (
-  session_id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, title TEXT, label TEXT,
+  session_id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), connector_id TEXT NOT NULL, title TEXT, label TEXT, lift TEXT,
   elapsed_s REAL, samples TEXT NOT NULL, tries INTEGER NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connector_pairs (
   id TEXT PRIMARY KEY, athlete_id TEXT NOT NULL REFERENCES athletes(id), inbox_id TEXT NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL,
@@ -97,9 +97,10 @@ class Pairing:
                 if s is None:
                     continue                             # the athlete does not allow this kind of data, or it was not readable
                 label = activity_label.read(r['title'], r['notes'])
-                db.execute('INSERT INTO connector_workouts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, label=excluded.label, '
+                db.execute('INSERT INTO connector_workouts VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, label=excluded.label, lift=excluded.lift, '
                            'elapsed_s=excluded.elapsed_s, updated_at=excluded.updated_at',
-                           (s['id'], aid, provider.id, (r['title'] or '')[:120] or None, json.dumps(label) if label else None, r['elapsed_s'], 'waiting', 0, self.now()))
+                           (s['id'], aid, provider.id, (r['title'] or '')[:120] or None, json.dumps(label) if label else None,
+                            lift_text.lift_of(r['title'], r['notes'], (label or {}).get('exercise')), r['elapsed_s'], 'waiting', 0, self.now()))
                 n += 1
         return n
 
@@ -155,13 +156,15 @@ class Pairing:
         """One row per workout. The same workout from two sources is one: the row with a label, then with samples, comes first."""
         rows = [dict(r) for r in db.execute(
             "SELECT s.id, s.group_id, s.connector_id, s.label AS source_sport, s.local_date, s.start_utc, s.start_local, s.utc_offset_min, s.duration_s, s.detail, s.synthetic, "
-            "w.title, w.label, w.elapsed_s, (SELECT COALESCE(SUM(m.end_ms - m.start_ms), 0) FROM connector_marks m WHERE m.session_id=s.id AND m.kind='pause' AND m.superseded_at IS NULL) AS paused_ms, "
+            "w.title, w.label, w.lift, w.elapsed_s, (SELECT COALESCE(SUM(m.end_ms - m.start_ms), 0) FROM connector_marks m WHERE m.session_id=s.id AND m.kind='pause' AND m.superseded_at IS NULL) AS paused_ms, "
             "EXISTS (SELECT 1 FROM connector_signals g WHERE g.session_id=s.id AND g.metric='heart_rate' AND g.superseded_at IS NULL) AS heart "
             "FROM connector_sessions s LEFT JOIN connector_workouts w ON w.session_id=s.id WHERE s.athlete_id=? AND s.kind='activity' ORDER BY s.start_utc, s.received_at", (aid,))]
         groups: dict = {}
         for r in rows:
             r['label'] = json.loads(r['label']) if r['label'] else None
             r['sport'] = sport_of(r['source_sport'])
+            if r['sport'] is None and (r['lift'] or (r['label'] or {}).get('category') == 'lift'):
+                r['sport'] = 'strength'              # Garmin watches without a strength app save lifts as "Cardio"; the label or the name of the lift says so
             r['length_s'] = max(r['elapsed_s'] or 0, (r['duration_s'] or 0) + r['paused_ms'] / 1000) or None
             groups.setdefault(r['group_id'], []).append(r)
         out = []
@@ -331,7 +334,7 @@ class Pairing:
 
     def conditions(self, aid) -> dict[str, str]:
         """{file: the condition its workout's label names}, such as "sprint" or "lift_squat". Clips are compared only within one
-        condition, so a sprint is not stored under the default of its part (an easy treadmill run). Without a complete label: absent."""
+        condition, so a sprint is not stored under the default of its part (an easy treadmill run). Without a complete label or a known lift: absent."""
         if 'performance' not in self.gw.shared(aid):
             return {}
         with self.database() as db:
@@ -339,8 +342,11 @@ class Pairing:
             pairs = db.execute("SELECT inbox_id, session_id FROM connector_pairs WHERE athlete_id=? AND status IN ('matched', 'confirmed')", (aid,)).fetchall()
         out = {}
         for p in pairs:
-            lab = next((w['label'] for w in workouts if p['session_id'] in w['members']), None)
-            if lab and lab['status'] == 'complete':
+            w = next((w for w in workouts if p['session_id'] in w['members']), None)
+            lab = w and w['label']
+            if w and w['sport'] == 'strength' and w['lift'] and w['lift'] != 'several':
+                out[p['inbox_id']] = f'lift_{w["lift"]}'[:40]                       # "Squat" and "Back Squat" are one lift
+            elif lab and lab['status'] == 'complete':
                 out[p['inbox_id']] = re.sub(r'[^a-z0-9]+', '_', f"{lab['category']} {lab.get('exercise') or ''}".lower()).strip('_')[:40]
         return out
 

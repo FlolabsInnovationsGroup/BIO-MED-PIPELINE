@@ -49,3 +49,9 @@ Strava workouts are left out (its terms). Which exercise a video shows is not re
 Consent: the workouts (titles, times, step rhythm) are shown to the coach only while the athlete shares their training data, and the heart rate
 only while they share their body and health data. Pairing itself runs either way. A heart rate that was not ready, or not allowed yet, is asked for
 again (at most 5 times). A correction by the coach also moves a clip that is not imported yet to the part of the right sport.
+
+Lifts saved as "Cardio": watches without a strength app (the owner's Garmin, 2026-12-27) save lifts that way, and Intervals.icu can list them as
+"Workout". A workout whose type names no sport counts as weight training when its label says Lift, or when its title or the sets in its notes name a
+known lift ("Back Squat", "OHP", "Bench"). A plain "Cardio" session does not, and neither does a bare "Row", which can be the rowing machine: write
+"Barbell Row" or add the label. A type that does name a sport, such as Run, is never overruled; the coach is asked. For P04 the title may name the
+lift while the description holds only the sets ("100 kg x 5"); a person still checks them before they are filed.

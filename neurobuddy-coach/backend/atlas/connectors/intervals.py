@@ -39,7 +39,7 @@ from .timeutil import clock, from_iso_local, hhmm
 
 SCOPE = 'ACTIVITY:READ,WELLNESS:READ'
 LIFT_TYPE = 'WEIGHTTRAINING'
-LIFT_MAYBE = ('WORKOUT', 'CROSSFIT', 'HIGHINTENSITYINTERVALTRAINING', 'OTHER')     # only when a lift can be read in it
+LIFT_MAYBE = ('WORKOUT', 'CARDIO', 'CROSSFIT', 'HIGHINTENSITYINTERVALTRAINING', 'OTHER')     # only when a lift can be read in it
 # stream name -> (domain, standard metric, unit it is written in)
 STREAMS = {'heartrate': ('biomedical', 'heart_rate', 'bpm'), 'velocity_smooth': ('performance', 'speed', 'm/s'),
            'cadence': ('performance', 'cadence', 'rpm')}
