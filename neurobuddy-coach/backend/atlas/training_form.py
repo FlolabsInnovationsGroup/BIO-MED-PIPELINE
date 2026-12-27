@@ -37,7 +37,7 @@ class TrainingFormAdapter(Adapter):
         self.settings = [{'id': 'protocol', 'label': 'Exercise or set-up (compatibility key)', 'type': 'text',
                           'default': default_protocol, 'help': protocol_help}] + \
             [f for f in gait.ADAPTER.settings if f['id'] in ('pose_model', 'start_s', 'max_seconds')]
-        self.default_params = {'protocol': default_protocol, 'pose_model': 'full', 'max_seconds': 20, 'start_s': 0}
+        self.default_params = {'protocol': default_protocol, 'pose_model': gait.BEST, 'max_seconds': 20, 'start_s': 0}
         self.limitations = ['Video values are 2D angles from one side camera (no calibration): camera height and angle '
                             f'change them by several degrees. {FILM}'] + limits + [
             'The same engine measures competition videos in P11, so training and competition values can be read side by side.',

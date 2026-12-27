@@ -40,7 +40,7 @@ from .adapter_base import KIND_BY_METRIC
 from .baseline import MetricConfig
 from .render import esc
 
-VERSION = 'atlas-body-motion/3'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
+VERSION = 'atlas-body-motion/4'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
 MIN_SEEN_S, MIN_CYCLES, MIN_REPS = 3.0, 5, 3
 STRIDE_S = (0.45, 1.0)          # 120 to 267 steps per minute
 PEDAL_S = (0.4, 1.5)            # 40 to 150 turns per minute
@@ -371,6 +371,12 @@ def askew(track: dict) -> bool:
     return bool(ok.sum() >= max(track['fps'], body.sum() / 2) and np.median(wide[ok]) > ASKEW * np.percentile(long[ok], 75))      # a bend towards the camera makes the trunk look short for a while
 
 
+def reading() -> str:
+    """How a clip is read on this server now. A clip that went in by itself is measured again when this changes."""
+    from . import gait
+    return VERSION + (f'+{gait.main_tracker()}' if gait.main_tracker() else '')
+
+
 def possible(track: dict, sport: str, name: str | None) -> dict:
     return _possible(track, exercise_form.find(sport, name))[0]
 
@@ -640,7 +646,7 @@ def _form_html(body: dict, form: str) -> str:
         for k in got:
             label, unit = names[k]
             x = sure.get(k)
-            how = '-' if x is None else 'only the two looks together gave it' if x['apart'] is None else f'{"looks agree" if x["level"] == "agree" else "looks roughly agree"} ({_one(x["apart"])} apart)'
+            how = '-' if x is None else 'one of the two looks alone was not enough for it' if x['apart'] is None else f'{"looks agree" if x["level"] == "agree" else "looks roughly agree"} ({_one(x["apart"])} apart)'
             rows.append([cell, esc(label), f'{_one(body["values"][metric_id(sport, k)])} {esc(unit)}', how])
             cell = ''
         gone = [k for k in keys if k not in got]
@@ -662,7 +668,7 @@ def _form_html(body: dict, form: str) -> str:
                          'followed, but no steady movement was found, or the direction the athlete faces was not clear'])
     return (f'<h3>Form of the exercise: {esc(f["title"])}</h3><p>Phases: {esc(", ".join(f["phases"]))}.</p>'
             + render.table(['Body part', 'What is read', 'Result', 'How sure'], rows)
-            + '<p class="note">How sure: every frame is read twice, as filmed and mirrored, and a value on which the two looks disagree is not given. Two looks that agree can still share an '
+            + '<p class="note">How sure: every clip is read twice (by two different trackers, or by one of them as filmed and mirrored; see the method), and a value on which the two looks disagree is not given. Two looks that agree can still share an '
               'error. In drawn clips with known angles, deep bends of knee, ankle and elbow were read 5 to 15 degrees too small, and a joint that was held still seemed to move up to 15 degrees.</p>'
             + '<p><strong>Not read from this clip:</strong> ' + esc('; '.join(f'{what} ({need})' for what, need in f['not_seen'])) + '.</p>'
             + f'<p><strong>What the clip has to show:</strong> {esc(f["film"])}</p>')

@@ -157,10 +157,40 @@ What happens to a clip before anything is measured:
 First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
 search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
 
-The start of the exercise is read again once with this (`atlas-start/4`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+The start of the exercise is read again once with this (`atlas-start/5`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
+
+## Two trackers (`pose_rfdetr.py`, `pose_looks.settle`, owner 2026-12-27: "implement the setup", one phone only)
+
+The setting "Two trackers" is the default for every exercise video in P03, P04 and P11. MediaPipe full and lite can still be chosen.
+
+- **RF-DETR Keypoint** (Roboflow, code and weights Apache-2.0) finds the people and reads 15 pictures a second. It gives 17 points and says how far off it expects to be.
+- **MediaPipe heavy** reads every frame twice, as filmed and mirrored. It carries the movement between those pictures and is the only one with heels and toes.
+- A joint counts when RF-DETR expects to be within 8 % of the trunk length, or within 20 % and MediaPipe has it at the same place. So a joint can count without MediaPipe; the
+  report says how many did. A strict "both must agree" was tried: it threw away more, most of all in dark and blurred pictures, and was no more often right.
+- Heels and toes count when both looks of MediaPipe agree on them and RF-DETR confirms the ankle.
+- Between two pictures of RF-DETR a look of MediaPipe is used only while it stays within 20 % of the trunk of the way RF-DETR takes; one missed picture is bridged, two are not.
+- "How sure" of a value now compares the two trackers instead of the two looks. Where MediaPipe is sure of a joint and has it elsewhere, that can make a value "not given".
+- When the model file arrives on a server later, clips are read again with it. The first use after that takes long.
+- When RF-DETR sees a person in less than half of the searched pictures, or its file is missing, MediaPipe reads alone as before, and the report says so.
+  Drawn stick figures are such a case: RF-DETR does not take them for people.
+
+Checked on 334 photos of one person each with hand-marked joints (COCO val2017), as they are, darkened and blurred. Wrong = further off than 20 % of the trunk. The limits were
+chosen on 112 of them; these are the other 222:
+
+| | joints that count | of these wrong |
+|---|---|---|
+| clear, before / now | 77 % / 89 % | 9.6 % / 3.3 % |
+| dark, before / now | 67 % / 80 % | 11.8 % / 4.2 % |
+| blurred, before / now | 60 % / 80 % | 14.0 % / 4.7 % |
+
+"Before" is MediaPipe full, twice. RF-DETR learned from other photos of the same collection, so real gym videos will do worse. Nothing was compared with motion capture.
+
+The model file (48 MB) is not in the repository and the server never fetches it: `tools/build_rfdetr_onnx.py` makes it, and it goes into the model folder (`models/` when the code
+is packed for the preview). Only the file with the known SHA-256 is opened. ONNX Runtime stays below 1.29: later Linux builds send usage data to Microsoft by default.
+Time on four processor cores: about 7 to 10 s per second of video, about 0.9 GB of memory. The start of the exercise (`start_align.py`) and movement sessions still use MediaPipe full.
 
 ## What only the athlete can answer
 

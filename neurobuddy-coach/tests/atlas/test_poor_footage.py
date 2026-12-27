@@ -392,7 +392,7 @@ def test_only_the_exercise_itself_gets_its_table(sport, name, form):
 def test_a_drawn_squat_in_the_dark_is_read_and_a_too_dark_one_is_refused(tmp_path, monkeypatch):
     pytest.importorskip('cv2')
     monkeypatch.setattr(gait, 'MODEL_DIR', MODELS)
-    params = gait.ADAPTER.default_params | {'max_seconds': 12}
+    params = gait.ADAPTER.default_params | {'max_seconds': 12, 'pose_model': 'full'}
     sv.write(tmp_path / 'SYNTHETIC dark.mp4', 'back_squat', how='dark', reps=3)
     track = gait.ADAPTER._video_track(tmp_path / 'SYNTHETIC dark.mp4', params)
     again = gait.ADAPTER._video_track(tmp_path / 'SYNTHETIC dark.mp4', params)                          # from the kept points
