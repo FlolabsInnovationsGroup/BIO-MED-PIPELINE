@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import body_motion, gait
+from . import body_motion, gait, pose_looks
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 
@@ -202,18 +202,22 @@ def movement(track: dict, sport: str, lift: str | None = None) -> tuple[dict, li
         return vals | body['values'], notes, {'swim': {k: (round(x, 3) if isinstance(x, float) else x) for k, x in info.items()}, 'body': body}
     try:
         if sport == 'running':
-            res = gait.analyze_track(track)
+            res = gait.read_run(track, lift)
             vals, notes = {}, list(res['notes'])
             for k, val in res['values'].items():
                 short = k.split('.')[1] if k.count('.') >= 2 else k
                 if short in RUN_KEYS and val is not None:
                     vals[f'vid.run_{short}'] = val
         else:
-            vals, notes = angles_from_track(track, sport)
-            if sport == 'cycling':
+            usable = body_motion.possible(track, sport, lift)
+            vals, notes = angles_from_track(usable, sport)
+            if gone := body_motion.disagree(vals, usable, lambda one: angles_from_track(one, sport)[0], dict.fromkeys(vals, 'deg')):
+                notes.append(body_motion.not_given([m.label for m in VIDEO_METRICS[sport] if m.metric_id in gone]))
+                vals = {k: None if k in gone else val for k, val in vals.items()}
+            if sport == 'cycling' and vals['vid.cyc_knee_bdc_deg'] is not None:
                 notes.append(cycling_note(vals['vid.cyc_knee_bdc_deg']))
     except AdapterInputError as exc:
         if not body['any']:
             raise
         vals, notes = {}, [body_motion.partly(exc)]
-    return vals | body['values'], notes + body['notes'], {'body': body}
+    return vals | body['values'], notes + body['notes'] + pose_looks.notes(track.get('video')), {'body': body}

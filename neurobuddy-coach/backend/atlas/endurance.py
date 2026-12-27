@@ -273,7 +273,7 @@ class EnduranceAdapter(Adapter):
             q = r['quality']
             vnotes = []
             if vid:
-                video = video_analysis(folder, vid, params)
+                video = video_analysis(folder, vid, {'exercise': 'endurance', **params})
                 q = worst_quality([q, self._video_values(video, e, r, vnotes)])
             sessions.append({'session_id': f'{entry}#{e["date"] or k}', 'date': e['date'], 'quality': q, 'values': r['values'],
                              'detail': {'entry': e, 'speed_m_s': r['speed_m_s']}})

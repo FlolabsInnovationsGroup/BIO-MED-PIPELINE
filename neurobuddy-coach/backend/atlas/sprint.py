@@ -291,7 +291,7 @@ class SprintAdapter(Adapter):
             r = analyse_entry(e)
             q = r['quality']
             if vid:
-                video = video_analysis(folder, vid, params)
+                video = video_analysis(folder, vid, {'exercise': 'sprint', **params})
                 q = worst_quality([q, self._video_values(video, e, r)])
             sessions.append({'session_id': f'{entry}#{e["date"] or k}', 'date': e['date'], 'quality': q, 'values': r['values'],
                              'metric_quality': {m: worst_quality([q, mqual]) for m, mqual in r['metric_quality'].items()},

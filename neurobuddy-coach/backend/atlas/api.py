@@ -1133,6 +1133,8 @@ def install(app, base):
             params = {**params, 'start_s': start}
             if prov.get('exercise_read_s') and params.get('max_seconds'):       # and stops with it: what comes after is not measured
                 params['max_seconds'] = min(params['max_seconds'], prov['exercise_read_s'])
+        if ad.module_id == 'gait':                                              # sprint or endurance: the condition of the clip, not of the panel (exercise_form.py)
+            params = {**params, 'exercise': shelf['protocol']}
         res = ad.analyze(shelf_dir(shelf_id), [f['name'] for f in files], params)
         for sess in res['sessions']:
             sess['date'] = sess.get('date') or shelf.get('measurement_date')

@@ -115,7 +115,7 @@ longest is measured, and nothing is filled in for the other: no left/right symme
 the shoulder, hip, knee and ankle of that side, not the foot; running also needs the heel and toe. A clip that still fails says how long the body
 was followed and which points were seen least. Checked with SYNTHETIC body tracks only, not with a real gym or treadmill video.
 
-## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/1`, owner 2026-12-27)
+## Arms, trunk and legs (`body_motion.py`, `atlas-body-motion/2`, owner 2026-12-27)
 
 Every body part is read by itself, from the frames in which its own points were seen. So a clip without feet, which failed as a whole before, still
 gives arms, trunk and thighs, and the report says in how much of the clip each part was seen and what is not measured. Used by P03 (training) and P11
@@ -123,7 +123,7 @@ gives arms, trunk and thighs, and the report says in how much of the clip each p
 
 | Exercise | Arms | Trunk and whole body | Lower body |
 |---|---|---|---|
-| Running | elbow bend and its range, upper arm swing, how far behind the trunk, swings per minute, evenness, left against right | trunk rocking, shoulder up and down | thigh swing, knee range and deepest bend in the air, ankle range |
+| Running | elbow bend and its range, upper arm swing, how far behind the trunk, swings per minute, evenness, left against right | forward lean, shoulder and hip up and down | thigh swing, knee range and deepest bend in the air, ankle range |
 | Lifting, per repetition | deepest elbow bend, elbow and upper arm range, hand up and down, hand forward and back, left against right | repetitions, time down, at the turning point and up, evenness, trunk range | hip, knee and ankle range |
 | Cycling | elbow bend, upper arm away from the trunk | trunk lean and rocking, shoulder and hip up and down | turns per minute, thigh, knee and ankle range |
 | Swimming | how even the arm cycles are (above the water) | not measured | not measured |
@@ -131,6 +131,28 @@ gives arms, trunk and thighs, and the report says in how much of the clip each p
 Running and cycling need 5 whole strides or turns of a part, lifting 3 repetitions of alike size. The values are compared with the athlete's own earlier
 clips and never flagged. They are angles as one camera sees them: a clip that was not filmed from the side says so. Checked with SYNTHETIC stick figures of
 known angles, not with a real video or a motion-capture system.
+
+## The form of the six exercises, also in poor footage (`exercise_form.py`, `pose_looks.py`, owner 2026-12-27)
+
+Sprint, endurance run, back squat, bench press, overhead press and barbell row each have a table: phases, body parts, the values that describe them, what one
+camera cannot show, and what the clip has to show. The report prints it for every clip, also the parts that could not be read, with the reason. Other lifts are
+measured without this table. The sources (named in `exercise_form.py`) were read as abstracts only: they say which body parts matter, not which angle is right.
+
+What happens to a clip before anything is measured:
+
+1. About 4 pictures a second are searched for up to 4 people. The athlete is the one who is large, there for long and moves. Only the athlete's part of the picture is read;
+   it goes along when the athlete moves past others. Frames in which the tracker was on somebody else are left out. If two people could be the athlete, the report says so.
+2. A dark picture is made brighter. That adds no information, so:
+3. Every frame is read twice, as filmed and mirrored. A joint counts only where both looks agree (20 % of the trunk length) and one of them is sure.
+4. Every value is also worked out from each look alone. Close = "looks agree", apart = "roughly", far apart = not given, also not in the curves and tables.
+5. Under 12 grey levels between dark and light the clip is refused. In dark, grainy, blurred or washed-out clips of running only the rhythm and the trunk are given,
+   because fast limbs come out a quarter to a half too small there. This holds for P03, P04 and P11.
+6. Frames in which the trunk is further over than the exercise allows are left out, repetitions under 0.8 s and movements that differ more than 30 % are not counted.
+
+The start of the exercise is read again once with this (`atlas-start/3`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
+
+Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
 
 ## What only the athlete can answer
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 
-VERSION = 'atlas-start/2'
+VERSION = 'atlas-start/3'       # 3: a dark picture is made brighter, and the athlete is found among other people (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
@@ -49,7 +49,7 @@ def _none(why: str) -> dict:
 def read(path, kind: str) -> dict:
     """The start of the exercise in a video file."""
     from .. import gait
-    track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS)
+    track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
     length = track['video'].get('duration_s') or float(track['t'][-1])
     return in_video(track, kind, length) | {'read_s': round(float(track['t'][-1]), 1), 'version': VERSION}
 

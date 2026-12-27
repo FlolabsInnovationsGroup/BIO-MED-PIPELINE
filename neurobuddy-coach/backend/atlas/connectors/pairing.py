@@ -334,7 +334,8 @@ class Pairing:
 
     # ---------------------------------------------------------------- the start of the exercise
     def _look_for_start(self, aid, p, w, again=False):
-        """Read the paired video once, in the background. A read that was cut off by a restart is tried once more."""
+        """Read the paired video once, in the background, and again when the reading itself has improved (start_align.VERSION); until then the old answer stays.
+        A read that was cut off by a restart is tried once more."""
         kind = start_align.KINDS.get(w['sport'] or '') if w else None
         if kind is None:
             return
@@ -343,13 +344,18 @@ class Pairing:
             if p['id'] in self.jobs:
                 return
             new = row is None or row['kind'] != kind
-            if not new and not again and (row['state'] != 'waiting' or row['tries'] >= 2):
-                if row['state'] == 'waiting':
+            older = not new and row['state'] == 'done' and not again and (json.loads(row['video'] or '{}').get('version') or start_align.VERSION) != start_align.VERSION
+            if not new and not again and not older and (row['state'] != 'waiting' or row['tries'] >= 2):
+                if row['state'] == 'waiting' and row['video']:
+                    db.execute("UPDATE connector_starts SET state='done', video=?, updated_at=? WHERE pair_id=?",
+                               (self._kept(row['video'], 'Reading the video again was interrupted twice.'), self.now(), p['id']))
+                elif row['state'] == 'waiting':
                     db.execute("UPDATE connector_starts SET state='failed', video=?, updated_at=? WHERE pair_id=?",
                                (json.dumps({'state': 'none', 'why': 'Reading the video was interrupted twice.'}), self.now(), p['id']))
                 return
+            keep = older or not new and not again and row['state'] == 'waiting'                  # the answer of the older reading, if there is one
             db.execute("INSERT INTO connector_starts VALUES(?,?,?,'waiting',1,NULL,NULL,?) ON CONFLICT(pair_id) DO UPDATE SET kind=excluded.kind, state='waiting', "
-                       'tries=?, video=NULL, updated_at=excluded.updated_at', (p['id'], aid, kind, self.now(), 1 if new or again else row['tries'] + 1))
+                       'tries=?, video=CASE WHEN ? THEN video END, updated_at=excluded.updated_at', (p['id'], aid, kind, self.now(), 1 if new or again or older else row['tries'] + 1, keep))
             i = db.execute('SELECT id, stored_name FROM athlete_inbox WHERE id=?', (p['inbox_id'],)).fetchone()
             self.jobs.add(p['id'])
         path = Path(self.inbox_dir()) / p['inbox_id'] / ((i and i['stored_name']) or 'missing')
@@ -363,10 +369,18 @@ class Pairing:
         try:
             state, got = self._read_start(path, kind)
             with self.lock, self.database() as db:
+                old = db.execute('SELECT video FROM connector_starts WHERE pair_id=? AND kind=?', (pair_id, kind)).fetchone()
+                if old and old['video'] and (state == 'failed' or not path.is_file()):            # a reading that did not work does not take a good answer away
+                    state, got = 'done', json.loads(self._kept(old['video'], got['why']))
                 db.execute('UPDATE connector_starts SET state=?, video=?, updated_at=? WHERE pair_id=? AND kind=?', (state, json.dumps(got), self.now(), pair_id, kind))
         finally:
             self.jobs.discard(pair_id)                      # only now, or a look in between would read the video again
         self.when_read(pair_id)
+
+    @staticmethod
+    def _kept(video: str, why: str) -> str:
+        """The older answer, marked with this version so that it is not read again and again."""
+        return json.dumps({**json.loads(video), 'version': start_align.VERSION, 'kept': why})
 
     def _read_start(self, path, kind) -> tuple[str, dict]:
         try:

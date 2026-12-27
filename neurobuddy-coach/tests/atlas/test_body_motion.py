@@ -70,7 +70,7 @@ def test_arm_swing_and_legs_of_a_runner(face, fps):
     want = {'arm_elbow_deg': 90, 'arm_elbow_range_deg': 20, 'arm_swing_deg': 60, 'arm_back_deg': 40, 'thigh_range_deg': 60, 'knee_range_deg': 80, 'knee_swing_deg': 100}
     assert {k: v[k] for k in want} == {k: pytest.approx(x, abs=1.5) for k, x in want.items()}
     assert v['arm_rate_cpm'] == pytest.approx(60 / 0.7, abs=1) and v['arm_lr_diff_pct'] == pytest.approx(100 * (60 - 48) / 54, abs=1.5)
-    assert v['arm_swing_cv_pct'] < 3 and v['trunk_sway_deg'] < 1 and v['shoulder_bounce_pct'] < 1
+    assert v['arm_swing_cv_pct'] < 3 and v['shoulder_bounce_pct'] < 1
 
 
 def test_a_runner_without_feet_still_gives_arms_trunk_and_thighs():

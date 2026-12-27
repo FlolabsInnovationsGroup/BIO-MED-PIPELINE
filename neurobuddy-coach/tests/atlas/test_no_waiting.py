@@ -1,9 +1,11 @@
 """Uploads go in at once, with the likeliest answer where one is needed, and a test server that asks the athlete nothing (owner 2026-12-27:
 "get rid of the form on the athlete side for now", "it all gets inputted immediately upon upload"). All data SYNTHETIC."""
 import datetime as dt
+import json
 
 import pytest
 
+from backend.atlas.adapter_base import AdapterInputError
 from backend.atlas.connectors import autofile, start_align
 from backend.atlas.connectors import pairing_rules as rules
 
@@ -372,3 +374,51 @@ def test_a_clip_read_in_an_older_way_is_measured_again_once(world, film, monkeyp
         idle(world)
         ids.append([s['id'] for s in shelves(world)])
     assert len(ids[0]) == 1 and ids[1] != ids[0] and ids[1] == ids[2] == ids[3] and len(ids[1]) == 1
+
+
+def test_a_better_reading_of_the_start_reads_older_clips_once_more(world, film, monkeypatch):
+    read = []
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: read.append(1) or {'state': 'none', 'why': 'x', 'version': start_align.VERSION})
+    world.run('i1')
+    world.connect('intervals')
+    film_clip(world, film, f'SYNTHETIC run {world.day.isoformat()}.mp4')
+    world.connect('dropbox')
+    idle(world)
+    videos(world)
+    assert len(read) == 1
+    monkeypatch.setattr(start_align, 'VERSION', 'atlas-start/next')
+    for _ in range(3):
+        videos(world)
+        world.check('intervals')
+        idle(world)
+    assert len(read) == 2
+
+
+@pytest.mark.parametrize('cut_off', [False, True])
+def test_reading_again_never_takes_a_good_start_away(world, film, monkeypatch, cut_off):
+    good = {'state': 'found', 'start_s': 4.0, 'end_s': 12.0, 'count': 20, 'why': None, 'read_s': 15.0, 'version': start_align.VERSION}
+    monkeypatch.setattr(start_align, 'read', lambda path, kind: dict(good))
+    world.run('i1')
+    world.connect('intervals')
+    film_clip(world, film, f'SYNTHETIC run {world.day.isoformat()}.mp4')
+    world.connect('dropbox')
+    idle(world)
+    videos(world)
+    idle(world)
+    monkeypatch.setattr(start_align, 'VERSION', 'atlas-start/next')
+    tries = []
+
+    def broken(path, kind):
+        tries.append(1)
+        raise AdapterInputError('SYNTHETIC failure')
+    monkeypatch.setattr(start_align, 'read', broken)
+    if cut_off:                                                                  # the server stopped while it was reading again
+        with db() as d:
+            d.execute("UPDATE connector_starts SET state='waiting', tries=1")
+    for _ in range(3):
+        videos(world)
+        idle(world)
+    with db() as d:
+        row = d.execute('SELECT state, video FROM connector_starts').fetchone()
+    kept = json.loads(row['video'])
+    assert len(tries) == 1 and row['state'] == 'done' and (kept['start_s'], kept['state'], kept['version']) == (4.0, 'found', 'atlas-start/next')

@@ -38,6 +38,7 @@ Three input forms, each with its own metric IDs (never pooled in one baseline):
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
@@ -49,13 +50,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import body_motion, render
+from . import body_motion, pose_looks, render
 from .adapter_base import Adapter, AdapterInputError, KIND_BY_METRIC, check_meta_date
 from .baseline import MetricConfig
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-gait/1.0.0'             # body tracking and gait values: part of the key of every kept pose track
-REPORT_VERSION = 'atlas-gait/1.1.0'             # with arms, trunk and legs (body_motion.py)
+ENGINE_VERSION = 'atlas-gait/1.1.0'             # body tracking and gait values: part of the key of every kept pose track
+REPORT_VERSION = 'atlas-gait/1.2.0'             # with two looks at every frame (pose_looks.py) and the form of the exercise (exercise_form.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
              'right_elbow': 14, 'left_wrist': 15, 'right_wrist': 16, 'left_hip': 23,
@@ -110,6 +111,7 @@ LAB_METRICS = [
 ]
 METRICS = POSE_METRICS + LAB_METRICS
 KIND_BY_METRIC.update({m.metric_id: 'measured-derived' for m in METRICS})
+IN_POOR_FOOTAGE = ('cadence_spm', 'stride_time_s', 'trunk_lean_deg')      # the only ones that hold up in a dark, grainy or blurred clip (pose_looks.py)
 BODY_METRICS = body_motion.metrics('running')       # arms, trunk and legs, each from the frames in which it was seen (body_motion.py)
 
 
@@ -268,10 +270,55 @@ def probe_video(path: Path) -> dict:
     return {'fps': fps, 'frames': frames, 'width': w, 'height': h, 'duration_s': dur}
 
 
+def _open_at(path: Path, info: dict, start_s: float):
+    import cv2
+    cap = cv2.VideoCapture(str(path))
+    if start_s > 0:
+        if info.get('duration_s') and start_s >= info['duration_s'] - 3:
+            cap.release()
+            raise AdapterInputError(f'The clip is {info["duration_s"]:.1f} s long; start the analysis earlier than {start_s:g} s.')
+        cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
+    return cap
+
+
+def _frames(cap, info: dict, start_s: float, max_seconds: float, sample_fps: float | None):
+    """(milliseconds, picture) from start_s on; time from the decoder's frame timestamps."""
+    import cv2
+    i, last_ms, due = 0, -1, 0.0
+    while True:
+        ok = cap.grab()
+        if not ok:
+            return
+        t_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+        t_ms = int(round(t_ms)) if t_ms and t_ms > last_ms else int(round(start_s * 1000.0 + i * 1000.0 / info['fps']))
+        if t_ms <= last_ms:
+            t_ms = last_ms + 1
+        last_ms = t_ms
+        if t_ms / 1000.0 < start_s:
+            continue
+        if t_ms / 1000.0 > start_s + max_seconds:
+            return
+        i += 1
+        if sample_fps:
+            if t_ms / 1000.0 < due - 0.5 / info['fps']:
+                continue
+            due = max(due + 1 / sample_fps, t_ms / 1000.0)
+        ok, frame = cap.retrieve()
+        if ok:
+            yield t_ms, frame
+
+
+def _bodies(res, w: float, h: float) -> list:
+    """The bodies the model found, each (33, 3): x, y in pixels and visibility."""
+    return [np.array([(p.x * w, p.y * h, p.visibility if p.visibility is not None else 1.0) for p in body[:33]]) for body in res.pose_landmarks or []]
+
+
 def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.0, max_width: int = 960,
-                    start_s: float = 0.0, sample_fps: float | None = None) -> dict:
+                    start_s: float = 0.0, sample_fps: float | None = None, looks: int = 1, scout: bool | None = None) -> dict:
     """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip from ``start_s``. Pixel coordinates of the
-    resized frame; time from the decoder's frame timestamps. sample_fps: look at about this many frames a second instead of all."""
+    resized frame; time from the decoder's frame timestamps. sample_fps: look at about this many frames a second instead of all.
+    looks=2: read every frame twice; what is measured uses this. scout: find the athlete among other people first, always
+    with two looks. With either of them a dark picture is made brighter first (pose_looks.py)."""
     try:
         import cv2
         import mediapipe as mp
@@ -281,73 +328,100 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         raise AdapterInputError('Video pose tracking is not available on this server (MediaPipe or a system library such '
                                 f'as libEGL is missing: {type(exc).__name__}). Upload a pose landmark CSV instead.') from exc
     info = probe_video(path)
-    try:
-        opts = vision.PoseLandmarkerOptions(base_options=mp_python.BaseOptions(model_asset_path=str(_model_path(model))),
-                                            running_mode=vision.RunningMode.VIDEO, num_poses=1,
-                                            min_pose_detection_confidence=0.5, min_tracking_confidence=0.5)
-    except OSError as exc:
-        raise AdapterInputError('Video pose tracking could not start on this server (a system library such as libEGL '
-                                'is missing). Upload a pose landmark CSV instead.') from exc
-    cap = cv2.VideoCapture(str(path))
-    if start_s > 0:
-        if info.get('duration_s') and start_s >= info['duration_s'] - 3:
-            cap.release()
-            raise AdapterInputError(f'The clip is {info["duration_s"]:.1f} s long; start the analysis earlier than {start_s:g} s.')
-        cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
-    xs, ts, vs = [], [], []
     scale = min(1.0, max_width / max(1, info['width']))
-    detected = 0
-    try:
+    scout = looks == 2 if scout is None else scout
+    careful = scout or looks == 2
+
+    def landmarker(mode):
         try:
-            landmarker = vision.PoseLandmarker.create_from_options(opts)
+            return vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=str(_model_path(model))), running_mode=mode, num_poses=1,
+                min_pose_detection_confidence=0.5, min_tracking_confidence=0.5))
         except (OSError, RuntimeError) as exc:
             raise AdapterInputError('Video pose tracking could not start on this server (a system library such as '
                                     'libEGL may be missing). Upload a pose landmark CSV instead.') from exc
-        with landmarker as lm:
-            i, last_ms, due = 0, -1, 0.0
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                t_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                t_ms = int(round(t_ms)) if t_ms and t_ms > last_ms else int(round(start_s * 1000.0 + i * 1000.0 / info['fps']))
-                if t_ms <= last_ms:
-                    t_ms = last_ms + 1
-                last_ms = t_ms
-                if t_ms / 1000.0 < start_s:
-                    continue
-                if t_ms / 1000.0 > start_s + max_seconds:
-                    break
-                if sample_fps:
-                    if t_ms / 1000.0 < due - 0.5 / info['fps']:
-                        i += 1
-                        continue
-                    due = max(due + 1 / sample_fps, t_ms / 1000.0)
-                if scale < 1.0:
-                    frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                hh, ww = frame.shape[:2]
-                img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                res = lm.detect_for_video(img, t_ms)
-                row = np.full((33, 3), np.nan)
-                if res.pose_landmarks:
-                    detected += 1
-                    for j, p in enumerate(res.pose_landmarks[0][:33]):
-                        row[j] = (p.x * ww, p.y * hh, p.visibility if p.visibility is not None else 1.0)
-                xs.append(row)
+
+    def picture(img, width):
+        k = min(1.0, width / img.shape[1])
+        img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+        bright, levels = pose_looks.light(img)
+        return pose_looks.brighten(img, bright) if careful else img, bright, levels, k
+
+    as_mp = lambda img: mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB))  # noqa: E731
+    box, who, along, seen_at = None, None, None, []
+    if scout:
+        cap, people = _open_at(path, info, start_s), []
+        try:
+            with landmarker(vision.RunningMode.IMAGE) as lm:
+                for t_ms, frame in _frames(cap, info, start_s, max_seconds, pose_looks.SCOUT_FPS):
+                    img, *_ = picture(frame, max_width)
+                    found = pose_looks.everyone(img, lambda view: _bodies(lm.detect(as_mp(view)), view.shape[1], view.shape[0]))
+                    whole = frame.shape[1], frame.shape[0]
+                    for b in found:
+                        b[:, :2] *= frame.shape[1] / img.shape[1]
+                    people.append(found)
+                    seen_at.append(t_ms / 1000.0)
+        finally:
+            cap.release()
+        who = pose_looks.athlete(people)
+        box = pose_looks.part_of(who['bodies'], *whole) if people and not who['unclear'] else None
+        along = pose_looks.moving_part(who, seen_at, *whole) if people and box is None else None
+    first, second, ts, lights, textures, around = [], [], [], [], [], []
+    cap = _open_at(path, info, start_s)
+    try:
+        with landmarker(vision.RunningMode.VIDEO) as lm, (landmarker(vision.RunningMode.VIDEO) if looks == 2 else contextlib.nullcontext()) as lm2:
+            for t_ms, frame in _frames(cap, info, start_s, max_seconds, sample_fps):
+                x0, y0, x1, y1 = along(t_ms / 1000.0) if along else box or (0, 0, frame.shape[1], frame.shape[0])
+                img, bright, levels, k = picture(frame[y0:y1, x0:x1], max_width)
+                h, w = img.shape[:2]
+
+                def look(tracker, view, back=lambda row: row, k=k, x0=x0, y0=y0, w=w, h=h, t_ms=t_ms):
+                    found = _bodies(tracker.detect_for_video(as_mp(view), t_ms), w, h)
+                    if not found:
+                        return np.full((33, 3), np.nan)
+                    row = back(found[0])
+                    row[:, :2] = (row[:, :2] / k + [x0, y0]) * scale            # in the picture of the whole frame, whatever part was read
+                    return row
+
+                first.append(look(lm, img))
+                if lm2 is not None:
+                    second.append(look(lm2, cv2.flip(img, 1), lambda row, w=w: pose_looks.unmirror(row, w)))
+                    if len(ts) % 15 == 0:
+                        raw = cv2.resize(frame[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_AREA) if k < 1 else frame[y0:y1, x0:x1]
+                        spot = (first[-1][:, :2] / scale - [x0, y0]) * k
+                        if np.isfinite(spot).all():                                           # the light where the athlete is: a small person before a bright wall is not in the dark
+                            (sx0, sy0), (sx1, sy1) = np.clip(spot.min(axis=0), 0, [w, h]).astype(int), np.clip(spot.max(axis=0), 0, [w, h]).astype(int)
+                            if min(sx1 - sx0, sy1 - sy0) >= 20:
+                                around.append(pose_looks.light(raw[sy0:sy1, sx0:sx1])[1])
+                        textures.append(pose_looks.texture(raw))
                 ts.append(t_ms / 1000.0)
-                i += 1
+                lights.append((bright, levels))
     finally:
         cap.release()
-    if not xs:
+    if not first:
         raise AdapterInputError(f'No frames could be decoded from {path.name}.')
-    arr = np.asarray(xs)
-    xy = {k: arr[:, j, :2].copy() for k, j in LANDMARKS.items()}
-    vis = {k: np.nan_to_num(arr[:, j, 2], nan=0.0) for k, j in LANDMARKS.items()}
-    t = np.asarray(ts, float)
-    return {'fps': info['fps'], 't': t, 'xy': xy, 'vis': vis, 'meta': {}, 'form': 'video (MediaPipe Pose)',
-            'video': {**info, 'analysed_s': round(float(t[-1] - t[0]), 2) if len(t) > 1 else 0, 'analysed_from_s': round(float(start_s), 2), 'analysed_frames': len(t),
-                      'frames_with_pose': detected, 'model': f'pose_landmarker_{model} (MediaPipe Tasks)',
-                      'model_sha256': MODELS[model][1], 'resized_width': int(round(info['width'] * scale))}}
+    a, b, t = np.asarray(first), np.asarray(second), np.asarray(ts, float)
+    if who:
+        for body in who['bodies']:
+            body[:, :2] *= scale
+        pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
+    found = int(np.isfinite(a[:, 0, 0]).sum())
+    points = lambda arr: {k: arr[:, j, :2].copy() for k, j in LANDMARKS.items()}  # noqa: E731
+    out = {'fps': info['fps'], 't': t, 'meta': {}, 'form': 'video (MediaPipe Pose)',
+           'video': {**info, 'analysed_s': round(float(t[-1] - t[0]), 2) if len(t) > 1 else 0, 'analysed_from_s': round(float(start_s), 2), 'analysed_frames': len(t),
+                     'frames_with_pose': found, 'model': f'pose_landmarker_{model} (MediaPipe Tasks)',
+                     'model_sha256': MODELS[model][1], 'resized_width': int(round(info['width'] * scale))}}
+    if looks == 2:
+        bright, levels = (float(x) for x in np.median(lights, axis=0))
+        levels = max(levels, float(np.median(around)) if around else 0.0)
+        grain, blur = (float(x) for x in np.median(textures, axis=0))
+        a_xy, b_xy = points(a), points(b)
+        a, how = pose_looks.combine(t, a, b, info['fps'])
+        out['looks'] = [a_xy, b_xy]
+        out['video']['picture'] = {'bright': round(bright), 'levels': round(levels, 1), 'brightened': bright < pose_looks.BRIGHT, 'too_dark': levels < pose_looks.TOO_DARK and bright < pose_looks.BRIGHT,
+                                   'grain_pct': round(100 * grain / max(levels, 1.0), 1), 'blur': round(blur, 2),
+                                   'people': who['people'] if who else None, 'unclear': bool(who and who['unclear']), 'part': 'along' if along else list(box) if box else None, **how}
+    return out | {'xy': points(a), 'vis': {k: np.nan_to_num(a[:, j, 2], nan=0.0) for k, j in LANDMARKS.items()}}
 
 
 def pose_to_csv(track: dict, extra_meta: dict | None = None) -> str:
@@ -658,6 +732,33 @@ def analyze_track(track: dict) -> dict:
     return {'values': v, 'quality': quality, 'notes': notes, 'detail': detail}
 
 
+def read_run(track: dict, name: str | None = None) -> dict:
+    """analyze_track for a clip of a person (P03, P04 and P11): without the frames in which the body was somewhere it cannot be, without the values on which the two
+    looks at the clip disagree, and in poor footage without the size of any swing or bend (pose_looks.py). What is held back is also taken out of the curves and tables."""
+    track = body_motion.possible(track, 'running', name)
+    res = analyze_track(track)
+    units = {m.metric_id: m.unit for m in POSE_METRICS}
+    gone = body_motion.disagree(res['values'], track, lambda one: analyze_track(one)['values'], units)
+    if gone:
+        res['notes'].append(body_motion.not_given([m.label for m in POSE_METRICS if m.metric_id in gone]))
+    if bad := pose_looks.poor(track.get('video')):                              # fast limbs are drawn too small in such a picture
+        gone |= {k for k in res['values'] if k.split('.')[1] not in IN_POOR_FOOTAGE}
+        res['notes'].append(body_motion.too_poor(bad))
+    res['values'] = {k: None if k in gone else v for k, v in res['values'].items()}
+    d, has = res['detail'], lambda *names: any(k.split('.')[1] in names for k in gone)  # noqa: E731
+    knee, hip, foot = has('knee_flex_contact_deg', 'knee_flex_peak_deg'), has('hip_ext_peak_deg'), has('foot_angle_contact_deg')
+    d['curves'] = {k: v for k, v in d['curves'].items() if not (knee and k.startswith('knee') or hip and k.startswith('hip'))}
+    if knee:
+        d['knee_trace'] = []
+    if foot:
+        d['strike'] = None
+    if knee or hip or foot or has('contact_time_ms'):
+        d |= {'variability': [], 'stride_series': {}}
+        for leg in d['legs'].values():
+            leg['stride_rows'] = []
+    return res
+
+
 # ------------------------------------------------------------------ lab 3D (Running Injury Clinic)
 def parse_lab_json(text: str) -> dict:
     try:
@@ -850,16 +951,17 @@ class GaitAdapter(Adapter):
             track = self._video_track(path, params)
         else:
             track = parse_pose_csv(path.read_text(encoding='utf-8', errors='replace'))
-        body = body_motion.measure(track, 'running')
+        name = params.get('exercise') or params.get('protocol')
+        body = body_motion.measure(track, 'running', name)
         try:
-            res = analyze_track(track)
+            res = read_run(track, name)
         except AdapterInputError as exc:                                        # the feet are out of the picture: arms, trunk and thighs may still be measured
             if not body['any']:
                 raise
             res = {'values': {m.metric_id: None for m in POSE_METRICS}, 'quality': 'valid', 'notes': [body_motion.partly(exc)],
                    'detail': {'fps': float(track['fps']), 'partly': str(exc), 'strike': None, 'curves': {}}}
         res['values'] |= body['values']
-        res['notes'] += body['notes']
+        res['notes'] += body['notes'] + pose_looks.notes(track.get('video'))
         res['detail']['body'] = body
         meta = track.get('meta') or {}
         speed = _f(meta.get('speed_kmh'))
@@ -879,18 +981,26 @@ class GaitAdapter(Adapter):
         key = hashlib.sha256(f'{digest}|{params["pose_model"]}|{float(params["max_seconds"]):g}|{float(params.get("start_s") or 0):g}|'
                              f'{ENGINE_VERSION}'.encode()).hexdigest()[:16]
         cache = path.with_name(f'.pose-{key}.json')
+        points = lambda xy: {k: np.asarray(v, float).reshape(-1, 2) for k, v in xy.items()}  # noqa: E731
+        plain = lambda xy: {k: np.where(np.isfinite(v), np.round(v, 2), None).tolist() for k, v in xy.items()}  # noqa: E731
+        def bright_enough(tr):
+            q = (tr['video'] or {}).get('picture') or {}
+            if q.get('too_dark'):
+                raise AdapterInputError(f'The clip is too dark to measure: only {q["levels"]:.0f} grey levels between dark and light, at least {pose_looks.TOO_DARK:.0f} are needed. A brighter '
+                                        'copy would show a body, but its joints would be guesses. Film with a light on, or with the light behind the camera.')
+            return tr
         if cache.is_file():
             c = json.loads(cache.read_text())
-            return {'fps': c['fps'], 't': np.asarray(c['t']), 'xy': {k: np.asarray(v, float) for k, v in c['xy'].items()},
-                    'vis': {k: np.asarray(v, float) for k, v in c['vis'].items()}, 'meta': {}, 'form': c['form'], 'video': c['video']}
+            return bright_enough({'fps': c['fps'], 't': np.asarray(c['t']), 'xy': points(c['xy']), 'vis': {k: np.asarray(v, float) for k, v in c['vis'].items()}, 'meta': {},
+                    'form': c['form'], 'video': c['video'], **({'looks': [points(x) for x in c['looks']]} if c.get('looks') else {})})
         tr = video_landmarks(path, model=params['pose_model'], max_seconds=float(params['max_seconds']),
-                             start_s=float(params.get('start_s') or 0))
-        enc = {'fps': tr['fps'], 't': tr['t'].tolist(), 'xy': {k: np.where(np.isfinite(v), v, None).tolist() for k, v in tr['xy'].items()},
-               'vis': {k: v.tolist() for k, v in tr['vis'].items()}, 'form': tr['form'], 'video': tr['video']}
+                             start_s=float(params.get('start_s') or 0), looks=2)
+        enc = {'fps': tr['fps'], 't': tr['t'].tolist(), 'xy': plain(tr['xy']), 'vis': {k: v.tolist() for k, v in tr['vis'].items()}, 'form': tr['form'], 'video': tr['video'],
+               **({'looks': [plain(x) for x in tr['looks']]} if tr.get('looks') else {})}
         tmp = cache.with_suffix('.part')
         tmp.write_text(json.dumps(enc))
         tmp.replace(cache)
-        return tr
+        return bright_enough(tr)
 
     # ---- report
     def protocol_label(self, params):
@@ -950,8 +1060,9 @@ class GaitAdapter(Adapter):
                       for s, c in (('left', '#7fb2ff'), ('right', '#ffb36b')) if f'{joint}_{s}' in curves]
             if series:
                 out += render.multi_line_svg(series, title=title, x_label='Gait cycle (% from foot contact)', y_label='deg')
-        out += ('<p class="note">Mean curve per leg, each stride time-normalised from foot contact (0 %) to the next contact '
-                'of the same foot (100 %). Blue = left, orange = right.</p>')
+        if curves:
+            out += ('<p class="note">Mean curve per leg, each stride time-normalised from foot contact (0 %) to the next contact '
+                    'of the same foot (100 %). Blue = left, orange = right.</p>')
         tr = d.get('knee_trace') or []
         if tr:
             dt = d.get('trace_dt_s') or (max(1, int(d['fps'] / 30)) / d['fps'] if d.get('fps') else 1 / 30.0)
@@ -963,7 +1074,8 @@ class GaitAdapter(Adapter):
             for x in d['legs'][side]['stride_rows']:
                 rows.append([side, num(x['start']), num(x['stride_s']), num(x['contact_s'] * 1000) if x.get('contact_s') else '-',
                              num(x['knee_contact']), num(x['knee_peak']), num(x['hip_ext']), num(x['foot'])])
-        out += render.table(['Leg', 'Contact at (s)', 'Stride (s)', 'Contact (ms)', 'Knee at contact', 'Knee peak', 'Hip ext.', 'Foot angle'], rows)
+        if rows:
+            out += render.table(['Leg', 'Contact at (s)', 'Stride (s)', 'Contact (ms)', 'Knee at contact', 'Knee peak', 'Hip ext.', 'Foot angle'], rows)
         return out
 
     @staticmethod
