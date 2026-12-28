@@ -33,6 +33,7 @@ SECOND_FPS, SECOND_READ_S = {'running': 12.0, 'strength': 8.0}, 150.0     # the 
 STEP_SIZE, BOUNCE_SIZE, REP_SIZE = 0.15, 0.05, 0.35      # of the trunk length
 REP_S, MIN_REPS = (0.8, 8.0), 3
 TURN = 0.1                      # of the trunk length: what is seen of the way to a turning point when the rest is hidden
+HOLE_S, HOLE_PICTURES = 0.3, 6   # longest time without a point that is bridged, in seconds and in pictures of a slower look
 LAG_MS = 6000.0                 # allowed for how late a watch shows a change of pace (users report about 6 s); an allowance, not measured here
 AGREE_MS = 5000.0               # start and stop may give gaps this far apart, for a short run at most a quarter of it
 OTHER_S = 2.0                   # another run this long means it is not clear which one both recordings have
@@ -44,17 +45,18 @@ SEEN = ('found', 'unsure')
 
 
 def _none(why: str) -> dict:
-    return {'state': 'none', 'start_s': None, 'end_s': None, 'count': None, 'why': why}
+    return {'state': 'none', 'start_s': None, 'end_s': None, 'count': None, 'several': False, 'why': why}
 
 
 # ---------------------------------------------------------------- video
 def read(path, kind: str) -> dict:
-    """The start of the exercise in a video file. When the quick look finds none, the slower main tracker looks once more: it also keeps the hands and hips when a plate hides a part."""
+    """The start of the exercise in a video file. Unless the quick look is certain, the slower main tracker looks once more and its answer counts: it also keeps the hands
+    and hips when a plate hides a part, and it does not take setting up the rack for repetitions as easily."""
     from .. import gait
     track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
     length = track['video'].get('duration_s') or float(track['t'][-1])
     got = in_video(track, kind, length) | {'read_s': round(float(track['t'][-1]), 1), 'version': VERSION}
-    if got['state'] in SEEN:
+    if got['state'] == 'found':
         return got
     second = gait.main_track(path, max_seconds=SECOND_READ_S, sample_fps=SECOND_FPS[kind])
     again = in_video(second, kind, length) if second else got
@@ -81,15 +83,16 @@ def in_video(track: dict, kind: str, length_s: float) -> dict:
     elif any(hidden):
         why = 'The moving part, such as the hands in front of the shoulders, is hidden during a part of the repetitions or just before them.'
     return {'state': 'unsure' if why else 'found', 'start_s': round(float(start), 1), 'end_s': round(float(end), 1) if end < min(length_s, t[-1]) - EDGE_S else None,
-            'count': int(count), 'why': why}
+            'count': int(count), 'several': bool(more), 'why': why}
 
 
 def _points(track):
-    """Heights on an even clock, in trunk lengths, down is positive. A hole up to 0.3 s is bridged."""
+    """Heights on an even clock, in trunk lengths, down is positive. A hole up to HOLE_S or HOLE_PICTURES is bridged: at the bottom of a squat in the dark the body is lost for a moment, and a bridge makes that turning point flatter, never higher."""
     t = np.asarray(track['t'], float)
     if len(t) < 20 or t[-1] - t[0] < 3:
         return None, None
     fs = min(SAMPLE_FPS, 1 / float(np.median(np.diff(t))))
+    hole = max(HOLE_S, HOLE_PICTURES / fs)
     u = np.arange(t[0], t[-1], 1 / fs)
 
     def height(*names):
@@ -102,7 +105,7 @@ def _points(track):
                 continue
             v = np.interp(u, t[ok], y[ok], left=np.nan, right=np.nan)
             i = np.searchsorted(t[ok], u).clip(1, ok.sum() - 1)
-            v[(t[ok][i] - t[ok][i - 1]) > 0.3] = np.nan
+            v[(t[ok][i] - t[ok][i - 1]) > hole] = np.nan
             both.append(v)
         return both
     sides = {k: height(f'left_{k}', f'right_{k}') for k in ('ankle', 'hip', 'shoulder', 'wrist')}
@@ -184,7 +187,7 @@ def _lifting(t, p):
     for y in (p['hip'] / size, p['shoulder'] / size, (p['wrist'] - p['shoulder']) / size):
         if np.isfinite(y).sum() < 3 * fs:
             continue
-        s = _smooth(y, fs, 2.0)
+        s, mine = _smooth(y, fs, 2.0), None
         for z in (s, -s):                                # a squat turns at the bottom, a press at the top
             (k, partly), usual = _turns(z, REP_SIZE, REP_S[0] * fs), np.nanmedian(z)
             for g in _alike(t, z, k):
@@ -196,8 +199,10 @@ def _lifting(t, p):
                 back = _leaves(z[::-1], len(z) - 1 - g[-1], int(4 * fs))
                 got = (t[a], t[len(z) - 1 - back], n, bool(partly & set(g)) or a > 0 and not np.isfinite(z[a - 1]))
                 groups.append(got)
-                if best is None or n > best[2] or (n == best[2] and got[0] < best[0]):
-                    best = got
+                if mine is None or n > mine[2] or (n == mine[2] and got[0] < mine[0]):
+                    mine = got
+        if mine and (best is None or mine[2] > best[2] + 1):         # hips and shoulders first, as in body_motion._reps_of: hands that also move must be clearly better
+            best = mine
     return best and (*best[:3], any(g[0] > best[1] or g[1] < best[0] for g in groups), best[3])
 
 

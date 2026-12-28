@@ -326,6 +326,46 @@ def _bodies(res, w: float, h: float) -> list:
     return [np.array([(p.x * w, p.y * h, p.visibility if p.visibility is not None else 1.0) for p in body[:33]]) for body in res.pose_landmarks or []]
 
 
+def _look(main, path: Path, info: dict, start_s: float, max_seconds: float, fps: float, *, least: float = pose_rfdetr.PERSON, part=None):
+    """Everybody the main tracker finds, about fps pictures a second, in the part of the picture that is given. -> (seconds, bodies per picture in pixels of the whole picture, its width and height)"""
+    import cv2
+    ts, people, whole, cap = [], [], (info['width'], info['height']), _open_at(path, info, start_s)
+    try:
+        for t_ms, frame in _frames(cap, info, start_s, max_seconds, fps):
+            whole = frame.shape[1], frame.shape[0]
+            x0, y0, x1, y1 = part or (0, 0, *whole)
+            img = frame[y0:y1, x0:x1]
+            k = min(1.0, 960 / img.shape[1])
+            img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+            found = main(pose_looks.brighten(img, pose_looks.light(img)[0]), least)[:pose_looks.PEOPLE]
+            people.append([np.column_stack([b[:, 0] / k + x0, b[:, 1] / k + y0, b[:, 2], b[:, 3] / k]) for b in found])
+            ts.append(t_ms / 1000.0)
+    finally:
+        cap.release()
+    return ts, people, whole
+
+
+def _where(main, path: Path, info: dict, start_s: float, max_seconds: float):
+    """Where the athlete is, about SCOUT_FPS pictures a second. When the main tracker misses the athlete in many of them, it looks again only where it did find somebody, and once more when that
+    leaves a smaller part. -> (seconds, bodies per picture, size of the picture, the part it looked at or None)"""
+    ts, people, whole = _look(main, path, info, start_s, max_seconds, pose_looks.SCOUT_FPS)
+    part = None
+    for _ in range(2):
+        seen = sum(map(bool, people))
+        near = pose_looks.nearer(people, *whole)
+        if near is None or part and _area(near) > 0.8 * _area(part):
+            break
+        _, again, _ = _look(main, path, info, start_s, max_seconds, pose_looks.SCOUT_FPS, least=pose_rfdetr.HIDDEN, part=near)
+        if sum(map(bool, again)) <= seen:
+            break
+        people, part = again, near
+    return ts, people, whole, part
+
+
+def _area(part) -> int:
+    return (part[2] - part[0]) * (part[3] - part[1])
+
+
 def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.0, max_width: int = 960,
                     start_s: float = 0.0, sample_fps: float | None = None, looks: int = 1, scout: bool | None = None) -> dict:
     """MediaPipe Pose Landmarker (VIDEO mode) on up to ``max_seconds`` of the clip from ``start_s``. Pixel coordinates of the
@@ -366,26 +406,32 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
 
     as_mp = lambda img: mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB))  # noqa: E731
     box, who, along, seen_at = None, None, None, []
+    near = None
     while scout:
-        cap, people, seen_at = _open_at(path, info, start_s), [], []
-        try:
-            with contextlib.nullcontext() if main else landmarker(vision.RunningMode.IMAGE) as lm:
-                for t_ms, frame in _frames(cap, info, start_s, max_seconds, pose_looks.SCOUT_FPS):
-                    img, *_ = picture(frame, max_width)
-                    found = main(img)[:pose_looks.PEOPLE] if main else pose_looks.everyone(img, lambda view: _bodies(lm.detect(as_mp(view)), view.shape[1], view.shape[0]))
-                    whole = frame.shape[1], frame.shape[0]
-                    for b in found:
-                        b[:, :2] *= frame.shape[1] / img.shape[1]
-                    people.append(found)
-                    seen_at.append(t_ms / 1000.0)
-        finally:
-            cap.release()
+        if main:
+            seen_at, people, whole, near = _where(main, path, info, start_s, max_seconds)
+            people = [[b[:, :3] for b in x] for x in people]
+        else:
+            cap, people, seen_at = _open_at(path, info, start_s), [], []
+            try:
+                with landmarker(vision.RunningMode.IMAGE) as lm:
+                    for t_ms, frame in _frames(cap, info, start_s, max_seconds, pose_looks.SCOUT_FPS):
+                        img, *_ = picture(frame, max_width)
+                        found = pose_looks.everyone(img, lambda view: _bodies(lm.detect(as_mp(view)), view.shape[1], view.shape[0]))
+                        whole = frame.shape[1], frame.shape[0]
+                        for b in found:
+                            b[:, :2] *= frame.shape[1] / img.shape[1]
+                        people.append(found)
+                        seen_at.append(t_ms / 1000.0)
+            finally:
+                cap.release()
         if main and sum(map(bool, people)) < pose_looks.LEAST * len(people):              # the main tracker does not see a person here: MediaPipe does the whole clip, and the report says so
-            main, lost = None, True
+            main, near, lost = None, None, True
             continue
         who = pose_looks.athlete(people)
         box = pose_looks.part_of(who['bodies'] + who['maybe'], *whole) if people and not who['unclear'] else None
         along = pose_looks.moving_part(who, seen_at, *whole) if people and box is None else None
+        box = box or None if along else box or near
         break
     first, second, ts, lights, textures, around = [], [], [], [], [], []
     at, joints, last, due = [], [], None, 0.0                                         # the frames the main tracker read
@@ -456,6 +502,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         if main:
             a, alone, how = pose_looks.settle(t, a, b, at, joints)
             out['looks'] = [points(x) for x in alone]
+            out['rough'] = {'t': t[at], 'xy': points(joints), 'vis': dict(zip(LANDMARKS, pose_looks.placed(joints)[:, list(LANDMARKS.values())].T))}      # for counting only (body_motion._count)
             out['form'] = 'video (RF-DETR Keypoint + MediaPipe Pose)'
             out['video'] |= {'main': 'RF-DETR Keypoint preview, 384 px', 'main_sha256': pose_rfdetr.SHA256, 'main_pictures': len(at)}
         else:
@@ -476,21 +523,12 @@ def main_track(path: Path, *, max_seconds: float, sample_fps: float) -> dict | N
     main = pose_rfdetr.tracker(_model_folder())
     if main is None:
         return None
-    import cv2
-    info, cap = probe_video(path), None
-    ts, people = [], []
-    try:
-        cap = _open_at(path, info, 0.0)
-        for t_ms, frame in _frames(cap, info, 0.0, max_seconds, sample_fps):
-            k = min(1.0, 960 / frame.shape[1])
-            img = cv2.resize(frame, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else frame
-            found = main(pose_looks.brighten(img, pose_looks.light(img)[0]), pose_rfdetr.HIDDEN)[:pose_looks.PEOPLE]
-            people.append([b * [1 / k, 1 / k, 1, 1 / k] for b in found])
-            ts.append(t_ms / 1000.0)
-    finally:
-        if cap is not None:
-            cap.release()
-    if not ts or sum(map(bool, people)) < pose_looks.LEAST * len(people):
+    info = probe_video(path)
+    _, people, whole = _look(main, path, info, 0.0, max_seconds, pose_looks.SCOUT_FPS)
+    if not people:
+        return None
+    ts, people, _ = _look(main, path, info, 0.0, max_seconds, sample_fps, least=pose_rfdetr.HIDDEN, part=pose_looks.nearer(people, *whole))
+    if sum(map(bool, people)) < pose_looks.LEAST * len(people):
         return None
     t, every = np.asarray(ts), max(1, round(sample_fps / pose_looks.SCOUT_FPS))
     who, seen_at = pose_looks.athlete([[b[:, :3].copy() for b in p] for p in people[::every]]), ts[::every]
@@ -1079,11 +1117,13 @@ class GaitAdapter(Adapter):
         if cache.is_file():
             c = json.loads(cache.read_text())
             return bright_enough({'fps': c['fps'], 't': np.asarray(c['t']), 'xy': points(c['xy']), 'vis': {k: np.asarray(v, float) for k, v in c['vis'].items()}, 'meta': {},
-                    'form': c['form'], 'video': c['video'], **({'looks': [points(x) for x in c['looks']]} if c.get('looks') else {})})
+                    'form': c['form'], 'video': c['video'], **({'looks': [points(x) for x in c['looks']]} if c.get('looks') else {}),
+                    **({'rough': {'t': np.asarray(c['rough']['t']), 'xy': points(c['rough']['xy']), 'vis': {k: np.asarray(v, float) for k, v in c['rough']['vis'].items()}}} if c.get('rough') else {})})
         tr = video_landmarks(path, model=params['pose_model'], max_seconds=float(params['max_seconds']),
                              start_s=float(params.get('start_s') or 0), looks=2)
         enc = {'fps': tr['fps'], 't': tr['t'].tolist(), 'xy': plain(tr['xy']), 'vis': {k: v.tolist() for k, v in tr['vis'].items()}, 'form': tr['form'], 'video': tr['video'],
-               **({'looks': [plain(x) for x in tr['looks']]} if tr.get('looks') else {})}
+               **({'looks': [plain(x) for x in tr['looks']]} if tr.get('looks') else {}),
+               **({'rough': {'t': tr['rough']['t'].tolist(), 'xy': plain(tr['rough']['xy']), 'vis': {k: v.tolist() for k, v in tr['rough']['vis'].items()}}} if tr.get('rough') else {})}
         tmp = cache.with_suffix('.part')
         tmp.write_text(json.dumps(enc))
         tmp.replace(cache)

@@ -46,6 +46,7 @@ FILE_ONLY = ('recovery_blood', 'lab_pdf', 'injury_eeg', 'morning_hr')        # f
 NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth')
 VIDEO_PARTS = ('P03',)
 READ_S = 20                                                                  # the longest part of a clip that is measured (gait.py max_seconds)
+SET_S = 45                                                                  # a set of repetitions is measured to its last one, or the count would be wrong
 MIN_READ_S = 5                                                               # body tracking needs 3 s without a gap
 KIND_OF = {'gait': 'running', 'lifting': 'strength'}                         # module: what start_align looks for
 MIN_ON_FILE = 2                                                              # baselines a later test is compared with
@@ -812,7 +813,7 @@ def _day_in(name) -> str | None:
 
 
 def _part_with_exercise(pair, module) -> tuple[int, int, bool] | None:
-    """(first second, seconds to read, is the start certain) of the part of this clip that shows the exercise, or None when the first READ_S are right.
+    """(first second, seconds to read, is the start certain) of the part of this clip that shows the exercise, or None when the first READ_S are right. A run is read for READ_S, a set of a lift whole.
     Only for a clip that has a workout, and a start that was looked for as the exercise of this part.
     An uncertain start is good enough to choose what to measure: without it the first seconds are read, in which the athlete may still be
     setting up. It is never used by itself to line up the heart rate (start_align.compare)."""
@@ -822,7 +823,11 @@ def _part_with_exercise(pair, module) -> tuple[int, int, bool] | None:
     if v.get('state') not in start_align.SEEN:
         return None
     start, last = int(v['start_s']), int(v.get('read_s') or v.get('end_s') or 0)
-    seconds = min(READ_S, last - start, max(MIN_READ_S, math.ceil(v.get('end_s') or last) - start))      # a short set: some seconds around it
+    if module == 'lifting' and v.get('end_s'):                                 # a second more on both sides: a repetition counts from rest to rest
+        start = max(0, start - 1)
+        seconds = min(SET_S, last - start, max(MIN_READ_S, math.ceil(v['end_s']) + 1 - start))
+    else:
+        seconds = min(READ_S, last - start, max(MIN_READ_S, math.ceil(v.get('end_s') or last) - start))      # a short run: some seconds around it
     if seconds < MIN_READ_S or start == 0 and seconds == READ_S:
         return None
     return start, seconds, v['state'] == 'found'

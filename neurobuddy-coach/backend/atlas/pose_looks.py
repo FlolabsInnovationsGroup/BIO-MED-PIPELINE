@@ -45,6 +45,7 @@ CROP_BELOW = 0.70               # only a part of the picture is read when that p
 LENGTH = (0.5, 1.5)             # of the usual trunk length
 JUMP, JUMP_S = 0.6, 0.5         # trunk lengths away from where the hips are in the half second around
 WIDTHS = 1.3                    # trunk length / shoulder width, from the usual proportions of a body
+ENOUGH = 0.9                    # of the pictures with somebody in it: below this the main tracker looks once more, only where it did find somebody (nearer)
 LEAST = 0.5                     # of the pictures with people: an athlete on one spot who was found less often was not really followed
 SHOULDER, HIP = (11, 12), (23, 24)
 READ_FPS = 15.0                 # pictures a second for the main tracker: it is slow, and MediaPipe carries the movement between them
@@ -253,6 +254,28 @@ def part_of(bodies: list[np.ndarray], w: int, h: int):
     box = tuple(int(round(v)) for v in (x0, y0, x1, y1))
     area = (box[2] - box[0]) * (box[3] - box[1])
     return box if min(box[2] - box[0], box[3] - box[1]) >= 160 and area < CROP_BELOW * w * h else None
+
+
+def nearer(people: list[list[np.ndarray]], w: int, h: int):
+    """Where to look again when the main tracker missed the athlete in many pictures: the part of the picture around everybody it did find. It brings every picture to one small size, so
+    an athlete who fills a quarter of an upright phone picture is lost, and found again when only that part is read. Whoever is much larger or smaller than usual does not
+    count: that is the athlete on the way to the phone, close to it. -> (x0, y0, x1, y1), or None: enough was seen, or there is no smaller part"""
+    if not people or np.mean([bool(x) for x in people]) >= ENOUGH:
+        return None
+    bodies = [b for x in people for b in x if _trunk(b)[1] > 0]
+    if len(bodies) < 5:
+        return None
+    hips, sizes = (np.array(x) for x in zip(*(_trunk(b) for b in bodies)))
+    usual = _alike(sizes, size := float(np.median(sizes)))
+    spot = usual & (np.linalg.norm(hips - np.median(hips[usual], axis=0), axis=1) < 3 * size)
+    if spot.sum() < 0.7 * usual.sum():                                        # moves through the picture
+        return None
+    pts = np.concatenate([b[b[:, 2] >= 0.5, :2] for b, ok in zip(bodies, spot) if ok])
+    if len(pts) < 20:
+        return None
+    (x0, y0), (x1, y1) = np.percentile(pts, 2, axis=0) - 0.8 * size, np.percentile(pts, 98, axis=0) + 0.8 * size
+    x0, y0, x1, y1 = (int(round(v)) for v in (max(0, x0), max(0, y0), min(w, x1), min(h, y1)))
+    return (x0, y0, x1, y1) if min(x1 - x0, y1 - y0) >= 160 and (x1 - x0) * (y1 - y0) < CROP_BELOW * w * h else None
 
 
 MIRROR = [0, 4, 5, 6, 1, 2, 3, 8, 7, 10, 9, *(i + (1 if i % 2 else -1) for i in range(11, 33))]     # left and right change places
