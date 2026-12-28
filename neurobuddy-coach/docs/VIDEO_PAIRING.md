@@ -243,6 +243,8 @@ So counts, step rate and trunk can be used, and the size of a knee or hip bend i
 
 **Swimming (`sport_form.swim_stroke`, `SWIM_SELDOM`).** Under water the arm is often in view for one part of the stroke only. 20 % of the frames are now enough instead of 35 %, when the arm comes back into view
 in at least 8 cycles, these repeat clearly (0.6) and it is seen in the same part each time. Set on two films, so not independently checked. An arm that is seen well always comes first.
+The size of the film matters. The same films at 1280 x 720 and 30 pictures a second are refused (arm in 28 % of the frames, no 8 clear cycles). P003 at 1920 x 1080 and 60 a second gives 38.1, the original (4K, 120) 38.0.
+P002 is only just readable: 40.7 or 37.6 in the original, depending on where the cut begins, and refused in full HD. So film swimming in full HD with 60 pictures a second, for 20 s or longer.
 
 ## Two trackers (`pose_rfdetr.py`, `pose_looks.settle`, owner 2026-12-27: "implement the setup", one phone only)
 
