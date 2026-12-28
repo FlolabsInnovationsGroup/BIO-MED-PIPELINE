@@ -191,3 +191,16 @@ def test_session_screen_says_what_kind_of_value_it_shows():
     assert 'id="atlas-session-dialog"' in page and 'data-ses-open' in script
     for words in ('Recorded by the device', 'Calculated', 'Estimated from video, rough', 'Weather nearby', 'no value', 'They do not say that one causes the other'):
         assert words in script
+
+
+def test_coach_can_email_instructions_and_team_id_from_both_conversations():
+    # Owner 2026-12-28: the coach emails the athletes the instructions and the team ID.
+    script = source("v2/atlas.js")
+    assert "const EMAIL_LABEL = 'Email the instructions and team ID';" in script
+    assert script.count("label: EMAIL_LABEL, value: 'email'") == 5
+    # one athlete's email holds their private link: only that athlete is on the list
+    assert "c.athletes.filter(x => !only || x.athlete_id === only.id)" in script
+    assert "if (!only) for (const i of iv.invites" in script
+    # the offer comes right after the instructions, before the training city question
+    after = script.split("if (await sendTeamInstructions(team, k)) {")[1]
+    assert after.index("await offerInvite(team)") < after.index("await cityStep(team)")

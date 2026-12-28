@@ -3020,8 +3020,9 @@
     const r = await instructionsFor(name, 'Send instructions');
     const out = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: r.items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
     say('bot', `Sent. ${name} has the instructions as a message in their Atlas.\nThe first time only, give ${name} the link to their Atlas: ${out.link}\n(Folder ID ${out.folder_id}.) Everything you send later appears there.`);
-    const c = await ask({text: `Copy ${name}'s link?`, chips: [{label: 'Continue', value: false, primary: true}, {label: `Copy ${name}'s link`, value: true}]});
-    if (c) { await navigator.clipboard?.writeText(out.link).catch(() => null); say('bot', 'Copied.'); }
+    const c = await ask({text: `Email ${name} the instructions and the team ID? It opens in your own Gmail, Outlook or email app.`, chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: `Copy ${name}'s link`, value: 'copy'}, {label: 'Continue', value: ''}]});
+    if (c === 'email') await emailAthlete(aid, name);
+    if (c === 'copy') { await navigator.clipboard?.writeText(out.link).catch(() => null); say('bot', 'Copied.'); }
   }
   // ---- the athlete's folder (owner 2026-12-09): the coach sees what is in it; every file goes to its
   // pipeline by itself and new tests are analysed (owner 2026-12-27: no Import any more). Typed-only parts (forms) stay for "Enter data myself".
@@ -3030,16 +3031,21 @@
     const wait = f.waiting.filter(x => x.person).length + f.out.filter(x => x.state === 'failed').length;
     return `What ${name} adds goes into the pipelines by itself, and new tests are analysed. ${f.filed.length ? `${f.filed.length} item${f.filed.length === 1 ? '' : 's'} went in so far.` : 'Nothing went in yet.'}${wait ? ` ${wait} need${wait === 1 ? 's' : ''} you: open What went in.` : ''}`;
   }
+  async function emailAthlete(aid, name) {
+    const team = (await api('/v3/directory')).teams.find(t => t.athletes.some(a => a.id === aid));
+    if (team) await emailTeam(team, {id: aid, name}); else say('bot', `${name} is not in a team.`);
+  }
   async function folderStep() {
     const aid = st.intake.athlete_id, name = athleteName();
     for (;;) {
       const [n, f, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/filings`).catch(() => ({on: false})), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
       const how = await ask({text: f.on ? filingText(f, name) : `Filing by itself is switched off on this server. ${n.total} item(s) of ${name} are not in the pipelines yet: open What went in to file them.`,
-        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'What went in', value: 'filed'}, {label: 'Match exercise videos', value: 'pairs'}, {label: `Message ${name}`, value: 'msg'},
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'What went in', value: 'filed'}, {label: 'Match exercise videos', value: 'pairs'}, {label: EMAIL_LABEL, value: 'email'}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'filed') { fiTry(() => openFilings(aid)); continue; }
+      if (how === 'email') { await emailAthlete(aid, name); continue; }
       if (how === 'pairs') { prTry(() => openPairs(aid)); continue; }
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
@@ -3270,20 +3276,27 @@
   }
   // ---- team email (owner 2026-12-09): like a CRM, the coach picks athletes and writes to them from their own mailbox.
   // The invite holds the team ID and what Athletic Performance Intelligence does. Addresses are kept per athlete on the server.
-  const emailTemplates = (team, jc) => ({
-    invite: {subject: `Join ${team.name} on Athletic Performance Intelligence`, body:
-`Hi,
+  const EMAIL_LABEL = 'Email the instructions and team ID';
+  const emailTemplates = (team, jc, plan, own, apps = []) => ({
+    invite: {subject: own ? `Your instructions from ${team.name} on Athletic Performance Intelligence` : `Join ${team.name} on Athletic Performance Intelligence`, body:
+`Hi${own ? ` ${own.name.trim().split(/\s+/)[0]}` : ''},
 
-I'm using Athletic Performance Intelligence to follow your training, recovery and well-being. Please join our team:
+I'm using Athletic Performance Intelligence to follow your training, recovery and well-being. ${own ? 'Here is how to start:' : 'Please join our team:'}
 
-1. Open the athlete side of Athletic Performance Intelligence: ${location.origin}/?as=athlete
+${own ? `1. Open your own page: ${own.link}
+2. You are already on the team, so you do not need to join. Keep this link to yourself: it opens your page only.
+   Team: ${team.name}${jc.active ? `, team ID ${jc.code}` : ''}` : `1. Open the athlete side of Athletic Performance Intelligence: ${location.origin}/?as=athlete
 2. Choose "Join a team".
 3. Type the team ID ${jc.active ? jc.code : '(ask me for it)'} and your name.${jc.active ? `
-   Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}
+   Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}`}
+
+My instructions:
+- For each part of your training that I ask for: ${plan ? `first ${plan.baselines} baseline files` : 'first your baseline files'} (your normal state), then 1 test file each round.
+- The full list, part by part, is on your page under Messages.${apps.length ? `
+- To send your data by itself, press Connect next to ${apps.join(' and ')} on your page.` : ''}
 
 What Athletic Performance Intelligence does:
 - You get your own Atlas: a page where you send your files, such as heart rate and HRV recordings, lab results, sleep, daily check-ins and exports from apps like Garmin, Apple Health, WHOOP or Oura.
-- My instructions are waiting there: first a few baseline files (your normal state), then one test file each round.
 - Each test is compared with your own baseline across the pipelines: physiology, brain (EEG), running movement, performance, recovery, mood and stress, nutrition, environment, injury risk and competition.
 - I get a report for each part, plus an AI summary that explains the results and suggests a training plan. We go through it together.
 
@@ -3300,15 +3313,19 @@ Thanks,
   });
   // Addresses pasted from anywhere ("Ann <ann@x.com>, bo@y.com" or one per line).
   const parseEmails = t => [...new Set((String(t).match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+\.[^\s<>,;:"'()[\]]+/g) || []).map(x => x.replace(/\.+$/, '').toLowerCase()))];
-  async function emailTeam(team) {
-    const [c, jc, iv] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`)]);
-    const T = emailTemplates(team, jc), dlg = $('email-dialog');
+  // only: one athlete, from their own conversation. That email holds their private link, so nobody else can be picked for it.
+  async function emailTeam(team, only) {
+    const [c, jc, iv, pl, cn, own] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`), api(`/v3/teams/${team.id}/plan`), api('/v3/connectors'),
+      only ? api(`/v3/connectors/athletes/${only.id}/instructions`).then(async i => ({name: only.name, link: (await api(`/v3/connectors/droplinks/${only.id}`)).link, n: i.instructions?.items[0]?.baselines})) : null]);
+    const T = emailTemplates(team, jc, own?.n ? {baselines: own.n} : pl.plan, own?.link ? own : null,
+      cn.providers.filter(p => ['intervals', 'dropbox'].includes(p.id) && p.configured).map(p => p.name)), dlg = $('email-dialog');
+    dlg.querySelector('.em-paste').hidden = !!only;
     // one list: the team's athletes, then addresses invited who have not joined yet (owner 2026-12-09: right after the
     // team is made nobody has joined, so the coach pastes the addresses)
-    const rows = c.athletes.map(x => ({...x, kind: 'athlete'}));
+    const rows = c.athletes.filter(x => !only || x.athlete_id === only.id).map(x => ({...x, kind: 'athlete'}));
     const known = () => new Set(rows.filter(x => x.email).map(x => x.email.toLowerCase()));
-    for (const i of iv.invites.filter(i => !i.joined && !known().has(i.email))) rows.push({kind: 'invite', invite_id: i.id, email: i.email, name: '', last_emailed_at: i.last_invited_at, times: i.times});
-    $('em-title').textContent = `Email the athletes of ${team.name}`;
+    if (!only) for (const i of iv.invites.filter(i => !i.joined && !known().has(i.email))) rows.push({kind: 'invite', invite_id: i.id, email: i.email, name: '', last_emailed_at: i.last_invited_at, times: i.times});
+    $('em-title').textContent = only ? `Email ${only.name} the instructions and team ID` : `Email the athletes of ${team.name}`;
     const when = x => x.kind === 'invite' ? (x.last_emailed_at ? `invited ${x.last_emailed_at.slice(0, 10)}${x.times > 1 ? ` (${x.times}×)` : ''}, not joined yet` : 'new, not invited yet')
       : x.last_emailed_at ? `emailed ${x.last_emailed_at.slice(0, 10)}` : x.joined_with_team_id ? 'joined' : 'not emailed yet';
     const draw = () => {
@@ -3351,6 +3368,10 @@ Thanks,
     };
     const send = via => {
       if ($('em-paste').value.trim()) $('em-add').onclick();         // addresses pasted but not added yet
+      rows.forEach((x, i) => {                                       // an address just typed counts at once; it is being saved
+        const box = $('em-list').querySelector(`[data-em-addr="${i}"]`), v = box?.value.trim();
+        if (v && v !== x.email && parseEmails(v)[0] === v.toLowerCase()) { x.email = v; if (pickBox(i)) pickBox(i).checked = x.picked !== false; }
+      });
       const p = picked();
       if (!p.length) return status('Pick at least one athlete with an email address, or paste addresses and press Add.');
       const to = p.map(x => x.email).join(','), su = $('em-subject').value, body = $('em-body').value;
@@ -3423,7 +3444,7 @@ Thanks,
     const jc = await api(`/v3/teams/${team.id}/join-code`);
     if (!jc.active) return;
     const v = await ask({text: `Next: email your athletes the invite, with the link to the athlete side of the Atlas and the team ID ${jc.code}. You paste their addresses; it opens in your own Gmail, Outlook or email app. Each athlete who joins is added to ${team.name} by themselves and gets the instructions.`,
-      chips: [{label: 'Email the invite to your athletes', value: 'email', primary: true}, {label: 'Later', value: 'later'}]});
+      chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: 'Later', value: 'later'}]});
     if (v === 'email') await emailTeam(team);
   }
   async function athleteStep() {
@@ -3437,15 +3458,15 @@ Thanks,
       const who = n ? `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}: ${team.athletes.map(a => a.name).join(', ')}.` : `Team ${team.name} has no athletes yet.`;
       if (!plan) {
         const v = await ask({text: `${who} ${joinText(jc)}\n${BASELINE_Q} ${BASELINE_HELP} (You can also type athletes' names, separated by commas, to add them yourself.)`,
-          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), {label: 'Team ID', value: 'id'}, {label: 'Email athletes', value: 'email'}, ...people]});
+          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), {label: 'Team ID', value: 'id'}, {label: EMAIL_LABEL, value: 'email'}, ...people]});
         if (v === 'id') { await teamIdStep(team); continue; }
         if (v === 'email') { await emailTeam(team); continue; }
         if (typeof v === 'number' || /^\s*\d+\s*$/.test(v)) {
           const k = Number(v);
           if (k < 2 || k > 30) { say('bot', 'The number of baselines is from 2 to 30.'); continue; }
           if (await sendTeamInstructions(team, k)) {
+            await offerInvite(team);                                 // first, as it was before the training city came in between
             if (!(await api(`/v3/teams/${team.id}/training-place`)).place) await cityStep(team);
-            await offerInvite(team);
           }
           continue;
         }
@@ -3454,7 +3475,7 @@ Thanks,
       }
       const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. ${n ? '' : 'Email the invite (the link and the team ID) to your athletes so they can join. '}What they add goes into the pipelines by itself. Connector shows the whole team's Atlas. What needs you is in each athlete's conversation, under What went in.`,
         input: 'text', placeholder: 'Athlete name(s) to add',
-        chips: [{label: 'Connector', value: 'connector', primary: !!n}, {label: n ? 'Email athletes' : 'Email the invite to your athletes', value: 'email', primary: !n}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
+        chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: 'Connector', value: 'connector'}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
       if (v === 'city') { await cityStep(team); continue; }
       if (v === 'connector') { await teamConnector(team); continue; }
       if (v === 'email') { await emailTeam(team); continue; }
