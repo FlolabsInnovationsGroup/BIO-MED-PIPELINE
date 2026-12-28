@@ -63,13 +63,13 @@ def read(path, kind: str) -> dict:
     return again | {'read_s': round(float(second['t'][-1]), 1), 'version': VERSION} if again['state'] in SEEN else got
 
 
-def in_video(track: dict, kind: str, length_s: float) -> dict:
+def in_video(track: dict, kind: str, length_s: float, way: str | None = None) -> dict:
     """track: t (s), xy {point: (n, 2) picture coordinates, y down}, vis {point: 0..1}. -> {state, start_s, end_s, count, why}
     state: found | unsure (why says what is missing) | none. end_s is None when the clip stops first."""
     t, p = _points(track)
     if t is None:
         return _none('Too little of the body is visible in the video.')
-    got = _running(t, p) if kind == 'running' else _lifting(t, p)
+    got = _running(t, p) if kind == 'running' else _lifting(t, p, way)
     if got is None:
         return _none('No steady running steps of at least 5 seconds were found.' if kind == 'running' else 'No three repeated movements were found.')
     start, end, count, more, *hidden = got
@@ -183,19 +183,19 @@ def _steady(steps):
     return best and (*best, any(r is not best and r[1] - r[0] >= OTHER_S for r in runs))
 
 
-def _lifting(t, p):
+def _lifting(t, p, way=None):
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     size = np.nanmedian(p['size'])                       # one size for the clip: a lift is done on one spot
     for y in (p['hip'] / size, p['shoulder'] / size, (p['wrist'] - p['shoulder']) / size, (p['elbow'] - p['shoulder']) / size):      # the elbow: hands below the picture, as in a row
         if np.isfinite(y).sum() < 3 * fs:
             continue
         s, mine = _smooth(y, fs, 2.0), None
-        for z in (s, -s):                                # a squat turns at the bottom, a press at the top
+        for z in {'down': (s,), 'up': (-s,)}.get(way, (s, -s)):      # a squat turns at the bottom, a press at the top
             (k, partly), usual = _turns(z, REP_SIZE, REP_S[0] * fs), np.nanmedian(z)
             for g in _alike(t, z, k):
                 g = _without_set_up(t, g)
                 n = len(g)
-                if n < MIN_REPS or _is_rest(z, g, usual):
+                if n < MIN_REPS or way is None and _is_rest(z, g, usual):
                     continue
                 a = _leaves(z, g[0], int(4 * fs))
                 back = _leaves(z[::-1], len(z) - 1 - g[-1], int(4 * fs))

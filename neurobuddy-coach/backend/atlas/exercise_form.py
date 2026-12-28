@@ -115,5 +115,8 @@ def find(sport: str, name: str | None) -> str | None:
     return 'bent_over_row' if re.search(r'(bent_over|barbell|pendlay)(_barbell)?_row', low) else None
 
 
+TURNS = {'bent_over_row': 'up'}      # the way a repetition goes first, for a lift where picking up and putting down the bar look like the lowest point of one more
+
+
 def keys(form: str) -> list[str]:
     return [k for _, _, _, ks in FORMS[form]['parts'] for k in ks]

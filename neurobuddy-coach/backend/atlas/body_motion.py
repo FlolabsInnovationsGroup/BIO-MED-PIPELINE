@@ -295,13 +295,13 @@ def _cv(xs, least):
     return 100 * float(np.std(xs, ddof=1) / np.mean(xs)) if len(xs) >= least and np.mean(xs) > 0 else None
 
 
-def _reps(t, p, s, trunk, floor):
+def _reps(t, p, s, trunk, way):
     """-> ([(six moments of _phases)], 'down' or 'up' for the first half, other groups in the clip) or None."""
     from .connectors.start_align import REP_SIZE
-    return _reps_of(t, p, s, trunk, floor, REP_SIZE, ('hip', 'shoulder', 'hand', 'elbow')) or _reps_of(t, p, s, trunk, floor, BODY_SIZE, ('hip', 'shoulder'))
+    return _reps_of(t, p, s, trunk, way, REP_SIZE, ('hip', 'shoulder', 'hand', 'elbow')) or _reps_of(t, p, s, trunk, way, BODY_SIZE, ('hip', 'shoulder'))
 
 
-def _reps_of(t, p, s, trunk, floor, size, names):
+def _reps_of(t, p, s, trunk, way, size, names):
     from .connectors.start_align import REP_S, _alike, _peaks, _smooth
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     height = lambda k: p[f'{_clearer(s, "trunk")}_{k}'][:, 1]  # noqa: E731
@@ -310,7 +310,9 @@ def _reps_of(t, p, s, trunk, floor, size, names):
         if np.isfinite(y).sum() < MIN_SEEN_S * fs:
             continue
         y, mine = _smooth(y / trunk, fs, 2.0), None
-        for z, first in ((-y, 'up'),) if floor else ((y, 'down'), (-y, 'up')):     # a squat turns at the bottom, a press at the top
+        for z, first in ((y, 'down'), (-y, 'up')):     # a squat turns at the bottom, a press at the top
+            if way not in (None, first):                                       # picking the bar up is a low point too, but not one of a row
+                continue
             for g in _alike(t, z, _peaks(z, size, REP_S[0] * fs)):
                 reps = _phases(z, g, int(4 * fs))
                 if len(reps) < MIN_REPS:
@@ -399,7 +401,7 @@ def _count(out, track, lift):
     clip = {**rough, 'fps': 1 / float(np.median(np.diff(rough['t']))), 'video': track.get('video'), 'hole_s': COUNT_HOLE_S}
     got, _ = _measure(clip, 'weightlifting', lift)
     reps = got['values'][metric_id('weightlifting', 'reps')]
-    seen = start_align.in_video(clip, 'strength', float(rough['t'][-1]))
+    seen = start_align.in_video(clip, 'strength', float(rough['t'][-1]), way=_way(re.sub(r'[^a-z0-9]+', '_', (lift or '').lower())))
     if reps is None or seen['count'] != reps or seen['several']:
         return
     for key in COUNTED:
@@ -612,8 +614,13 @@ def _rhythm(out, v, sides, fps, p, s, trunk, near, sport, d):
                         f'Fewer than {MIN_CYCLES} {"arm swings or strides" if run else "pedal turns"} in a row could be told apart, so nothing is reported per {"stride" if run else "turn"}.')
 
 
+def _way(lift):
+    """'down' or 'up': which way a repetition of this lift goes first. None: not needed, both are tried."""
+    return 'up' if FROM_FLOOR.search(lift) else exercise_form.TURNS.get(exercise_form.find('weightlifting', lift))
+
+
 def _lift(out, v, sides, t, p, s, trunk, near, lift, d):
-    got = _reps(t, p, s, trunk, FROM_FLOOR.search(lift)) if trunk > 0 else None
+    got = _reps(t, p, s, trunk, _way(lift)) if trunk > 0 else None
     if got is None:
         out['notes'].append('No three repetitions of alike size were found, so nothing is reported per repetition.')
         return

@@ -332,12 +332,21 @@ def test_a_row_whose_hands_leave_the_picture_is_counted_from_the_elbow():
     assert start_align.in_video(track, 'strength', 99)['count'] == 8
 
 
+def test_picking_up_and_putting_down_the_bar_is_not_a_row():
+    """The elbow is as low when the bar is taken from the floor and put back as between two of the 6 rows."""
+    t, x = reps(6, 2.5, still=6.0)
+    at = lambda a, b: np.clip(np.minimum(t - a, b - t) / 0.7, 0, 1)  # noqa: E731
+    stand = np.maximum(at(-9, 1.5), np.maximum(at(3.0, 5.0), at(23.0, 99)))    # upright before, between picking up and the first row, and after the last
+    track = hide(body(t, trunk=55 - 50 * stand, upper=(55 - 95 * x) * (1 - stand), elbow=70 * x, thigh=15.0, knee=20.0), *FEET, 'knee')
+    assert got(bm.measure(track, 'weightlifting', 'lift_barbell_row'), 'weightlifting')['reps'] == 6
+
+
 def test_two_counts_that_differ_give_nothing(monkeypatch):
     from backend.atlas.connectors import start_align
     dark, rough = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET), squat()
     seen = start_align.in_video(rough, 'strength', 99)
     for other in ({'count': 4}, {'several': True}):
-        monkeypatch.setattr(start_align, 'in_video', lambda *a, other=other: seen | other)
+        monkeypatch.setattr(start_align, 'in_video', lambda *a, other=other, **k: seen | other)
         assert got(bm.measure({**dark, 'rough': rough}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] is None
 
 
