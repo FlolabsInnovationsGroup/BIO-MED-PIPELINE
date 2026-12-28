@@ -320,6 +320,18 @@ def test_a_dark_set_gives_its_repetitions_but_no_angles():
     assert 'Each repetition' in bm.html(out)                                   # the note itself stands with the other notes of the report
 
 
+def test_a_row_whose_hands_leave_the_picture_is_counted_from_the_elbow():
+    """Bent over, the arms hang and are pulled up 8 times. The hands are seen only at the top, the far arm hardly at all."""
+    from backend.atlas.connectors import start_align
+    t, x = reps(8, 2.5)
+    track = hide(body(t, trunk=55.0, upper=55 - 95 * x, elbow=70 * x, thigh=15.0, knee=20.0), *FEET, 'knee')
+    hide(track, 'wrist', frames=x < 0.6)
+    hide(track, 'elbow', sides=('right',), frames=np.arange(len(t)) % 6 > 0)
+    v = got(bm.measure(track, 'weightlifting', 'lift_barbell_row'), 'weightlifting')
+    assert v['reps'] == 8 and v['arm_upper_range_deg'] == pytest.approx(95, abs=4)
+    assert start_align.in_video(track, 'strength', 99)['count'] == 8
+
+
 def test_two_counts_that_differ_give_nothing(monkeypatch):
     from backend.atlas.connectors import start_align
     dark, rough = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET), squat()

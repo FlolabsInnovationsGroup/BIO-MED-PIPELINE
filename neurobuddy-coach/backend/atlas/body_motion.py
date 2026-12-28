@@ -16,7 +16,7 @@ Lengths are in % of the trunk (hip to shoulder) as it looks in the picture, beca
 
 Running and cycling: one cycle is from one forward (top) turning point of the upper arm or thigh to the next. Values are the median over the
 cycles in which the part was seen from start to end; at least 5 cycles.
-Lifting: a repetition is one of at least 3 regular movements of alike size (hips, shoulders, or hands against the shoulders: the rule of
+Lifting: a repetition is one of at least 3 regular movements of alike size (hips, shoulders, or hands or elbows against the shoulders: the rule of
 connectors/start_align.py; when that finds nothing, a quarter of the trunk length is enough for hips and shoulders, because in a row they move less). The first way is timed from 10 % to 90 % of its height, the second from 90 % back to 10 %, and what lies between is the pause
 at the turning point; the joint movement is that of the whole repetition. A lift from the floor is counted at the top, because the bend to the bar looks like
 a repetition. Values are the median over the repetitions.
@@ -48,7 +48,7 @@ BOUNCE = 0.01                   # of the trunk length: hips or shoulders that go
 STRIDE_OFF = 0.2                # a stride may be this much shorter or longer than the bounce of the body says
 SWING, THIGH = 8.0, 12.0        # degrees between two turning points that count as a movement
 MOVES = 20.0                    # degrees both arms must move before left and right are compared
-POINTS = {'elbow': ('shoulder', 'elbow', 'wrist'), 'hand': ('shoulder', 'wrist'), 'trunk': ('shoulder', 'hip'), 'lean': ('shoulder', 'hip'),
+POINTS = {'elbow': ('shoulder', 'elbow', 'wrist'), 'hand': ('shoulder', 'wrist'), 'elbow_high': ('shoulder', 'elbow'), 'trunk': ('shoulder', 'hip'), 'lean': ('shoulder', 'hip'),
           'thigh': ('hip', 'knee'), 'knee': ('hip', 'knee', 'ankle')}
 FROM_FLOOR = re.compile(r'(?<!romanian_)(?<!stiff_leg_)(?<!stiff_legged_)deadlift|clean|snatch')
 FAST = {'arm_elbow_deg', 'arm_elbow_range_deg', 'arm_swing_deg', 'arm_back_deg', 'arm_swing_cv_pct', 'arm_change_pct', 'arm_lr_diff_pct', 'thigh_front_deg', 'thigh_back_deg',
@@ -204,6 +204,7 @@ def _signals(p: dict, d: int, track: dict) -> dict:
         s[f'knee_{side}'] = _between(knee - hip, ank - knee)
         s[f'ankle_{side}'] = _between(knee - ank, toe - heel)
         s[f'hand_{side}'] = wr[:, 1] - sh[:, 1]
+        s[f'elbow_high_{side}'] = el[:, 1] - sh[:, 1]
         s[f'stack_{side}'] = np.abs(wr[:, 0] - sh[:, 0])
         s[f'shin_{side}'] = gait._ang(-(knee - ank), -d)                      # + is the knee in front of the ankle
         s[f'above_{side}'] = 100 * (knee[:, 1] - hip[:, 1]) / _full(knee - hip)
@@ -297,14 +298,15 @@ def _cv(xs, least):
 def _reps(t, p, s, trunk, floor):
     """-> ([(six moments of _phases)], 'down' or 'up' for the first half, other groups in the clip) or None."""
     from .connectors.start_align import REP_SIZE
-    return _reps_of(t, p, s, trunk, floor, REP_SIZE, ('hip', 'shoulder', 'hand')) or _reps_of(t, p, s, trunk, floor, BODY_SIZE, ('hip', 'shoulder'))
+    return _reps_of(t, p, s, trunk, floor, REP_SIZE, ('hip', 'shoulder', 'hand', 'elbow')) or _reps_of(t, p, s, trunk, floor, BODY_SIZE, ('hip', 'shoulder'))
 
 
 def _reps_of(t, p, s, trunk, floor, size, names):
     from .connectors.start_align import REP_S, _alike, _peaks, _smooth
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     height = lambda k: p[f'{_clearer(s, "trunk")}_{k}'][:, 1]  # noqa: E731
-    for y in (s[f'hand_{_clearer(s, "hand")}'] if n == 'hand' else height(n) for n in names):
+    against = {'hand': 'hand', 'elbow': 'elbow_high'}                         # against the shoulder. The elbow says it when the hands leave the picture, as at the bottom of a row
+    for y in (s[f'{against[n]}_{_clearer(s, against[n])}'] if n in against else height(n) for n in names):
         if np.isfinite(y).sum() < MIN_SEEN_S * fs:
             continue
         y, mine = _smooth(y / trunk, fs, 2.0), None

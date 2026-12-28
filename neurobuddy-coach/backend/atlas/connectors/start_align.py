@@ -110,6 +110,8 @@ def _points(track):
         return both
     sides = {k: height(f'left_{k}', f'right_{k}') for k in ('ankle', 'hip', 'shoulder', 'wrist')}
     mid = {k: _mean(v) for k, v in sides.items()}
+    elbows = height('left_elbow', 'right_elbow') if 'left_elbow' in track['xy'] and 'right_elbow' in track['xy'] else [np.full(len(u), np.nan)] * 2
+    mid['elbow'] = max(elbows, key=lambda y: np.isfinite(y).sum())                      # of one arm: the far one comes and goes behind the body
     trunk = np.abs(mid['hip'] - mid['shoulder'])
     if np.isfinite(trunk).sum() < 3 * fs:
         return None, None
@@ -184,7 +186,7 @@ def _steady(steps):
 def _lifting(t, p):
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     size = np.nanmedian(p['size'])                       # one size for the clip: a lift is done on one spot
-    for y in (p['hip'] / size, p['shoulder'] / size, (p['wrist'] - p['shoulder']) / size):
+    for y in (p['hip'] / size, p['shoulder'] / size, (p['wrist'] - p['shoulder']) / size, (p['elbow'] - p['shoulder']) / size):      # the elbow: hands below the picture, as in a row
         if np.isfinite(y).sum() < 3 * fs:
             continue
         s, mine = _smooth(y, fs, 2.0), None
