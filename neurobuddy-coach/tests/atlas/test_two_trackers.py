@@ -328,3 +328,38 @@ def test_the_main_tracker_alone_gives_times_in_pixels_of_the_whole_picture(tmp_p
     assert gait.main_track(path, max_seconds=2.0, sample_fps=5.0) is None       # nobody seen
     monkeypatch.setattr(rf, 'tracker', lambda folder: None)
     assert gait.main_track(path, max_seconds=2.0, sample_fps=5.0) is None       # not installed
+
+
+def _somebody(x, y, size=200.0, sure=0.9):
+    """A SYNTHETIC body of the main tracker with its hips at x, y and a trunk of this size."""
+    b = np.zeros((33, 4)) + [x, y, sure, 0.02 * size]
+    b[[11, 12], 1] -= size
+    b[[25, 26], 1] += 0.7 * size
+    b[[27, 28], 1] += 1.4 * size
+    return b
+
+
+def test_an_unsure_clip_keeps_the_athlete_and_not_the_coat_on_the_wall():
+    """A squat of 100 pixels in front of a coat that never moves and that is the surest answer in every other picture."""
+    t = np.arange(0, 20, 1 / 15)
+    y = 600 + 50 * (1 - np.cos(2 * np.pi * t / 4))
+    people = []
+    for i, v in enumerate(y):
+        athlete, coat = _somebody(500, v), _somebody(505, 480, sure=0.95)
+        people.append([] if i % 10 == 0 else [athlete] if i % 7 == 0 else [coat, athlete] if i % 2 else [athlete, coat])
+    got = pl.path(people)
+    assert [g is None for g in got] == [i % 10 == 0 for i in range(len(t))]            # nothing is filled in
+    assert max(abs(g[23, 1] - v) for g, v in zip(got, y) if g is not None) == 0
+    alone = [[_somebody(500, 600)] if i != 30 else [_somebody(900, 200)] for i in range(60)]
+    assert [i for i, g in enumerate(pl.path(alone)) if g is None] == [30]              # one picture somewhere else is left out, not followed
+    assert pl.path([]) == [] and pl.path([[], []]) == [None, None]
+
+
+def test_the_main_tracker_looks_again_where_it_did_see_the_athlete():
+    seen = [[_somebody(540, 1200 + 30 * (i % 4))] if i % 3 == 0 else [] for i in range(60)]
+    x0, y0, x1, y1 = pl.nearer(seen, 1080, 1920)
+    assert x0 < 540 - 150 and x1 > 540 + 150 and y0 < 1000 - 100 and y1 > 1290 + 280 + 100   # everybody it saw, with room
+    assert (x1 - x0) >= 0.74 * (y1 - y0) and (x1 - x0) * (y1 - y0) < 0.7 * 1080 * 1920
+    assert pl.nearer([[_somebody(540, 1200)] for _ in range(60)], 1080, 1920) is None   # seen all the time: nothing to improve
+    assert pl.nearer(seen[:12], 1080, 1920) is None                                     # too little to know where
+    assert pl.roomy((400, 100, 600, 900), 1080, 1920) == (200, 100, 800, 900) and pl.roomy((0, 100, 200, 900), 1080, 1920) == (0, 100, 600, 900) and pl.roomy(None, 1080, 1920) is None

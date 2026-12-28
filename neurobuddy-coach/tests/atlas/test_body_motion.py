@@ -301,3 +301,42 @@ def test_the_usual_values_did_not_change_and_the_new_ones_are_never_flagged():
     assert rule('body.run_arm_swing_deg.pose2d') == ['arms'] and rule('body.lift_knee_range_deg.pose2d') == ['knees']
     assert rule('body.lift_rep_up_s.pose2d') == ['skin'] and rule('body.run_thigh_range_deg.pose2d') == ['legs']
     assert sp.MULTI                                                            # the four synthetic sports are checked in test_p03_training_form.py
+
+
+# ---------------------------------------------------------------- seen by the main tracker only
+def test_a_dark_set_gives_its_repetitions_but_no_angles():
+    """The second tracker confirms nothing, the main tracker loses the athlete for a third of a second at the bottom of a repetition."""
+    dark = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET)
+    rough = squat()
+    rough = {k: rough[k] for k in ('t', 'xy', 'vis')}
+    lost = (rough['t'] > 6.34) & (rough['t'] < 6.66)
+    for v in rough['vis'].values():
+        v[lost] = 0.0
+    assert got(bm.measure(dark, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] is None
+    out = bm.measure({**dark, 'rough': rough}, 'weightlifting', 'lift_back_squat')
+    v = {k: x for k, x in got(out, 'weightlifting').items() if x is not None}
+    assert v['reps'] == 5 and set(v) <= set(bm.COUNTED) and bm.COUNT_ONLY in out['notes'] and out['any'] and len(out['reps']) == 5
+    assert v['rep_down_s'] == pytest.approx(got(bm.measure(squat(), 'weightlifting'), 'weightlifting')['rep_down_s'], abs=0.15)
+    assert 'Each repetition' in bm.html(out)                                   # the note itself stands with the other notes of the report
+
+
+def test_two_counts_that_differ_give_nothing(monkeypatch):
+    from backend.atlas.connectors import start_align
+    dark, rough = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET), squat()
+    seen = start_align.in_video(rough, 'strength', 99)
+    for other in ({'count': 4}, {'several': True}):
+        monkeypatch.setattr(start_align, 'in_video', lambda *a, other=other: seen | other)
+        assert got(bm.measure({**dark, 'rough': rough}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] is None
+
+
+def test_legs_that_are_mixed_up_do_not_change_the_step_rate():
+    """Every third second the tracker takes one leg for the other. True rate 171.4 steps a minute (a stride of 0.7 s)."""
+    t = clock(20)
+    bounce = 400 + 8 * np.cos(4 * np.pi * t / 0.7)
+    track = runner(seconds=20, hip=(500.0, bounce))
+    swap = (t % 3) > 2
+    for k in ('knee', *FEET):
+        a, b = track['xy'][f'left_{k}'], track['xy'][f'right_{k}']
+        a[swap], b[swap] = b[swap].copy(), a[swap].copy()
+    v = got(bm.measure(track, 'running'), 'running')
+    assert v['step_rate_spm'] == pytest.approx(120 / 0.7, rel=0.02) and v['thigh_range_deg'] == pytest.approx(60, abs=4)

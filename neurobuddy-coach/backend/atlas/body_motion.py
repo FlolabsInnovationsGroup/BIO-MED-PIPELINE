@@ -44,6 +44,7 @@ VERSION = 'atlas-body-motion/5'  # a clip that went in by itself is measured aga
 MIN_SEEN_S, MIN_CYCLES, MIN_REPS = 3.0, 5, 3
 STRIDE_S = (0.45, 1.0)          # 120 to 267 steps per minute
 PEDAL_S = (0.4, 1.5)            # 40 to 150 turns per minute
+BOUNCE = 0.01                   # of the trunk length: hips or shoulders that go up and down less than this (half the way) do not tell the step
 STRIDE_OFF = 0.2                # a stride may be this much shorter or longer than the bounce of the body says
 SWING, THIGH = 8.0, 12.0        # degrees between two turning points that count as a movement
 MOVES = 20.0                    # degrees both arms must move before left and right are compared
@@ -252,8 +253,8 @@ def _cycles(y, fps, period, size) -> list[tuple[int, int]]:
     return out
 
 
-def _stride_s(p, fps) -> float | None:
-    """How long a stride takes, from the bounce of the body: hips and shoulders go down once per step, and left and right cannot be mixed up there. None when they do not say the same."""
+def _stride_s(p, fps, trunk) -> float | None:
+    """How long a stride takes, from the bounce of the body: hips and shoulders go down once per step, and left and right cannot be mixed up there. None when they do not say the same or do not bounce."""
     found = []
     for name in ('hip', 'shoulder'):
         for side in SIDES:
@@ -263,9 +264,9 @@ def _stride_s(p, fps) -> float | None:
                 continue
             y = np.interp(np.arange(len(y)), np.flatnonzero(ok), y[ok])
             n = 8 * len(y)
-            power, f = np.abs(np.fft.rfft((y - y.mean()) * np.hanning(len(y)), n)), np.fft.rfftfreq(n, 1 / fps)
+            power, f = np.abs(np.fft.rfft((y - y.mean()) * np.hanning(len(y)), n)) * 4 / len(y), np.fft.rfftfreq(n, 1 / fps)      # height of the wave in pixels
             step = (f >= 2 / STRIDE_S[1]) & (f <= 2 / STRIDE_S[0])
-            if step.any() and power[step].max() >= power[(f > 0.5) & (f < 5)].max():
+            if step.any() and power[step].max() >= max(BOUNCE * trunk, power[(f > 0.5) & (f < 5)].max()):
                 found.append(2 / float(f[step][power[step].argmax()]))
     return float(np.median(found)) if len(found) >= 2 and max(found) - min(found) <= 0.05 * min(found) else None
 
@@ -568,7 +569,7 @@ def _rhythm(out, v, sides, fps, p, s, trunk, near, sport, d):
     run = sport == 'running'
     period = STRIDE_S if run else PEDAL_S
     med = lambda xs: _median(xs, MIN_CYCLES)  # noqa: E731
-    clocks, stride = [], _stride_s(p, fps) if run else None
+    clocks, stride = [], _stride_s(p, fps, trunk) if run else None
     for side in SIDES:
         w = _whole(_cycles(s[f'thigh_{side}'], fps, period, THIGH), stride, fps)
         x = sides[side]

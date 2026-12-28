@@ -326,8 +326,8 @@ def _bodies(res, w: float, h: float) -> list:
     return [np.array([(p.x * w, p.y * h, p.visibility if p.visibility is not None else 1.0) for p in body[:33]]) for body in res.pose_landmarks or []]
 
 
-def _look(main, path: Path, info: dict, start_s: float, max_seconds: float, fps: float, *, least: float = pose_rfdetr.PERSON, part=None):
-    """Everybody the main tracker finds, about fps pictures a second, in the part of the picture that is given. -> (seconds, bodies per picture in pixels of the whole picture, its width and height)"""
+def _look(main, path: Path, info: dict, start_s: float, max_seconds: float, fps: float, *, least: float = pose_rfdetr.PERSON, part=None, every: bool = False):
+    """Everybody the main tracker finds, about fps pictures a second, in the part of the picture that is given. every: also the answers that are nearly the same. -> (seconds, bodies per picture in pixels of the whole picture, its width and height)"""
     import cv2
     ts, people, whole, cap = [], [], (info['width'], info['height']), _open_at(path, info, start_s)
     try:
@@ -337,7 +337,7 @@ def _look(main, path: Path, info: dict, start_s: float, max_seconds: float, fps:
             img = frame[y0:y1, x0:x1]
             k = min(1.0, 960 / img.shape[1])
             img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
-            found = main(pose_looks.brighten(img, pose_looks.light(img)[0]), least)[:pose_looks.PEOPLE]
+            found = main(pose_looks.brighten(img, pose_looks.light(img)[0]), least, *([pose_rfdetr.CLOSE] if every else []))[:None if every else pose_looks.PEOPLE]
             people.append([np.column_stack([b[:, 0] / k + x0, b[:, 1] / k + y0, b[:, 2], b[:, 3] / k]) for b in found])
             ts.append(t_ms / 1000.0)
     finally:
@@ -431,9 +431,10 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         who = pose_looks.athlete(people)
         box = pose_looks.part_of(who['bodies'] + who['maybe'], *whole) if people and not who['unclear'] else None
         along = pose_looks.moving_part(who, seen_at, *whole) if people and box is None else None
-        box = box or None if along else box or near
+        box = None if along else near or box                               # near: the part in which the main tracker, after it had missed the athlete, saw the most
         break
     first, second, ts, lights, textures, around = [], [], [], [], [], []
+    answers, hard = [], bool(main and near and not along)                             # hard to see: which answer is the athlete is decided at the end (pose_looks.path)
     at, joints, last, due = [], [], None, 0.0                                         # the frames the main tracker read
     cap = _open_at(path, info, start_s)
     try:
@@ -455,8 +456,10 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
 
                 if main and t_ms / 1000.0 >= due - 0.5 / info['fps']:
                     due = max(due + 1 / pose_looks.READ_FPS, t_ms / 1000.0)
-                    body = pose_looks.pick([whole_frame(x, to=1.0) for x in main(img, pose_rfdetr.HIDDEN)], t_ms / 1000.0, who, seen_at, last)
                     at.append(len(ts))
+                    if hard:
+                        answers.append([whole_frame(x, to=1.0) * [1, 1, 1, 1 / k] for x in main(img, pose_rfdetr.HIDDEN, pose_rfdetr.CLOSE)])
+                    body = None if hard else pose_looks.pick([whole_frame(x, to=1.0) for x in main(img, pose_rfdetr.HIDDEN)], t_ms / 1000.0, who, seen_at, last)
                     last = last if body is None else body
                     joints.append(np.full((33, 4), np.nan) if body is None else body * [scale, scale, 1, scale / k])
 
@@ -483,8 +486,10 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
             body[:, :2] *= scale
         gone = pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
         if main:
+            if hard:
+                joints = [np.full((33, 4), np.nan) if x is None else x * [scale, scale, 1, scale] for x in pose_looks.path(answers)]
             joints = np.asarray(joints)
-            gone = pose_looks.follow(t[at], [joints], who, seen_at)
+            gone = 0 if hard else pose_looks.follow(t[at], [joints], who, seen_at)
             has = lambda x: float(np.isfinite(x[:, 0, 0]).mean())  # noqa: E731
             if has(joints) < pose_looks.LEAST * has(a[at]):                                   # it saw people while searching, but then mostly not the athlete
                 main, lost = None, True
@@ -527,17 +532,19 @@ def main_track(path: Path, *, max_seconds: float, sample_fps: float) -> dict | N
     _, people, whole = _look(main, path, info, 0.0, max_seconds, pose_looks.SCOUT_FPS)
     if not people:
         return None
-    ts, people, _ = _look(main, path, info, 0.0, max_seconds, sample_fps, least=pose_rfdetr.HIDDEN, part=pose_looks.nearer(people, *whole))
+    part = pose_looks.nearer(people, *whole)
+    ts, people, _ = _look(main, path, info, 0.0, max_seconds, sample_fps, least=pose_rfdetr.HIDDEN, part=part, every=bool(part))
     if sum(map(bool, people)) < pose_looks.LEAST * len(people):
         return None
     t, every = np.asarray(ts), max(1, round(sample_fps / pose_looks.SCOUT_FPS))
     who, seen_at = pose_looks.athlete([[b[:, :3].copy() for b in p] for p in people[::every]]), ts[::every]
     rows, last = np.full((len(ts), 33, 4), np.nan), None
-    for i, found in enumerate(people):
-        body = pose_looks.pick(found, ts[i], who, seen_at, last)
+    for i, body in enumerate(pose_looks.path(people) if part else people):
+        body = body if part else pose_looks.pick(body, ts[i], who, seen_at, last)
         if body is not None:
             rows[i] = last = body
-    pose_looks.follow(t, [rows], who, seen_at)
+    if not part:
+        pose_looks.follow(t, [rows], who, seen_at)
     vis = pose_looks.placed(rows)
     return {'fps': info['fps'], 't': t, 'xy': {k: rows[:, j, :2].copy() for k, j in LANDMARKS.items()}, 'vis': {k: vis[:, j] for k, j in LANDMARKS.items()},
             'meta': {}, 'form': 'video (RF-DETR Keypoint)', 'video': info}

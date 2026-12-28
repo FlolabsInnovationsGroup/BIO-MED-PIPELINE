@@ -246,3 +246,7 @@ def test_the_main_tracker_looks_again_only_when_the_quick_look_finds_nothing(mon
     for slow['clip'] in (None, still):                                                                              # no main tracker on this server, or it finds nothing either
         got = sa.read('SYNTHETIC.mp4', 'strength')
         assert got['state'] == 'none' and 'repeated' in got['why'] and got['version'] == sa.VERSION
+    monkeypatch.setattr(sa, 'in_video', lambda clip, kind, length, usual=sa.in_video: usual(clip, kind, length) | ({'state': 'unsure', 'count': 3} if 'quick' in clip else {}))
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(*still) | {'quick': 1, 'video': {'duration_s': 40.0}})
+    slow['clip'] = moving
+    assert sa.read('SYNTHETIC.mp4', 'strength')['count'] == 5                                                        # an unsure quick look is checked too

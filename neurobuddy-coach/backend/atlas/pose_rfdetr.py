@@ -28,6 +28,7 @@ SIDE = 384                      # the picture is brought to SIDE x SIDE, as the 
 MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224, 0.225], np.float32)
 PERSON, HIDDEN = 0.3, 0.15      # least score of a person; and of the athlete once it is known where to look: half behind a plate the score drops
 BLAZE = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]             # the 17 points in the numbering of MediaPipe
+CLOSE = 0.1                     # the same when every answer is wanted (pose_looks.path): a coat behind a squatting athlete is another answer at nearly the same place
 SAME = 0.35                     # two answers whose joints are on average closer than this part of the body's height or width: the same person twice
 NEAREST = {1: 2, 3: 2, 4: 5, 6: 5, 9: 0, 10: 0, 17: 15, 19: 15, 21: 15, 18: 16, 20: 16, 22: 16, 29: 27, 31: 27, 30: 28, 32: 28}
 _ready: dict[str, object] = {}  # one model in memory for all jobs: ONNX Runtime allows several threads to use it
@@ -72,26 +73,26 @@ def tracker(folder: Path):
             return None
     session = _ready[str(path)]
 
-    def read(img, least: float = PERSON):
+    def read(img, least: float = PERSON, same: float = SAME):
         try:
-            return people(img, session, least)
+            return people(img, session, least, same)
         except Exception as exc:
             log.exception('RF-DETR stopped')
             raise AdapterInputError('The main body tracker (RF-DETR) stopped while reading the video. Try again, or choose "MediaPipe Pose full" as the pose model.') from exc
     return read
 
 
-def people(img, session, least: float = PERSON) -> list[np.ndarray]:
+def people(img, session, least: float = PERSON, same: float = SAME) -> list[np.ndarray]:
     """Everybody in the picture, largest first, each (33, 4): x, y, how likely the point can be placed, expected error in pixels. In the numbering of MediaPipe;
     points this model does not have lie on the nearest one it has, with 0 in the third place."""
     import cv2
     h, w = img.shape[:2]
     x = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), (SIDE, SIDE), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
     boxes, labels, points = (a[0] for a in session.run(None, {'input': ((x - MEAN) / STD).transpose(2, 0, 1)[None]}))
-    return decode(boxes, labels, points, w, h, least)
+    return decode(boxes, labels, points, w, h, least, same)
 
 
-def decode(boxes, labels, points, w: int, h: int, least: float = PERSON) -> list[np.ndarray]:
+def decode(boxes, labels, points, w: int, h: int, least: float = PERSON, same: float = SAME) -> list[np.ndarray]:
     """boxes (n, 4) middle and size, labels (n, 2) with the person second, points (n, 34, 8) with the 17 of a person last; all as parts of the picture."""
     score = _part(labels[:, 1])
     out = []
@@ -106,7 +107,7 @@ def decode(boxes, labels, points, w: int, h: int, least: float = PERSON) -> list
         body[BLAZE] = np.column_stack([q[:, 0] * w, q[:, 1] * h, _part(q[:, 2]), off])
         for to, of in NEAREST.items():
             body[to] = body[of] * [1, 1, 0, 1]
-        if not any(_same(body, x) for x in out):                                # the model often gives one person several times; the surest answer stays
+        if not any(_same(body, x, same) for x in out):                                # the model often gives one person several times; the surest answer stays
             out.append(body)
     return sorted(out, key=_span, reverse=True)
 
@@ -115,8 +116,8 @@ def _span(body) -> float:
     return float(np.ptp(body[BLAZE, :2], axis=0).max())
 
 
-def _same(a, b) -> bool:
-    return float(np.linalg.norm(a[BLAZE, :2] - b[BLAZE, :2], axis=1).mean()) < SAME * min(_span(a), _span(b))
+def _same(a, b, same: float = SAME) -> bool:
+    return float(np.linalg.norm(a[BLAZE, :2] - b[BLAZE, :2], axis=1).mean()) < same * min(_span(a), _span(b))
 
 
 def _part(x):

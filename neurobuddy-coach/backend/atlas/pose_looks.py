@@ -45,7 +45,9 @@ CROP_BELOW = 0.70               # only a part of the picture is read when that p
 LENGTH = (0.5, 1.5)             # of the usual trunk length
 JUMP, JUMP_S = 0.6, 0.5         # trunk lengths away from where the hips are in the half second around
 WIDTHS = 1.3                    # trunk length / shoulder width, from the usual proportions of a body
+SHAPE = 0.75                    # the shorter side of the part of the picture that the main tracker reads, of the longer one
 ENOUGH = 0.9                    # of the pictures with somebody in it: below this the main tracker looks once more, only where it did find somebody (nearer)
+LEFT_OUT, ODD, WINDOW = 0.4, 0.3, 30     # path: what a picture without the athlete costs, what an unusual size costs, both in trunk lengths of movement; how many pictures back it looks
 LEAST = 0.5                     # of the pictures with people: an athlete on one spot who was found less often was not really followed
 SHOULDER, HIP = (11, 12), (23, 24)
 READ_FPS = 15.0                 # pictures a second for the main tracker: it is slow, and MediaPipe carries the movement between them
@@ -256,6 +258,16 @@ def part_of(bodies: list[np.ndarray], w: int, h: int):
     return box if min(box[2] - box[0], box[3] - box[1]) >= 160 and area < CROP_BELOW * w * h else None
 
 
+def roomy(part, w: int, h: int):
+    """The same part, not narrower than SHAPE of its length. The main tracker presses every picture into a square: in a narrow strip a body becomes so wide that the deepest part of a squat was lost."""
+    if part is None:
+        return None
+    x0, y0, x1, y1 = part
+    wide, high = min(w, max(x1 - x0, round(SHAPE * (y1 - y0)))), min(h, max(y1 - y0, round(SHAPE * (x1 - x0))))
+    x0, y0 = (min(max(0, round((a + b - size) / 2)), most - size) for a, b, size, most in ((x0, x1, wide, w), (y0, y1, high, h)))
+    return x0, y0, x0 + wide, y0 + high
+
+
 def nearer(people: list[list[np.ndarray]], w: int, h: int):
     """Where to look again when the main tracker missed the athlete in many pictures: the part of the picture around everybody it did find. It brings every picture to one small size, so
     an athlete who fills a quarter of an upright phone picture is lost, and found again when only that part is read. Whoever is much larger or smaller than usual does not
@@ -275,6 +287,7 @@ def nearer(people: list[list[np.ndarray]], w: int, h: int):
         return None
     (x0, y0), (x1, y1) = np.percentile(pts, 2, axis=0) - 0.8 * size, np.percentile(pts, 98, axis=0) + 0.8 * size
     x0, y0, x1, y1 = (int(round(v)) for v in (max(0, x0), max(0, y0), min(w, x1), min(h, y1)))
+    x0, y0, x1, y1 = roomy((x0, y0, x1, y1), w, h)
     return (x0, y0, x1, y1) if min(x1 - x0, y1 - y0) >= 160 and (x1 - x0) * (y1 - y0) < CROP_BELOW * w * h else None
 
 
@@ -333,6 +346,27 @@ def pick(found: list[np.ndarray], when: float, who: dict, at_s: list[float], las
         if np.linalg.norm(_trunk(near)[0] - _trunk(last)[0]) < _trunk(last)[1]:
             return near
     return max(found, key=lambda b: _trunk(b)[1])
+
+
+def path(people: list[list[np.ndarray]]) -> list:
+    """The athlete in every picture of a clip in which the main tracker is unsure: of all its answers the row that moves least from picture to picture. A coat on the wall is an answer too, now and
+    then even the surest one, but the athlete does not jump there and back. Everything is weighed for the whole clip at once; a picture may also be left out. -> body or None per picture"""
+    size = float(np.median([_trunk(b)[1] for x in people for b in x] or [1.0])) or 1.0
+    spot = lambda b: np.concatenate([b[list(HIP), :2].mean(axis=0), b[list(SHOULDER), :2].mean(axis=0)]) / size  # noqa: E731
+    before: list = []                                                         # (cost up to here, picture, number, the one before it)
+    for i, found in enumerate(people):
+        for m, b in enumerate(found):
+            x, big = spot(b), _trunk(b)[1] / size
+            odd = ODD * abs(float(np.log(max(big, 0.05))))                    # somebody much larger or smaller than usual
+            best = min(((n[0] + LEFT_OUT * (i - n[1] - 1) + float(np.linalg.norm(x - n[4])), n) for n in before if i - n[1] <= WINDOW), key=lambda c: c[0], default=None)
+            first = LEFT_OUT * i
+            before.append((odd + best[0], i, m, best[1], x) if best and best[0] < first else (odd + first, i, m, None, x))
+    out: list = [None] * len(people)
+    node = min(before, key=lambda n: n[0] + LEFT_OUT * (len(people) - 1 - n[1]), default=None)
+    while node:
+        out[node[1]] = people[node[1]][node[2]]
+        node = node[3]
+    return out
 
 
 def settle(t, a, b, at, main):

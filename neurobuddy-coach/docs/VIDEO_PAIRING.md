@@ -49,8 +49,8 @@ Second X of the video, where the exercise begins, is second Y of the watch recor
 there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
   Running starts at the first of steady steps (130 to 240 a minute, 5 s or longer); lifting at the first of 3 or more similar repeated movements.
-  When this quick look finds nothing, the main tracker (RF-DETR, `gait.main_track`) reads the first 150 s once more, 8 pictures a second for a lift and 12 for a run. Its rough points
-  (expected error up to 35 % of the trunk) count here, because this is a time and not an angle. It takes about 2 s per second of video, and only for clips without a start.
+  When this quick look is not certain, the main tracker (RF-DETR, `gait.main_track`) reads the first 150 s once more, 8 pictures a second for a lift and 12 for a run. Its rough points
+  (expected error up to 35 % of the trunk) count here, because this is a time and not an angle. It takes about 2 s per second of video, and only for clips without a clear start.
 - Hands in front of the shoulders are often hidden, so a turning point that is seen from one side only counts too, but then the start is `unsure`. Taking the bar out of the rack and
   standing between two repetitions are not repetitions.
 - Tried on a public clip of a squat: nothing found before, now 4 repetitions from 8.4 s. On 150 made-up bodies that only wander about, a clear start was wrongly found in 29 (before: 35),
@@ -80,7 +80,7 @@ A first clip has nothing to compare with, so Import alone does not analyse it: p
 What an athlete sends is filed by the server, without the coach's Import, about 15 seconds after it arrives (`ATLAS_AUTO_FILE_WAIT_S`, so that
 files sent together arrive together; a video put on the page by hand waits 2 minutes, because only the athlete can move it to the right part). `ATLAS_AUTO_FILE=0` switches it off. It covers every part, not only videos.
 - Files keep the role (baseline or test) the folder gave them. New tests are analysed. An exercise video is also analysed on its own, so the
-  digital twin can show a first clip. At most 20 s are measured, from where the exercise starts in the video to where it stops. A start that is not
+  digital twin can show a first clip. A run is measured for at most 20 s, a set of a lift whole (at most 45 s), from where the exercise starts in the video to where it stops. A start that is not
   certain (another set, already running when the video begins) is good enough to choose that part; it is still never used by itself to line up the
   heart rate. Without any start, or without a workout, the first 20 s are read. A clip that went in by itself and was measured in another part is
   taken out, filed and measured again once, and so are the tests that were compared with it; the first reports are kept. The same happens once when the way videos are read changes (`body_motion.VERSION`). Of two copies of one
@@ -179,6 +179,12 @@ The setting "Two trackers" is the default for every exercise video in P03, P04 a
 - Heels and toes count when both looks of MediaPipe agree on them and RF-DETR confirms the ankle.
 - Between two pictures of RF-DETR a look of MediaPipe is used only while it stays within 20 % of the trunk of the way RF-DETR takes; one missed picture is bridged, two are not.
 - "How sure" of a value now compares the two trackers instead of the two looks. Where MediaPipe is sure of a joint and has it elsewhere, that can make a value "not given".
+- **Small in the picture:** RF-DETR brings every picture to 384 x 384, so an athlete who fills a quarter of an upright phone picture gets lost. When it sees somebody in less than 90 % of the
+  searched pictures, it looks again in the part around everybody it did find (`nearer`), and that part is read. There it gives all its answers, and the row of answers that moves least over the
+  whole clip is the athlete (`path`), so a coat on the wall is not taken for them. This tells an athlete from things, not two people from each other.
+- **Counting only (`body_motion._count`):** when the two trackers together confirm too few joints for a lift, the number and the times of the repetitions may come from RF-DETR alone. Only when
+  two ways of counting find the same number in one group. Angles stay blank, and the report says so.
+- **Left and right legs mixed up:** the step rate comes from the bounce of hips and shoulders, and strides that last more than 20 % shorter or longer than that are not measured.
 - When the model file arrives on a server later, clips are read again with it. The first use after that takes long.
 - When RF-DETR sees a person in less than half of the searched pictures, or its file is missing, MediaPipe reads alone as before, and the report says so.
   Drawn stick figures are such a case: RF-DETR does not take them for people.
