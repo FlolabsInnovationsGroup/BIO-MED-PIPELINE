@@ -204,3 +204,14 @@ def test_coach_can_email_instructions_and_team_id_from_both_conversations():
     # the offer comes right after the instructions, before the training city question
     after = script.split("if (await sendTeamInstructions(team, k)) {")[1]
     assert after.index("await offerInvite(team)") < after.index("await cityStep(team)")
+
+
+def test_email_never_falls_back_to_an_older_address_or_an_older_window():
+    script = source("v2/atlas.js")
+    dialog = script.split("async function emailTeam(team, only) {")[1].split("async function sendTeamInstructions")[0]
+    # the address in the box counts; an unfinished one stops the email instead of using the saved one behind it
+    assert "const addr = x => x.typed ?? (x.email || '')" in dialog
+    assert "const bad = p.find(x => !good(addr(x)));" in dialog
+    assert "p.map(x => x.email)" not in dialog
+    # a late answer to an earlier opening does not redraw this one
+    assert "const draw = () => {\n      if (!here()) return;" in dialog

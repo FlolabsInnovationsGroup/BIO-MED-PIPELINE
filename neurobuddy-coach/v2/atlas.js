@@ -3033,7 +3033,11 @@
   }
   async function emailAthlete(aid, name) {
     const team = (await api('/v3/directory')).teams.find(t => t.athletes.some(a => a.id === aid));
-    if (team) await emailTeam(team, {id: aid, name}); else say('bot', `${name} is not in a team.`);
+    if (!team) return say('bot', `${name} is not in a team.`);
+    // their own page link: made here when there is none, because joining again with the team ID would add them twice
+    const link = (await api(`/v3/connectors/droplinks/${aid}`)).link
+      || (await post(`/v3/connectors/droplinks/${aid}`, {email: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'})).link;
+    await emailTeam(team, {id: aid, name, link});
   }
   async function folderStep() {
     const aid = st.intake.athlete_id, name = athleteName();
@@ -3291,8 +3295,8 @@ ${own ? `1. Open your own page: ${own.link}
    Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}`}
 
 My instructions:
-- For each part of your training that I ask for: ${plan ? `first ${plan.baselines} baseline files` : 'first your baseline files'} (your normal state), then 1 test file each round.
-- The full list, part by part, is on your page under Messages.${apps.length ? `
+- For most parts of your training: ${plan ? `first ${plan.baselines} baseline files` : 'first your baseline files'} (your normal state), then 1 test file each round.
+- ${plan ? 'The full list, part by part, is on your page under Messages.' : 'I will send you the list of what I need. It appears on your page under Messages.'}${apps.length ? `
 - To send your data by itself, press Connect next to ${apps.join(' and ')} on your page.` : ''}
 
 What Athletic Performance Intelligence does:
@@ -3315,35 +3319,39 @@ Thanks,
   const parseEmails = t => [...new Set((String(t).match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+\.[^\s<>,;:"'()[\]]+/g) || []).map(x => x.replace(/\.+$/, '').toLowerCase()))];
   // only: one athlete, from their own conversation. That email holds their private link, so nobody else can be picked for it.
   async function emailTeam(team, only) {
-    const [c, jc, iv, pl, cn, own] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`), api(`/v3/teams/${team.id}/plan`), api('/v3/connectors'),
-      only ? api(`/v3/connectors/athletes/${only.id}/instructions`).then(async i => ({name: only.name, link: (await api(`/v3/connectors/droplinks/${only.id}`)).link, n: i.instructions?.items[0]?.baselines})) : null]);
-    const T = emailTemplates(team, jc, own?.n ? {baselines: own.n} : pl.plan, own?.link ? own : null,
+    const [c, jc, iv, pl, cn, own] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`), api(`/v3/teams/${team.id}/plan`).catch(() => ({plan: null})), api('/v3/connectors').catch(() => ({providers: []})),
+      only ? api(`/v3/connectors/athletes/${only.id}/instructions`).then(i => ({name: only.name, link: only.link, n: i.instructions?.items[0]?.baselines})) : null]);
+    const T = emailTemplates(team, jc, own ? (own.n ? {baselines: own.n} : null) : pl.plan, own,
       cn.providers.filter(p => ['intervals', 'dropbox'].includes(p.id) && p.configured).map(p => p.name)), dlg = $('email-dialog');
     dlg.querySelector('.em-paste').hidden = !!only;
+    const mine = dlg.emOpen = {}, here = () => dlg.emOpen === mine;   // a late answer to an earlier opening must not touch this one
+    // the address in the box counts, saved or not; never an older one behind it
+    const addr = x => x.typed ?? (x.email || ''), good = v => parseEmails(v)[0] === v.toLowerCase();
     // one list: the team's athletes, then addresses invited who have not joined yet (owner 2026-12-09: right after the
     // team is made nobody has joined, so the coach pastes the addresses)
     const rows = c.athletes.filter(x => !only || x.athlete_id === only.id).map(x => ({...x, kind: 'athlete'}));
-    const known = () => new Set(rows.filter(x => x.email).map(x => x.email.toLowerCase()));
+    const known = () => new Set(rows.filter(addr).map(x => addr(x).toLowerCase()));
     if (!only) for (const i of iv.invites.filter(i => !i.joined && !known().has(i.email))) rows.push({kind: 'invite', invite_id: i.id, email: i.email, name: '', last_emailed_at: i.last_invited_at, times: i.times});
     $('em-title').textContent = only ? `Email ${only.name} the instructions and team ID` : `Email the athletes of ${team.name}`;
     const when = x => x.kind === 'invite' ? (x.last_emailed_at ? `invited ${x.last_emailed_at.slice(0, 10)}${x.times > 1 ? ` (${x.times}×)` : ''}, not joined yet` : 'new, not invited yet')
       : x.last_emailed_at ? `emailed ${x.last_emailed_at.slice(0, 10)}` : x.joined_with_team_id ? 'joined' : 'not emailed yet';
     const draw = () => {
+      if (!here()) return;
       $('em-list').innerHTML = rows.length ? rows.map((x, i) => x.kind === 'invite'
         ? `<label class="em-row em-invite"><input type="checkbox" data-em-pick="${i}" ${x.picked !== false ? 'checked' : ''}><span class="helper">Not joined yet</span><span class="em-addr">${esc(x.email)}</span><small>${esc(when(x))}${x.invite_id ? ` <button type="button" class="link-button" data-em-drop="${i}" aria-label="Remove ${esc(x.email)}">remove</button>` : ''}</small></label>`
-        : `<label class="em-row"><input type="checkbox" data-em-pick="${i}" ${x.email && x.picked !== false ? 'checked' : ''}><span>${esc(x.name)}</span>
-        <input type="email" data-em-addr="${i}" value="${esc(x.email || '')}" placeholder="email address" aria-label="Email of ${esc(x.name)}"><small title="${esc(x.last_subject || '')}">${esc(when(x))}</small></label>`).join('')
+        : `<label class="em-row"><input type="checkbox" data-em-pick="${i}" ${addr(x) && x.picked !== false ? 'checked' : ''}><span>${esc(x.name)}</span>
+        <input type="email" data-em-addr="${i}" value="${esc(addr(x))}" placeholder="email address" aria-label="Email of ${esc(x.name)}"><small title="${esc(x.last_subject || '')}">${esc(when(x))}</small></label>`).join('')
         : '<p class="helper">No athletes yet. Paste their email addresses below: they get the invite with the team ID and the link, and each one is added to the team when they join.</p>';
       count();
     };
     const pickBox = i => $('em-list').querySelector(`[data-em-pick="${i}"]`);
-    const picked = () => rows.filter((x, i) => pickBox(i)?.checked && x.email);
-    const count = () => { const p = picked(), noMail = rows.filter(x => !x.email).length; $('em-count').textContent = `${p.length} selected${noMail ? `, ${noMail} without an email address` : ''}`; $('em-all').checked = !!p.length && p.length === rows.filter(x => x.email).length; };
+    const picked = () => rows.filter((x, i) => pickBox(i)?.checked && addr(x));
+    const count = () => { const p = picked(), noMail = rows.filter(x => !addr(x)).length; $('em-count').textContent = `${p.length} selected${noMail ? `, ${noMail} without an email address` : ''}`; $('em-all').checked = !!p.length && p.length === rows.filter(addr).length; };
     const fill = k => { $('em-subject').value = T[k].subject; $('em-body').value = T[k].body; };
     const status = (t, ok) => { $('em-status').textContent = t; $('em-status').className = `helper ${ok ? 'ok-text' : 'error-text'}`; };
     $('em-kind').value = 'invite'; fill('invite'); $('em-status').textContent = ''; $('em-paste').value = ''; draw();
     $('em-kind').onchange = () => fill($('em-kind').value);
-    $('em-all').onchange = () => { rows.forEach((x, i) => { const b = pickBox(i); if (b) { b.checked = $('em-all').checked && !!x.email; x.picked = b.checked; } }); count(); };
+    $('em-all').onchange = () => { rows.forEach((x, i) => { const b = pickBox(i); if (b && addr(x)) b.checked = x.picked = $('em-all').checked; }); count(); };
     $('em-add').onclick = () => {
       const have = known(), list = parseEmails($('em-paste').value), add = list.filter(e => !have.has(e) && !rows.some(x => x.kind === 'invite' && x.email === e));
       if (!list.length) return status('No email address found. Paste addresses separated by commas, spaces or new lines.');
@@ -3359,27 +3367,28 @@ Thanks,
     $('em-list').onchange = e => {
       const i = e.target.dataset.emAddr;
       if (i === undefined) { const k = e.target.dataset.emPick; if (k !== undefined) rows[+k].picked = e.target.checked; return count(); }
-      const x = rows[+i], v = e.target.value.trim();
+      const x = rows[+i], v = e.target.value.trim(), b = pickBox(i);
+      x.typed = v; x.picked = !!v; if (b) b.checked = !!v; count();
+      const now = () => here() && !sent && x.typed === v;            // still the newest address, and nothing newer on the status line
       safe(async () => {
-        try { const r = await api(`/v3/athletes/${x.athlete_id}/contact`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: v || null})}); x.email = r.email; status(v ? `Saved ${x.name}'s address.` : `Removed ${x.name}'s address.`, true); }
-        catch (err) { status(`${x.name}: ${err.message}`); }
-        const b = pickBox(i); if (b) b.checked = !!x.email; count();
+        try { x.email = (await api(`/v3/athletes/${x.athlete_id}/contact`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: v || null})})).email; if (now()) status(v ? `Saved ${x.name}'s address.` : `Removed ${x.name}'s address.`, true); }
+        catch (err) { if (now()) status(`${x.name}: ${err.message}`); }
       });
     };
+    let sent = false;
     const send = via => {
       if ($('em-paste').value.trim()) $('em-add').onclick();         // addresses pasted but not added yet
-      rows.forEach((x, i) => {                                       // an address just typed counts at once; it is being saved
-        const box = $('em-list').querySelector(`[data-em-addr="${i}"]`), v = box?.value.trim();
-        if (v && v !== x.email && parseEmails(v)[0] === v.toLowerCase()) { x.email = v; if (pickBox(i)) pickBox(i).checked = x.picked !== false; }
-      });
       const p = picked();
       if (!p.length) return status('Pick at least one athlete with an email address, or paste addresses and press Add.');
-      const to = p.map(x => x.email).join(','), su = $('em-subject').value, body = $('em-body').value;
-      if (via === 'copy') { navigator.clipboard?.writeText(p.map(x => x.email).join(', ')); return status('Addresses copied.', true); }
+      const bad = p.find(x => !good(addr(x)));
+      if (bad) return status(`${bad.name}: "${addr(bad)}" is not a full email address. Nothing was opened.`);
+      const tos = [...new Set(p.map(x => addr(x).toLowerCase()))], to = tos.join(','), su = $('em-subject').value, body = $('em-body').value;
+      if (via === 'copy') { navigator.clipboard?.writeText(tos.join(', ')); return status('Addresses copied.', true); }
       // several athletes go in Bcc, so they do not see each other's addresses
-      const url = via === 'gmail' ? `https://mail.google.com/mail/?view=cm&fs=1&${p.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
-        : via === 'outlook' ? `https://outlook.office.com/mail/deeplink/compose?${p.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
-        : `mailto:${p.length > 1 ? `?bcc=${encodeURIComponent(to)}&` : `${encodeURIComponent(to)}?`}subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      const url = via === 'gmail' ? `https://mail.google.com/mail/?view=cm&fs=1&${tos.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
+        : via === 'outlook' ? `https://outlook.office.com/mail/deeplink/compose?${tos.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
+        : `mailto:${tos.length > 1 ? `?bcc=${encodeURIComponent(to)}&` : `${encodeURIComponent(to)}?`}subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      sent = true;
       window.open(url, via === 'app' ? '_self' : '_blank', 'noopener');
       const aths = p.filter(x => x.kind === 'athlete'), inv = p.filter(x => x.kind === 'invite');
       if (aths.length) post(`/v3/teams/${team.id}/emails`, {athlete_ids: aths.map(x => x.athlete_id), subject: su, kind: $('em-kind').value, via}).catch(() => null);
@@ -3389,7 +3398,7 @@ Thanks,
         draw();
       }).catch(() => null);
       const where = via === 'app' ? 'your email app' : via === 'gmail' ? 'Gmail' : 'Outlook';
-      status(`Opened in ${where} for ${p.length} address(es). Press Send there.`, true);
+      status(`Opened in ${where} for ${tos.length} address(es). Press Send there.`, true);
       say('bot', `Email "${su}" opened in ${where} for ${[...aths.map(x => x.name), ...(inv.length ? [`${inv.length} invited address(es)`] : [])].join(', ')}. Press Send there. Each athlete who joins with the team ID is added to ${team.name} and gets the instructions in their Atlas.`);
     };
     dlg.querySelectorAll('[data-em]').forEach(b => { b.onclick = () => send(b.dataset.em); });
