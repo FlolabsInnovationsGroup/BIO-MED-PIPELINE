@@ -373,3 +373,32 @@ def test_a_runner_without_legs_and_arms_still_gives_the_step_rate():
     assert not [k for k in v if k.startswith(('arm', 'thigh', 'knee'))] and any('comes from the bounce' in n for n in out['notes'])
     still = hide(runner(seconds=20), 'knee', 'elbow', 'wrist', *FEET)
     assert got(bm.measure(still, 'running'), 'running')['step_rate_spm'] is None            # no bounce, no rate
+
+
+@pytest.mark.parametrize('hz', [2.2, 2.4, 2.6])
+def test_a_phone_that_goes_up_and_down_is_not_a_step_rate(hz):
+    """True rate 171.4 steps a minute. The picture shakes at another pace, and stronger than the runner bounces."""
+    t = clock(20)
+    track = runner(seconds=20, hip=(500.0, 400 + 4 * np.cos(4 * np.pi * t / 0.7)))
+    for p in track['xy'].values():
+        p[:, 1] += 6 * np.sin(2 * np.pi * hz * t)
+    v = got(bm.measure(track, 'running'), 'running')
+    assert v['step_rate_spm'] is None and v['thigh_range_deg'] == pytest.approx(60, abs=4)
+    assert v['shoulder_bounce_pct'] is None and v['hip_bounce_pct'] is None                  # that would be the shaking
+
+
+def test_a_count_on_which_the_trackers_differ_does_not_come_back(monkeypatch):
+    track, eight = squat(), squat(8, 1.875)
+    out = bm.measure({**track, 'looks': [track['xy'], eight['xy']], 'rough': {k: eight[k] for k in ('t', 'xy', 'vis')}}, 'weightlifting', 'lift_back_squat')
+    assert got(out, 'weightlifting')['reps'] is None and bm.COUNT_ONLY not in out['notes']
+
+
+def test_a_set_that_goes_on_after_the_part_that_was_read_has_no_count():
+    whole = squat(15, 4.0)
+    cut = whole['t'] <= 45
+    part = {**whole, 't': whole['t'][cut], 'xy': {k: v[cut] for k, v in whole['xy'].items()}, 'vis': {k: v[cut] for k, v in whole['vis'].items()}}
+    out = bm.measure({**part, 'video': {'duration_s': 64.0}}, 'weightlifting', 'lift_back_squat')
+    v = got(out, 'weightlifting')
+    assert v['reps'] is None and v['rep_down_s'] and any('may go on after' in n for n in out['notes'])
+    assert got(bm.measure({**whole, 'video': {'duration_s': 80.0}}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] == 15      # seen to its end
+    assert got(bm.measure({**part, 'video': {'duration_s': 45.0}}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] == 11       # the clip itself stops there

@@ -269,3 +269,76 @@ def test_elbows_that_tremble_do_not_beat_the_hips_of_a_squat_but_count_a_row_wit
         row['vis'][f'{s}_wrist'][:] = 0.0
     got = sa.in_video(row, 'strength', 60)
     assert got['state'] == 'found' and got['count'] == 8 and abs(got['start_s'] - 20) <= 0.7
+
+
+def test_a_close_look_at_a_part_of_a_long_clip_or_one_that_fails_does_not_replace_what_was_seen(monkeypatch):
+    from backend.atlas import gait
+    t, xy = body(260)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 60, 4, 3.0, 110)
+    reps(t, xy, points, 200, 8, 3.0, 110)
+    early = t < sa.SECOND_READ_S
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(t, xy) | {'video': {'duration_s': 260.0}})
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: track(t[early], {k: v[early] for k, v in xy.items()}))
+    got = sa.read('SYNTHETIC.mp4', 'strength')
+    assert got['state'] == 'unsure' and got['count'] == 8 and abs(got['start_s'] - 200) <= 0.7
+
+    def stops(path, **k):
+        raise sa.AdapterInputError('SYNTHETIC: it stopped')
+    monkeypatch.setattr(gait, 'main_track', stops)
+    assert sa.read('SYNTHETIC.mp4', 'strength')['count'] == 8
+
+
+def test_a_repetition_after_a_longer_rest_under_the_bar_belongs_to_the_set():
+    """Found on a real squat: 10 s of rest before the last repetition ended the set for the Atlas. Putting the bar away after such a rest, which goes less far, still ends it."""
+    points = ('hip', 'shoulder', 'wrist')
+    for rest, size, want in ((10, 110, 5), (10, 75, 4), (30, 110, 4)):
+        t, xy = body(80)
+        reps(t, xy, points, 10, 4, 5.0, 110)
+        reps(t, xy, points, 29 + rest, 1, 5.0, size)
+        assert sa.in_video(track(t, xy), 'strength', 80)['count'] == want, (rest, size)
+
+
+def test_moving_away_during_the_rest_ends_the_set():
+    t, xy = body(80)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 10, 4, 5.0, 110)
+    reps(t, xy, points, 39, 1, 5.0, 110)
+    assert sa.in_video(track(t, xy, gone=[(32, 36)]), 'strength', 80)['count'] == 4                                 # not seen in between: nobody knows
+
+
+def bench(t, xy):
+    """The same body lying on its back: the trunk runs along the picture, the hands are above the shoulders."""
+    for s in ('left', 'right'):
+        xy[f'{s}_hip'][:, 1] = xy[f'{s}_shoulder'][:, 1] + 10
+        xy[f'{s}_hip'][:, 0] = xy[f'{s}_shoulder'][:, 0] - 3 * TRUNK
+        xy[f'{s}_wrist'][:, 1] = xy[f'{s}_shoulder'][:, 1] - 320
+
+
+def test_on_a_bench_only_the_hands_count():
+    """The height of a lying trunk is near 0, so every tremble looked like a repetition. The lift is read from the hands, and shuffling onto the bench is not a set."""
+    t, xy = body(50)
+    bench(t, xy)
+    reps(t, xy, ('hip', 'shoulder'), 3, 5, 2.0, 60)
+    assert sa.in_video(track(t, xy), 'strength', 50)['state'] == 'none'
+    reps(t, xy, ('wrist',), 20, 4, 3.5, 280)
+    got = sa.in_video(track(t, xy), 'strength', 50)
+    assert got['count'] == 4 and abs(got['start_s'] - 20) <= 0.7
+
+
+def test_what_a_clip_without_a_workout_shows(monkeypatch):
+    from backend.atlas import gait
+    run = running()[0]
+    t, xy = body(60)
+    reps(t, xy, ('hip', 'shoulder', 'wrist'), 20, 5, 4.0, 110)
+    squat, still = track(t, xy), track(*body(60))
+    t, xy = body(60)
+    for s, sign in (('left', 1), ('right', -1)):                                                                    # pedals at 80 turns per minute: the feet go like steps, the body stays
+        xy[f'{s}_ankle'][:, 1] += sign * 60 * np.sin(2 * np.pi * 80 / 60 * t)
+    ride = track(t, xy)
+    assert sa.in_video(ride, 'running', 60)['state'] != 'none' and [sa.shown(x) for x in (run, squat, still, ride)] == ['running', 'strength', None, None]
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: None)
+    for clip, kind, state in ((run, 'running', 'found'), (squat, 'strength', 'found'), (ride, None, 'none')):
+        monkeypatch.setattr(gait, 'video_landmarks', lambda path, clip=clip, **k: clip | {'video': {'duration_s': 60.0}})
+        got = sa.read_any('SYNTHETIC.mp4')
+        assert (got['kind'], got['state'], got['version']) == (kind, state, sa.VERSION)

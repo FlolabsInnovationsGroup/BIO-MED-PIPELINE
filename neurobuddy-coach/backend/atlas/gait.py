@@ -56,6 +56,7 @@ from .baseline import MetricConfig
 from .render import esc, num
 
 ENGINE_VERSION = 'atlas-gait/1.2.0'             # body tracking and gait values: part of the key of every kept pose track
+TRACKING = 2                    # how a clip is followed: kept points of another number are not used again
 REPORT_VERSION = 'atlas-gait/1.3.0'             # with two trackers (pose_rfdetr.py, pose_looks.py) and the form of the exercise (exercise_form.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
@@ -434,7 +435,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         box = None if along else near or box                               # near: the part in which the main tracker, after it had missed the athlete, saw the most
         break
     first, second, ts, lights, textures, around = [], [], [], [], [], []
-    answers, hard = [], bool(main and near and not along)                             # hard to see: which answer is the athlete is decided at the end (pose_looks.path)
+    answers, hard = [], bool(main and near and not along and not who['unclear'])                             # hard to see: which answer is the athlete is decided at the end (pose_looks.path)
     at, joints, last, due = [], [], None, 0.0                                         # the frames the main tracker read
     cap = _open_at(path, info, start_s)
     try:
@@ -487,7 +488,7 @@ def video_landmarks(path: Path, *, model: str = 'full', max_seconds: float = 20.
         gone = pose_looks.follow(t, [a, b] if looks == 2 else [a], who, seen_at)
         if main:
             if hard:
-                joints = [np.full((33, 4), np.nan) if x is None else x * [scale, scale, 1, scale] for x in pose_looks.path(answers)]
+                joints = [np.full((33, 4), np.nan) if x is None else x * [scale, scale, 1, scale] for x in pose_looks.path(answers, min(pose_looks.READ_FPS, info['fps']), who)]
             joints = np.asarray(joints)
             gone = 0 if hard else pose_looks.follow(t[at], [joints], who, seen_at)
             has = lambda x: float(np.isfinite(x[:, 0, 0]).mean())  # noqa: E731
@@ -538,8 +539,9 @@ def main_track(path: Path, *, max_seconds: float, sample_fps: float) -> dict | N
         return None
     t, every = np.asarray(ts), max(1, round(sample_fps / pose_looks.SCOUT_FPS))
     who, seen_at = pose_looks.athlete([[b[:, :3].copy() for b in p] for p in people[::every]]), ts[::every]
+    part = part if not who['unclear'] else None
     rows, last = np.full((len(ts), 33, 4), np.nan), None
-    for i, body in enumerate(pose_looks.path(people) if part else people):
+    for i, body in enumerate(pose_looks.path(people, sample_fps, who) if part else people):
         body = body if part else pose_looks.pick(body, ts[i], who, seen_at, last)
         if body is not None:
             rows[i] = last = body
@@ -1111,7 +1113,7 @@ class GaitAdapter(Adapter):
         """Pose tracking is the slow step: cache the landmarks next to the video, keyed by file hash + settings."""
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         key = hashlib.sha256(f'{digest}|{params["pose_model"]}|{float(params["max_seconds"]):g}|{float(params.get("start_s") or 0):g}|'
-                             f'{ENGINE_VERSION}|{main_tracker() if params["pose_model"] == BEST else ""}'.encode()).hexdigest()[:16]
+                             f'{ENGINE_VERSION}|{TRACKING}|{main_tracker() if params["pose_model"] == BEST else ""}'.encode()).hexdigest()[:16]
         cache = path.with_name(f'.pose-{key}.json')
         points = lambda xy: {k: np.asarray(v, float).reshape(-1, 2) for k, v in xy.items()}  # noqa: E731
         plain = lambda xy: {k: np.where(np.isfinite(v), np.round(v, 2), None).tolist() for k, v in xy.items()}  # noqa: E731

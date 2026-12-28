@@ -12,7 +12,7 @@ dates of the uploads, and the actual data patterns." Exercise videos and Garmin 
 of that day, then Sprint, Endurance or Lift. Lifts go on the lines below. One watch recording per trial. The video needs no name;
 a video named with the same label can also be paired when its filming time was lost.
 
-## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/3`)
+## Rules (`connectors/pairing_rules.py`, `atlas-video-pairing/4`)
 Owner 2026-12-27: "dont make the video recordings based on the time, make them based on seconds". A watch can be hours off, so the time of
 day is the last evidence and is switched off for a day as soon as an answer of the coach, or the gaps, show that the clocks disagree.
 All videos of a day are looked at together. Strongest first:
@@ -26,6 +26,8 @@ All videos of a day are looked at together. Strongest first:
 | Two answers with equally many agreeing gaps | not used |
 | Filmed while exactly one workout was recorded (60 s of slack), and nothing shows that the clocks disagree | matched |
 | Any of these, but label, sport or movement on the watch contradicts it | a person checks |
+| Gaps of at least three clips that agree only with twice that allowance (40 s to each side), also when the watch carries another date and the workouts sit on another day | suggested |
+| The rest of a day whose clock difference is known from a match, or from the nearest day that has one | suggested |
 | As many videos as workouts are left that day: first to first, second to second | suggested |
 | Only the day, one workout / several | suggested / a person chooses |
 | Only the upload day | suggested at most, never matched by itself |
@@ -39,12 +41,16 @@ All videos of a day are looked at together. Strongest first:
 - A person's choice is never changed by a later check. No confidence percentage is given, because nothing here was tested on enough real videos.
 - iPhone videos state their start. Other phones state one UTC time without saying whether it is the start or the end, so both are considered.
 
+- An activity that was deleted and sent again carries the name of its newest copy.
+- A title "Row" or "Rows" of at most 3 minutes, on a day with other named lifts, is the barbell row. Any other "Row" stays rowing.
+- A clip without a workout is filed under what it shows (running, lifting), read from the picture, and never under a sport because of its place in a list.
+
 ## Heart rate
 `Intervals.samples()` asks for time, heart rate, speed and cadence of workouts that carry a label or fall on the day of a video
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
 
-## Start of the exercise (`connectors/start_align.py`, `atlas-start/7`)
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/8`)
 Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
 there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
@@ -55,6 +61,7 @@ there. The time of day is never used for this, also not as a fallback: without a
   standing between two repetitions are not repetitions.
 - Tried on a public clip of a squat: nothing found before, now 4 repetitions from 8.4 s. On 150 made-up bodies that only wander about, a clear start was wrongly found in 29 (before: 35),
   an unsure one in 32 (before: 8). An unsure start chooses the part that is measured, and never lines up the heart rate by itself.
+- For a lift the movement of the bar (next section) can give the start and the end, once the lift is known.
 - On the watch: the first lasting running cadence, or speed.
 - `aligned` when both starts are clear and each recording has one run. Where both have the stop, it must give the same gap within 5 s (a short run: a
   quarter of it); where one does not, that is said. The 6 s allowance is a guess for how late a watch shows pace, not a measurement.
@@ -163,10 +170,30 @@ What happens to a clip before anything is measured:
 First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
 search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
 
-The start of the exercise is read again once with this (now `atlas-start/7`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+The start of the exercise is read again once with this (now `atlas-start/8`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
+
+## Repetitions from the movement in the picture (`bar_motion.py`, `atlas-bar/1`)
+
+Plates hide the hands, the bench hides the trunk, and a body tracker then guesses. The bar and the plates are the largest thing that moves up and down in the picture, so for
+squat, bench press, overhead press, row and lifts from the floor the repetitions are also counted without any body tracker:
+
+- Dense optical flow (OpenCV, Farneback), 10 pictures a second, long side 480 points, in cells of 16. The movement of the whole picture (a phone that shakes) is taken out first.
+- Every repetition has to go the same way and back, over the same distance (25 % apart at most in a set of three, 35 % in a longer one), in about the same time (1.75 times at most), with a turn
+  in the direction this lift begins with. Otherwise there is no answer, and there is none for a phone that is carried.
+- Its count is used when there is one and the body tracker does not count more. When the body tracker counts more, the bar lost a part of the set (somebody walked past, or the last repetitions went less
+  far): the number of the body tracker stays only when its two looks agree, otherwise no number and no times are given. The report says whether the body tracker counted the same ("bar") or not ("bar_only"). Angles still come from the body tracker alone and stay blank where it is not
+  sure: each angle has to be alike in the repetitions the bar shows, and when the tracker lost a part of the set an angle counts only where both looks agree closely.
+- As the start of the exercise it is certain only when the body was seen moving then too, or with more than three repetitions. When the body tracker is certain of another set, the start is `unsure`.
+- "Down", "up" and "at the turning point" are between 10 % and 90 % of the way.
+- Never used to say WHICH lift a clip shows, only for a clip that is known to be that lift.
+
+Checked against repetitions counted by eye: four clips of one athlete and one public clip of a squat, all five right (3 to 7 repetitions each). The limits were set while looking at these clips, so
+this is no independent test. Twelve drawn SYNTHETIC clips of 3 repetitions: nine right, three dark ones no answer, none wrong. Curves that only wander about: 5 to 12 in 100 look like
+a set of three in 50 seconds, and about a third in 300 seconds.
+Times were not checked against a stopwatch or a sensor.
 
 ## Two trackers (`pose_rfdetr.py`, `pose_looks.settle`, owner 2026-12-27: "implement the setup", one phone only)
 
@@ -181,12 +208,15 @@ The setting "Two trackers" is the default for every exercise video in P03, P04 a
 - "How sure" of a value now compares the two trackers instead of the two looks. Where MediaPipe is sure of a joint and has it elsewhere, that can make a value "not given".
 - **Small in the picture:** RF-DETR brings every picture to 384 x 384, so an athlete who fills a quarter of an upright phone picture gets lost. When it sees somebody in less than 90 % of the
   searched pictures, it looks again in the part around everybody it did find (`nearer`), and that part is read. There it gives all its answers, and the row of answers that moves least over the
-  whole clip is the athlete (`path`), so a coat on the wall is not taken for them. This tells an athlete from things, not two people from each other.
+  whole clip is the athlete (`path`), so a coat on the wall is not taken for them. When the search knew the athlete among
+  other people, answers elsewhere are not used; somebody who stands right behind the athlete can still be mixed up with them.
 - **Counting only (`body_motion._count`):** when the two trackers together confirm too few joints for a lift, the number and the times of the repetitions may come from RF-DETR alone. Only when
-  two ways of counting find the same number in one group. Angles stay blank, and the report says so.
+  two ways of counting find the same number in one group, and never when the two trackers counted differently. Angles stay blank, and the report says so.
 - **Hands below the picture:** at the bottom of a row the hands leave the picture. Then the elbow against the shoulder counts the repetitions, in the start and in the values.
 - **Left and right legs mixed up:** the step rate comes from the bounce of hips and shoulders, and strides that last more than 20 % shorter or longer than that are not measured. When
   neither legs nor arms can be followed, step rate, bounce and lean are still given from hips and shoulders.
+  When arms and legs clearly keep another pace than the bounce, for example because the phone moves, no step rate and no bounce is given.
+- **A set that goes on after the part that was read** (at most 45 s) gets no number of repetitions, only times and angles.
 - When the model file arrives on a server later, clips are read again with it. The first use after that takes long.
 - When RF-DETR sees a person in less than half of the searched pictures, or its file is missing, MediaPipe reads alone as before, and the report says so.
   Drawn stick figures are such a case: RF-DETR does not take them for people.

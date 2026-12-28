@@ -41,10 +41,14 @@ from .sports import p11_sport
 LOOKBACK_DAYS = 14                 # a title or note can be corrected this long after the workout and still be read
 MAX_STREAMS = 10                   # workouts whose samples are fetched in one check
 MAX_TRIES = 5
+ONE_SET_S = 180                    # a recording of one set of a lift is not longer than this
+SAME_CHECK_MIN = 10                # workouts named in one check of an app are written within minutes of each other
 PERSON = ('confirmed', 'rejected')
 GUESSED = 'guessed'                # the likeliest workout, used until a person or better evidence says otherwise (rules.guess)
 PAIRED = ('matched', 'confirmed', GUESSED)
 PART_OF = {'running': 'P03/gait', 'strength': 'P03/lifting', 'cycling': 'P03/cycling', 'swimming': 'P03/swimming'}
+BY_SIGHT = 2                    # connector_pairs.routed: 1 = filed by its workout, 2 = by what it shows, which a workout found later may still change
+SEEN_PARTS = (*PART_OF.values(), 'P04/sprint', 'P04/endurance')      # where a clip is moved from when it shows something else
 VIDEO_PARTS = ('P03', 'P04')       # a video already on another shelf (P11 event) stays there
 ON_FOOT_ONE_LEG, ON_FOOT_STEPS = (50, 115), (120, 240)      # per minute: strides of one leg, or steps
 SCHEMA = '''
@@ -70,6 +74,10 @@ class StartBody(BaseModel):
     action: Literal['use', 'set', 'reset', 'again']
     video_s: float | None = Field(default=None, ge=0, le=86400, allow_inf_nan=False)
     watch_s: float | None = Field(default=None, ge=0, le=30 * 86400, allow_inf_nan=False)
+
+
+def _before(at: str, minutes: int) -> str:
+    return (dt.datetime.fromisoformat(at) - dt.timedelta(minutes=minutes)).isoformat() if at else ''
 
 
 def sport_of(label: str | None) -> str | None:
@@ -180,7 +188,7 @@ class Pairing:
         """One row per workout. The same workout from two sources is one: the row with a label, then with samples, comes first."""
         rows = [dict(r) for r in db.execute(
             "SELECT s.id, s.group_id, s.connector_id, s.label AS source_sport, s.local_date, s.start_utc, s.start_local, s.utc_offset_min, s.duration_s, s.detail, s.synthetic, "
-            "w.title, w.label, w.lift, w.elapsed_s, (SELECT COALESCE(SUM(m.end_ms - m.start_ms), 0) FROM connector_marks m WHERE m.session_id=s.id AND m.kind='pause' AND m.superseded_at IS NULL) AS paused_ms, "
+            "w.title, w.label, w.lift, w.elapsed_s, w.updated_at AS named_at, (SELECT COALESCE(SUM(m.end_ms - m.start_ms), 0) FROM connector_marks m WHERE m.session_id=s.id AND m.kind='pause' AND m.superseded_at IS NULL) AS paused_ms, "
             "EXISTS (SELECT 1 FROM connector_signals g WHERE g.session_id=s.id AND g.metric='heart_rate' AND g.superseded_at IS NULL) AS heart "
             "FROM connector_sessions s LEFT JOIN connector_workouts w ON w.session_id=s.id WHERE s.athlete_id=? AND s.kind='activity' ORDER BY s.start_utc, s.received_at", (aid,))]
         groups: dict = {}
@@ -193,6 +201,11 @@ class Pairing:
             groups.setdefault(r['group_id'], []).append(r)
         out = []
         for g in groups.values():
+            # an activity that was deleted in the app and sent again is here twice: only the copy the app still has says what it is called now
+            newest = {c: max((r['named_at'] or '' for r in g if r['connector_id'] == c), default='') for c in {r['connector_id'] for r in g}}
+            for r in g:
+                if (r['named_at'] or '') < _before(newest[r['connector_id']], SAME_CHECK_MIN):
+                    r.update(title=None, label=None, lift=None, gone=True)
             g.sort(key=lambda r: (r['label'] is None, r['title'] is None, not r['detail']))
             first = g[0] | {'members': [r['id'] for r in g], 'sport': next((r['sport'] for r in g if r['sport']), None)}
             first['length_s'] = max((r['length_s'] or 0) for r in g) or None
@@ -201,6 +214,11 @@ class Pairing:
             for k in ('start_utc', 'utc_offset_min'):
                 first[k] = first[k] if first[k] is not None else next((r[k] for r in g if r[k] is not None), None)
             out.append(first)
+        # "Row" alone can also be a rowing machine. A recording of one set, among other lifts of that day, is the barbell row.
+        lifted = {w['local_date'] for w in out if w['lift'] and w['lift'] != 'several'}
+        for w in out:
+            if w['sport'] in (None, 'strength') and not w['lift'] and re.fullmatch(r'rows?', (w['title'] or '').strip().lower()) and 0 < (w['length_s'] or 0) <= ONE_SET_S and w['local_date'] in lifted:
+                w |= {'sport': 'strength', 'lift': 'bent_over_row'}
         return out
 
     # ---------------------------------------------------------------- videos
@@ -262,18 +280,51 @@ class Pairing:
                         with self.lock, self.database() as db:
                             db.execute("UPDATE connector_pairs SET status=?, session_id=?, answer=?, routed=?, updated_at=? WHERE id=? AND status NOT IN ('confirmed', 'rejected')",
                                        (got['status'], got['workout'], json.dumps(got), routed, self.now(), p['id']))
-                    p.update(status=got['status'], session_id=got['workout'], routed=routed)
+                    p.update(status=got['status'], session_id=got['workout'], routed=routed, answer=json.dumps(got))
                 counts[p['status']] = counts.get(p['status'], 0) + 1
                 if p['status'] in PAIRED:
                     w = next((w for w in workouts if p['session_id'] in w['members']), None)
                     self._route(aid, p, w)
                     self._look_for_start(aid, p, w)
+                elif p['from_app'] and p['first_part'] in SEEN_PARTS:
+                    self._look_for_start(aid, p, None, kind='any')
+                    self._route_seen(aid, p)
+                else:
+                    self._stop_waiting(p)
             return counts
+
+    def _stop_waiting(self, p):
+        """A clip that is not read any more (its workout is gone) does not wait for a reading that a restart cut off."""
+        if p['id'] not in self.jobs:
+            with self.lock, self.database() as db:
+                db.execute("UPDATE connector_starts SET state=CASE WHEN video IS NULL THEN 'failed' ELSE 'done' END, video=COALESCE(video, ?), updated_at=? WHERE pair_id=? AND state='waiting'",
+                           (json.dumps({'state': 'none', 'why': 'Reading the video was interrupted.'}), self.now(), p['id']))
+
+    @staticmethod
+    def would_move(p) -> bool:
+        """_route_seen puts this clip somewhere else once it is back in the folder. Not when the athlete moved it: the folder then has it elsewhere than where the Atlas put it."""
+        return bool(p['from_app'] and p['status'] not in PAIRED and not p['routed'] and p['first_part'] in SEEN_PARTS and f'{p["in_pipeline"]}/{p["in_module"]}' == p['first_part']
+                    and PART_OF.get(p['start_kind']) not in (None, p['first_part']))
+
+    def _route_seen(self, aid, p):
+        """A clip without a workout goes to the part of what it shows (start_align.read_any), not to whichever part still lacks clips."""
+        if p['routed']:
+            return
+        with self.database() as db:
+            row = db.execute('SELECT video FROM connector_starts WHERE pair_id=?', (p['id'],)).fetchone()
+            i = db.execute('SELECT * FROM athlete_inbox WHERE id=? AND deleted_at IS NULL AND imported_at IS NULL', (p['inbox_id'],)).fetchone()
+        key = PART_OF.get(json.loads((row and row['video']) or '{}').get('kind') or '')
+        if key is None or i is None or f'{i["pipeline_id"]}/{i["module_id"]}' != p['first_part'] or not athlete_folder.part(*key.split('/')):
+            return
+        role = self.role_for(aid, key, i['trial_date'], p['inbox_id'])
+        with self.lock, self.database() as db:
+            db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=? WHERE id=? AND imported_at IS NULL', (*key.split('/'), role, p['inbox_id']))
+            db.execute('UPDATE connector_pairs SET routed=?, first_part=? WHERE id=?', (BY_SIGHT, key, p['id']))
 
     def _route(self, aid, p, w):
         """The movement part of the paired sport, and the day the workout says. Only for a file an app sent, once, and not when
         somebody has moved or imported it."""
-        if w is None or not p['from_app'] or p['routed']:
+        if w is None or not p['from_app'] or p['routed'] not in (0, BY_SIGHT):
             return
         to = PART_OF.get(w['sport'] or '')
         with self.database() as db:
@@ -281,10 +332,13 @@ class Pairing:
         if i is None or f'{i["pipeline_id"]}/{i["module_id"]}' != p['first_part'] or i['pipeline_id'] not in VIDEO_PARTS:
             return
         key = to if to and athlete_folder.part(*to.split('/')) else p['first_part']
-        role = self.role_for(aid, key, w['local_date'], p['inbox_id'])
+        facts, day = json.loads(p['facts']), w['local_date']
+        if facts['day'] and facts['day_from'] == 'video' and json.loads(p['answer']).get('by') == 'gaps':
+            day = facts['day']                               # the watch has another date than the phone: the phone sets its clock by itself
+        role = self.role_for(aid, key, day, p['inbox_id'])
         with self.lock, self.database() as db:
             db.execute('UPDATE athlete_inbox SET pipeline_id=?, module_id=?, role=?, trial_date=? WHERE id=? AND imported_at IS NULL',
-                       (*key.split('/'), role, w['local_date'], p['inbox_id']))
+                       (*key.split('/'), role, day, p['inbox_id']))
             db.execute('UPDATE connector_pairs SET routed=1, first_part=? WHERE id=?', (key, p['id']))     # where the Atlas put it, so a later correction can move it
 
     # ---------------------------------------------------------------- what the watch recorded
@@ -333,17 +387,17 @@ class Pairing:
         return {'video_spm': round(video, 1), 'watch_spm': round(watch, 1), 'limit_spm': limit, 'agrees': abs(video - watch) <= limit}
 
     # ---------------------------------------------------------------- the start of the exercise
-    def _look_for_start(self, aid, p, w, again=False):
+    def _look_for_start(self, aid, p, w, again=False, kind=None):
         """Read the paired video once, in the background, and again when the reading itself has improved (start_align.VERSION); until then the old answer stays.
         A read that was cut off by a restart is tried once more."""
-        kind = start_align.KINDS.get(w['sport'] or '') if w else None
+        kind = kind or (start_align.KINDS.get(w['sport'] or '') if w else None)
         if kind is None:
-            return
+            return self._stop_waiting(p)
         with self.lock, self.database() as db:
             row = db.execute('SELECT * FROM connector_starts WHERE pair_id=?', (p['id'],)).fetchone()
             if p['id'] in self.jobs:
                 return
-            new = row is None or row['kind'] != kind
+            new = row is None or row['kind'] != kind and kind != 'any'
             older = not new and row['state'] == 'done' and not again and (json.loads(row['video'] or '{}').get('version') or start_align.VERSION) != start_align.VERSION
             if not new and not again and not older and (row['state'] != 'waiting' or row['tries'] >= 2):
                 if row['state'] == 'waiting' and row['video']:
@@ -372,7 +426,8 @@ class Pairing:
                 old = db.execute('SELECT video FROM connector_starts WHERE pair_id=? AND kind=?', (pair_id, kind)).fetchone()
                 if old and old['video'] and (state == 'failed' or not path.is_file()):            # a reading that did not work does not take a good answer away
                     state, got = 'done', json.loads(self._kept(old['video'], got['why']))
-                db.execute('UPDATE connector_starts SET state=?, video=?, updated_at=? WHERE pair_id=? AND kind=?', (state, json.dumps(got), self.now(), pair_id, kind))
+                db.execute('UPDATE connector_starts SET state=?, video=?, updated_at=?, kind=? WHERE pair_id=? AND kind=?',
+                           (state, json.dumps(got), self.now(), got.get('kind') or kind, pair_id, kind))
         finally:
             self.jobs.discard(pair_id)                      # only now, or a look in between would read the video again
         self.when_read(pair_id)
@@ -385,7 +440,7 @@ class Pairing:
     def _read_start(self, path, kind) -> tuple[str, dict]:
         try:
             with self.reading:
-                return 'done', start_align.read(path, kind) if path.is_file() else {'state': 'none', 'why': 'The video is no longer in the folder of the athlete.'}
+                return 'done', (start_align.read_any(path) if kind == 'any' else start_align.read(path, kind)) if path.is_file() else {'state': 'none', 'why': 'The video is no longer in the folder of the athlete.'}
         except AdapterInputError as exc:
             return 'failed', {'state': 'none', 'why': str(exc).replace(path.name, 'The video')}
         except Exception as exc:  # noqa: BLE001 - the coach sees the reason; the server goes on
@@ -400,7 +455,7 @@ class Pairing:
         kind = start_align.KINDS.get(w['sport'] or '')
         with self.database() as db:
             row = db.execute('SELECT * FROM connector_starts WHERE pair_id=?', (p['id'],)).fetchone()
-        video = json.loads(row['video']) if row and row['video'] and row['kind'] == kind else None
+        video = start_align.with_lift(json.loads(row['video']), f'lift_{w["lift"]}') if row and row['video'] and row['kind'] == kind else None
         person = json.loads(row['person']) if row and row['person'] else None
         out = {'state': 'waiting', 'gap_ms': None, 'u_ms': None, 'reasons': [], 'video': None, 'watch': None, 'person': None}
         if kind is None:

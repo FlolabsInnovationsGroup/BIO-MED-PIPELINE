@@ -226,7 +226,7 @@ def test_a_clip_is_read_again_when_the_main_tracker_arrives(tmp_path, monkeypatc
     before = bm.reading()
     gait.ADAPTER._video_track(clip, params)
     gait.ADAPTER._video_track(clip, params)
-    assert reads == [gait.BEST] and before == bm.VERSION
+    assert reads == [gait.BEST] and before.startswith(bm.VERSION) and 'rfdetr' not in before
     monkeypatch.setattr(gait, 'main_tracker', lambda: 'abc')
     gait.ADAPTER._video_track(clip, params)
     gait.ADAPTER._video_track(clip, params | {'pose_model': 'full'})
@@ -347,12 +347,12 @@ def test_an_unsure_clip_keeps_the_athlete_and_not_the_coat_on_the_wall():
     for i, v in enumerate(y):
         athlete, coat = _somebody(500, v), _somebody(505, 480, sure=0.95)
         people.append([] if i % 10 == 0 else [athlete] if i % 7 == 0 else [coat, athlete] if i % 2 else [athlete, coat])
-    got = pl.path(people)
+    got = pl.path(people, 15)
     assert [g is None for g in got] == [i % 10 == 0 for i in range(len(t))]            # nothing is filled in
     assert max(abs(g[23, 1] - v) for g, v in zip(got, y) if g is not None) == 0
     alone = [[_somebody(500, 600)] if i != 30 else [_somebody(900, 200)] for i in range(60)]
-    assert [i for i, g in enumerate(pl.path(alone)) if g is None] == [30]              # one picture somewhere else is left out, not followed
-    assert pl.path([]) == [] and pl.path([[], []]) == [None, None]
+    assert [i for i, g in enumerate(pl.path(alone, 15)) if g is None] == [30]              # one picture somewhere else is left out, not followed
+    assert pl.path([], 15) == [] and pl.path([[], []], 15) == [None, None]
 
 
 def test_the_main_tracker_looks_again_where_it_did_see_the_athlete():
@@ -363,3 +363,18 @@ def test_the_main_tracker_looks_again_where_it_did_see_the_athlete():
     assert pl.nearer([[_somebody(540, 1200)] for _ in range(60)], 1080, 1920) is None   # seen all the time: nothing to improve
     assert pl.nearer(seen[:12], 1080, 1920) is None                                     # too little to know where
     assert pl.roomy((400, 100, 600, 900), 1080, 1920) == (200, 100, 800, 900) and pl.roomy((0, 100, 200, 900), 1080, 1920) == (0, 100, 600, 900) and pl.roomy(None, 1080, 1920) is None
+
+
+@pytest.mark.parametrize('fps, every', [(15, 4.0), (7.5, 4.0), (7.5, 1.0)])
+def test_the_way_of_the_athlete_goes_on_after_a_gap_past_a_spotter_and_in_fast_repetitions(fps, every):
+    """Nobody is seen for 2.5 s. A spotter stands still beside the athlete all the time, and so moves less."""
+    t = np.arange(0, 40, 1 / fps)
+    y = 600 + 100 * (1 - np.cos(2 * np.pi * t / every))
+    gone = (t > 17) & (t < 19.5)
+    people = [[] if g else [_somebody(900, 600, size=190), _somebody(450, v)] for v, g in zip(y, gone)]
+    step = round(fps / 4)
+    who = pl.athlete([[b[:, :3] for b in x] for x in people[::step]])
+    assert who['people'] == 2
+    who |= {'unclear': False, 'bodies': [x[1][:, :3] for x in people[::step] if x]}          # the scout knows who lifts
+    got = pl.path(people, fps, who)
+    assert all((g is None) == bool(n) for g, n in zip(got, gone)) and max(abs(g[23, 1] - v) + abs(g[23, 0] - 450) for g, v in zip(got, y) if g is not None) == 0

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import body_motion, gait, render, sport_form
+from . import bar_motion, body_motion, gait, render, sport_form
 from .perf_common import date as _date, num as _num, read_entry, split_files
 from .adapter_base import Adapter, AdapterInputError
 from .render import esc, num
@@ -69,6 +69,8 @@ class TrainingFormAdapter(Adapter):
         name = self._pick(names)
         if name.lower().endswith(gait.VIDEO_SUFFIXES):
             track = gait.ADAPTER._video_track(folder / name, params)
+            if self.sport == 'weightlifting':
+                track['bar'] = bar_motion.of(folder / name, params)
         else:
             track = gait.parse_pose_csv((folder / name).read_text(encoding='utf-8', errors='replace'))
         vals, notes, extra = sport_form.movement(track, self.sport, str(params.get('protocol') or ''))

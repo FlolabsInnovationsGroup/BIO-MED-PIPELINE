@@ -23,15 +23,25 @@ Everything else is a suggestion for a person. The limits below were chosen befor
 """
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 import numpy as np
 
-VERSION = 'atlas-start/7'       # 7: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
+from .. import bar_motion
+from ..adapter_base import AdapterInputError
+
+VERSION = 'atlas-start/8'       # 8: a lift is also counted from the movement of the bar (bar_motion.py); a repetition after a longer rest under the bar belongs to the set; 7: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
 SECOND_FPS, SECOND_READ_S = {'running': 12.0, 'strength': 8.0}, 150.0     # the main tracker is slow: about 0.2 s for a picture
 STEP_SIZE, BOUNCE_SIZE, REP_SIZE = 0.15, 0.05, 0.35      # of the trunk length
 REP_S, MIN_REPS = (0.8, 8.0), 3
+PAUSE_S, SAME_WAY = 20.0, 0.15    # the longest rest inside a set, and how alike the repetition after it must be, as a part of the movement
+SAME_START_S = 3.0              # the bar and the body tracker mean the same set when their starts are this close, or they overlap and count the same
+NOT_THE_SAME = 'The bar and the body tracker do not show the same set.'
+LYING = 0.4                      # height of the trunk in the picture against its length: below this it lies (a bench press); bent over for a row it is above
 TURN = 0.1                      # of the trunk length: what is seen of the way to a turning point when the rest is hidden
 HOLE_S, HOLE_PICTURES = 0.3, 6   # longest time without a point that is bridged, in seconds and in pictures of a slower look
 LAG_MS = 6000.0                 # allowed for how late a watch shows a change of pace (users report about 6 s); an allowance, not measured here
@@ -49,17 +59,92 @@ def _none(why: str) -> dict:
 
 
 # ---------------------------------------------------------------- video
-def read(path, kind: str) -> dict:
+def read_any(path) -> dict:
+    """A clip that no workout names: what does it show? -> the answer of read with 'kind': 'running' | 'strength' | None. Running only when the hips or shoulders bounce at the pace of
+    running steps for 5 s: turning pedals moves the feet at such a pace too, but not the body. Cycling and swimming are not told apart from nothing: kind None."""
+    from .. import gait
+    track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
+    kind = shown(track)
+    if kind is None:
+        try:
+            second = gait.main_track(path, max_seconds=SECOND_READ_S, sample_fps=SECOND_FPS['running'])
+        except AdapterInputError:
+            second = None
+        kind = second and shown(second)
+    if kind is None:
+        return _none('Neither running nor a repeated lift was found, and no workout says what this is.') | {'kind': None, 'version': VERSION}
+    return read(path, kind, track) | {'kind': kind}
+
+
+def shown(track: dict) -> str | None:
+    """'running', 'strength' or None: what the movement in a track is."""
+    t, p = _points(track)
+    if t is None:
+        return None
+    if _running(t, p, bounce=True):
+        return 'running'
+    got = _lifting(t, p)
+    return 'strength' if got and not got[3] else None
+
+
+def _bar(path) -> dict:
+    """The set as the bar shows it, for a lift that begins down and for one that begins up: which of them it is, the name of the workout says, and that can come or change later (with_lift)."""
+    try:
+        c = bar_motion.curve(Path(path), max_seconds=MAX_READ_S)
+    except (AdapterInputError, OSError):
+        return {}
+    out = {}
+    for way in ('down', 'up'):
+        got = bar_motion.steady(c, way)
+        if got:
+            out[way] = {'start_s': round(got['reps'][0][0], 1), 'end_s': round(got['moments'][-1][5], 1), 'count': len(got['reps']), 'alone': got['alone'], 'read_s': round(float(c['t'][-1]), 1)}
+    return out
+
+
+def with_lift(video: dict | None, lift: str | None) -> dict | None:
+    """The answer of read, once the lift is known. The set that the bar shows comes before what the body tracker saw, but it is certain only when the body was seen moving then too, or in a longer set:
+    in a clip of minutes something else can go up and down three times. Where the body tracker is certain of another set, nothing is, and the one with more repetitions is measured."""
+    got = ((video or {}).get('bar') or {}).get(bar_motion.way_of(lift) or '')
+    if not got:
+        return video
+    start, body = video.get('start_s'), video.get('state')
+    meets = start is not None and start < got['end_s'] and (video.get('end_s') or math.inf) > got['start_s']
+    same = meets and (abs(start - got['start_s']) <= SAME_START_S or video.get('count') == got['count'])
+    if body == 'found' and not same and (video.get('count') or 0) > got['count']:
+        return video | {'state': 'unsure', 'why': NOT_THE_SAME}
+    why = NOT_THE_SAME if body == 'found' and not same else None if meets or got['count'] > bar_motion.MIN_REPS else 'Only the bar shows three repetitions; the body could not be followed there.'
+    why = why if got['alone'] else 'The video shows more than one group of repeated movements, such as a warm-up.'
+    if got['start_s'] < EDGE_S:
+        why = 'The exercise is already going on when the video begins.'
+    return video | {'state': 'unsure' if why else 'found', 'start_s': got['start_s'], 'end_s': got['end_s'] if got['end_s'] < got['read_s'] - EDGE_S else None, 'read_s': max(got['read_s'], video.get('read_s') or 0),
+                    'count': got['count'], 'several': not got['alone'], 'why': why}
+
+
+def read(path, kind: str, track: dict | None = None) -> dict:
+    """The start of the exercise in a video file."""
+    got = _read(path, kind, track)
+    return got | {'bar': _bar(path)} if kind == 'strength' else got
+
+
+def _read(path, kind: str, track: dict | None = None) -> dict:
     """The start of the exercise in a video file. Unless the quick look is certain, the slower main tracker looks once more and its answer counts: it also keeps the hands
     and hips when a plate hides a part, and it does not take setting up the rack for repetitions as easily."""
     from .. import gait
-    track = gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
+    track = track or gait.video_landmarks(path, max_seconds=MAX_READ_S, sample_fps=SAMPLE_FPS, scout=True)
     length = track['video'].get('duration_s') or float(track['t'][-1])
     got = in_video(track, kind, length) | {'read_s': round(float(track['t'][-1]), 1), 'version': VERSION}
     if got['state'] == 'found':
         return got
-    second = gait.main_track(path, max_seconds=SECOND_READ_S, sample_fps=SECOND_FPS[kind])
+    try:
+        second = gait.main_track(path, max_seconds=SECOND_READ_S, sample_fps=SECOND_FPS[kind])
+    except AdapterInputError:                                                  # it stopped: what the quick look saw still counts
+        second = None
     again = in_video(second, kind, length) if second else got
+    if length > SECOND_READ_S + 1:                                             # it did not see the whole clip
+        if got['state'] == 'unsure':
+            return got
+        if again['state'] == 'found':
+            again |= {'state': 'unsure', 'why': f'Only the first {SECOND_READ_S:.0f} seconds were looked at closely.'}
     return again | {'read_s': round(float(second['t'][-1]), 1), 'version': VERSION} if again['state'] in SEEN else got
 
 
@@ -95,10 +180,10 @@ def _points(track):
     hole = max(HOLE_S, HOLE_PICTURES / fs)
     u = np.arange(t[0], t[-1], 1 / fs)
 
-    def height(*names):
+    def height(*names, c=1):
         both = []
         for n in names:
-            y = np.where(np.asarray(track['vis'][n]) >= 0.5, np.asarray(track['xy'][n], float)[:, 1], np.nan)
+            y = np.where(np.asarray(track['vis'][n]) >= 0.5, np.asarray(track['xy'][n], float)[:, c], np.nan)
             ok = np.isfinite(y)
             if ok.sum() < 10:
                 both.append(np.full(len(u), np.nan))
@@ -113,12 +198,15 @@ def _points(track):
     elbows = height('left_elbow', 'right_elbow') if 'left_elbow' in track['xy'] and 'right_elbow' in track['xy'] else [np.full(len(u), np.nan)] * 2
     mid['elbow'] = max(elbows, key=lambda y: np.isfinite(y).sum())                      # of one arm: the far one comes and goes behind the body
     trunk = np.abs(mid['hip'] - mid['shoulder'])
+    long = np.hypot(trunk, _mean(height('left_hip', 'right_hip', c=0)) - _mean(height('left_shoulder', 'right_shoulder', c=0)))
+    lying = bool(np.isfinite(trunk).any() and np.nanmedian(trunk) < LYING * np.nanmedian(long))      # on a bench: its height says nothing about its size
+    trunk = long if lying else trunk
     if np.isfinite(trunk).sum() < 3 * fs:
         return None, None
     half = int(4 * fs)                                   # bending forward shortens the trunk in the picture, so the longer values nearby count
     size = np.array([np.nanpercentile(w, 75) if np.isfinite(w := trunk[max(0, i - half):i + half + 1]).any() else np.nan for i in range(len(u))])
     size[~(size > 1e-6)] = np.nan
-    return u, {**mid, 'size': size, 'feet': (sides['ankle'][0] - sides['ankle'][1]) / size}
+    return u, {**mid, 'size': size, 'lying': lying, 'feet': (sides['ankle'][0] - sides['ankle'][1]) / size}
 
 
 def _mean(pair):
@@ -150,12 +238,13 @@ def _peaks(y, size, apart) -> np.ndarray:
     return np.array(out, int)
 
 
-def _running(t, p):
+def _running(t, p, bounce=False):
+    """bounce: only what the hips and shoulders show."""
     fs = 1 / (t[1] - t[0])
     level = lambda y: y - np.convolve(np.nan_to_num(y, nan=np.nanmedian(y)), np.ones(k := int(fs) | 1) / k, 'same')  # noqa: E731
     best, size = None, p['size']
     # the feet against each other (each turn is a step), then the bounce of the hips and of the shoulders (each low point is a step)
-    for y, least, turns in ((p['feet'], STEP_SIZE, True), (level(p['hip']) / size, BOUNCE_SIZE, False), (level(p['shoulder']) / size, BOUNCE_SIZE, False)):
+    for y, least, turns in ((p['feet'], STEP_SIZE, True), (level(p['hip']) / size, BOUNCE_SIZE, False), (level(p['shoulder']) / size, BOUNCE_SIZE, False))[bounce:]:
         if np.isfinite(y).sum() < MIN_RUN_S * fs:
             continue
         y = _smooth(level(y), fs, 5.0)
@@ -189,7 +278,8 @@ def _lifting(t, p, way=None):
     by = None
     for name, y in (('hip', p['hip'] / size), ('shoulder', p['shoulder'] / size), ('wrist', (p['wrist'] - p['shoulder']) / size), ('elbow', (p['elbow'] - p['shoulder']) / size)):
         # the elbow is for hands below the picture, as in a row. It also moves while the bar is loaded or held on the back, so it says nothing once the hips do, and must find many more otherwise
-        if np.isfinite(y).sum() < 3 * fs or name == 'elbow' and by == 'hip':
+        # lying down the hips and shoulders stay where they are: when they move, the athlete is still getting onto the bench, or the tracker jumps
+        if np.isfinite(y).sum() < 3 * fs or name == 'elbow' and by == 'hip' or p['lying'] and name in ('hip', 'shoulder'):
             continue
         s, mine, here = _smooth(y, fs, 2.0), None, []
         for z in {'down': (s,), 'up': (-s,)}.get(way, (s, -s)):      # a squat turns at the bottom, a press at the top
@@ -214,7 +304,7 @@ def _lifting(t, p, way=None):
 
 
 def _alike(t, z, k):
-    """Groups of at least MIN_REPS turning points at a regular pace and of alike height."""
+    """Groups of at least MIN_REPS turning points at a regular pace and of alike height, with those that follow after a longer rest under the bar."""
     out, g = [], []
     for i in k:
         if g and not (REP_S[0] <= t[i] - t[g[-1]] <= REP_S[1]
@@ -222,7 +312,24 @@ def _alike(t, z, k):
             out.append(g)
             g = []
         g.append(i)
-    return [x for x in [*out, g] if len(x) >= MIN_REPS]
+    return _after_a_rest(t, z, [*out, g])
+
+
+def _after_a_rest(t, z, groups):
+    """Before a hard repetition the athlete stands still for some seconds longer. A group of three or more goes on after such a rest when the body was seen all the time, stayed where it
+    is between two repetitions, and then goes exactly as far as before: putting the bar away or picking something up does not."""
+    done = []
+    for g in groups:
+        last = done[-1] if done else []
+        if len(last) >= MIN_REPS and REP_S[1] < t[g[0]] - t[last[-1]] <= PAUSE_S:
+            turn, rest = float(np.median(z[last])), float(np.median([np.nanmin(z[a:b + 1]) for a, b in zip(last, last[1:])]))
+            near, between = SAME_WAY * (turn - rest), z[last[-1]:g[0] + 1]
+            still = np.isfinite(between).all() and abs(float(between.min()) - rest) <= near and float(np.mean(between <= rest + near)) >= 0.4
+            if still and all(abs(z[i] - turn) <= near for i in g):
+                last += g
+                continue
+        done.append(list(g))
+    return [x for x in done if len(x) >= MIN_REPS]
 
 
 def _turns(z, size, apart) -> tuple[np.ndarray, set]:

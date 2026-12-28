@@ -115,6 +115,7 @@ def find(sport: str, name: str | None) -> str | None:
     return 'bent_over_row' if re.search(r'(bent_over|barbell|pendlay)(_barbell)?_row', low) else None
 
 
+GOES = {'back_squat': 'down', 'bench_press': 'down', 'overhead_press': 'up', 'bent_over_row': 'up'}      # the way the bar goes first in a repetition
 TURNS = {'bent_over_row': 'up'}      # the way a repetition goes first, for a lift where picking up and putting down the bar look like the lowest point of one more
 
 

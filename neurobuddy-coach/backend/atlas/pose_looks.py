@@ -47,7 +47,7 @@ JUMP, JUMP_S = 0.6, 0.5         # trunk lengths away from where the hips are in 
 WIDTHS = 1.3                    # trunk length / shoulder width, from the usual proportions of a body
 SHAPE = 0.75                    # the shorter side of the part of the picture that the main tracker reads, of the longer one
 ENOUGH = 0.9                    # of the pictures with somebody in it: below this the main tracker looks once more, only where it did find somebody (nearer)
-LEFT_OUT, ODD, WINDOW = 0.4, 0.3, 30     # path: what a picture without the athlete costs, what an unusual size costs, both in trunk lengths of movement; how many pictures back it looks
+LEFT_OUT, ODD, WINDOW = 10.0, 1.0, 150     # path: what a second without the athlete costs, what an unusual size costs, both in trunk lengths of movement; how many pictures with an answer it looks back
 LEAST = 0.5                     # of the pictures with people: an athlete on one spot who was found less often was not really followed
 SHOULDER, HIP = (11, 12), (23, 24)
 READ_FPS = 15.0                 # pictures a second for the main tracker: it is slow, and MediaPipe carries the movement between them
@@ -348,23 +348,33 @@ def pick(found: list[np.ndarray], when: float, who: dict, at_s: list[float], las
     return max(found, key=lambda b: _trunk(b)[1])
 
 
-def path(people: list[list[np.ndarray]]) -> list:
+def path(people: list[list[np.ndarray]], fps: float, who: dict | None = None) -> list:
     """The athlete in every picture of a clip in which the main tracker is unsure: of all its answers the row that moves least from picture to picture. A coat on the wall is an answer too, now and
-    then even the surest one, but the athlete does not jump there and back. Everything is weighed for the whole clip at once; a picture may also be left out. -> body or None per picture"""
+    then even the surest one, but the athlete does not jump there and back. Everything is weighed for the whole clip at once; a picture may also be left out, and one without any answer costs nothing.
+    fps: pictures a second. who: what athlete() found; when it knows the athlete among other people, answers elsewhere are not used, because somebody who stands still moves even less. -> body or None per picture"""
     size = float(np.median([_trunk(b)[1] for x in people for b in x] or [1.0])) or 1.0
+    if who and who['people'] > 1 and not who['unclear'] and len(who['bodies']) >= 2:
+        hips, size = np.array([_trunk(b)[0] for b in who['bodies']]), float(np.median([_trunk(b)[1] for b in who['bodies']])) or 1.0
+        low, high = np.percentile(hips, 5, axis=0) - LINK * size, np.percentile(hips, 95, axis=0) + LINK * size
+        near = lambda b: bool(((_trunk(b)[0] >= low) & (_trunk(b)[0] <= high)).all() and _alike(_trunk(b)[1], size))  # noqa: E731
+    else:
+        near = lambda b: True  # noqa: E731
+    left = LEFT_OUT / fps
     spot = lambda b: np.concatenate([b[list(HIP), :2].mean(axis=0), b[list(SHOULDER), :2].mean(axis=0)]) / size  # noqa: E731
-    before: list = []                                                         # (cost up to here, picture, number, the one before it)
-    for i, found in enumerate(people):
-        for m, b in enumerate(found):
+    kept = [(i, f) for i, x in enumerate(people) if (f := [b for b in x if near(b)])]
+    before: list = []                                                         # per picture with an answer: (cost up to here, picture, body, the one before it, its number among the pictures with an answer, place)
+    for n, (i, found) in enumerate(kept):
+        new = []
+        for b in found:
             x, big = spot(b), _trunk(b)[1] / size
             odd = ODD * abs(float(np.log(max(big, 0.05))))                    # somebody much larger or smaller than usual
-            best = min(((n[0] + LEFT_OUT * (i - n[1] - 1) + float(np.linalg.norm(x - n[4])), n) for n in before if i - n[1] <= WINDOW), key=lambda c: c[0], default=None)
-            first = LEFT_OUT * i
-            before.append((odd + best[0], i, m, best[1], x) if best and best[0] < first else (odd + first, i, m, None, x))
+            best = min(((c[0] + left * (n - c[4] - 1) + float(np.linalg.norm(x - c[5])), c) for row in before[-WINDOW:] for c in row), key=lambda c: c[0], default=None)
+            new.append((odd + best[0], i, b, best[1], n, x) if best and best[0] < left * n else (odd + left * n, i, b, None, n, x))
+        before.append(new)
     out: list = [None] * len(people)
-    node = min(before, key=lambda n: n[0] + LEFT_OUT * (len(people) - 1 - n[1]), default=None)
+    node = min((c for row in before for c in row), key=lambda c: c[0] + left * (len(kept) - 1 - c[4]), default=None)
     while node:
-        out[node[1]] = people[node[1]][node[2]]
+        out[node[1]] = node[2]
         node = node[3]
     return out
 
