@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 
-VERSION = 'atlas-start/6'       # 6: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
+VERSION = 'atlas-start/7'       # 7: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
@@ -186,10 +186,12 @@ def _steady(steps):
 def _lifting(t, p, way=None):
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     size = np.nanmedian(p['size'])                       # one size for the clip: a lift is done on one spot
-    for y in (p['hip'] / size, p['shoulder'] / size, (p['wrist'] - p['shoulder']) / size, (p['elbow'] - p['shoulder']) / size):      # the elbow: hands below the picture, as in a row
-        if np.isfinite(y).sum() < 3 * fs:
+    by = None
+    for name, y in (('hip', p['hip'] / size), ('shoulder', p['shoulder'] / size), ('wrist', (p['wrist'] - p['shoulder']) / size), ('elbow', (p['elbow'] - p['shoulder']) / size)):
+        # the elbow is for hands below the picture, as in a row. It also moves while the bar is loaded or held on the back, so it says nothing once the hips do, and must find many more otherwise
+        if np.isfinite(y).sum() < 3 * fs or name == 'elbow' and by == 'hip':
             continue
-        s, mine = _smooth(y, fs, 2.0), None
+        s, mine, here = _smooth(y, fs, 2.0), None, []
         for z in {'down': (s,), 'up': (-s,)}.get(way, (s, -s)):      # a squat turns at the bottom, a press at the top
             (k, partly), usual = _turns(z, REP_SIZE, REP_S[0] * fs), np.nanmedian(z)
             for g in _alike(t, z, k):
@@ -200,11 +202,14 @@ def _lifting(t, p, way=None):
                 a = _leaves(z, g[0], int(4 * fs))
                 back = _leaves(z[::-1], len(z) - 1 - g[-1], int(4 * fs))
                 got = (t[a], t[len(z) - 1 - back], n, bool(partly & set(g)) or a > 0 and not np.isfinite(z[a - 1]))
-                groups.append(got)
+                here.append(got)
                 if mine is None or n > mine[2] or (n == mine[2] and got[0] < mine[0]):
                     mine = got
-        if mine and (best is None or mine[2] > best[2] + 1):         # hips and shoulders first, as in body_motion._reps_of: hands that also move must be clearly better
-            best = mine
+        if mine and (best is None or mine[2] > best[2] * (1.5 if name == 'elbow' else 1) + 1):         # hips and shoulders first, as in body_motion._reps_of: hands that also move must be clearly better
+            best, by = mine, name
+        elif name == 'elbow':
+            continue
+        groups += here
     return best and (*best[:3], any(g[0] > best[1] or g[1] < best[0] for g in groups), best[3])
 
 

@@ -306,8 +306,10 @@ def _reps_of(t, p, s, trunk, way, size, names):
     fs, best, groups = 1 / (t[1] - t[0]), None, []
     height = lambda k: p[f'{_clearer(s, "trunk")}_{k}'][:, 1]  # noqa: E731
     against = {'hand': 'hand', 'elbow': 'elbow_high'}                         # against the shoulder. The elbow says it when the hands leave the picture, as at the bottom of a row
-    for y in (s[f'{against[n]}_{_clearer(s, against[n])}'] if n in against else height(n) for n in names):
-        if np.isfinite(y).sum() < MIN_SEEN_S * fs:
+    by = None
+    for n in names:
+        y = s[f'{against[n]}_{_clearer(s, against[n])}'] if n in against else height(n)
+        if np.isfinite(y).sum() < MIN_SEEN_S * fs or n == 'elbow' and by == 'hip':              # a squat: the elbows only tremble
             continue
         y, mine = _smooth(y / trunk, fs, 2.0), None
         for z, first in ((y, 'down'), (-y, 'up')):     # a squat turns at the bottom, a press at the top
@@ -321,7 +323,7 @@ def _reps_of(t, p, s, trunk, way, size, names):
                 if mine is None or len(reps) > len(mine[0]) or len(reps) == len(mine[0]) and reps[0][0] < mine[0][0][0]:
                     mine = (reps, first)
         if mine and (best is None or len(mine[0]) > len(best[0]) + 1):          # hips first: hands that also move must be clearly better
-            best = mine
+            best, by = mine, n
     if best is None:
         return None
     a, b = best[0][0][0], best[0][-1][3]

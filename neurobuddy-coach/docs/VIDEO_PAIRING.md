@@ -44,7 +44,7 @@ All videos of a day are looked at together. Strongest first:
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
 
-## Start of the exercise (`connectors/start_align.py`, `atlas-start/6`)
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/7`)
 Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
 there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
@@ -163,7 +163,7 @@ What happens to a clip before anything is measured:
 First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
 search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
 
-The start of the exercise is read again once with this (now `atlas-start/6`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+The start of the exercise is read again once with this (now `atlas-start/7`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.

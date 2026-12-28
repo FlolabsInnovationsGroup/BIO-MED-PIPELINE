@@ -250,3 +250,22 @@ def test_the_main_tracker_looks_again_only_when_the_quick_look_finds_nothing(mon
     monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(*still) | {'quick': 1, 'video': {'duration_s': 40.0}})
     slow['clip'] = moving
     assert sa.read('SYNTHETIC.mp4', 'strength')['count'] == 5                                                        # an unsure quick look is checked too
+
+
+def test_elbows_that_tremble_do_not_beat_the_hips_of_a_squat_but_count_a_row_with_hidden_hands():
+    t, xy = body(60)
+    xy |= {f'{s}_elbow': xy[f'{s}_shoulder'] + [0, 90] for s in ('left', 'right')}
+    reps(t, xy, ('hip', 'shoulder', 'elbow'), 20, 5, 4.0, 110)
+    for s in ('left', 'right'):
+        xy[f'{s}_elbow'][:, 1] += 45 * np.sin(2 * np.pi * t / 2.5)
+    got = sa.in_video(track(t, xy), 'strength', 60)
+    assert got['state'] == 'found' and got['count'] == 5 and abs(got['start_s'] - 20) <= 0.7
+
+    t, xy = body(60)
+    xy |= {f'{s}_elbow': xy[f'{s}_shoulder'] + [0, 90] for s in ('left', 'right')}
+    reps(t, xy, ('elbow',), 20, 8, 2.5, -90)
+    row = track(t, xy)
+    for s in ('left', 'right'):
+        row['vis'][f'{s}_wrist'][:] = 0.0
+    got = sa.in_video(row, 'strength', 60)
+    assert got['state'] == 'found' and got['count'] == 8 and abs(got['start_s'] - 20) <= 0.7
