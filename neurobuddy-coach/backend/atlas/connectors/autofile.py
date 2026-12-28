@@ -822,7 +822,7 @@ def _part_with_exercise(pair, module, lift=None) -> tuple[int, int, bool] | None
     v = start_align.with_lift(json.loads(pair['start_video'] or '{}'), lift)
     if v.get('state') not in start_align.SEEN:
         return None
-    start, last = int(v['start_s']), int(v.get('read_s') or v.get('end_s') or 0)
+    start, last = int(v.get('look_from_s', v['start_s'])), int(v.get('read_s') or v.get('end_s') or 0)
     if module == 'lifting' and (v.get('end_s') or last):                                 # a second more on both sides: a repetition counts from rest to rest
         start = max(0, start - 1)
         end = v.get('end_s') if v['state'] == 'found' else None                          # an uncertain end is not used: it may be the end of setting up

@@ -50,7 +50,7 @@ All videos of a day are looked at together. Strongest first:
 (10 per check, 5 tries). Not the route. Samples whose clock does not fit the workout are refused. Stored encrypted in the gateway like
 every other signal, under the athlete's consent; a coach sees them only when the athlete shares "body and health".
 
-## Start of the exercise (`connectors/start_align.py`, `atlas-start/8`)
+## Start of the exercise (`connectors/start_align.py`, `atlas-start/9`)
 Second X of the video, where the exercise begins, is second Y of the watch recording, where it begins. Heart rate is read in seconds from
 there. The time of day is never used for this, also not as a fallback: without a start only the whole workout is shown.
 - In the video: body tracking on this server (no AI provider) at 15 pictures a second, first 300 s, once per clip, one clip at a time.
@@ -170,12 +170,12 @@ What happens to a clip before anything is measured:
 First real result (2026-12-27, 7 clips of one athlete on the test version, version 39f5170): only the sprint gave values. The search lost the athlete, and frames without a
 search hit were thrown away. Points 1, 7 and 8 are the correction. They were checked with SYNTHETIC bodies and drawn clips, and not yet on those 7 clips.
 
-The start of the exercise is read again once with this (now `atlas-start/8`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
+The start of the exercise is read again once with this (now `atlas-start/9`); a reading that fails keeps the older answer. It uses one look, because it is a time and not an angle.
 Head position, heel lift and the rocking of the trunk in a run were tried and left out: drawn clips showed 10 to 30 degrees, 5 to 10 % and 4 to 14 degrees where there was next to no movement.
 
 Limits: set with drawn SYNTHETIC clips (`synthetic_form_video.py`), not with people. Two looks that agree can share an error. A clip takes two to three times as long to read.
 
-## Repetitions from the movement in the picture (`bar_motion.py`, `atlas-bar/1`)
+## Repetitions from the movement in the picture (`bar_motion.py`, `atlas-bar/2`)
 
 Plates hide the hands, the bench hides the trunk, and a body tracker then guesses. The bar and the plates are the largest thing that moves up and down in the picture, so for
 squat, bench press, overhead press, row and lifts from the floor the repetitions are also counted without any body tracker:
@@ -186,6 +186,9 @@ squat, bench press, overhead press, row and lifts from the floor the repetitions
 - Its count is used when there is one and the body tracker does not count more. When the body tracker counts more, the bar lost a part of the set (somebody walked past, or the last repetitions went less
   far): the number of the body tracker stays only when its two looks agree, otherwise no number and no times are given. The report says whether the body tracker counted the same ("bar") or not ("bar_only"). Angles still come from the body tracker alone and stay blank where it is not
   sure: each angle has to be alike in the repetitions the bar shows, and when the tracker lost a part of the set an angle counts only where both looks agree closely.
+- **Since `atlas-bar/2`:** a flicker of a few pictures is smoothed away, and in a set of five or more one repetition in five may be different. When the first movement may be the weight being picked up, or the
+  last one the weight being put away, the picture alone cannot tell. The number is then given only when the body tracker finds the same one. Otherwise the report says "between 9 and 10" and gives no number.
+- A movement that is very small in the picture (`WEAK`) also needs the body tracker. A clear drawn clip with thin grey plates falls under this too: right by itself, and now without a number when nobody is tracked.
 - As the start of the exercise it is certain only when the body was seen moving then too, or with more than three repetitions. When the body tracker is certain of another set, the start is `unsure`.
 - "Down", "up" and "at the turning point" are between 10 % and 90 % of the way.
 - Never used to say WHICH lift a clip shows, only for a clip that is known to be that lift.
@@ -194,6 +197,52 @@ Checked against repetitions counted by eye: four clips of one athlete and one pu
 this is no independent test. Twelve drawn SYNTHETIC clips of 3 repetitions: nine right, three dark ones no answer, none wrong. Curves that only wander about: 5 to 12 in 100 look like
 a set of three in 50 seconds, and about a third in 300 seconds.
 Times were not checked against a stopwatch or a sensor.
+
+## Real footage (owner 2026-12-28: "find videos off the internet that can be scanned by the scanner")
+
+The clips are not in this repository. Tests here stay SYNTHETIC.
+
+**Example clips, picked because they read well (no measure of accuracy).** One side view each. Counts by eye, step rates against a second method without a body tracker.
+
+| Exercise | Source, seconds | Scanner | Check | Blank |
+|---|---|---|---|---|
+| Squat | zenodo.org/records/25223555, 21-33 | 3 | 3 | |
+| Bench press | 25294041, 0-17 | 4 | 4 | elbow angle |
+| Row | 25479873, 1-14 | 3 | 3 | |
+| Overhead press | 25225835, 17.5-29.9 | 3 | 3 | |
+| Sprint | 25223679 | 235 steps/min | 232 | everything from the feet |
+| Endurance run | 25223677 | 148 steps/min | 147 | contact time, duty factor |
+| Front crawl, under water | 19882319 (P002, 0-8.5; P003, 0-24) | 40.7 and 38.3 cycles/min | 40 and 38.6 | joint angles are never measured |
+
+Credits: Ingemar Pohl, Sports Athletic, CC BY-SA 4.0 (copyright only, not the personality rights of the person shown). Swimming: Camilleri, Scicluna, Seychell, Aquilina, Montebello, Azzopardi, CC BY 4.0.
+In the four lifts the camera moves slowly. The scanner does not notice that, so distances against the picture (hand and shoulder drift, hip travel) are not dependable there.
+
+**Repetitions, sets with a known count:** MM-Fit (zenodo.org/records/7672767, CC BY 4.0; dumbbells and body weight, one room, filmed from the front, sets already cut out). Workouts w16, w18 and w19 were used
+to improve the bar counter. w14, w17 and w20 were fixed as the test before anything of them was read, and were read once with the final code.
+
+- Bar counter alone, all 25 sets of 7 to 11 repetitions: 20 right, 4 one too few, 1 no answer. It called 5 of the 24 doubtful: 3 of the right ones and 2 of the 4 wrong ones. So 19 were given as certain, and 17 of those are right.
+- The whole reading, as in the app (bar counter and both trackers), on the first set of each lift, 8 sets: 8 right, and the body tracker counted the same in each. The 5 sets above that were missed or wrong are second or
+  later sets and were not read this way.
+- Nearly no angles in 6 of these 8, because they are filmed from the front.
+
+**Runs and squats against motion capture:** zenodo.org/records/18377667. Only the arithmetic (`body_motion.measure`) was checked, with the body points of another tracker that come with the data at 30 pictures
+a second, and not our own trackers. Even subjects, kept apart, 6 runs and 10 squat sets:
+
+| Value | Typical error | Worst | Direction |
+|---|---|---|---|
+| Step rate | 0.4 steps/min | 0.8 | none |
+| Elbow angle, run | 3 deg | 5 | none |
+| Arm swing, run | 3 deg | 9 | none |
+| Thigh range, run | 7 deg | 16 | too small |
+| **Knee range, run** | **30 deg** | **36** | **too small** |
+| Knee range, squat | 8 deg | 20 | too small |
+| Hip range, squat | 9 deg | 26 | too small |
+| Trunk range, squat | 3 deg | 9 | none |
+
+So counts, step rate and trunk can be used, and the size of a knee or hip bend is a lower limit. How far this holds for our own trackers is not known.
+
+**Swimming (`sport_form.swim_stroke`, `SWIM_SELDOM`).** Under water the arm is often in view for one part of the stroke only. 20 % of the frames are now enough instead of 35 %, when the arm comes back into view
+in at least 8 cycles, these repeat clearly (0.6) and it is seen in the same part each time. Set on two films, so not independently checked. An arm that is seen well always comes first.
 
 ## Two trackers (`pose_rfdetr.py`, `pose_looks.settle`, owner 2026-12-27: "implement the setup", one phone only)
 

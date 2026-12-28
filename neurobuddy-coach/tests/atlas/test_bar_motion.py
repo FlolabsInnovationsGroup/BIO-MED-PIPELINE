@@ -48,6 +48,53 @@ def test_a_slow_drift_of_the_body_does_not_hide_a_row():
     assert len(got['reps']) == 7
 
 
+def test_the_last_repetition_counts_when_the_weight_goes_straight_on_to_the_floor():
+    """Seen in real workouts (2026-12-28): the last row or press is made, and from its top the weight goes down in one movement, without a stop where the others end."""
+    got = bar.steady(curve([8, 11, 14, 17], sign=-1, before=[(20, 21.2, -10), (21.6, 24, 32)]), 'up')
+    assert [r[0] for r in got['reps']] == pytest.approx([8, 11, 14, 17, 20], abs=0.45) and not got['maybe'] and got['last']
+    half = bar.steady(curve([8, 11, 14, 17], sign=-1, before=[(20, 21.2, -5), (21.6, 24, 27)]), 'up')          # half the way up is not a repetition
+    assert len(half['reps']) == 4 and not half['last']
+
+
+def test_picking_the_weight_up_before_the_set_is_said_and_not_counted():
+    got = bar.steady(curve([8, 11, 14, 17], sign=-1, before=[(3.5, 5, -25), (5.4, 6.6, 10)]), 'up')
+    assert len(got['reps']) == 4 and got['maybe'] and got['maybe_s'] == pytest.approx(3.5, abs=0.5)
+
+
+def test_a_first_or_last_movement_that_is_not_sure_gives_no_number_unless_the_body_shows_the_same(monkeypatch):
+    """SYNTHETIC: a set after the weight was picked up, and one that ends with the weight being put away. The clip is measured from the doubtful movement on, so that the doubt is seen there too."""
+    first = curve([8, 11, 14, 17], sign=-1, before=[(3.5, 5, -25), (5.4, 6.6, 10)])
+    last = curve([8, 11, 14, 17], sign=-1, before=[(20, 21, -8), (21, 24, 40)])
+    nobody = {'state': 'none', 'start_s': None, 'end_s': None, 'count': None, 'why': 'x'}
+    for c, words, from_s in ((first, 'between 4 and 5', 3.5), (last, 'between 4 and 5', None)):
+        got = bm.measure(unseen(25) | {'bar': c}, 'weightlifting', 'lift_bent_over_row')
+        assert got['values']['body.lift_reps.pose2d'] is None and any(words in n for n in got['notes'])
+        monkeypatch.setattr(bar, 'curve', lambda *a, c=c, **k: c)
+        kept = start_align._bar('x.mp4')
+        alone = start_align.with_lift(nobody | {'bar': kept}, 'lift_bent_over_row')
+        assert alone['count'] is None and alone.get('look_from_s') == (from_s and pytest.approx(from_s, abs=0.5))
+        n, at = kept['up']['count'], kept['up']['start_s']
+        body = {'state': 'found', 'start_s': at, 'end_s': at + 10, 'count': n, 'read_s': 25.0, 'why': None, 'bar': kept}
+        assert (sure := start_align.with_lift(body, 'lift_bent_over_row'))['state'] == 'found' and sure['count'] == n
+
+
+def test_a_hitch_or_a_flicker_does_not_cut_a_long_set_in_two():
+    starts = [5 + 3 * k for k in range(9)]
+    c = curve(starts, sign=-1)
+    c['z'][170:200:4] += 3.0                                                                    # single pictures that jump
+    assert len(bar.steady(c, 'up')['reps']) == 9
+    slow = curve([5, 8, 11, 14], sign=-1)['z'] + curve([25, 28, 31, 34], sign=-1)['z'] + curve([18], out=3.2, sign=-1)['z']      # one that takes more than twice as long on the way up
+    got = bar.steady({'t': c['t'], 'z': slow, 'shaky': 0.0}, 'up')
+    assert len(got['reps']) == 9 and got['alone']
+
+
+def test_one_repetition_more_or_less_is_settled_by_the_body_or_not_at_all():
+    out = {'values': {bm.metric_id('weightlifting', k): 1.0 for k, *_ in bm.KEYS['weightlifting']}, 'sure': {}, 'sides': [{'side': 'left'}], 'reps': [{'n': i} for i in range(9)], 'series': {}, 'notes': [], 'any': True}
+    out['bar'] = {'maybe': True, 'last': False}
+    bm._one_more(out)
+    assert out['values'][bm.metric_id('weightlifting', 'reps')] is None and out['reps'] == [] and 'between 9 and 10' in out['notes'][-1]
+
+
 def test_no_set_no_answer():
     still = curve([])
     assert bar.steady(still, 'down') is None and bar.steady(None, 'down') is None
@@ -76,7 +123,7 @@ def clip(tmp_path_factory):
     import cv2
     path = tmp_path_factory.mktemp('bar') / 'SYNTHETIC bar.mp4'
     r = np.random.default_rng(1)
-    wall, disc = (cv2.GaussianBlur(r.integers(0, 255, (320, 240, 3), np.uint8), (0, 0), 3) for _ in range(2))
+    wall, disc = (cv2.normalize(cv2.GaussianBlur(r.integers(0, 255, (320, 240, 3), np.uint8), (0, 0), 9), None, 0, 255, cv2.NORM_MINMAX) for _ in range(2))
     w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 30, (240, 320))
     for i in range(30 * 14):
         s = i / 30 - 2
@@ -137,6 +184,27 @@ def test_the_bar_that_loses_a_part_of_the_set_does_not_overrule_the_body():
     assert alone['values']['body.lift_knee_range_deg.pose2d'] is not None
     both = bm.measure({**body, 'bar': half, 'looks': [body['xy'], body['xy']]}, 'weightlifting', 'lift_back_squat')
     assert both['values']['body.lift_reps.pose2d'] == 8 and any('only 4 of the 8' in n for n in both['notes'])
+
+
+def test_a_movement_that_is_hardly_seen_counts_only_together_with_the_body():
+    """SYNTHETIC: somebody far away. The picture shows four of six squats, or six, or nobody can be followed."""
+    from test_body_motion import squat
+    body = squat(6, 2.5)
+    starts = [r['start_s'] for r in bm.measure(body, 'weightlifting', 'lift_back_squat')['reps']]
+    far = lambda k: curve(starts[:k], seconds=float(body['t'][-1]), out=0.9, hold=0.1, back=0.9, size=0.35, noise=0.003)  # noqa: E731
+    assert bar.steady(far(4), 'down')['weak'] and not bar.steady(curve(starts), 'down')['weak']
+    n = lambda track: bm.measure(track, 'weightlifting', 'lift_back_squat')['values']['body.lift_reps.pose2d']  # noqa: E731
+    looks = {**body, 'looks': [body['xy'], body['xy']]}
+    assert n({**looks, 'bar': far(4)}) == 6 and n({**looks, 'bar': far(6)}) == 6
+    assert n(unseen(20) | {'bar': far(4)}) is None
+    seen = {'down': {'start_s': 4.0, 'end_s': 16.0, 'count': 4, 'alone': True, 'weak': True, 'read_s': 299.0}}
+    found = {'state': 'found', 'start_s': 2.8, 'end_s': 30.0, 'count': 6, 'read_s': 299.0, 'why': None, 'bar': seen}
+    nobody = {'state': 'none', 'start_s': None, 'end_s': None, 'count': None, 'why': 'x', 'bar': seen}
+    assert start_align.with_lift(found, 'lift_back_squat') == found
+    later = found | {'start_s': 100.0, 'end_s': 120.0, 'count': 4}                                            # as many, but another moment
+    assert start_align.with_lift(later, 'lift_back_squat') == later
+    alone = start_align.with_lift(nobody, 'lift_back_squat')
+    assert (alone['state'], alone['start_s'], alone['count']) == ('unsure', 4.0, None)
 
 
 def test_the_start_is_certain_only_when_the_bar_and_the_body_show_the_same_set():

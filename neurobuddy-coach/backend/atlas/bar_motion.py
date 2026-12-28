@@ -6,7 +6,7 @@ picture to the next (dense optical flow, OpenCV's calcOpticalFlowFarneback, Farn
 
 It gives the number and the times of the repetitions, never an angle or a distance: the unit has no meaning outside one clip. It does not know what
 moves. So a set must be steady to count (steady() below), and people walking by, a hand-held phone or a clip without a lift give no answer.
-The limits were chosen on drawn clips and on the four sets the owner filmed on 2026-12-28; they are not validated beyond those.
+The limits were chosen on drawn clips, on four sets the owner filmed on 2026-12-28, and on real gym sets with a known count (MM-Fit, see docs/VIDEO_PAIRING.md "Real footage").
 """
 from __future__ import annotations
 
@@ -19,14 +19,18 @@ import numpy as np
 from . import exercise_form
 from .adapter_base import AdapterInputError
 
-VERSION = 'atlas-bar/1'
+VERSION = 'atlas-bar/2'
 FPS, LONG_PX, CELL = 10.0, 480, 16      # pictures a second that are compared, their longer side, and the size of the squares that are averaged
-LEAST = 0.25                            # smallest way of a repetition, as pixels averaged over the whole picture
+LEAST = 0.2                             # smallest way of a repetition (the middle one of a set), as pixels averaged over the whole picture; each single one is looked for from EVEN of it on
+WEAK = 0.45                             # a set whose repetitions go less far than this is not seen well enough to be counted here alone: on real sets with a known count, 3 of 3 below it
+                                        # were wrong (somebody far away with small dumbbells) and 23 of 24 above it right, the last one said "or one more"
 STILL_PX = 0.5                          # from one picture to the next: slower is noise
 MIN_REPS, REP_S, PAUSE_S = 3, (0.8, 9.0), 20.0
 EVEN = 0.6                              # each way out and back is at least this part of the middle one, and at most as much longer
 STANDS = 0.35                           # share of the time in which most of the picture may move at once: more is a phone that is carried
 SAME_WAY, SAME_WAY_MORE, SAME_TIME = 0.25, 0.35, 1.75      # the ways themselves differ by at most this part (a set of only MIN_REPS has less to show for itself than a longer one), and take at most this many times as long
+ODD = 0.2                               # in a long set one repetition in this many may be different: a hitch, or a flicker in the picture
+CALM = 5                                # pictures in the running middle that takes such a flicker out
 REST_S = 0.4                            # so long the bar stands still between leaving the rack and the first repetition
 PARTS = (0.03, 0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6)      # of the whole range: smallest movement that is looked at, tried one after the other
 
@@ -84,17 +88,27 @@ def way_of(lift: str | None) -> str | None:
 
 def steady(c: dict | None, first: str | None = None) -> dict | None:
     """The set in a curve. first: 'down' (squat, bench press), 'up' (press, row) or None when the lift is not known.
-    -> {'reps': [(starts, turns, ends)], 'moments': [(10 % out, 90 % out, 90 % back, 10 % back, from, to)] as in body_motion._phases, 'first', 'alone': no other set that is half as large} or None."""
+    -> {'reps': [(starts, turns, ends)], 'moments': [(10 % out, 90 % out, 90 % back, 10 % back, from, to)] as in body_motion._phases, 'first', 'alone': no other set that is half as large, 'maybe': the movement before the first one may be a repetition too, and 'maybe_s' when it began,
+        'last': the last one may be the weight being put away,
+        'weak': the movement is so small that the count holds only when the body tracker finds the same} or None."""
     if c is None or c['shaky'] > STANDS or np.ptp(c['z']) <= 0:
         return None
-    sets = [(sum(size), reps, way) for way in ('down', 'up') if first in (None, way) for part in PARTS
-            for reps, size in _sets(c['t'], c['z'] if way == 'down' else -c['z'], max(LEAST, part * np.ptp(c['z'])))]
+    c = {**c, 'z': _calm(c['z'])}
+    sets = [(sum(size), reps, way, doubt) for way in ('down', 'up') if first in (None, way) for part in PARTS
+            for reps, size, doubt in _sets(c['t'], c['z'] if way == 'down' else -c['z'], max(EVEN * LEAST, part * np.ptp(c['z'])))]
     if not sets:
         return None
-    most, reps, way = max(sets, key=lambda x: x[0])
+    most, reps, way, doubt = max(sets, key=lambda x: x[0])
     a, b = reps[0][0], reps[-1][3]
-    other = any(total >= 0.5 * most and (r[0][0] >= b - 1 or r[-1][3] <= a + 1) for total, r, _ in sets)
-    return {'reps': [(r[0], (r[1] + r[2]) / 2, r[3]) for r in reps], 'moments': reps, 'first': way, 'alone': not other}
+    at = c['z'][np.searchsorted(c['t'], [r[:2] for r in reps])]
+    weak = float(np.median(np.abs(at[:, 1] - at[:, 0]))) < WEAK
+    other = any(total >= 0.5 * most and (r[0][0] >= b - 1 or r[-1][3] <= a + 1) for total, r, *_ in sets)
+    return {'reps': [(r[0], (r[1] + r[2]) / 2, r[3]) for r in reps], 'moments': reps, 'first': way, 'alone': not other, 'maybe': doubt['before'] is not None, 'maybe_s': doubt['before'], 'last': doubt['last'], 'weak': weak}
+
+
+def _calm(y):
+    """The running middle of CALM pictures."""
+    return np.median(np.lib.stride_tricks.sliding_window_view(np.pad(y, CALM // 2, mode='edge'), CALM), axis=1)
 
 
 def _turns(y, least):
@@ -115,7 +129,7 @@ def _turns(y, least):
 
 
 def _sets(t, y, least):
-    """Runs of at least MIN_REPS ways out and back, alike in size, at a possible pace. -> [([(starts, turns, ends)], [size of each])]"""
+    """Runs of at least MIN_REPS ways out and back, alike in size, at a possible pace. -> [([(starts, turns, ends)], [size of each], what is not sure: {'before': when a movement began that may be one more, or None, 'last': may the last one be the weight being put away})]"""
     k = _turns(y, least)
     one = [(a, b, c) for (a, _), (b, top), (c, _) in zip(k, k[1:], k[2:]) if top]
     out, i = [], 0
@@ -127,11 +141,16 @@ def _sets(t, y, least):
             mid = _middle(y, one[i:j])
             # Taking the bar out of the rack goes straight over into the first way out, and putting it away into the last way back. Such a repetition counts when the movement rests in between.
             before = i > 0 and _pace(t, one[i - 1], one[i]) and _ends_at_rest(t, y, one[i - 1], mid, out=True)
-            after = j < len(one) and _pace(t, one[j - 1], one[j]) and _ends_at_rest(t, y, one[j], mid, out=False)
+            # Without that rest the picture cannot tell. At the end it is most often a repetition from whose top the weight goes straight to the floor, so it counts, and at the start most often
+            # somebody who picks the bar up and bends down with it, so it does not. Either way it is said, and the number holds only when the body tracker finds the same.
+            follows = j < len(one) and _pace(t, one[j - 1], one[j])
+            rests = follows and _ends_at_rest(t, y, one[j], mid, out=False)
+            after = rests or follows and _goes_over(y, one[j], mid, out=False)
+            maybe = not before and i > 0 and _pace(t, one[i - 1], one[i]) and _goes_over(y, one[i - 1], mid, out=True)
             run = one[i - bool(before):j + bool(after)]
             times = [_edges(t, y, *x, *mid) for x in run]
-            if len(run) >= MIN_REPS and all(REP_S[0] <= e - s <= REP_S[1] for s, _, _, e, *_ in times) and _one_exercise(t, y, times):
-                out.append((times, [min(y[b] - y[a], mid[0]) for a, b, _ in run]))
+            if len(run) >= MIN_REPS and max(mid) >= LEAST and all(REP_S[0] <= e - s <= REP_S[1] for s, _, _, e, *_ in times) and _one_exercise(t, y, times):
+                out.append((times, [min(y[b] - y[a], mid[0]) for a, b, _ in run], {'before': _leaves(t, y, *one[i - 1][:2]) if maybe else None, 'last': bool(after and not rests)}))
         i = max(i + 1, j - 1)
     return out
 
@@ -141,7 +160,8 @@ def _one_exercise(t, y, times):
     at = lambda x: y[np.searchsorted(t, x)]  # noqa: E731
     far = np.array([[at(m[1]) - at(m[0]), at(m[2]) - at(m[3])] for m in times])
     long = np.array([[m[1] - m[0], m[3] - m[2]] for m in times]) + 1 / FPS
-    return bool((np.abs(far / np.median(far, axis=0) - 1) <= (SAME_WAY if len(times) <= MIN_REPS else SAME_WAY_MORE)).all() and (long <= SAME_TIME * np.median(long, axis=0)).all() and (long >= np.median(long, axis=0) / SAME_TIME).all())
+    same = (np.abs(far / np.median(far, axis=0) - 1) <= (SAME_WAY if len(times) <= MIN_REPS else SAME_WAY_MORE)) & (long <= SAME_TIME * np.median(long, axis=0)) & (long >= np.median(long, axis=0) / SAME_TIME)
+    return bool((~same.all(axis=1)).sum() <= ODD * len(times))
 
 
 def _pace(t, one, two):
@@ -159,6 +179,13 @@ def _alike(y, xs):
     return even and EVEN ** 2 <= out / back <= 1 / EVEN ** 2
 
 
+def _goes_over(y, x, mid, out):
+    """The inner way is one of the set, and the outer one goes on without a stop."""
+    a, b, c = x
+    inner, outer = ((y[b] - y[c], mid[1]), (y[b] - y[a], mid[0]))[::1 if out else -1]
+    return abs(inner[0] / inner[1] - 1) <= SAME_WAY and outer[0] >= EVEN * outer[1]
+
+
 def _ends_at_rest(t, y, x, mid, out):
     """The inner way is like the others, and on the longer outer way the movement stands still for a moment where the others begin or end."""
     a, b, c = x
@@ -173,6 +200,11 @@ def _ends_at_rest(t, y, x, mid, out):
         if at[-1] >= at[n] + REST_S and near[m].all() and np.ptp(way[m]) <= 0.1 * outer[1]:
             return True
     return False
+
+
+def _leaves(t, y, a, b):
+    """When a way out begins, a tenth of all of it: it can stand still for long before."""
+    return float(t[a + int(np.flatnonzero(y[a:b + 1] <= y[a] + 0.1 * (y[b] - y[a]))[-1])])
 
 
 def _edges(t, y, a, b, c, way_out, way_back):

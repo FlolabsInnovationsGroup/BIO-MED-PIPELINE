@@ -40,7 +40,7 @@ from .adapter_base import KIND_BY_METRIC
 from .baseline import MetricConfig
 from .render import esc
 
-VERSION = 'atlas-body-motion/6'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
+VERSION = 'atlas-body-motion/7'  # a clip that went in by itself is measured again when this changes (connectors/autofile.py)
 MIN_SEEN_S, MIN_CYCLES, MIN_REPS = 3.0, 5, 3
 STRIDE_S = (0.45, 1.0)          # 120 to 267 steps per minute
 PEDAL_S = (0.4, 1.5)            # 40 to 150 turns per minute
@@ -52,6 +52,8 @@ MOVES = 20.0                    # degrees both arms must move before left and ri
 POINTS = {'elbow': ('shoulder', 'elbow', 'wrist'), 'hand': ('shoulder', 'wrist'), 'elbow_high': ('shoulder', 'elbow'), 'trunk': ('shoulder', 'hip'), 'lean': ('shoulder', 'hip'),
           'thigh': ('hip', 'knee'), 'knee': ('hip', 'knee', 'ankle')}
 FROM_FLOOR = re.compile(r'(?<!romanian_)(?<!stiff_leg_)(?<!stiff_legged_)deadlift|clean|snatch')
+FAR = 'arm_lr_diff_pct'                 # never given from one phone: from the side the body hides the far arm. Against motion capture (Zenodo 18377667, CC BY 4.0: runners on a treadmill, body
+                                        # points that the study's own tracker read from a phone at their side) the difference was wrong by 20 to 55 points in 5 of the 6 runners in whom it was read
 FAST = {'arm_elbow_deg', 'arm_elbow_range_deg', 'arm_swing_deg', 'arm_back_deg', 'arm_swing_cv_pct', 'arm_change_pct', 'arm_lr_diff_pct', 'thigh_front_deg', 'thigh_back_deg',
         'thigh_range_deg', 'knee_range_deg', 'knee_swing_deg', 'ankle_range_deg'}     # running values that come out too small in poor footage
 OBLIQUE = 0.4                   # shoulders this far apart (of the trunk length): more than about 30 degrees off a true side view
@@ -80,7 +82,7 @@ KEYS = {   # sport -> (key, group, label, unit)
         ('arm_back_deg', ARMS, 'Upper arm furthest behind the trunk', 'deg'),
         ('arm_rate_cpm', ARMS, 'Arm swings, back and forth', 'per min'),
         ('arm_swing_cv_pct', ARMS, 'Arm swing, difference from stride to stride (CV)', '%'),
-        ('arm_lr_diff_pct', ARMS, 'Arm swing, left minus right', '%'),
+        (FAR, ARMS, 'Arm swing, left minus right', '%'),
         ('arm_change_pct', ARMS, 'Arm swing, last third of the strides against the first', '%'),
         ('trunk_forward_deg', TRUNK, 'Trunk lean forward while running', 'deg'),
         ('shoulder_bounce_pct', TRUNK, 'Shoulder up and down per stride', '% trunk length'),
@@ -110,7 +112,7 @@ KEYS = {   # sport -> (key, group, label, unit)
         ('arm_hand_travel_pct', ARMS, 'Hand up and down per repetition', '% trunk length'),
         ('arm_hand_drift_pct', ARMS, 'Hand forward and back per repetition', '% trunk length'),
         ('hand_stack_pct', ARMS, 'Hand in front of or behind the shoulder at the highest point', '% trunk length'),
-        ('arm_lr_diff_pct', ARMS, 'Elbow movement, left minus right', '%'),
+        (FAR, ARMS, 'Elbow movement, left minus right', '%'),
         ('reps', TRUNK, 'Repetitions seen', ''),
         ('rep_down_s', TRUNK, 'Way down, time per repetition', 's'),
         ('rep_up_s', TRUNK, 'Way up, time per repetition', 's'),
@@ -365,24 +367,33 @@ def measure(track: dict, sport: str, lift: str | None = None) -> dict:
     form = exercise_form.find(sport, lift)
     track, wrong = _possible(track, form)
     out, chosen = _measure(track, sport, lift)
-    plain, short = {**track, 'bar': None}, 0
+    plain, short, counts = {**track, 'bar': None}, 0, ()
     if sport == 'weightlifting' and out['bar']:
         shown = len(out['reps'])
         without, side = _measure(plain, sport, lift)
-        if max(len(without['reps']), _counted(without, plain, lift, form)) > shown:      # somebody walked past, or the last repetitions went less far: the bar lost a part of the set
+        counts = len(without['reps']), _counted(without, plain, lift, form)
+        if out['bar']['weak'] and shown not in counts:                         # somebody small in the picture: the tracker says it, or nobody does
+            track, out, chosen = plain, without, side
+        elif max(counts) > shown:      # somebody walked past, or the last repetitions went less far: the bar lost a part of the set
             track, out, chosen, short = plain, without, side, shown
     out |= {'form': form, 'sure': {}, 'wrong_pct': wrong}
     if track.get('looks') and out['any']:
         alone = [_measure({**track, 'xy': xy, 'looks': None}, sport, lift)[0] for xy in track['looks']]
         _sureness(out, chosen, alone, sport)
-    if sport == 'weightlifting' and out.get('bar'):
-        _by_bar(out, len(without['reps']))
+    if sport == 'weightlifting' and out.get('bar') and (out['bar']['maybe'] or out['bar']['last']) and len(out['reps']) not in counts:
+        _one_more(out)
+    elif sport == 'weightlifting' and out.get('bar'):
+        _by_bar(out, *counts)
     elif short:
         _against_bar(out, short)
     elif sport == 'weightlifting' and out['values'][metric_id(sport, 'reps')] is None and out['sure'].get('reps', {}).get('level') != 'no':      # 'no': the two trackers counted differently
         _count(out, track, lift, form)
     if sport == 'weightlifting':
         _cut_off(out, track)
+    if out['values'].get(metric_id(sport, FAR)) is not None:
+        out['sure'][FAR] = {'level': 'far', 'apart': None}
+        out['values'][metric_id(sport, FAR)] = None
+        out['any'] = any(x is not None for x in out['values'].values())
     if sport == 'running' and (bad := pose_looks.poor(track.get('video'))):
         for key in FAST:
             if out['values'][metric_id(sport, key)] is not None:
@@ -408,19 +419,35 @@ def measure(track: dict, sport: str, lift: str | None = None) -> dict:
     return out
 
 
-def _by_bar(out, alone):
-    """Say where the count comes from, and what the body tracker alone would have counted (never more: see measure)."""
+def _by_bar(out, alone, rough):
+    """Say where the count comes from, and what the body tracker alone would have counted (never more: see measure): alone from the confirmed joints, rough from the main tracker's points."""
     n = len(out['reps'])
+    same = n in (alone, rough)
     for key in COUNTED:
         if out['values'][metric_id('weightlifting', key)] is not None:
-            out['sure'][key] = {'level': 'bar' if alone == n else 'bar_only', 'apart': None}
-    if alone != n:                                                        # a tracker that lost a part of the set is believed on a joint only where both looks agree closely
-        for key, x in out['sure'].items():
-            if key not in COUNTED and x['level'] == 'roughly':
-                x['level'] = 'no'
-        _withhold(out, 'weightlifting')
-    out['notes'].append(BY_BAR + (' The body tracker alone counts the same.' if alone == n else
+            out['sure'][key] = {'level': 'bar' if same else 'bar_only', 'apart': None}
+    if alone != n:
+        _only_close(out)
+    out['notes'].append(BY_BAR + (' The body tracker alone counts the same.' if same else
                                   f' The body tracker alone counts {alone}, because it loses the athlete for a part of the set.' if alone else ' The body tracker alone cannot follow the set.'))
+
+
+def _only_close(out):
+    """A tracker that lost a part of the set is believed on a joint only where both looks agree closely."""
+    for key, x in out['sure'].items():
+        if key not in COUNTED and x['level'] == 'roughly':
+            x['level'] = 'no'
+    _withhold(out, 'weightlifting')
+
+
+def _one_more(out):
+    """The first or the last movement of the weight may be picking it up or putting it away, and the body tracker does not settle it."""
+    n, before, last = len(out['reps']), out['bar']['maybe'], out['bar']['last']
+    for key in COUNTED:
+        out['sure'][key] = {'level': 'count', 'apart': None}
+    _only_close(out)
+    what = [x for x, y in (('one before them that may also be the weight being picked up', before), ('the last of them may also be the weight being put away', last)) if y]
+    out['notes'].append(f'The movement of the bar shows {n} repetitions, and {", and ".join(what)}. So no number and no times are given: it is between {n - last} and {n + before}.')
 
 
 def _against_bar(out, shown):
@@ -430,7 +457,7 @@ def _against_bar(out, shown):
         out['notes'].append(f'The movement of the bar in the picture shows only {shown} of the {n} repetitions that were followed on the body.')
         return
     for key in COUNTED:
-        out['sure'][key] = {'level': 'no', 'apart': None}
+        out['sure'][key] = {'level': 'count', 'apart': None}
     _withhold(out, 'weightlifting')
     out['notes'].append(f'The movement of the bar shows {shown} repetitions and the body tracker counts more, so no number and no times are given.')
 
@@ -565,11 +592,11 @@ def _sureness(out, chosen, alone, sport):
 
 def _withhold(out, sport):
     """What is not sure enough disappears everywhere: from the values, both sides, the table of the repetitions and the curves."""
-    for key in (k for k, x in out['sure'].items() if x['level'] == 'no'):
+    for key in (k for k, x in out['sure'].items() if x['level'] in ('no', 'count')):
         out['values'][metric_id(sport, key)] = None
         for x in out['sides']:
             x.pop(key, None)
-    gone = {k for k, x in out['sure'].items() if x['level'] == 'no'}
+    gone = {k for k, x in out['sure'].items() if x['level'] in ('no', 'count')}
     if 'reps' in gone:
         out['reps'] = []
     for r in out['reps']:                                                      # nor in the table of the repetitions and in the curves
@@ -699,7 +726,7 @@ def _rhythm(out, v, sides, fps, p, s, trunk, near, sport, d):
     if unclear:                                                                # it would be the shaking of the phone
         v['shoulder_bounce_pct'] = v['hip_bounce_pct'] = None
     if run:
-        v['arm_lr_diff_pct'] = _lr(sides, 'arm_swing_deg')
+        v[FAR] = _lr(sides, 'arm_swing_deg')
         v['trunk_forward_deg'] = med(_per(clock, s[f'trunk_{near}'], of=np.mean)) if d else None
     else:
         v['trunk_sway_deg'] = med(_per(clock, s[f'trunk_{near}']))
@@ -752,7 +779,7 @@ def _lift(out, v, sides, t, p, s, trunk, near, lift, d):
     out_s, turn_s, back_s = ([float(t[x[i + 1]] - t[x[i]]) for x in reps] for i in range(3))
     down, up = (out_s, back_s) if first == 'down' else (back_s, out_s)
     v |= {'reps': float(len(reps)), 'rep_down_s': med(down), 'rep_up_s': med(up), 'rep_turn_s': med(turn_s), 'trunk_range_deg': med(_per(w, s[f'trunk_{near}'])),
-          'arm_lr_diff_pct': _lr(sides, 'arm_elbow_range_deg')}
+          FAR: _lr(sides, 'arm_elbow_range_deg')}
     lean, way_up = s[f'lean_{near}'], [((x[1] + x[2]) // 2, x[3]) for x in reps]           # from the lowest point
     v |= {'rep_size_cv_pct': uneven, 'trunk_most_deg': med(_per(w, lean, of=np.max)),
           'trunk_back_deg': med(_per(w, s[f'trunk_{near}'], of=lambda y: max(0.0, -float(np.min(y))))) if d else None,
@@ -821,15 +848,23 @@ def _form_html(body: dict, form: str) -> str:
         if apart:
             rows.append([cell, esc('; '.join(apart)), 'not given', 'the two looks at the clip disagree'])
             cell = ''
+        unsure = [names[k][0] for k in gone if (sure.get(k) or {}).get('level') == 'count']
+        if unsure:
+            rows.append([cell, esc('; '.join(unsure)), 'not given', 'the number of repetitions is not sure, see the note'])
+            cell = ''
         held = [names[k][0] for k in gone if (sure.get(k) or {}).get('level') == 'poor']
         if held:
             rows.append([cell, esc('; '.join(held)), 'not given', f'the picture is {" and ".join(body.get("poor") or [])}: fast movement comes out too small'])
+            cell = ''
+        far = [names[k][0] for k in gone if (sure.get(k) or {}).get('level') == 'far']
+        if far:
+            rows.append([cell, esc('; '.join(far)), 'not given', 'from one side the body hides the far arm'])
             cell = ''
         off = [names[k][0] for k in gone if (sure.get(k) or {}).get('level') == 'askew']
         if off:
             rows.append([cell, esc('; '.join(off)), 'not given', 'not filmed from the side'])
             cell = ''
-        rest = [names[k][0] for k in gone if names[k][0] not in apart + held + off]
+        rest = [names[k][0] for k in gone if names[k][0] not in apart + unsure + held + far + off]
         if rest:
             rows.append([cell, esc('; '.join(rest)), 'not measured', f'{exercise_form.POINTS[needs]} followed in {seen[needs]} % of the clip' if seen[needs] < 60 else
                          'followed, but no steady movement was found, or the direction the athlete faces was not clear'])
@@ -886,6 +921,7 @@ def html(body: dict | None) -> str:
                     run = []
         if lines:
             out.append(render.multi_line_svg(lines, title=title, x_label='Time in the video (s)', y_label='deg'))
+    out.append('<p class="note">From the side, the body hides the far arm and leg for a part of every movement, so their values are less sure. Do not read a difference between left and right from one clip.</p>')
     out.append('<p class="note">Angles as they look from one camera, and lengths in % of the trunk (hip to shoulder), because a phone video has no scale. '
                'These values are shown and compared with the athlete\'s own earlier clips, but never flagged: they were not checked against a motion-capture system. '
                'An arm angle from a phone video can be off by several degrees all the time. There is no single right value. A joint that is held still '

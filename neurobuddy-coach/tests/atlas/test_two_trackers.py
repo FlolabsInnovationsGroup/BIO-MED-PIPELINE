@@ -378,3 +378,16 @@ def test_the_way_of_the_athlete_goes_on_after_a_gap_past_a_spotter_and_in_fast_r
     who |= {'unclear': False, 'bodies': [x[1][:, :3] for x in people[::step] if x]}          # the scout knows who lifts
     got = pl.path(people, fps, who)
     assert all((g is None) == bool(n) for g, n in zip(got, gone)) and max(abs(g[23, 1] - v) + abs(g[23, 0] - 450) for g, v in zip(got, y) if g is not None) == 0
+
+
+def test_the_duty_factor_is_given_only_together_with_the_contact_time(monkeypatch):
+    """The duty factor is the contact time as a part of the stride: when the two looks disagree on one of them, neither is given."""
+    from backend.atlas import body_motion
+    contact, duty, cadence = 'gait.contact_time_ms.pose2d', 'gait.duty_factor_pct.pose2d', 'gait.cadence_spm.pose2d'
+    for one in (contact, duty):
+        monkeypatch.setattr(gait, 'analyze_track', lambda track: {'values': {contact: 220.0, duty: 31.0, cadence: 170.0}, 'notes': [], 'detail': {'curves': {}, 'legs': {}}})
+        monkeypatch.setattr(body_motion, 'possible', lambda track, *_: track)
+        monkeypatch.setattr(body_motion, 'askew', lambda track: False)
+        monkeypatch.setattr(body_motion, 'disagree', lambda *a, one=one: {one})
+        res = gait.read_run({'t': np.arange(3), 'fps': 60.0, 'xy': {}, 'vis': {}})
+        assert (res['values'][contact], res['values'][duty], res['values'][cadence]) == (None, None, 170.0)

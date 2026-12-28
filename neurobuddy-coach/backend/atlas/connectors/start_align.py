@@ -31,7 +31,7 @@ import numpy as np
 from .. import bar_motion
 from ..adapter_base import AdapterInputError
 
-VERSION = 'atlas-start/8'       # 8: a lift is also counted from the movement of the bar (bar_motion.py); a repetition after a longer rest under the bar belongs to the set; 7: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
+VERSION = 'atlas-start/9'       # 9: a movement of the bar that is hardly seen does not count alone; 8: a lift is also counted from the movement of the bar (bar_motion.py); a repetition after a longer rest under the bar belongs to the set; 7: a clip without a start is read again by the main tracker (RF-DETR), setting up is not the first repetition, and hands hidden at the shoulders do not hide a press; 5: somebody small in the background is no longer taken for the athlete (pose_looks.py)
 RUN_SPM = (130.0, 240.0)
 MIN_RUN_S, JOIN_S, EDGE_S = 5.0, 3.0, 1.0
 SAMPLE_FPS, MAX_READ_S = 15.0, 300.0
@@ -40,6 +40,8 @@ STEP_SIZE, BOUNCE_SIZE, REP_SIZE = 0.15, 0.05, 0.35      # of the trunk length
 REP_S, MIN_REPS = (0.8, 8.0), 3
 PAUSE_S, SAME_WAY = 20.0, 0.15    # the longest rest inside a set, and how alike the repetition after it must be, as a part of the movement
 SAME_START_S = 3.0              # the bar and the body tracker mean the same set when their starts are this close, or they overlap and count the same
+MAYBE_FIRST = 'A movement before the first repetition may be one more, or the weight being picked up.'
+TOO_SMALL = 'A repeated movement can be seen, but the athlete is too small in the picture to count it.'
 NOT_THE_SAME = 'The bar and the body tracker do not show the same set.'
 LYING = 0.4                      # height of the trunk in the picture against its length: below this it lies (a bench press); bent over for a row it is above
 TURN = 0.1                      # of the trunk length: what is seen of the way to a turning point when the rest is hidden
@@ -97,7 +99,7 @@ def _bar(path) -> dict:
     for way in ('down', 'up'):
         got = bar_motion.steady(c, way)
         if got:
-            out[way] = {'start_s': round(got['reps'][0][0], 1), 'end_s': round(got['moments'][-1][5], 1), 'count': len(got['reps']), 'alone': got['alone'], 'read_s': round(float(c['t'][-1]), 1)}
+            out[way] = {'start_s': round(got['reps'][0][0], 1), 'end_s': round(got['moments'][-1][5], 1), 'count': len(got['reps']), 'alone': got['alone'], 'weak': got['weak'], 'maybe_s': got['maybe_s'], 'last': got['last'], 'read_s': round(float(c['t'][-1]), 1)}
     return out
 
 
@@ -109,15 +111,22 @@ def with_lift(video: dict | None, lift: str | None) -> dict | None:
         return video
     start, body = video.get('start_s'), video.get('state')
     meets = start is not None and start < got['end_s'] and (video.get('end_s') or math.inf) > got['start_s']
-    same = meets and (abs(start - got['start_s']) <= SAME_START_S or video.get('count') == got['count'])
+    settled = meets and video.get('count') == got['count']                     # the body went through the same set
+    if got.get('weak') and not settled:                                        # too small in the picture to be counted from the movement alone
+        return video if start is not None else video | {'state': 'unsure', 'start_s': got['start_s'], 'end_s': None, 'count': None, 'why': TOO_SMALL}
+    same = settled or meets and abs(start - got['start_s']) <= SAME_START_S
     if body == 'found' and not same and (video.get('count') or 0) > got['count']:
         return video | {'state': 'unsure', 'why': NOT_THE_SAME}
     why = NOT_THE_SAME if body == 'found' and not same else None if meets or got['count'] > bar_motion.MIN_REPS else 'Only the bar shows three repetitions; the body could not be followed there.'
     why = why if got['alone'] else 'The video shows more than one group of repeated movements, such as a warm-up.'
+    before = got.get('maybe_s')                                                # the first or the last movement may be picking the weight up or putting it away
+    if not settled and before is not None:
+        why = MAYBE_FIRST
     if got['start_s'] < EDGE_S:
         why = 'The exercise is already going on when the video begins.'
     return video | {'state': 'unsure' if why else 'found', 'start_s': got['start_s'], 'end_s': got['end_s'] if got['end_s'] < got['read_s'] - EDGE_S else None, 'read_s': max(got['read_s'], video.get('read_s') or 0),
-                    'count': got['count'], 'several': not got['alone'], 'why': why}
+                    'count': got['count'] if settled or before is None and not got.get('last') else None, 'several': not got['alone'], 'why': why} | (
+        {} if before is None else {'look_from_s': round(before, 1)})           # whoever measures the set must see that movement too, or it looks certain
 
 
 def read(path, kind: str, track: dict | None = None) -> dict:

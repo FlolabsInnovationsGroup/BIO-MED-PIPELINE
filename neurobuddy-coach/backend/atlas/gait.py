@@ -867,6 +867,8 @@ def read_run(track: dict, name: str | None = None) -> dict:
     res = analyze_track(track)
     units = {m.metric_id: m.unit for m in POSE_METRICS}
     gone = body_motion.disagree(res['values'], track, lambda one: analyze_track(one)['values'], units)
+    if gone & (contact := {'gait.contact_time_ms.pose2d', 'gait.duty_factor_pct.pose2d'}):       # the duty factor is the contact time as a part of the stride: one is no surer than the other
+        gone |= {k for k in contact if res['values'].get(k) is not None}
     if gone:
         res['notes'].append(body_motion.not_given([m.label for m in POSE_METRICS if m.metric_id in gone]))
     if bad := pose_looks.poor(track.get('video')):                              # fast limbs are drawn too small in such a picture
