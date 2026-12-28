@@ -185,7 +185,8 @@ The setting "Two trackers" is the default for every exercise video in P03, P04 a
 - **Counting only (`body_motion._count`):** when the two trackers together confirm too few joints for a lift, the number and the times of the repetitions may come from RF-DETR alone. Only when
   two ways of counting find the same number in one group. Angles stay blank, and the report says so.
 - **Hands below the picture:** at the bottom of a row the hands leave the picture. Then the elbow against the shoulder counts the repetitions, in the start and in the values.
-- **Left and right legs mixed up:** the step rate comes from the bounce of hips and shoulders, and strides that last more than 20 % shorter or longer than that are not measured.
+- **Left and right legs mixed up:** the step rate comes from the bounce of hips and shoulders, and strides that last more than 20 % shorter or longer than that are not measured. When
+  neither legs nor arms can be followed, step rate, bounce and lean are still given from hips and shoulders.
 - When the model file arrives on a server later, clips are read again with it. The first use after that takes long.
 - When RF-DETR sees a person in less than half of the searched pictures, or its file is missing, MediaPipe reads alone as before, and the report says so.
   Drawn stick figures are such a case: RF-DETR does not take them for people.

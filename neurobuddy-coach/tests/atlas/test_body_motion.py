@@ -361,3 +361,15 @@ def test_legs_that_are_mixed_up_do_not_change_the_step_rate():
         a[swap], b[swap] = b[swap].copy(), a[swap].copy()
     v = got(bm.measure(track, 'running'), 'running')
     assert v['step_rate_spm'] == pytest.approx(120 / 0.7, rel=0.02) and v['thigh_range_deg'] == pytest.approx(60, abs=4)
+
+
+def test_a_runner_without_legs_and_arms_still_gives_the_step_rate():
+    """Only hips and shoulders can be followed. A step is 0.35 s, and the body goes 16 pixels up and down (8 % of the trunk)."""
+    t = clock(20)
+    track = hide(runner(seconds=20, hip=(500.0, 400 + 8 * np.cos(4 * np.pi * t / 0.7))), 'knee', 'elbow', 'wrist', *FEET)
+    out = bm.measure(track, 'running')
+    v = {k: x for k, x in got(out, 'running').items() if x is not None}
+    assert v['step_rate_spm'] == pytest.approx(120 / 0.7, rel=0.01) and v['shoulder_bounce_pct'] == pytest.approx(8, abs=0.6) and v['trunk_forward_deg'] == pytest.approx(8, abs=1)
+    assert not [k for k in v if k.startswith(('arm', 'thigh', 'knee'))] and any('comes from the bounce' in n for n in out['notes'])
+    still = hide(runner(seconds=20), 'knee', 'elbow', 'wrist', *FEET)
+    assert got(bm.measure(still, 'running'), 'running')['step_rate_spm'] is None            # no bounce, no rate

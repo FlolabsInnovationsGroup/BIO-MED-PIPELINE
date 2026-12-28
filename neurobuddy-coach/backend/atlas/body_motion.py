@@ -600,6 +600,13 @@ def _rhythm(out, v, sides, fps, p, s, trunk, near, sport, d):
             for key, name in (('arm_elbow_deg', 'elbow'), ('arm_reach_deg', 'upper')):
                 y = s[f'{name}_{side}']
                 x[key] = float(np.nanmedian(y)) if np.isfinite(y).sum() >= MIN_SEEN_S * fps else None
+    if run and stride and max(map(len, clocks)) < MIN_CYCLES:                  # neither thigh nor arm can be followed, but the body bounces once per step
+        steps = _cycles(p[f'{near}_shoulder'][:, 1], fps, tuple(x / 2 for x in STRIDE_S), 2 * BOUNCE * trunk)
+        clocks.append(_whole([(a, d) for (a, b), (c, d) in zip(steps[::2], steps[1::2]) if b == c], stride, fps))
+        if len(clocks[-1]) >= MIN_CYCLES:
+            for side in SIDES:
+                sides[side]['step_rate_spm'] = 120 / stride
+            out['notes'].append('The step rate comes from the bounce of hips and shoulders: legs and arms could not be followed.')
     clock = max(clocks, key=len)                                               # the trunk has no turning points of its own: it is read per stride
     v['shoulder_bounce_pct'] = med([100 * y / trunk for y in _per(clock, p[f'{near}_shoulder'][:, 1], of=_level)])
     v['hip_bounce_pct'] = med([100 * y / trunk for y in _per(clock, p[f'{near}_hip'][:, 1], of=_level)])
