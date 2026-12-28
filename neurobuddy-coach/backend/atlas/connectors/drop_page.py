@@ -304,7 +304,7 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     if not apps:
         return ''
     rows = []
-    for a in apps:
+    for a in sorted(apps, key=lambda a: not a['ready']):            # the ones that can be connected come first
         what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
         base = f'/drop/{token}/apps/{a["id"]}'
         if a['status'] == 'connected':
@@ -401,10 +401,10 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_questions(questions or {}, token)}{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_apps(apps or [], token, tz, bool((privacy_state or {}).get('ai_off')))}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
-{_apps(apps or [], token, tz, bool((privacy_state or {}).get("ai_off")))}{lifts}
+{lifts}
 <p class="intro">{('Hi ' + escape(first) + '. ') if first else ''}This is your folder for your coach. Each shelf is one part of your
 testing. Open a shelf, see what it needs and where to get it, then tap + to add the file. {AUTO_INTRO if autofile.enabled() else 'Your coach imports it from here.'}</p>
 {''.join(parts_html)}

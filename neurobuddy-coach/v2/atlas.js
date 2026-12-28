@@ -3020,8 +3020,9 @@
     const r = await instructionsFor(name, 'Send instructions');
     const out = await post(`/v3/connectors/athletes/${aid}/instructions`, {items: r.items, note: '', email: null, message: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'});
     say('bot', `Sent. ${name} has the instructions as a message in their Atlas.\nThe first time only, give ${name} the link to their Atlas: ${out.link}\n(Folder ID ${out.folder_id}.) Everything you send later appears there.`);
-    const c = await ask({text: `Copy ${name}'s link?`, chips: [{label: 'Continue', value: false, primary: true}, {label: `Copy ${name}'s link`, value: true}]});
-    if (c) { await navigator.clipboard?.writeText(out.link).catch(() => null); say('bot', 'Copied.'); }
+    const c = await ask({text: `Email ${name} the instructions and the team ID? It opens in your own Gmail, Outlook or email app.`, chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: `Copy ${name}'s link`, value: 'copy'}, {label: 'Continue', value: ''}]});
+    if (c === 'email') await emailAthlete(aid, name);
+    if (c === 'copy') { await navigator.clipboard?.writeText(out.link).catch(() => null); say('bot', 'Copied.'); }
   }
   // ---- the athlete's folder (owner 2026-12-09): the coach sees what is in it; every file goes to its
   // pipeline by itself and new tests are analysed (owner 2026-12-27: no Import any more). Typed-only parts (forms) stay for "Enter data myself".
@@ -3030,16 +3031,25 @@
     const wait = f.waiting.filter(x => x.person).length + f.out.filter(x => x.state === 'failed').length;
     return `What ${name} adds goes into the pipelines by itself, and new tests are analysed. ${f.filed.length ? `${f.filed.length} item${f.filed.length === 1 ? '' : 's'} went in so far.` : 'Nothing went in yet.'}${wait ? ` ${wait} need${wait === 1 ? 's' : ''} you: open What went in.` : ''}`;
   }
+  async function emailAthlete(aid, name) {
+    const team = (await api('/v3/directory')).teams.find(t => t.athletes.some(a => a.id === aid));
+    if (!team) return say('bot', `${name} is not in a team.`);
+    // their own page link: made here when there is none, because joining again with the team ID would add them twice
+    const link = (await api(`/v3/connectors/droplinks/${aid}`)).link
+      || (await post(`/v3/connectors/droplinks/${aid}`, {email: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'})).link;
+    await emailTeam(team, {id: aid, name, link});
+  }
   async function folderStep() {
     const aid = st.intake.athlete_id, name = athleteName();
     for (;;) {
       const [n, f, msg] = await Promise.all([api(`/v3/connectors/athletes/${aid}/new`), api(`/v3/connectors/athletes/${aid}/filings`).catch(() => ({on: false})), api(`/v3/connectors/athletes/${aid}/messages?mark_read=true`).catch(() => ({messages: [], unread: 0}))]);
       if (msg.unread) msg.messages.filter(x => x.sender === 'athlete').slice(-msg.unread).forEach(x => say('bot', `${name} wrote (${x.created_at.slice(0, 16).replace('T', ' ')} UTC): ${x.body}`));
       const how = await ask({text: f.on ? filingText(f, name) : `Filing by itself is switched off on this server. ${n.total} item(s) of ${name} are not in the pipelines yet: open What went in to file them.`,
-        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'What went in', value: 'filed'}, {label: 'Match exercise videos', value: 'pairs'}, {label: `Message ${name}`, value: 'msg'},
+        chips: [{label: 'Connector', value: 'open', primary: true}, {label: 'What went in', value: 'filed'}, {label: 'Match exercise videos', value: 'pairs'}, {label: EMAIL_LABEL, value: 'email'}, {label: `Message ${name}`, value: 'msg'},
                 {label: 'Enter data myself', value: 'manual'}, {label: 'Face scan or PIN', value: 'face'}, {label: 'AI use', value: 'ai'}, {label: 'Age and parent', value: 'age'}, {label: 'Sign-up agreement', value: 'signup'}, {label: 'Go to the summary', value: 'done'}]});
       if (how === 'manual' || how === 'done') return how;
       if (how === 'filed') { fiTry(() => openFilings(aid)); continue; }
+      if (how === 'email') { await emailAthlete(aid, name); continue; }
       if (how === 'pairs') { prTry(() => openPairs(aid)); continue; }
       if (how === 'face') { await faceStep(aid, name); continue; }
       if (how === 'ai') { await aiUseStep(aid, name); continue; }
@@ -3270,20 +3280,27 @@
   }
   // ---- team email (owner 2026-12-09): like a CRM, the coach picks athletes and writes to them from their own mailbox.
   // The invite holds the team ID and what Athletic Performance Intelligence does. Addresses are kept per athlete on the server.
-  const emailTemplates = (team, jc) => ({
-    invite: {subject: `Join ${team.name} on Athletic Performance Intelligence`, body:
-`Hi,
+  const EMAIL_LABEL = 'Email the instructions and team ID';
+  const emailTemplates = (team, jc, plan, own, apps = []) => ({
+    invite: {subject: own ? `Your instructions from ${team.name} on Athletic Performance Intelligence` : `Join ${team.name} on Athletic Performance Intelligence`, body:
+`Hi${own ? ` ${own.name.trim().split(/\s+/)[0]}` : ''},
 
-I'm using Athletic Performance Intelligence to follow your training, recovery and well-being. Please join our team:
+I'm using Athletic Performance Intelligence to follow your training, recovery and well-being. ${own ? 'Here is how to start:' : 'Please join our team:'}
 
-1. Open the athlete side of Athletic Performance Intelligence: ${location.origin}/?as=athlete
+${own ? `1. Open your own page: ${own.link}
+2. You are already on the team, so you do not need to join. Keep this link to yourself: it opens your page only.
+   Team: ${team.name}${jc.active ? `, team ID ${jc.code}` : ''}` : `1. Open the athlete side of Athletic Performance Intelligence: ${location.origin}/?as=athlete
 2. Choose "Join a team".
 3. Type the team ID ${jc.active ? jc.code : '(ask me for it)'} and your name.${jc.active ? `
-   Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}
+   Or open this link, which fills in the team ID: ${joinLink(jc.code)}` : ''}`}
+
+My instructions:
+- For most parts of your training: ${plan ? `first ${plan.baselines} baseline files` : 'first your baseline files'} (your normal state), then 1 test file each round.
+- ${plan ? 'The full list, part by part, is on your page under Messages.' : 'I will send you the list of what I need. It appears on your page under Messages.'}${apps.length ? `
+- To send your data by itself, press Connect next to ${apps.join(' and ')} on your page.` : ''}
 
 What Athletic Performance Intelligence does:
 - You get your own Atlas: a page where you send your files, such as heart rate and HRV recordings, lab results, sleep, daily check-ins and exports from apps like Garmin, Apple Health, WHOOP or Oura.
-- My instructions are waiting there: first a few baseline files (your normal state), then one test file each round.
 - Each test is compared with your own baseline across the pipelines: physiology, brain (EEG), running movement, performance, recovery, mood and stress, nutrition, environment, injury risk and competition.
 - I get a report for each part, plus an AI summary that explains the results and suggests a training plan. We go through it together.
 
@@ -3300,33 +3317,41 @@ Thanks,
   });
   // Addresses pasted from anywhere ("Ann <ann@x.com>, bo@y.com" or one per line).
   const parseEmails = t => [...new Set((String(t).match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+\.[^\s<>,;:"'()[\]]+/g) || []).map(x => x.replace(/\.+$/, '').toLowerCase()))];
-  async function emailTeam(team) {
-    const [c, jc, iv] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`)]);
-    const T = emailTemplates(team, jc), dlg = $('email-dialog');
+  // only: one athlete, from their own conversation. That email holds their private link, so nobody else can be picked for it.
+  async function emailTeam(team, only) {
+    const [c, jc, iv, pl, cn, own] = await Promise.all([api(`/v3/teams/${team.id}/contacts`), api(`/v3/teams/${team.id}/join-code`), api(`/v3/teams/${team.id}/invites`), api(`/v3/teams/${team.id}/plan`).catch(() => ({plan: null})), api('/v3/connectors').catch(() => ({providers: []})),
+      only ? api(`/v3/connectors/athletes/${only.id}/instructions`).then(i => ({name: only.name, link: only.link, n: i.instructions?.items[0]?.baselines})) : null]);
+    const T = emailTemplates(team, jc, own ? (own.n ? {baselines: own.n} : null) : pl.plan, own,
+      cn.providers.filter(p => ['intervals', 'dropbox'].includes(p.id) && p.configured).map(p => p.name)), dlg = $('email-dialog');
+    dlg.querySelector('.em-paste').hidden = !!only;
+    const mine = dlg.emOpen = {}, here = () => dlg.emOpen === mine;   // a late answer to an earlier opening must not touch this one
+    // the address in the box counts, saved or not; never an older one behind it
+    const addr = x => x.typed ?? (x.email || ''), good = v => parseEmails(v)[0] === v.toLowerCase();
     // one list: the team's athletes, then addresses invited who have not joined yet (owner 2026-12-09: right after the
     // team is made nobody has joined, so the coach pastes the addresses)
-    const rows = c.athletes.map(x => ({...x, kind: 'athlete'}));
-    const known = () => new Set(rows.filter(x => x.email).map(x => x.email.toLowerCase()));
-    for (const i of iv.invites.filter(i => !i.joined && !known().has(i.email))) rows.push({kind: 'invite', invite_id: i.id, email: i.email, name: '', last_emailed_at: i.last_invited_at, times: i.times});
-    $('em-title').textContent = `Email the athletes of ${team.name}`;
+    const rows = c.athletes.filter(x => !only || x.athlete_id === only.id).map(x => ({...x, kind: 'athlete'}));
+    const known = () => new Set(rows.filter(addr).map(x => addr(x).toLowerCase()));
+    if (!only) for (const i of iv.invites.filter(i => !i.joined && !known().has(i.email))) rows.push({kind: 'invite', invite_id: i.id, email: i.email, name: '', last_emailed_at: i.last_invited_at, times: i.times});
+    $('em-title').textContent = only ? `Email ${only.name} the instructions and team ID` : `Email the athletes of ${team.name}`;
     const when = x => x.kind === 'invite' ? (x.last_emailed_at ? `invited ${x.last_emailed_at.slice(0, 10)}${x.times > 1 ? ` (${x.times}×)` : ''}, not joined yet` : 'new, not invited yet')
       : x.last_emailed_at ? `emailed ${x.last_emailed_at.slice(0, 10)}` : x.joined_with_team_id ? 'joined' : 'not emailed yet';
     const draw = () => {
+      if (!here()) return;
       $('em-list').innerHTML = rows.length ? rows.map((x, i) => x.kind === 'invite'
         ? `<label class="em-row em-invite"><input type="checkbox" data-em-pick="${i}" ${x.picked !== false ? 'checked' : ''}><span class="helper">Not joined yet</span><span class="em-addr">${esc(x.email)}</span><small>${esc(when(x))}${x.invite_id ? ` <button type="button" class="link-button" data-em-drop="${i}" aria-label="Remove ${esc(x.email)}">remove</button>` : ''}</small></label>`
-        : `<label class="em-row"><input type="checkbox" data-em-pick="${i}" ${x.email && x.picked !== false ? 'checked' : ''}><span>${esc(x.name)}</span>
-        <input type="email" data-em-addr="${i}" value="${esc(x.email || '')}" placeholder="email address" aria-label="Email of ${esc(x.name)}"><small title="${esc(x.last_subject || '')}">${esc(when(x))}</small></label>`).join('')
+        : `<label class="em-row"><input type="checkbox" data-em-pick="${i}" ${addr(x) && x.picked !== false ? 'checked' : ''}><span>${esc(x.name)}</span>
+        <input type="email" data-em-addr="${i}" value="${esc(addr(x))}" placeholder="email address" aria-label="Email of ${esc(x.name)}"><small title="${esc(x.last_subject || '')}">${esc(when(x))}</small></label>`).join('')
         : '<p class="helper">No athletes yet. Paste their email addresses below: they get the invite with the team ID and the link, and each one is added to the team when they join.</p>';
       count();
     };
     const pickBox = i => $('em-list').querySelector(`[data-em-pick="${i}"]`);
-    const picked = () => rows.filter((x, i) => pickBox(i)?.checked && x.email);
-    const count = () => { const p = picked(), noMail = rows.filter(x => !x.email).length; $('em-count').textContent = `${p.length} selected${noMail ? `, ${noMail} without an email address` : ''}`; $('em-all').checked = !!p.length && p.length === rows.filter(x => x.email).length; };
+    const picked = () => rows.filter((x, i) => pickBox(i)?.checked && addr(x));
+    const count = () => { const p = picked(), noMail = rows.filter(x => !addr(x)).length; $('em-count').textContent = `${p.length} selected${noMail ? `, ${noMail} without an email address` : ''}`; $('em-all').checked = !!p.length && p.length === rows.filter(addr).length; };
     const fill = k => { $('em-subject').value = T[k].subject; $('em-body').value = T[k].body; };
     const status = (t, ok) => { $('em-status').textContent = t; $('em-status').className = `helper ${ok ? 'ok-text' : 'error-text'}`; };
     $('em-kind').value = 'invite'; fill('invite'); $('em-status').textContent = ''; $('em-paste').value = ''; draw();
     $('em-kind').onchange = () => fill($('em-kind').value);
-    $('em-all').onchange = () => { rows.forEach((x, i) => { const b = pickBox(i); if (b) { b.checked = $('em-all').checked && !!x.email; x.picked = b.checked; } }); count(); };
+    $('em-all').onchange = () => { rows.forEach((x, i) => { const b = pickBox(i); if (b && addr(x)) b.checked = x.picked = $('em-all').checked; }); count(); };
     $('em-add').onclick = () => {
       const have = known(), list = parseEmails($('em-paste').value), add = list.filter(e => !have.has(e) && !rows.some(x => x.kind === 'invite' && x.email === e));
       if (!list.length) return status('No email address found. Paste addresses separated by commas, spaces or new lines.');
@@ -3342,23 +3367,28 @@ Thanks,
     $('em-list').onchange = e => {
       const i = e.target.dataset.emAddr;
       if (i === undefined) { const k = e.target.dataset.emPick; if (k !== undefined) rows[+k].picked = e.target.checked; return count(); }
-      const x = rows[+i], v = e.target.value.trim();
+      const x = rows[+i], v = e.target.value.trim(), b = pickBox(i);
+      x.typed = v; x.picked = !!v; if (b) b.checked = !!v; count();
+      const now = () => here() && !sent && x.typed === v;            // still the newest address, and nothing newer on the status line
       safe(async () => {
-        try { const r = await api(`/v3/athletes/${x.athlete_id}/contact`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: v || null})}); x.email = r.email; status(v ? `Saved ${x.name}'s address.` : `Removed ${x.name}'s address.`, true); }
-        catch (err) { status(`${x.name}: ${err.message}`); }
-        const b = pickBox(i); if (b) b.checked = !!x.email; count();
+        try { x.email = (await api(`/v3/athletes/${x.athlete_id}/contact`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: v || null})})).email; if (now()) status(v ? `Saved ${x.name}'s address.` : `Removed ${x.name}'s address.`, true); }
+        catch (err) { if (now()) status(`${x.name}: ${err.message}`); }
       });
     };
+    let sent = false;
     const send = via => {
       if ($('em-paste').value.trim()) $('em-add').onclick();         // addresses pasted but not added yet
       const p = picked();
       if (!p.length) return status('Pick at least one athlete with an email address, or paste addresses and press Add.');
-      const to = p.map(x => x.email).join(','), su = $('em-subject').value, body = $('em-body').value;
-      if (via === 'copy') { navigator.clipboard?.writeText(p.map(x => x.email).join(', ')); return status('Addresses copied.', true); }
+      const bad = p.find(x => !good(addr(x)));
+      if (bad) return status(`${bad.name}: "${addr(bad)}" is not a full email address. Nothing was opened.`);
+      const tos = [...new Set(p.map(x => addr(x).toLowerCase()))], to = tos.join(','), su = $('em-subject').value, body = $('em-body').value;
+      if (via === 'copy') { navigator.clipboard?.writeText(tos.join(', ')); return status('Addresses copied.', true); }
       // several athletes go in Bcc, so they do not see each other's addresses
-      const url = via === 'gmail' ? `https://mail.google.com/mail/?view=cm&fs=1&${p.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
-        : via === 'outlook' ? `https://outlook.office.com/mail/deeplink/compose?${p.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
-        : `mailto:${p.length > 1 ? `?bcc=${encodeURIComponent(to)}&` : `${encodeURIComponent(to)}?`}subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      const url = via === 'gmail' ? `https://mail.google.com/mail/?view=cm&fs=1&${tos.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
+        : via === 'outlook' ? `https://outlook.office.com/mail/deeplink/compose?${tos.length > 1 ? 'bcc' : 'to'}=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
+        : `mailto:${tos.length > 1 ? `?bcc=${encodeURIComponent(to)}&` : `${encodeURIComponent(to)}?`}subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      sent = true;
       window.open(url, via === 'app' ? '_self' : '_blank', 'noopener');
       const aths = p.filter(x => x.kind === 'athlete'), inv = p.filter(x => x.kind === 'invite');
       if (aths.length) post(`/v3/teams/${team.id}/emails`, {athlete_ids: aths.map(x => x.athlete_id), subject: su, kind: $('em-kind').value, via}).catch(() => null);
@@ -3368,7 +3398,7 @@ Thanks,
         draw();
       }).catch(() => null);
       const where = via === 'app' ? 'your email app' : via === 'gmail' ? 'Gmail' : 'Outlook';
-      status(`Opened in ${where} for ${p.length} address(es). Press Send there.`, true);
+      status(`Opened in ${where} for ${tos.length} address(es). Press Send there.`, true);
       say('bot', `Email "${su}" opened in ${where} for ${[...aths.map(x => x.name), ...(inv.length ? [`${inv.length} invited address(es)`] : [])].join(', ')}. Press Send there. Each athlete who joins with the team ID is added to ${team.name} and gets the instructions in their Atlas.`);
     };
     dlg.querySelectorAll('[data-em]').forEach(b => { b.onclick = () => send(b.dataset.em); });
@@ -3423,7 +3453,7 @@ Thanks,
     const jc = await api(`/v3/teams/${team.id}/join-code`);
     if (!jc.active) return;
     const v = await ask({text: `Next: email your athletes the invite, with the link to the athlete side of the Atlas and the team ID ${jc.code}. You paste their addresses; it opens in your own Gmail, Outlook or email app. Each athlete who joins is added to ${team.name} by themselves and gets the instructions.`,
-      chips: [{label: 'Email the invite to your athletes', value: 'email', primary: true}, {label: 'Later', value: 'later'}]});
+      chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: 'Later', value: 'later'}]});
     if (v === 'email') await emailTeam(team);
   }
   async function athleteStep() {
@@ -3437,15 +3467,15 @@ Thanks,
       const who = n ? `Team ${team.name} has ${n} athlete${n === 1 ? '' : 's'}: ${team.athletes.map(a => a.name).join(', ')}.` : `Team ${team.name} has no athletes yet.`;
       if (!plan) {
         const v = await ask({text: `${who} ${joinText(jc)}\n${BASELINE_Q} ${BASELINE_HELP} (You can also type athletes' names, separated by commas, to add them yourself.)`,
-          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), {label: 'Team ID', value: 'id'}, {label: 'Email athletes', value: 'email'}, ...people]});
+          input: 'text', placeholder: 'Number of baselines, or names to add', chips: [...[2, 3, 5, 7].map(k => ({label: String(k), value: k, primary: k === 3})), {label: 'Team ID', value: 'id'}, {label: EMAIL_LABEL, value: 'email'}, ...people]});
         if (v === 'id') { await teamIdStep(team); continue; }
         if (v === 'email') { await emailTeam(team); continue; }
         if (typeof v === 'number' || /^\s*\d+\s*$/.test(v)) {
           const k = Number(v);
           if (k < 2 || k > 30) { say('bot', 'The number of baselines is from 2 to 30.'); continue; }
           if (await sendTeamInstructions(team, k)) {
+            await offerInvite(team);                                 // first, as it was before the training city came in between
             if (!(await api(`/v3/teams/${team.id}/training-place`)).place) await cityStep(team);
-            await offerInvite(team);
           }
           continue;
         }
@@ -3454,7 +3484,7 @@ Thanks,
       }
       const v = await ask({text: `${who} The instructions (${plan.baselines} baselines, then 1 test) were ${n ? 'sent to every athlete' : 'saved'} on ${plan.created_at.slice(0, 10)}; athletes who join with the team ID get them at once. ${n ? '' : 'Email the invite (the link and the team ID) to your athletes so they can join. '}What they add goes into the pipelines by itself. Connector shows the whole team's Atlas. What needs you is in each athlete's conversation, under What went in.`,
         input: 'text', placeholder: 'Athlete name(s) to add',
-        chips: [{label: 'Connector', value: 'connector', primary: !!n}, {label: n ? 'Email athletes' : 'Email the invite to your athletes', value: 'email', primary: !n}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
+        chips: [{label: EMAIL_LABEL, value: 'email', primary: true}, {label: 'Connector', value: 'connector'}, {label: 'Team ID', value: 'id'}, {label: 'Training city (weather)', value: 'city'}, {label: 'Change the number of baselines', value: 'change'}, {label: 'Refresh', value: 'refresh'}, ...people]});
       if (v === 'city') { await cityStep(team); continue; }
       if (v === 'connector') { await teamConnector(team); continue; }
       if (v === 'email') { await emailTeam(team); continue; }
