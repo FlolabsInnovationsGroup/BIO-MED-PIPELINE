@@ -78,8 +78,9 @@ class TwinView {
     this.renderer.setSize(w, h, false); this.renderer.domElement.style.width = w + 'px'; this.renderer.domElement.style.height = h + 'px';
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
-  fit(view, prone) {      // the body travels towards +z; "side" looks from the athlete's left, like a side camera
-    const dir = view === 'front' ? new Vector3(0, 0.05, 1) : view === 'side' ? new Vector3(1, 0.05, 0) : new Vector3(0.9, 0.18, 0.75).normalize();
+  fit(view, prone, facing) {      // the body travels towards +z; "side" and 3/4 look from the side the video was filmed from
+    const s = R.cameraSide(facing);
+    const dir = view === 'front' ? new Vector3(0, 0.05, 1) : view === 'side' ? new Vector3(s, 0.05, 0) : new Vector3(0.9 * s, 0.18, 0.75).normalize();
     const target = prone ? new Vector3(0, 0.45, 0.3) : new Vector3(0, 0.85, 0);
     this.controls.target.copy(target);
     this.camera.position.copy(target).addScaledVector(dir, 3.6 / Math.min(1, this.camera.aspect * 1.2));
@@ -88,7 +89,8 @@ class TwinView {
   async load(atlas, rig, names, onProgress) {
     const n = names.length;
     this.uAng = {value: new Float32Array(n)}; this.uPiv = {value: new Float32Array(n * 3)}; this.uWld = {value: new Float32Array(n * 3)};
-    names.forEach((s, i) => this.uPiv.value.set(rig.segments[s].pivot, i * 3));
+    this.uTw = {value: new Float32Array(n)}; this.uEnd = {value: new Float32Array(n * 3)};
+    names.forEach((s, i) => { const g = rig.segments[s]; this.uPiv.value.set(g.pivot, i * 3); this.uEnd.value.set(g.twist_end || g.pivot, i * 3); });
     const mats = new Map(SYSTEMS.map(s => [s.id, this.material(s, n)]));
     let loaded = 0, cursor = 0;
     const loadChunk = async ci => {
@@ -129,20 +131,28 @@ class TwinView {
     const m = new MeshStandardMaterial({color: sys.color, metalness: 0.08, roughness: 0.53, side: DoubleSide,
       transparent: skin, opacity: skin ? 0.12 : 1, depthWrite: !skin});
     m.onBeforeCompile = shader => {
-      Object.assign(shader.uniforms, {uAng: this.uAng, uPiv: this.uPiv, uWld: this.uWld});
+      Object.assign(shader.uniforms, {uAng: this.uAng, uPiv: this.uPiv, uWld: this.uWld, uTw: this.uTw, uEnd: this.uEnd});
       shader.vertexShader = `attribute float segA; attribute float segB; attribute float segW;
-uniform float uAng[${n}]; uniform vec3 uPiv[${n}]; uniform vec3 uWld[${n}];
+uniform float uAng[${n}]; uniform vec3 uPiv[${n}]; uniform vec3 uWld[${n}]; uniform float uTw[${n}]; uniform vec3 uEnd[${n}];
 vec3 twRx(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+// the hand's turn (R.twist): v is a point (minus the pivot) or a normal, p the point it belongs to
+vec3 twHand(vec3 v, vec3 p, int i) {
+  if (uTw[i] == 0.0) return v;
+  vec3 d = uEnd[i] - uPiv[i]; float L = length(d); vec3 k = d / L;
+  float a = uTw[i] * clamp(dot(p - uPiv[i], k) / L, 0.0, 1.0), c = cos(a), s = sin(a);
+  return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
+}
 ` + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 int twA = int(segA + 0.5); int twB = int(segB + 0.5);
-objectNormal = normalize(mix(twRx(objectNormal, uAng[twB]), twRx(objectNormal, uAng[twA]), segW));`);
+objectNormal = normalize(mix(twRx(twHand(objectNormal, position, twB), uAng[twB]), twRx(twHand(objectNormal, position, twA), uAng[twA]), segW));`);
       shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-transformed = mix(twRx(transformed - uPiv[twB], uAng[twB]) + uWld[twB], twRx(transformed - uPiv[twA], uAng[twA]) + uWld[twA], segW);`);
+transformed = mix(twRx(twHand(transformed - uPiv[twB], position, twB), uAng[twB]) + uWld[twB], twRx(twHand(transformed - uPiv[twA], position, twA), uAng[twA]) + uWld[twA], segW);`);
     };
     return m;
   }
   show(systems) { for (const m of this.meshes) m.visible = systems.has(m.userData.system); }
+  hands(rig, names, pronationDeg) { names.forEach((s, i) => { this.uTw.value[i] = R.twistAngle(rig.segments[s], pronationDeg); }); }
   set(P, names, lift) {
     names.forEach((s, i) => { this.uAng.value[i] = P[s].alpha; this.uWld.value.set([P[s].world[0], P[s].world[1] + lift, P[s].world[2]], i * 3); });
   }
@@ -212,7 +222,7 @@ function injectShell() {
   $('tw-vid').addEventListener('seeked', () => { T.shownFrame = -1; draw(); });
   new ResizeObserver(() => { T.shownFrame = -1; draw(); }).observe($('tw-video'));
   main.addEventListener('click', e => {
-    const v = e.target.closest('[data-twview]'); if (v && T.view) T.view.fit(v.dataset.twview, T.motion?.placement === 'prone');
+    const v = e.target.closest('[data-twview]'); if (v && T.view) T.view.fit(v.dataset.twview, T.motion?.placement === 'prone', T.motion?.facing);
     const l = e.target.closest('[data-twlook]'); if (l) setLook(l.dataset.twlook);
   });
 }
@@ -324,7 +334,8 @@ async function openRecording(shelfId) {
   $('tw-sub').textContent = `${m.label || ''} · ${m.n_frames} frames, ${end.toFixed(1)} s (resampled to ${m.fps} per second from ${m.source_fps}) · athlete faces ${m.facing} in the video`;
   $('tw-synth').hidden = !m.synthetic;
   $('tw-limits').innerHTML = m.limits.map(x => `<li>${esc(x)}</li>`).join('');
-  T.view.fit('three-quarter', m.placement === 'prone');
+  T.view.fit('three-quarter', m.placement === 'prone', m.facing);
+  T.view.hands(T.rig, T.names, m.hands?.pronation_deg);
   showBench(m.benchmarks);
   setupVideo(m);
   T.shownFrame = -1; draw(); setPlaying(true);

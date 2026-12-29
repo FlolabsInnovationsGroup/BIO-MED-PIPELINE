@@ -109,6 +109,23 @@ export function pose(rig, seq, angles) {
 export function place(rig, g, P, point) {          // where a rest-pose point of segment g ends up
   return add(rotX(sub(point, rig.segments[g].pivot), P[g].alpha), P[g].world);
 }
+/* The hand's turn (display assumption from the server, never measured): the forearm twists about the line elbow ->
+   wrist, nothing at the elbow, the full turn from the wrist on, like the radius crossing over the ulna. Turning the
+   palm in goes thumb forward first, so left and right turn opposite ways. The vertex shader in twin.js does the same. */
+export function twistAngle(g, pronationDeg) {
+  return g.twist_end ? (g.side === 'r' ? -1 : 1) * (pronationDeg || 0) * DEG : 0;
+}
+export function twist(g, angle, p) {
+  if (!angle || !g.twist_end) return p;
+  const d = sub(g.twist_end, g.pivot), v = sub(p, g.pivot), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const L = Math.sqrt(dot(d, d)), k = d.map(c => c / L), along = dot(v, k);
+  const a = angle * Math.min(1, Math.max(0, along / L)), c = Math.cos(a), s = Math.sin(a);
+  const x = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+  return add(v.map((q, i) => q * c + x[i] * s + k[i] * along * (1 - c)), g.pivot);
+}
+// The camera stands on the side the video was filmed from, so the body faces the same way as the athlete beside it:
+// facing right = seen from their right (-x), facing left = seen from their left (+x).
+export function cameraSide(facing) { return facing === 'right' ? -1 : 1; }
 export function lowestFoot(rig, P) {               // lowest of heel, toe and ankle on both feet
   let low = Infinity;
   for (const side of ['l', 'r']) {

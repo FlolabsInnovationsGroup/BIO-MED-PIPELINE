@@ -32,10 +32,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import gait
+from . import exercise_form, gait
 from .perf_common import is_pose_csv
 
-ENGINE_VERSION = 'atlas-twin-motion/1.0.0'
+ENGINE_VERSION = 'atlas-twin-motion/1.1.0'
 MAX_FPS = 60.0                  # frames sent to the browser (a 120 fps clip is sent at 60)
 GAP_S = 0.15                    # gaps bridged, as in gait._clean
 MIN_RUN = 12                    # samples needed before a stretch is low-pass filtered
@@ -101,6 +101,27 @@ BONE_RULES = [   # (segment kind, words in the bone's name), first match wins; a
                  'metacarpal', 'finger', 'thumb', 'of hand')),
 ]
 
+# How the hand is turned. NOT MEASURED: the tracker gives the wrist but nothing reliable about the palm, so this is a
+# display assumption per exercise. The reference body rests with its palms forward (anatomical position), and a side
+# view only swings the arm, so without this the palms face backwards as soon as the arms are overhead. Degrees of
+# pronation from that rest: 0 = palms as at rest (underhand), 90 = thumbs forward (neutral), 180 = overhand.
+OVERHAND, NEUTRAL, UNDERHAND = 180.0, 90.0, 0.0
+_NOT_MEASURED = 'How the hand is turned is not measured (the tracker sees the wrist, not the palm). '
+
+
+def hands(sport: str, exercise: str | None = None) -> dict:
+    """{pronation_deg, grip, note} for the arms of one clip, from the sport and the name of its condition."""
+    low = re.sub(r'[^a-z0-9]+', '_', (exercise or '').lower())
+    if sport == 'swimming':
+        return {'pronation_deg': OVERHAND, 'grip': 'overhand', 'note': _NOT_MEASURED + 'It is drawn palm down when the arm reaches forward, as in front crawl.'}
+    if sport == 'weightlifting':
+        if re.search(r'underhand|supinated|reverse_grip', low):
+            return {'pronation_deg': UNDERHAND, 'grip': 'underhand', 'note': _NOT_MEASURED + 'It is drawn with an underhand grip, from the name of the exercise.'}
+        if exercise_form.find(sport, exercise):
+            return {'pronation_deg': OVERHAND, 'grip': 'overhand', 'note': _NOT_MEASURED + 'It is drawn with an overhand grip, the usual one for this barbell lift.'}
+        return {'pronation_deg': NEUTRAL, 'grip': 'neutral', 'note': _NOT_MEASURED + 'The usual grip for this lift is not known here, so the palms are drawn facing each other.'}
+    return {'pronation_deg': NEUTRAL, 'grip': 'neutral', 'note': _NOT_MEASURED + 'The palms are drawn facing each other.'}
+
 
 def enabled() -> bool:
     return os.environ.get('ATLAS_TWIN', '').strip() == '1'
@@ -134,6 +155,8 @@ def rig() -> dict:
         segs[seg] = {'parent': parent, 'kind': kind, 'side': side, 'way': way, 'pivot': _joint(g['pivot'], side),
                      'capsule': [_joint(j, side) for j in g['capsule']], 'radius': g['radius'],
                      'rest_deg': round(rest_angle(seg), 3)}
+        if kind == 'forearm':      # the hand turns about the line elbow -> wrist, so the measured wrist stays where it is
+            segs[seg]['twist_end'] = _joint('wrist', side)
     return {'version': ENGINE_VERSION, 'segments': segs, 'bone_rules': [[k, list(w)] for k, w in BONE_RULES],
             'model': 'Human Atlas (BodyParts3D 4.0, CC BY 4.0), adult male reference body', 'travel': '+z', 'left': '+x'}
 
@@ -242,8 +265,13 @@ def _uniform(track: dict) -> tuple[np.ndarray, float, dict]:
     return tu, out_fps, res
 
 
-def _facing(seg: dict) -> int:
-    """+1 when the athlete travels to the right of the image, -1 to the left (nose ahead of the ears, else toes ahead of heels)."""
+def _facing(seg: dict, sport: str | None = None) -> int:
+    """+1 when the athlete travels to the right of the image, -1 to the left (nose ahead of the ears, else toes ahead of heels).
+    A swimmer lies along the direction of travel with the toes pointed BACK, so there the shoulders ahead of the hips decide."""
+    if sport == 'swimming':
+        body = _point(seg, ('left_shoulder', 'right_shoulder'))[:, 0] - _point(seg, ('left_hip', 'right_hip'))[:, 0]
+        if np.isfinite(body).any() and abs(np.nanmedian(body)) > 1:
+            return 1 if np.nanmedian(body) > 0 else -1
     ear = (seg['left_ear'] + seg['right_ear']) / 2
     v = np.nanmedian(seg['nose'][:, 0] - ear[:, 0]) if np.isfinite(seg['nose']).any() and np.isfinite(ear).any() else np.nan
     if not np.isfinite(v) or abs(v) < 1e-6:
@@ -313,12 +341,12 @@ def joints(angles: dict, sport: str | None = None) -> dict:
     return out
 
 
-def motion(track: dict, sport: str) -> dict:
+def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
     """Segment angles per frame for the browser rig. Known-answer tested in tests/atlas/test_twin.py."""
     if sport not in PLACEMENT:
         raise ValueError(f'No movement model for {sport}.')
     tu, fps, seg = _uniform(track)
-    d = _facing(seg)
+    d = _facing(seg, sport)
     angles, coverage = {}, {}
     for name, (_parent, prox, dist, way) in SEGMENTS.items():
         a = segment_angle(_point(seg, dist) - _point(seg, prox), d, way)
@@ -363,6 +391,7 @@ def motion(track: dict, sport: str) -> dict:
     # with no video, on its own beside the body
     frames['points'] = {k: [None if not np.isfinite(p).all() else [round(float(p[0]), 1), round(float(p[1]), 1)] for p in seg[k]]
                         for k in POINTS}
+    hand = hands(sport, exercise)
     meta = track.get('meta') or {}
     video = track.get('video') if isinstance(track.get('video'), dict) else {}
     coord_w = _num(video.get('resized_width')) or _num(meta.get('frame_width')) or _num(video.get('width'))
@@ -371,7 +400,8 @@ def motion(track: dict, sport: str) -> dict:
     return {'engine_version': ENGINE_VERSION, 'sport': sport, 'sport_label': SPORT_LABEL[sport], 'placement': PLACEMENT[sport],
             'fps': round(fps, 3), 'source_fps': round(float(track['fps']), 3), 'n_frames': len(tu),
             'duration_s': round(float(tu[-1] - tu[0]), 3), 'facing': 'right' if d > 0 else 'left',
-            'coverage': coverage, 'assumed': assumed, 'joint_ranges': ranges, 'frames': frames, 'limits': limits(sport),
+            'coverage': coverage, 'assumed': assumed, 'joint_ranges': ranges, 'frames': frames,
+            'hands': {**hand, 'assumed': True}, 'limits': [hand['note'], *limits(sport)],
             'synthetic': str(meta.get('synthetic', '')).lower() == 'true',
             'video_t0': round(float(tu[0]), 4), 'coords': {'width': coord_w, 'height': coord_h}}
 
