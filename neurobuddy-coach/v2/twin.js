@@ -480,7 +480,7 @@ function draw() {
   drawPose(k);
   const guess = Object.entries(f.estimated || {}).filter(([, v]) => v[k]).map(([name]) => name);
   $('tw-est').hidden = !f.estimated;
-  $('tw-est').innerHTML = guess.length ? `<b>Estimated, not measured, at this moment:</b> ${esc(guess.join(', '))}.` : 'Every arm and leg is measured at this moment.';
+  $('tw-est').innerHTML = guess.length ? `<b>Estimated, not measured, at this moment:</b> ${esc(guess.join(', '))}.` : 'Both arms and both legs are followed by the camera at this moment.';
   $('tw-joints').innerHTML = `<table class="img-table tw-table"><thead><tr><th>Joint</th><th>Now</th><th>Range in clip</th></tr></thead><tbody>${
     Object.entries(m.joint_ranges).map(([key, r]) => {
       const v = f.joints[key][k];

@@ -134,6 +134,23 @@ def test_the_rhythm_of_the_strides():
     assert tp.stride_phase(np.full(300, 10.0), np.full(300, 10.0), FPS) is None
 
 
+def test_an_unusual_stride_is_real_and_stays_as_measured():
+    """One higher knee lift (35 degrees more, as over a hurdle) in a clean run is a movement, not a tracker slip."""
+    a = _run()
+    peak = 360                                                                  # the left thigh is furthest forward here
+    a['thigh_l'] = a['thigh_l'] + 35 * np.exp(-0.5 * ((np.arange(720) - peak) / 6.0) ** 2)
+    r = tp.drawn(a, {}, 'running', None, FPS, 1, twin.REST_JOINTS)
+    assert np.allclose(r['angles']['thigh_l'], a['thigh_l']) and not r['dropped']['thigh_l'].any()
+
+
+@pytest.mark.parametrize('n, fps', [(12, 5.0), (9, 4.0), (14, 6.0), (15, 7.0), (20, 1.0), (40, 1.0), (3, 60.0)])
+def test_short_and_slow_clips_still_open(n, fps):
+    rng = np.random.default_rng(1)
+    a = {k: 20 * rng.standard_normal(n) for k in twin.SEGMENTS}
+    r = tp.drawn(a, {}, 'running', None, fps, 1, twin.REST_JOINTS)
+    assert np.isfinite(r['angles']['thigh_l']).all()
+
+
 # ------------------------------------------------------------------ front crawl
 def _swim(hz=0.64, n=1200, seen=0.35):
     """Both arms turning evenly, half a stroke apart, tracked only for part of the pull, and not in every stroke."""
@@ -171,6 +188,69 @@ def test_too_few_pulls_hold_the_swimmer_still_and_say_so():
     seg = {f'{s}_{j}': np.full((300, 2), np.nan) for s in ('left', 'right') for j in ('shoulder', 'wrist')}
     r = tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS)
     assert r['angles']['upperarm_l'] is None and 'stroke' not in r['scene'] and any('held still' in x for x in r['notes'])
+
+
+@pytest.mark.parametrize('stroke', ['swim_breaststroke', 'swim butterfly', '100m backstroke'])
+def test_only_front_crawl_gets_the_crawl_stroke(stroke):
+    a, _, wrist = _swim()
+    a = {**{k: np.full(1200, np.nan) for k in twin.SEGMENTS}, **a, 'torso': np.full(1200, 90.0)}
+    seg = {f'{long}_shoulder': np.zeros((1200, 2)) for long in ('left', 'right')}
+    for s, long in tp.SIDES:
+        seg[f'{long}_wrist'] = 100 * np.column_stack([np.sin(np.radians(wrist[s])), np.cos(np.radians(wrist[s]))])
+    assert 'stroke' in tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS, 'swim_freestyle')['scene']
+    r = tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS, stroke)
+    assert 'stroke' not in r['scene'] and r['angles']['upperarm_l'] is None
+
+
+def test_the_typed_stroke_is_read(tmp_path):
+    (tmp_path / 'e.json').write_text(json.dumps({'stroke': 'Breaststroke'}))
+    assert twin.exercise_of('swimming', 'freestyle set', tmp_path, ['e.json']) == 'freestyle set breaststroke'
+    assert twin.exercise_of('running', 'sprint', tmp_path, ['e.json']) == 'sprint' and twin.exercise_of('swimming', None, tmp_path, []) == ''
+
+
+# ------------------------------------------------------------------ a side view hides the far side
+def _press(hidden=(), nose=(6, -60)):
+    n = 240
+    up = 100 + 90 * np.cos(2 * np.pi * np.arange(n) / 120)
+    fixed = {'shoulder': (0, -200), 'hip': (0, 0), 'knee': (0, 180), 'ankle': (0, 350), 'heel': (-10, 360), 'foot_index': (45, 362)}
+    xy = {'nose': np.tile([500 + nose[0], 300 + nose[1]], (n, 1)).astype(float)}
+    for s, o in (('left', 12), ('right', 0)):
+        for k, (x, y) in fixed.items():
+            xy[f'{s}_{k}'] = np.tile([500.0 + x + o, 500.0 + y], (n, 1))
+        xy[f'{s}_wrist'] = np.column_stack([np.full(n, 530.0 + o), 300 - up])
+        xy[f'{s}_elbow'] = np.column_stack([np.full(n, 540.0 + o), np.full(n, 330.0)])
+        xy[f'{s}_ear'] = np.tile([500.0 - 15, 240.0], (n, 1))
+    vis = {k: np.zeros(n) if k in hidden else np.ones(n) for k in xy}
+    return {'fps': FPS, 't': np.arange(n) / FPS, 'meta': {}, 'xy': xy, 'vis': vis}
+
+
+@pytest.mark.parametrize('hidden', [(), ('left_shoulder',), ('left_hip',), ('left_wrist',), ('left_wrist', 'right_wrist')])
+def test_arms_on_a_bar_are_never_called_measured(hidden):
+    m = twin.motion(_press(hidden), 'weightlifting', 'overhead_press')
+    assert all(m['joint_ranges'][k]['side_on'] and m['joint_ranges'][k]['min'] is None for k in ('elbow_l', 'elbow_r', 'shoulder_r'))
+    assert all(m['frames']['estimated']['right arm']) and all(m['frames']['estimated']['right foot']) and not any(m['frames']['estimated']['right leg'])
+    assert ('bar' in m['scene']) is (len(hidden) < 2)                           # with one side hidden the bar is still followed
+    assert (m['frames']['draw']['upperarm_r'] is None)
+
+
+@pytest.mark.parametrize('nose', [-10, 10])
+def test_a_bench_presser_lies_face_up_whatever_way_the_head_tilts(nose):
+    track = _press()
+    for k, p in track['xy'].items():                                            # turned on the back: head left, feet right
+        track['xy'][k] = np.column_stack([500 + (p[:, 1] - 300), 300 - (p[:, 0] - 500)])
+    track['xy']['nose'] = track['xy']['left_ear'] + [nose, -20]
+    m = twin.motion(track, 'weightlifting', 'bench_press')
+    assert m['facing'] == 'right' and np.median(m['frames']['draw']['torso']) == pytest.approx(-90, abs=2)
+
+
+def test_a_hidden_near_leg_follows_the_other_one():
+    n = 480
+    a = {k: np.zeros(n) for k in twin.SEGMENTS}
+    a['thigh_l'], a['shank_l'] = 50 + 45 * np.sin(np.arange(n) / 20), -10 - 10 * np.sin(np.arange(n) / 20)
+    a['shank_r'][20:] = np.nan
+    seg, _ = _lying()
+    r = tp.drawn(a, seg, 'weightlifting', 'back_squat', FPS, 1, twin.REST_JOINTS)
+    assert np.allclose(r['angles']['thigh_r'], a['thigh_l']) and r['estimated']['right leg'].all() and not r['estimated']['left leg'].any()
 
 
 # ------------------------------------------------------------------ the viewer

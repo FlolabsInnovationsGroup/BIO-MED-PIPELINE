@@ -83,7 +83,7 @@ def install(router, ctx) -> bool:
         if track is None:
             raise HTTPException(409, why)
         try:
-            m = twin.motion(track, sport, r['protocol'])
+            m = twin.motion(track, sport, twin.exercise_of(sport, r['protocol'], folder, names))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         bench = twin_bench.benchmarks(track, sport, m)

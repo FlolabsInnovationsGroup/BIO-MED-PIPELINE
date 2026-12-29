@@ -5,35 +5,42 @@ twin.motion measures segment angles in the picture. Drawn as they are, they go w
 the drawing. It never changes a report or a benchmark, and it marks every frame of a limb that is
 estimated ('estimated'), so the page can say so.
 - A limb the tracker loses fell back to its resting pose (a leg shooting out on the bench). Now it is carried over the gap.
-- Running: for a few frames the tracker can put both legs on one leg. A limb more than OUTLIER_DEG away from the same limb
-  at the same point of the strides around it is taken from those strides instead.
+- Running: for a few frames the tracker can put both legs on one leg. A limb that is briefly more than OUTLIER_DEG away from
+  the same limb at the same point of the strides around it, and shows that the tracker slipped (_slips), is taken from those
+  strides instead. An unusual stride alone is kept as measured.
 - Barbell lifts: the elbows point sideways, towards the camera, and one picture cannot show that; the angle in the
   picture is then not the angle of the arm. What the picture does show is the bar: the middle of the two wrists against
   the middle of the two shoulders (the sideways parts of left and right cancel). Both hands are put there, at an ASSUMED
   grip width, and the elbows follow from the arm lengths of the reference body and an ASSUMED way to point.
-  Both legs follow the side nearer to the camera and the feet are flat (assumed).
+  Both legs follow the leg that is seen better, as a rule the nearer one, and the feet are flat (assumed).
 - Front crawl: an arm is seen only while it pulls under water. The strokes that are seen give the rhythm and the pull;
   the way back over the water is NOT seen and is drawn as an even turn.
 """
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 
 OUTLIER_DEG = 15.0                # beyond what the same limb does within SLIP of a stride earlier or later
 SLIP = 0.05
+SHORT = 0.6                       # a slip lasts at most this part of a stride (assumed)
+QUICK = 2.0                       # and is this much quicker than the limb's own usual top speed (assumed)
+SHAKY = 0.03                      # a leg that slips in more of the clip than this: every brief outlier is drawn from the strides
 TOO_FAST = 1800.0                 # degrees per second: no limb segment turns this fast in a run, the tracker slipped (assumed)
 SIDES = (('l', 'left'), ('r', 'right'))
 GROUPS = {'left arm': ('upperarm_l', 'forearm_l'), 'right arm': ('upperarm_r', 'forearm_r'),
-          'left leg': ('thigh_l', 'shank_l', 'foot_l'), 'right leg': ('thigh_r', 'shank_r', 'foot_r')}
+          'left leg': ('thigh_l', 'shank_l'), 'right leg': ('thigh_r', 'shank_r'), 'left foot': ('foot_l',), 'right foot': ('foot_r',)}
+GROUPS_OF = tuple(s for parts in GROUPS.values() for s in parts)
 # half the distance between the hands (m, on the reference body, whose shoulders are 0.175 m from the middle), and the way
 # the elbow points: (sideways, up, forward), of the world for bench, press and row and of the trunk for the squat
 BAR = {'bench_press': (0.30, (0.75, -0.60, 0.35)), 'overhead_press': (0.25, (0.55, -0.70, 0.45)),
        'bent_over_row': (0.25, (0.35, 0.80, -0.45)), 'back_squat': (0.31, (0.30, -0.90, -0.30))}
 SQUAT_HANDS = (0.02, -0.10)       # up and forward of the shoulder joint, along the trunk: a bar on the upper back
 PULL = (-0.42, 0.28)              # the part of a stroke under water, in strokes around SWIM_MARK (assumed: about 70 %)
+WHOLE = 0.8                        # both arms seen in this share of the clip: drawn as seen
 ARMS_SEEN = 0.45                  # share of the clip in which both arms must be seen to be shown without a rhythm
 MIN_PULLS = 6                      # with fewer the rhythm is a guess
 SWIM_MARK = 60.0                  # degrees from straight down, forward: where in the pull a stroke is timed
@@ -43,7 +50,7 @@ def _carry(x):
     """Bridge gaps in a straight line, hold the ends. None when nothing was seen."""
     x = np.asarray(x, float)
     ok = np.isfinite(x)
-    if ok.sum() < 5:
+    if not ok.any():
         return None
     y = x.copy()
     y[ok] = np.degrees(np.unwrap(np.radians(x[ok])))
@@ -63,8 +70,12 @@ def stride_phase(thigh_l, thigh_r, fps):
     spec = np.abs(np.fft.rfft(x * np.hanning(len(x)), 8 * len(x)))
     f = np.fft.rfftfreq(8 * len(x), 1 / fps)
     band = (f >= 0.7) & (f <= 2.6)
+    if len(x) <= 15 or not band.any():
+        return None
     f0 = f[band][np.argmax(spec[band])]
     lo, hi = 0.6 * f0 / (fps / 2), min(1.5 * f0 / (fps / 2), 0.95)
+    if lo >= hi:
+        return None
     phase = np.unwrap(np.angle(hilbert(filtfilt(*butter(2, (lo, hi), 'band'), x)))) / (2 * math.pi)
     # the filter is not reliable in the first and last stride: the rhythm next to it is carried on
     k, i = int(round(fps / f0)), np.arange(len(x))
@@ -91,8 +102,29 @@ def _same_point(x, phase, span=4):
     return med
 
 
-def from_strides(x, phase, fps):
-    """-> (values without holes and jumps, frames that are estimated)."""
+def _slips(x, want, away, other, other_want, phase, fps, all_brief=False):
+    """Frames in which the tracker slipped. Being unusual is not enough (a higher or longer stride is real): the limb must be
+    off only briefly, and either lie where the other leg or arm is while it should not, or get there faster than it can turn. all_brief: take every brief one (a clip in which the tracker is known to slip often)."""
+    off = np.isfinite(x) & (away > OUTLIER_DEG)
+    out = np.zeros(len(x), bool)
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], off.astype(int), [0]])))
+    stride = 1 / max(float(np.median(np.diff(phase))), 1e-6)
+    speed = np.abs(np.diff(x, prepend=x[:1])) * fps
+    usual = np.nanpercentile(np.abs(np.diff(want)) * fps, 98) if np.isfinite(np.diff(want)).any() else np.inf
+    pad = max(1, int(round(0.05 * fps)))
+    for a, b in zip(edge[::2], edge[1::2]):
+        if b - a > SHORT * stride:
+            continue
+        apart = np.abs(want - other_want)[a:b] > 25
+        on_other = apart & ((np.abs(x - other)[a:b] < 12) | (np.abs(x - other_want)[a:b] < 12))
+        quick = np.nanmax(speed[max(0, a - pad):b + pad], initial=0) > QUICK * usual
+        out[a:b] = all_brief or quick or on_other.mean() > 0.5
+    return out
+
+
+def from_strides(x, phase, fps, other=None, shaky=False):
+    """-> (values without holes and slips, frames that are estimated, frames in which the tracker is shown to have slipped).
+    other: the same limb of the other side; shaky: the tracker slips often in this clip."""
     x = np.asarray(x, float)
     if np.isfinite(x).any():                         # no step of 360 degrees: a running limb swings around its own middle
         rad = np.radians(x[np.isfinite(x)])
@@ -100,32 +132,34 @@ def from_strides(x, phase, fps):
         x = mid + (x - mid + 180) % 360 - 180
     plain = _carry(x)
     if plain is None or phase is None:
-        return plain, ~np.isfinite(x)
+        return plain, ~np.isfinite(x), np.zeros(len(x), bool)
     want = _same_point(x, phase)
     i = np.arange(len(x))
     ph, have = phase + i * 1e-9, np.isfinite(want)
     if have.sum() < 5:
-        return plain, ~np.isfinite(x)
+        return plain, ~np.isfinite(x), np.zeros(len(x), bool)
     slid = np.array([np.interp(np.interp(ph + k, ph, i), i[have], want[have]) for k in np.linspace(-SLIP, SLIP, 5)])
     away = np.maximum(slid.min(axis=0) - x, x - slid.max(axis=0))
     away[~have] = 0
     speed = np.abs(np.diff(x, prepend=x[:1])) * fps
     fast = (speed > TOO_FAST) | (np.append(speed[1:], 0) > TOO_FAST)
-    jump = np.isfinite(x) & ((away > OUTLIER_DEG) | fast)
+    if other is None:
+        other = np.full(len(x), np.nan)
+    jump = np.isfinite(x) & (_slips(x, want, away, other, _same_point(np.asarray(other, float), phase), phase, fps, shaky) | fast)
     bad = ~np.isfinite(x) | jump
     pad = max(1, int(round(0.05 * fps)))             # the smoothing smears a jump into its neighbours
     near = np.convolve(jump, np.ones(2 * pad + 1), 'same') > 0
     bad |= near & ((away > OUTLIER_DEG / 5) | (np.convolve(fast, np.ones(2 * pad + 1), 'same') > 0))
     good = ~bad
     if good.sum() < 5:
-        return plain, ~np.isfinite(x)
+        return plain, ~np.isfinite(x), np.zeros(len(x), bool)
     base = np.where(np.isfinite(want), want, np.interp(i, i[good], x[good]))
     left_over = np.interp(i, i[good], (x - base)[good])        # joins the estimate to the frames on both sides
     y = np.where(good, x, base + left_over)
     # the estimate comes from a few strides, so it is a little rough: smoothed there, eased into the measured frames beside it
     soft = gaussian_filter1d(median_filter(y, 2 * pad + 1, mode='nearest'), 0.03 * fps, mode='nearest')
     w = np.clip(np.convolve(bad, np.ones(2 * pad + 1), 'same') / (pad + 1), 0, 1)
-    return y + w * (soft - y), bad
+    return y + w * (soft - y), bad, bad & np.isfinite(x)
 
 
 # ------------------------------------------------------------------ the bar
@@ -135,6 +169,8 @@ def bar_path(seg, d, near):
     in the frames that show both."""
     mid = lambda j: (seg[f'left_{j}'] + seg[f'right_{j}']) / 2
     trunk = np.linalg.norm(mid('shoulder') - mid('hip'), axis=1)
+    if not np.isfinite(trunk).any():                          # the far shoulder or hip is never seen: the near side alone
+        trunk = np.linalg.norm(seg[f'{near}_shoulder'] - seg[f'{near}_hip'], axis=1)
     if not np.isfinite(trunk).any():
         return None, None
     px_m = np.nanmedian(trunk) / 0.5                          # hip to shoulder on the reference body: 0.5 m
@@ -287,7 +323,7 @@ def crawl(angles, wrist, fps):
 
 
 # ------------------------------------------------------------------ all together
-def drawn(angles, seg, sport, lift, fps, d, bones):
+def drawn(angles, seg, sport, lift, fps, d, bones, exercise=None):
     """-> {'angles': {segment: values or None}, 'arms': {...} or None, 'estimated': {limb: bool array}, 'dropped': {segment: bool array}, 'notes': [...],
     'scene': {...}}. Angles are the measured ones wherever a limb was followed and nothing above applies."""
     n = len(angles['torso'])
@@ -296,8 +332,10 @@ def drawn(angles, seg, sport, lift, fps, d, bones):
     for name, x in angles.items():
         x = np.asarray(x, float)
         if sport == 'running' and name not in ('torso', 'head'):
-            show[name], est[name] = from_strides(x, phase, fps)
-            dropped[name] = est[name]
+            other = np.asarray(angles[name[:-1] + ('r' if name.endswith('l') else 'l')], float)
+            show[name], est[name], dropped[name] = from_strides(x, phase, fps, other)
+            if name.startswith(('thigh', 'shank')) and dropped[name].mean() > SHAKY:      # only the drawing; the measured angles keep the rest
+                show[name], est[name], _ = from_strides(x, phase, fps, other, True)
         else:
             show[name], est[name] = _carry(x), ~np.isfinite(x)
 
@@ -306,42 +344,49 @@ def drawn(angles, seg, sport, lift, fps, d, bones):
     elif sport == 'weightlifting' and lift in BAR:
         near, side = ('r', 'right') if d > 0 else ('l', 'left')
         far = 'l' if near == 'r' else 'r'
+        cover = {s: min(np.isfinite(angles[f'{part}_{s}']).mean() for part in ('thigh', 'shank')) for s in 'lr'}
+        if cover[near] < min(0.4, cover[far] - 0.2):                      # the near leg is hidden (a plate, a rack): follow the other
+            near, far = far, near
         for part in ('thigh', 'shank'):
             if show[f'{part}_{near}'] is not None:
                 show[f'{part}_{far}'], est[f'{part}_{far}'] = show[f'{part}_{near}'], np.ones(n, bool)
         for s in 'lr':
-            show[f'foot_{s}'], est[f'foot_{s}'] = np.full(n, 90.0), est[f'shank_{s}']
+            show[f'foot_{s}'], est[f'foot_{s}'] = np.full(n, 90.0), np.ones(n, bool)
         if lift == 'bench_press' and show['torso'] is not None:
             show['torso'], show['head'] = np.full(n, float(np.median(show['torso']))), None
             scene['bench'] = True
+        for s in 'lr':                                          # elbows towards the camera: never drawn from the picture
+            for part in ('upperarm', 'forearm'):
+                show[f'{part}_{s}'], est[f'{part}_{s}'] = None, np.ones(n, bool)
         path, seen = (None, None) if lift == 'back_squat' else bar_path(seg, d, side)
         if show['torso'] is not None and (lift == 'back_squat' or path is not None):
             arms = arms_on_the_bar(lift, path, show['torso'], bones)
             scene['bar'] = 'back' if lift == 'back_squat' else 'hands'
-            for s in 'lr':
-                for part in ('upperarm', 'forearm'):
-                    est[f'{part}_{s}'] = np.ones(n, bool)
             notes.append('The hands are drawn on a bar on the upper back; neither the hands nor the elbows are measured.' if lift == 'back_squat' else
                          'The height of the bar over the shoulders is measured. The width of the grip and the way the elbows point are assumed: '
                          'they point towards the camera, which one side view cannot measure.')
-        notes.append('Both legs follow the side nearer to the camera and the feet are drawn flat, so a difference between left and right is not shown.')
+        else:
+            notes.append('The hands or shoulders were seen too seldom to follow the bar, so the arms are left at rest.')
+        notes.append('Both legs follow the leg that is seen better (as a rule the one nearer to the camera) and the feet are drawn flat, so a difference between left and right is not shown.')
     elif sport == 'swimming':
         wrist = {}
         for s, long in SIDES:
             v = seg[f'{long}_wrist'] - seg[f'{long}_shoulder']
             wrist[s] = np.degrees(np.arctan2(d * v[:, 0], v[:, 1]))
-        got = crawl(angles, wrist, fps)
+        seen = [np.isfinite(angles[f'{part}_{s}']).mean() for part in ('upperarm', 'forearm') for s in 'lr']
+        other = re.search(r'back|butterfly|breast|medley', (exercise or '').lower())
+        got = crawl(angles, wrist, fps) if min(seen) < WHOLE and not other else None        # a stroke seen whole needs no model
         if got:
             show.update(got[0])
             est.update(got[1])
             scene['stroke'] = got[2]
             notes.append(f'The arms are followed only while they pull under water ({got[2]["strokes_seen"]} pulls of one arm seen). The rest of each turn, '
                          'over the water, is drawn as an even turn. The legs, the kick and the roll of the body are not measured, so they are held still.')
-        elif min(np.isfinite(angles[f'{part}_{s}']).mean() for part in ('upperarm', 'forearm') for s in 'lr') >= ARMS_SEEN:
+        elif min(seen) >= ARMS_SEEN:
             for s in 'lr':
                 for part in ('upperarm', 'forearm'):
                     show[f'{part}_{s}'] = np.asarray(angles[f'{part}_{s}'], float)
-            notes.append('The rhythm of the stroke could not be found, so the arms move only while they are seen and rest in between.')
+            notes.append('The arms are drawn as they are seen; while they are hidden they rest beside the body.')
         else:
             for s in 'lr':
                 for part in ('upperarm', 'forearm'):
@@ -349,5 +394,8 @@ def drawn(angles, seg, sport, lift, fps, d, bones):
             notes.append('The arms were seen too seldom to draw the stroke, so the body is held still.')
         for s in 'lr':
             show[f'foot_{s}'] = np.full(n, -65.0)              # toes pointed back
+    for name in GROUPS_OF:                                       # nothing to draw is not a measurement
+        if show[name] is None:
+            est[name] = np.ones(n, bool)
     limbs = {g: np.any([est[x] for x in parts], axis=0) for g, parts in GROUPS.items()}
     return {'angles': show, 'arms': arms, 'estimated': limbs, 'dropped': dropped, 'notes': notes, 'scene': scene}

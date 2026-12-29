@@ -201,6 +201,20 @@ def sport_of(pipeline_id: str, module_id: str, folder: Path, names: list[str]) -
     return None
 
 
+def exercise_of(sport: str, protocol: str | None, folder: Path, names: list[str]) -> str:
+    """The name of the condition; for a swim with the stroke typed in its entry behind it."""
+    out = protocol or ''
+    for n in sorted(names) if sport == 'swimming' else []:
+        if n.lower().endswith('.json') and (folder / n).is_file():
+            try:
+                doc = json.loads((folder / n).read_text(encoding='utf-8', errors='replace'))
+            except (ValueError, OSError):
+                continue
+            if isinstance(doc, dict) and doc.get('stroke'):
+                return f"{out} {str(doc['stroke']).strip().lower()}".strip()
+    return out
+
+
 def find_track(folder: Path, names: list[str]) -> tuple[dict | None, str]:
     """The pose track of a shelf: the newest pose cache of its video, else a pose landmark CSV. -> (track, why not)."""
     vids = [n for n in names if n.lower().endswith(gait.VIDEO_SUFFIXES)]
@@ -268,13 +282,14 @@ def _uniform(track: dict) -> tuple[np.ndarray, float, dict]:
     return tu, out_fps, res
 
 
-def _facing(seg: dict, sport: str | None = None) -> int:
+def _facing(seg: dict, sport: str | None = None, form: str | None = None) -> int:
     """+1 when the athlete travels to the right of the image, -1 to the left (nose ahead of the ears, else toes ahead of heels).
-    A swimmer lies along the direction of travel with the toes pointed BACK, so there the shoulders ahead of the hips decide."""
-    if sport == 'swimming':
+    A swimmer lies along the direction of travel with the toes pointed BACK, so there the shoulders ahead of the hips decide.
+    On a bench the athlete lies face up and the nose points at the ceiling: the side the hips are on decides."""
+    if sport == 'swimming' or form == 'bench_press':
         body = _point(seg, ('left_shoulder', 'right_shoulder'))[:, 0] - _point(seg, ('left_hip', 'right_hip'))[:, 0]
         if np.isfinite(body).any() and abs(np.nanmedian(body)) > 1:
-            return 1 if np.nanmedian(body) > 0 else -1
+            return 1 if (np.nanmedian(body) > 0) == (sport == 'swimming') else -1
     ear = (seg['left_ear'] + seg['right_ear']) / 2
     v = np.nanmedian(seg['nose'][:, 0] - ear[:, 0]) if np.isfinite(seg['nose']).any() and np.isfinite(ear).any() else np.nan
     if not np.isfinite(v) or abs(v) < 1e-6:
@@ -349,7 +364,8 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
     if sport not in PLACEMENT:
         raise ValueError(f'No movement model for {sport}.')
     tu, fps, seg = _uniform(track)
-    d = _facing(seg, sport)
+    form = exercise_form.find(sport, exercise)
+    d = _facing(seg, sport, form)
     angles, coverage = {}, {}
     for name, (_parent, prox, dist, way) in SEGMENTS.items():
         a = segment_angle(_point(seg, dist) - _point(seg, prox), d, way)
@@ -366,9 +382,9 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
                 angles[name] = np.full(len(tu), np.nan)
         angles['head'] = np.full(len(tu), np.nan)
     # what is drawn (twin_pose.py): holes and jumps bridged, hands on the bar, the full swim stroke. Never fed back into a report
-    form = exercise_form.find(sport, exercise)
-    draw = twin_pose.drawn(angles, seg, sport, form, fps, d, REST_JOINTS)
-    if sport == 'running':                 # a frame in which the tracker put both legs on one leg has no angle
+    draw = twin_pose.drawn(angles, seg, sport, form, fps, d, REST_JOINTS, exercise)
+    on_bar = sport == 'weightlifting' and form in twin_pose.BAR
+    if sport == 'running':                 # a frame in which the tracker slipped, e.g. put both legs on one leg, has no angle
         for name, wrong in draw['dropped'].items():
             angles[name] = np.where(wrong, np.nan, angles[name])
     lift = None
@@ -386,7 +402,7 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
     def r(x):
         return [None if not np.isfinite(v) else round(float(v), 2) for v in x]
     jt = joints(angles, sport)
-    if draw['scene'].get('bar'):           # the elbows point towards the camera: the angle in the picture is not the angle of the arm
+    if on_bar:           # the elbows point towards the camera: the angle in the picture is not the angle of the arm
         for k in jt:
             if k.startswith(('elbow', 'shoulder')):
                 jt[k] = np.full(len(tu), np.nan)
@@ -396,7 +412,7 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
         ranges[k] = {'label': joint_label(k, sport), 'min': round(float(ok.min()), 1) if ok.size else None,
                      'max': round(float(ok.max()), 1) if ok.size else None, 'coverage': round(float(np.isfinite(v).mean()), 3),
                      'assumed': k == 'trunk' and 'torso' in assumed,
-                     'side_on': bool(draw['scene'].get('bar')) and k.startswith(('elbow', 'shoulder'))}
+                     'side_on': on_bar and k.startswith(('elbow', 'shoulder'))}
     frames = {'t': [round(float(x - tu[0]), 4) for x in tu], 'angles': {k: r(v) for k, v in angles.items()},
               'joints': {k: r(v) for k, v in jt.items()}}
     frames['draw'] = {k: None if v is None else r(v) for k, v in draw['angles'].items()}
