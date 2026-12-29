@@ -360,7 +360,11 @@ def test_the_assumed_grip_is_stated_and_changes_no_angle(tmp_path):
     track, _ = twin.find_track(tmp_path, [p.name])
     press, plain = twin.motion(track, 'weightlifting', 'overhead_press'), twin.motion(track, 'weightlifting')
     assert press['hands']['assumed'] is True and press['hands']['note'] in press['limits']
-    assert press['frames'] == plain['frames'] and press['joint_ranges'] == plain['joint_ranges']
+    assert press['frames']['angles'] == plain['frames']['angles'] and press['frames']['points'] == plain['frames']['points']
+    side_on = {k for k, v in press['joint_ranges'].items() if v['side_on']}      # with a bar the elbows point at the camera: not measured
+    assert side_on == {'shoulder_l', 'shoulder_r', 'elbow_l', 'elbow_r'} and not any(v['side_on'] for v in plain['joint_ranges'].values())
+    for k, v in press['joint_ranges'].items():
+        assert v['min'] is None if k in side_on else v == plain['joint_ranges'][k]
 
 
 def _node(script):
@@ -397,7 +401,8 @@ def test_the_camera_stands_on_the_side_that_was_filmed():
     r = _node("import {cameraSide} from './twin-rig.js'; console.log(JSON.stringify([cameraSide('right'), cameraSide('left'), cameraSide(undefined)]))")
     assert r == [-1, 1, 1]
     js = (ROOT / 'v2' / 'twin.js').read_text()
-    assert js.count('.facing)') == 2                                  # when a recording opens, and on the camera buttons
+    assert js.count('T.view.fit(') == 2 and "T.view.fit('three-quarter', m)" in js and 'T.view.fit(v.dataset.twview, T.motion)' in js      # opening, camera buttons
+    assert 'R.cameraSide(m?.facing)' in js
 
 
 @pytest.mark.parametrize('way', [1, -1])

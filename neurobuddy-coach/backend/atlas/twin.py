@@ -32,10 +32,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import exercise_form, gait
+from . import exercise_form, gait, twin_pose
 from .perf_common import is_pose_csv
 
-ENGINE_VERSION = 'atlas-twin-motion/1.1.0'
+ENGINE_VERSION = 'atlas-twin-motion/1.2.0'
 MAX_FPS = 60.0                  # frames sent to the browser (a 120 fps clip is sent at 60)
 GAP_S = 0.15                    # gaps bridged, as in gait._clean
 MIN_RUN = 12                    # samples needed before a stretch is low-pass filtered
@@ -50,6 +50,7 @@ SPORT_LABEL = {'running': 'Running', 'weightlifting': 'Lifting', 'cycling': 'Cyc
 #   bounce: running in place, the pelvis rising and falling as tracked;
 #   ground: the lower foot stays on the floor (lifting);
 #   seated: the pelvis stays where it is (cycling on a fixed bike; the bike is not drawn);
+#   bench:  the body lies on a bench, the height set so that the feet reach the floor;
 #   prone:  the body lies face down along the direction of travel (swimming; the body position is assumed).
 PLACEMENT = {'running': 'bounce', 'weightlifting': 'ground', 'cycling': 'seated', 'swimming': 'prone'}
 
@@ -157,6 +158,8 @@ def rig() -> dict:
                      'rest_deg': round(rest_angle(seg), 3)}
         if kind == 'forearm':      # the hand turns about the line elbow -> wrist, so the measured wrist stays where it is
             segs[seg]['twist_end'] = _joint('wrist', side)
+        if kind in ('upperarm', 'forearm'):
+            segs[seg]['end'] = _joint('elbow' if kind == 'upperarm' else 'wrist', side)
     return {'version': ENGINE_VERSION, 'segments': segs, 'bone_rules': [[k, list(w)] for k, w in BONE_RULES],
             'model': 'Human Atlas (BodyParts3D 4.0, CC BY 4.0), adult male reference body', 'travel': '+z', 'left': '+x'}
 
@@ -362,6 +365,12 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
             if segment_kind(name) in ('thigh', 'shank', 'foot'):
                 angles[name] = np.full(len(tu), np.nan)
         angles['head'] = np.full(len(tu), np.nan)
+    # what is drawn (twin_pose.py): holes and jumps bridged, hands on the bar, the full swim stroke. Never fed back into a report
+    form = exercise_form.find(sport, exercise)
+    draw = twin_pose.drawn(angles, seg, sport, form, fps, d, REST_JOINTS)
+    if sport == 'running':                 # a frame in which the tracker put both legs on one leg has no angle
+        for name, wrong in draw['dropped'].items():
+            angles[name] = np.where(wrong, np.nan, angles[name])
     lift = None
     if PLACEMENT[sport] == 'bounce':
         pel = _point(seg, ('left_hip', 'right_hip'))
@@ -377,14 +386,23 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
     def r(x):
         return [None if not np.isfinite(v) else round(float(v), 2) for v in x]
     jt = joints(angles, sport)
+    if draw['scene'].get('bar'):           # the elbows point towards the camera: the angle in the picture is not the angle of the arm
+        for k in jt:
+            if k.startswith(('elbow', 'shoulder')):
+                jt[k] = np.full(len(tu), np.nan)
     ranges = {}
     for k, v in jt.items():
         ok = v[np.isfinite(v)]
         ranges[k] = {'label': joint_label(k, sport), 'min': round(float(ok.min()), 1) if ok.size else None,
                      'max': round(float(ok.max()), 1) if ok.size else None, 'coverage': round(float(np.isfinite(v).mean()), 3),
-                     'assumed': k == 'trunk' and 'torso' in assumed}
+                     'assumed': k == 'trunk' and 'torso' in assumed,
+                     'side_on': bool(draw['scene'].get('bar')) and k.startswith(('elbow', 'shoulder'))}
     frames = {'t': [round(float(x - tu[0]), 4) for x in tu], 'angles': {k: r(v) for k, v in angles.items()},
               'joints': {k: r(v) for k, v in jt.items()}}
+    frames['draw'] = {k: None if v is None else r(v) for k, v in draw['angles'].items()}
+    if draw['arms']:
+        frames['arms'] = {k: np.round(v, 3).tolist() for k, v in draw['arms'].items()}
+    frames['estimated'] = {k: v.astype(int).tolist() for k, v in draw['estimated'].items()}
     if lift is not None:
         frames['lift'] = [None if not np.isfinite(v) else round(float(v), 4) for v in lift]
     # the tracked landmarks themselves (smoothed, on the same clock), so the page can draw the pose over the video or,
@@ -397,11 +415,12 @@ def motion(track: dict, sport: str, exercise: str | None = None) -> dict:
     coord_w = _num(video.get('resized_width')) or _num(meta.get('frame_width')) or _num(video.get('width'))
     coord_h = (_num(video.get('height')) * coord_w / _num(video.get('width'))) if (coord_w and _num(video.get('width'))
                                                                                    and _num(video.get('height'))) else _num(meta.get('frame_height'))
-    return {'engine_version': ENGINE_VERSION, 'sport': sport, 'sport_label': SPORT_LABEL[sport], 'placement': PLACEMENT[sport],
+    return {'engine_version': ENGINE_VERSION, 'sport': sport, 'sport_label': SPORT_LABEL[sport], 'placement': 'bench' if draw['scene'].get('bench') else PLACEMENT[sport],
             'fps': round(fps, 3), 'source_fps': round(float(track['fps']), 3), 'n_frames': len(tu),
             'duration_s': round(float(tu[-1] - tu[0]), 3), 'facing': 'right' if d > 0 else 'left',
             'coverage': coverage, 'assumed': assumed, 'joint_ranges': ranges, 'frames': frames,
-            'hands': {**hand, 'assumed': True}, 'limits': [hand['note'], *limits(sport)],
+            'hands': {**hand, 'assumed': True}, 'scene': draw['scene'],
+            'limits': [*draw['notes'], hand['note'], *limits(sport)],
             'synthetic': str(meta.get('synthetic', '')).lower() == 'true',
             'video_t0': round(float(tu[0]), 4), 'coords': {'width': coord_w, 'height': coord_h}}
 
@@ -422,8 +441,8 @@ def limits(sport: str) -> list[str]:
               'This replays what was measured. It does not predict, diagnose or judge injury risk.']
     return {
         'running': ['Running is replayed in place, with the pelvis rising and falling as tracked.'],
-        'weightlifting': ['The lower foot is kept on the floor. The bar is not tracked, so it is not drawn.'],
+        'weightlifting': ['The lower foot is kept on the floor. A bar or bench is only drawn to show the position; its size and weight are not the real ones.'],
         'cycling': ['The pelvis is held still, as on a saddle. The bike is not drawn.'],
-        'swimming': ['Only the arms above the water are tracked. The body is laid face down along the direction of travel '
-                     '(assumed, not measured); the legs, head and the arm under the water keep their resting pose.'],
+        'swimming': ['The arms are tracked only while the camera can see them. The body is laid face down along the direction of travel '
+                     '(assumed, not measured); the legs and head keep their resting pose.'],
     }[sport] + common

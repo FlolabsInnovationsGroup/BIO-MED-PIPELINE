@@ -19,7 +19,7 @@
 import {
   WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, BufferGeometry, BufferAttribute, Mesh,
   MeshStandardMaterial, MeshBasicMaterial, Vector3, DoubleSide, SRGBColorSpace, ACESFilmicToneMapping, PMREMGenerator,
-  CircleGeometry, RingGeometry, OrbitControls, RoomEnvironment, mergeGeometries,
+  CircleGeometry, RingGeometry, CylinderGeometry, Group, OrbitControls, RoomEnvironment, mergeGeometries,
 } from './vendor/three-atlas.min.js';
 import {SYSTEMS, DEFAULT_VISIBLE} from './vendor/human-atlas-systems.js';
 import * as R from './twin-rig.js';
@@ -47,6 +47,7 @@ const remember = () => { try { localStorage.setItem(STORE, JSON.stringify({athle
 const recall = () => { try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch { return {}; } };
 
 // ------------------------------------------------------------------ the moving body
+const fl = v => v.toFixed(4);             // a number as GLSL wants it
 class TwinView {
   constructor(host) {
     this.host = host;
@@ -71,27 +72,38 @@ class TwinView {
     new ResizeObserver(() => this.resize()).observe(host);
     this.onScreen = true;
     new IntersectionObserver(es => { this.onScreen = es[es.length - 1].isIntersecting; }).observe(host);
-    this.meshes = []; this.resize(); this.fit('three-quarter');
+    this.props(); this.meshes = []; this.resize(); this.fit('three-quarter');
+  }
+  // a plain bar and a plain bench, to show the position only (sizes are not the athlete's)
+  props() {
+    const steel = new MeshStandardMaterial({color: 0xb8c4d2, metalness: 0.7, roughness: 0.35}), dark = new MeshStandardMaterial({color: 0x24405f, roughness: 0.8});
+    const rod = (radius, length, mat) => { const m = new Mesh(new CylinderGeometry(radius, radius, length, 32), mat); m.rotation.z = Math.PI / 2; return m; };
+    const box = (w, h, d, y, z) => { const m = new Mesh(new CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).toNonIndexed(), dark); m.geometry.computeVertexNormals(); m.scale.set(w, h, d); m.position.set(0, y, z); return m; };
+    this.bar = new Group(); this.bar.add(rod(0.014, 1.5, steel));
+    for (const s of [-1, 1]) { const p = rod(0.11, 0.03, dark); p.position.x = s * 0.70; this.bar.add(p); }
+    this.bench = new Group(); this.bench.add(box(0.28, 0.07, 1.15, 0, 0));
+    this.legs = [-0.45, 0.45].map(z => box(0.24, 1, 0.05, 0, z)); this.bench.add(...this.legs);
+    this.bar.visible = this.bench.visible = false; this.scene.add(this.bar, this.bench);
   }
   resize() {
     const w = this.host.clientWidth || 700, h = this.host.clientHeight || 600;
     this.renderer.setSize(w, h, false); this.renderer.domElement.style.width = w + 'px'; this.renderer.domElement.style.height = h + 'px';
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
-  fit(view, prone, facing) {      // the body travels towards +z; "side" and 3/4 look from the side the video was filmed from
-    const s = R.cameraSide(facing);
+  fit(view, m) {      // the body travels towards +z; "side" and 3/4 look from the side the video was filmed from
+    const s = R.cameraSide(m?.facing), prone = m?.placement === 'prone', high = m?.scene?.bar === 'hands' && m.placement === 'ground';
     const dir = view === 'front' ? new Vector3(0, 0.05, 1) : view === 'side' ? new Vector3(s, 0.05, 0) : new Vector3(0.9 * s, 0.18, 0.75).normalize();
-    const target = prone ? new Vector3(0, 0.45, 0.3) : new Vector3(0, 0.85, 0);
+    const target = prone ? new Vector3(0, 0.85, 0.3) : new Vector3(0, high ? 1.02 : 0.85, 0);     // room for a bar over the head
     this.controls.target.copy(target);
-    this.camera.position.copy(target).addScaledVector(dir, 3.6 / Math.min(1, this.camera.aspect * 1.2));
+    this.camera.position.copy(target).addScaledVector(dir, (high ? 4.2 : 3.6) / Math.min(1, this.camera.aspect * 1.2));
     this.controls.update();
   }
   async load(atlas, rig, names, onProgress) {
     const n = names.length;
-    this.uAng = {value: new Float32Array(n)}; this.uPiv = {value: new Float32Array(n * 3)}; this.uWld = {value: new Float32Array(n * 3)};
-    this.uTw = {value: new Float32Array(n)}; this.uEnd = {value: new Float32Array(n * 3)};
+    this.uRot = {value: new Float32Array(n * 9)}; this.uPiv = {value: new Float32Array(n * 3)}; this.uWld = {value: new Float32Array(n * 3)};
+    this.uGrip = {value: 0}; this.uTw = {value: new Float32Array(n)}; this.uEnd = {value: new Float32Array(n * 3)};
     names.forEach((s, i) => { const g = rig.segments[s]; this.uPiv.value.set(g.pivot, i * 3); this.uEnd.value.set(g.twist_end || g.pivot, i * 3); });
-    const mats = new Map(SYSTEMS.map(s => [s.id, this.material(s, n)]));
+    const mats = new Map(SYSTEMS.map(s => [s.id, this.material(s, n, names)]));
     let loaded = 0, cursor = 0;
     const loadChunk = async ci => {
       const chunk = atlas.chunks[ci];
@@ -104,13 +116,14 @@ class TwinView {
         if (p.chunk !== ci) continue;
         const pos = new Float32Array(buf, p.positions, p.vertexCount * 3);
         const segA = new Uint8Array(p.vertexCount), segB = new Uint8Array(p.vertexCount), segW = new Uint8Array(p.vertexCount);
-        R.assignPart(rig, names, p, pos, segA, segB, segW, 0);
+        const index = new Uint32Array(buf, p.indices, p.indexCount), normals = new Int16Array(buf, p.normals, p.vertexCount * 3);
+        R.assignPart(rig, names, p, pos, segA, segB, segW, 0, index);
         const g = new BufferGeometry();
         g.setAttribute('position', new BufferAttribute(pos, 3));
-        g.setAttribute('normal', new BufferAttribute(new Int16Array(buf, p.normals, p.vertexCount * 3), 3, true));
+        g.setAttribute('normal', new BufferAttribute(normals, 3, true));
         g.setAttribute('segA', new BufferAttribute(segA, 1)); g.setAttribute('segB', new BufferAttribute(segB, 1));
         g.setAttribute('segW', new BufferAttribute(segW, 1, true));
-        g.setIndex(new BufferAttribute(new Uint32Array(buf, p.indices, p.indexCount), 1));
+        g.setIndex(new BufferAttribute(R.keepTriangles(rig, names, index, segA), 1));
         const list = groups.get(p.system) || []; list.push(g); groups.set(p.system, list);
       }
       groups.forEach((gs, system) => {
@@ -126,15 +139,29 @@ class TwinView {
   }
   // the Human Atlas look (one material per system, skin see-through), with the segment turn added in the vertex shader:
   // each vertex turns about its segment's pivot and is carried to where the parent chain put that pivot
-  material(sys, n) {
+  material(sys, n, names) {
     const skin = sys.id === 'integumentary';
     const m = new MeshStandardMaterial({color: sys.color, metalness: 0.08, roughness: 0.53, side: DoubleSide,
       transparent: skin, opacity: skin ? 0.12 : 1, depthWrite: !skin});
     m.onBeforeCompile = shader => {
-      Object.assign(shader.uniforms, {uAng: this.uAng, uPiv: this.uPiv, uWld: this.uWld, uTw: this.uTw, uEnd: this.uEnd});
+      Object.assign(shader.uniforms, {uRot: this.uRot, uGrip: this.uGrip, uPiv: this.uPiv, uWld: this.uWld, uTw: this.uTw, uEnd: this.uEnd});
       shader.vertexShader = `attribute float segA; attribute float segB; attribute float segW;
-uniform float uAng[${n}]; uniform vec3 uPiv[${n}]; uniform vec3 uWld[${n}]; uniform float uTw[${n}]; uniform vec3 uEnd[${n}];
+uniform mat3 uRot[${n}]; uniform float uGrip; uniform vec3 uPiv[${n}]; uniform vec3 uWld[${n}]; uniform float uTw[${n}]; uniform vec3 uEnd[${n}];
 vec3 twRx(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+bool twArm(int i) { return uGrip > 0.5 && (i == ${names.indexOf('forearm_l')} || i == ${names.indexOf('forearm_r')}); }
+// fingers closed round the bar (R.FINGERS): bend at the middle joint, then at the knuckle; the thumb stays as it is
+float twBend(vec3 p, float y, float width) { return smoothstep(0.0, width, y - p.y); }
+bool twFinger(vec3 p) { return p.y < ${fl(R.FINGERS.knuckle[0])} && !(abs(p.x) > ${fl(R.FINGERS.thumb[0])} && p.y > ${fl(R.FINGERS.thumb[1])}); }
+vec3 twFist(vec3 p) {
+  if (!twFinger(p)) return p;
+  vec3 a = vec3(0.0, ${R.FINGERS.middle.slice(0, 2).map(fl).join(', ')}), b = vec3(0.0, ${R.FINGERS.knuckle.slice(0, 2).map(fl).join(', ')});
+  vec3 q = twRx(p - a, ${fl(R.FINGERS.middle[2])} * twBend(p, a.y, 0.012)) + a;
+  return twRx(q - b, ${fl(R.FINGERS.knuckle[2])} * twBend(p, b.y, 0.015)) + b;
+}
+vec3 twFistN(vec3 v, vec3 p) {
+  if (!twFinger(p)) return v;
+  return twRx(v, ${fl(R.FINGERS.middle[2])} * twBend(p, ${fl(R.FINGERS.middle[0])}, 0.012) + ${fl(R.FINGERS.knuckle[2])} * twBend(p, ${fl(R.FINGERS.knuckle[0])}, 0.015));
+}
 // the hand's turn (R.twist): v is a point (minus the pivot) or a normal, p the point it belongs to
 vec3 twHand(vec3 v, vec3 p, int i) {
   if (uTw[i] == 0.0) return v;
@@ -145,16 +172,38 @@ vec3 twHand(vec3 v, vec3 p, int i) {
 ` + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 int twA = int(segA + 0.5); int twB = int(segB + 0.5);
-objectNormal = normalize(mix(twRx(twHand(objectNormal, position, twB), uAng[twB]), twRx(twHand(objectNormal, position, twA), uAng[twA]), segW));`);
+vec3 twP = twArm(twA) ? twFist(position) : position;
+if (twArm(twA)) objectNormal = twFistN(objectNormal, position);
+objectNormal = normalize(mix(uRot[twB] * twHand(objectNormal, twP, twB), uRot[twA] * twHand(objectNormal, twP, twA), segW));`);
       shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-transformed = mix(twRx(twHand(transformed - uPiv[twB], position, twB), uAng[twB]) + uWld[twB], twRx(twHand(transformed - uPiv[twA], position, twA), uAng[twA]) + uWld[twA], segW);`);
+transformed = mix(uRot[twB] * twHand(twP - uPiv[twB], twP, twB) + uWld[twB], uRot[twA] * twHand(twP - uPiv[twA], twP, twA) + uWld[twA], segW);`);
     };
     return m;
   }
   show(systems) { for (const m of this.meshes) m.visible = systems.has(m.userData.system); }
-  hands(rig, names, pronationDeg) { names.forEach((s, i) => { this.uTw.value[i] = R.twistAngle(rig.segments[s], pronationDeg); }); }
+  // how the hands are turned: along the bar when there is one, else the server's assumption for this exercise
+  hands(rig, names, P, hands, held) {
+    const turns = {};
+    names.forEach((s, i) => {
+      const g = rig.segments[s];
+      turns[s] = this.uTw.value[i] = held && g.twist_end ? R.gripAngle(g, P[s].R, hands?.grip !== 'underhand') : R.twistAngle(g, hands?.pronation_deg);
+    });
+    this.uGrip.value = held ? 1 : 0;
+    return turns;
+  }
+  gear(rig, P, turns, scene, lift) {
+    this.bar.visible = !!scene?.bar;
+    if (scene?.bar === 'hands') { const [, y, z] = R.barCentre(rig, P, turns); this.bar.position.set(0, y + lift, z); }
+    if (scene?.bar === 'back') { const [, y, z] = R.place(rig, 'torso', P, R.ON_BACK); this.bar.position.set(0, y + lift, z); }
+    this.bench.visible = !!scene?.bench;
+    if (scene?.bench) {
+      const [, y, z] = R.place(rig, 'torso', P, R.LYING), top = y + lift;
+      this.bench.position.set(0, top - 0.035, z);
+      for (const l of this.legs) { const h = Math.max(0.05, top - 0.07); l.scale.y = h; l.position.y = -0.035 - h / 2; }
+    }
+  }
   set(P, names, lift) {
-    names.forEach((s, i) => { this.uAng.value[i] = P[s].alpha; this.uWld.value.set([P[s].world[0], P[s].world[1] + lift, P[s].world[2]], i * 3); });
+    names.forEach((s, i) => { this.uRot.value.set(P[s].R, i * 9); this.uWld.value.set([P[s].world[0], P[s].world[1] + lift, P[s].world[2]], i * 3); });
   }
   render() { this.controls.update(); this.renderer.render(this.scene, this.camera); }
 }
@@ -188,6 +237,7 @@ function injectShell() {
         </div>
         <div class="tw-stage" id="tw-stage"><p class="tw-msg" id="tw-msg">The body loads when the digital twin is opened.</p></div>
       </div>
+      <p class="helper tw-tight tw-est" id="tw-est" aria-live="off" hidden></p>
       <div class="tw-transport">
         <button type="button" class="secondary-button small-btn" id="tw-play" disabled>▶ Play</button>
         <input type="range" id="tw-scrub" min="0" max="1" step="0.001" value="0" disabled aria-label="Time in the recording">
@@ -222,7 +272,7 @@ function injectShell() {
   $('tw-vid').addEventListener('seeked', () => { T.shownFrame = -1; draw(); });
   new ResizeObserver(() => { T.shownFrame = -1; draw(); }).observe($('tw-video'));
   main.addEventListener('click', e => {
-    const v = e.target.closest('[data-twview]'); if (v && T.view) T.view.fit(v.dataset.twview, T.motion?.placement === 'prone', T.motion?.facing);
+    const v = e.target.closest('[data-twview]'); if (v && T.view) T.view.fit(v.dataset.twview, T.motion);
     const l = e.target.closest('[data-twlook]'); if (l) setLook(l.dataset.twlook);
   });
 }
@@ -334,8 +384,7 @@ async function openRecording(shelfId) {
   $('tw-sub').textContent = `${m.label || ''} · ${m.n_frames} frames, ${end.toFixed(1)} s (resampled to ${m.fps} per second from ${m.source_fps}) · athlete faces ${m.facing} in the video`;
   $('tw-synth').hidden = !m.synthetic;
   $('tw-limits').innerHTML = m.limits.map(x => `<li>${esc(x)}</li>`).join('');
-  T.view.fit('three-quarter', m.placement === 'prone', m.facing);
-  T.view.hands(T.rig, T.names, m.hands?.pronation_deg);
+  T.view.fit('three-quarter', m);
   showBench(m.benchmarks);
   setupVideo(m);
   T.shownFrame = -1; draw(); setPlaying(true);
@@ -419,18 +468,23 @@ function draw() {
   const m = T.motion;
   if (!m) { T.view.set(R.pose(T.rig, T.seq, {}), T.names, 0); return; }
   const f = m.frames, [i, u] = R.frameAt(T.t, f.t);
-  const P = R.pose(T.rig, T.seq, R.lerpAngles(f, i, u));
-  const j = Math.min(i + 1, f.t.length - 1);
-  T.view.set(P, T.names, T.offsets[i] + (T.offsets[j] - T.offsets[i]) * u);
+  const P = R.pose(T.rig, T.seq, R.lerpAngles(f, i, u), R.lerpArms(f, i, u));
+  const j = Math.min(i + 1, f.t.length - 1), lift = T.offsets[i] + (T.offsets[j] - T.offsets[i]) * u;
+  const turns = T.view.hands(T.rig, T.names, P, m.hands, !!m.scene?.bar);
+  T.view.set(P, T.names, lift);
+  T.view.gear(T.rig, P, turns, m.scene, lift);
   $('tw-scrub').value = String(T.t); $('tw-time').textContent = `${T.t.toFixed(2)} s`;
   const k = u < 0.5 ? i : j;
   if (k === T.shownFrame && m === T.shownMotion) return;      // the table and pose change only when the frame does
   T.shownFrame = k; T.shownMotion = m;
   drawPose(k);
+  const guess = Object.entries(f.estimated || {}).filter(([, v]) => v[k]).map(([name]) => name);
+  $('tw-est').hidden = !f.estimated;
+  $('tw-est').innerHTML = guess.length ? `<b>Estimated, not measured, at this moment:</b> ${esc(guess.join(', '))}.` : 'Every arm and leg is measured at this moment.';
   $('tw-joints').innerHTML = `<table class="img-table tw-table"><thead><tr><th>Joint</th><th>Now</th><th>Range in clip</th></tr></thead><tbody>${
     Object.entries(m.joint_ranges).map(([key, r]) => {
       const v = f.joints[key][k];
-      const now = r.coverage === 0 ? '<span class="tw-na">not tracked</span>' : v === null ? '<span class="tw-na">lost this frame</span>' : v.toFixed(0);
+      const now = r.side_on ? '<span class="tw-na">cannot be measured from the side</span>' : r.coverage === 0 ? '<span class="tw-na">not tracked</span>' : v === null ? '<span class="tw-na">lost this frame</span>' : v.toFixed(0);
       const range = r.min === null ? '–' : `${r.min.toFixed(0)} to ${r.max.toFixed(0)}`;
       return `<tr><td>${esc(r.label)}${r.assumed ? ' <small>(assumed, not measured)</small>' : ''}</td><td>${now}</td><td>${range}</td></tr>`;
     }).join('')}</tbody></table>`;
