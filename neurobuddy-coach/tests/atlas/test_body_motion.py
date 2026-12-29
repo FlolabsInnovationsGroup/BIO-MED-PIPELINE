@@ -69,7 +69,7 @@ def test_arm_swing_and_legs_of_a_runner(face, fps):
     v = got(bm.measure(runner(face, fps), 'running'), 'running')
     want = {'arm_elbow_deg': 90, 'arm_elbow_range_deg': 20, 'arm_swing_deg': 60, 'arm_back_deg': 40, 'thigh_range_deg': 60, 'knee_range_deg': 80, 'knee_swing_deg': 100}
     assert {k: v[k] for k in want} == {k: pytest.approx(x, abs=1.5) for k, x in want.items()}
-    assert v['arm_rate_cpm'] == pytest.approx(60 / 0.7, abs=1) and v['arm_lr_diff_pct'] == pytest.approx(100 * (60 - 48) / 54, abs=1.5)
+    assert v['arm_rate_cpm'] == pytest.approx(60 / 0.7, abs=1) and v['arm_lr_diff_pct'] is None      # calculated, but not given: from one side the far arm is hidden
     assert v['arm_swing_cv_pct'] < 3 and v['shoulder_bounce_pct'] < 1
 
 
@@ -301,3 +301,104 @@ def test_the_usual_values_did_not_change_and_the_new_ones_are_never_flagged():
     assert rule('body.run_arm_swing_deg.pose2d') == ['arms'] and rule('body.lift_knee_range_deg.pose2d') == ['knees']
     assert rule('body.lift_rep_up_s.pose2d') == ['skin'] and rule('body.run_thigh_range_deg.pose2d') == ['legs']
     assert sp.MULTI                                                            # the four synthetic sports are checked in test_p03_training_form.py
+
+
+# ---------------------------------------------------------------- seen by the main tracker only
+def test_a_dark_set_gives_its_repetitions_but_no_angles():
+    """The second tracker confirms nothing, the main tracker loses the athlete for a third of a second at the bottom of a repetition."""
+    dark = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET)
+    rough = squat()
+    rough = {k: rough[k] for k in ('t', 'xy', 'vis')}
+    lost = (rough['t'] > 6.34) & (rough['t'] < 6.66)
+    for v in rough['vis'].values():
+        v[lost] = 0.0
+    assert got(bm.measure(dark, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] is None
+    out = bm.measure({**dark, 'rough': rough}, 'weightlifting', 'lift_back_squat')
+    v = {k: x for k, x in got(out, 'weightlifting').items() if x is not None}
+    assert v['reps'] == 5 and set(v) <= set(bm.COUNTED) and bm.COUNT_ONLY in out['notes'] and out['any'] and len(out['reps']) == 5
+    assert v['rep_down_s'] == pytest.approx(got(bm.measure(squat(), 'weightlifting'), 'weightlifting')['rep_down_s'], abs=0.15)
+    assert 'Each repetition' in bm.html(out)                                   # the note itself stands with the other notes of the report
+
+
+def test_a_row_whose_hands_leave_the_picture_is_counted_from_the_elbow():
+    """Bent over, the arms hang and are pulled up 8 times. The hands are seen only at the top, the far arm hardly at all."""
+    from backend.atlas.connectors import start_align
+    t, x = reps(8, 2.5)
+    track = hide(body(t, trunk=55.0, upper=55 - 95 * x, elbow=70 * x, thigh=15.0, knee=20.0), *FEET, 'knee')
+    hide(track, 'wrist', frames=x < 0.6)
+    hide(track, 'elbow', sides=('right',), frames=np.arange(len(t)) % 6 > 0)
+    v = got(bm.measure(track, 'weightlifting', 'lift_barbell_row'), 'weightlifting')
+    assert v['reps'] == 8 and v['arm_upper_range_deg'] == pytest.approx(95, abs=4)
+    assert start_align.in_video(track, 'strength', 99)['count'] == 8
+
+
+def test_picking_up_and_putting_down_the_bar_is_not_a_row():
+    """The elbow is as low when the bar is taken from the floor and put back as between two of the 6 rows."""
+    t, x = reps(6, 2.5, still=6.0)
+    at = lambda a, b: np.clip(np.minimum(t - a, b - t) / 0.7, 0, 1)  # noqa: E731
+    stand = np.maximum(at(-9, 1.5), np.maximum(at(3.0, 5.0), at(23.0, 99)))    # upright before, between picking up and the first row, and after the last
+    track = hide(body(t, trunk=55 - 50 * stand, upper=(55 - 95 * x) * (1 - stand), elbow=70 * x, thigh=15.0, knee=20.0), *FEET, 'knee')
+    assert got(bm.measure(track, 'weightlifting', 'lift_barbell_row'), 'weightlifting')['reps'] == 6
+
+
+def test_two_counts_that_differ_give_nothing(monkeypatch):
+    from backend.atlas.connectors import start_align
+    dark, rough = hide(squat(), 'hip', 'shoulder', 'knee', 'elbow', 'wrist', *FEET), squat()
+    seen = start_align.in_video(rough, 'strength', 99)
+    for other in ({'count': 4}, {'several': True}):
+        monkeypatch.setattr(start_align, 'in_video', lambda *a, other=other, **k: seen | other)
+        assert got(bm.measure({**dark, 'rough': rough}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] is None
+
+
+def test_legs_that_are_mixed_up_do_not_change_the_step_rate():
+    """Every third second the tracker takes one leg for the other. True rate 171.4 steps a minute (a stride of 0.7 s)."""
+    t = clock(20)
+    bounce = 400 + 8 * np.cos(4 * np.pi * t / 0.7)
+    track = runner(seconds=20, hip=(500.0, bounce))
+    swap = (t % 3) > 2
+    for k in ('knee', *FEET):
+        a, b = track['xy'][f'left_{k}'], track['xy'][f'right_{k}']
+        a[swap], b[swap] = b[swap].copy(), a[swap].copy()
+    v = got(bm.measure(track, 'running'), 'running')
+    assert v['step_rate_spm'] == pytest.approx(120 / 0.7, rel=0.02) and v['thigh_range_deg'] == pytest.approx(60, abs=4)
+
+
+def test_a_runner_without_legs_and_arms_still_gives_the_step_rate():
+    """Only hips and shoulders can be followed. A step is 0.35 s, and the body goes 16 pixels up and down (8 % of the trunk)."""
+    t = clock(20)
+    track = hide(runner(seconds=20, hip=(500.0, 400 + 8 * np.cos(4 * np.pi * t / 0.7))), 'knee', 'elbow', 'wrist', *FEET)
+    out = bm.measure(track, 'running')
+    v = {k: x for k, x in got(out, 'running').items() if x is not None}
+    assert v['step_rate_spm'] == pytest.approx(120 / 0.7, rel=0.01) and v['shoulder_bounce_pct'] == pytest.approx(8, abs=0.6) and v['trunk_forward_deg'] == pytest.approx(8, abs=1)
+    assert not [k for k in v if k.startswith(('arm', 'thigh', 'knee'))] and any('comes from the bounce' in n for n in out['notes'])
+    still = hide(runner(seconds=20), 'knee', 'elbow', 'wrist', *FEET)
+    assert got(bm.measure(still, 'running'), 'running')['step_rate_spm'] is None            # no bounce, no rate
+
+
+@pytest.mark.parametrize('hz', [2.2, 2.4, 2.6])
+def test_a_phone_that_goes_up_and_down_is_not_a_step_rate(hz):
+    """True rate 171.4 steps a minute. The picture shakes at another pace, and stronger than the runner bounces."""
+    t = clock(20)
+    track = runner(seconds=20, hip=(500.0, 400 + 4 * np.cos(4 * np.pi * t / 0.7)))
+    for p in track['xy'].values():
+        p[:, 1] += 6 * np.sin(2 * np.pi * hz * t)
+    v = got(bm.measure(track, 'running'), 'running')
+    assert v['step_rate_spm'] is None and v['thigh_range_deg'] == pytest.approx(60, abs=4)
+    assert v['shoulder_bounce_pct'] is None and v['hip_bounce_pct'] is None                  # that would be the shaking
+
+
+def test_a_count_on_which_the_trackers_differ_does_not_come_back(monkeypatch):
+    track, eight = squat(), squat(8, 1.875)
+    out = bm.measure({**track, 'looks': [track['xy'], eight['xy']], 'rough': {k: eight[k] for k in ('t', 'xy', 'vis')}}, 'weightlifting', 'lift_back_squat')
+    assert got(out, 'weightlifting')['reps'] is None and bm.COUNT_ONLY not in out['notes']
+
+
+def test_a_set_that_goes_on_after_the_part_that_was_read_has_no_count():
+    whole = squat(15, 4.0)
+    cut = whole['t'] <= 45
+    part = {**whole, 't': whole['t'][cut], 'xy': {k: v[cut] for k, v in whole['xy'].items()}, 'vis': {k: v[cut] for k, v in whole['vis'].items()}}
+    out = bm.measure({**part, 'video': {'duration_s': 64.0}}, 'weightlifting', 'lift_back_squat')
+    v = got(out, 'weightlifting')
+    assert v['reps'] is None and v['rep_down_s'] and any('may go on after' in n for n in out['notes'])
+    assert got(bm.measure({**whole, 'video': {'duration_s': 80.0}}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] == 15      # seen to its end
+    assert got(bm.measure({**part, 'video': {'duration_s': 45.0}}, 'weightlifting', 'lift_back_squat'), 'weightlifting')['reps'] == 11       # the clip itself stops there

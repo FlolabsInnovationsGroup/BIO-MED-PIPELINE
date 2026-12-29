@@ -197,7 +197,11 @@ def test_the_part_of_the_clip_that_shows_the_exercise(video, want):
     import json
     pair = {'status': 'matched', 'start_kind': 'running', 'start_video': video and json.dumps(video)}
     assert autofile._part_with_exercise(pair, 'gait') == want
-    assert autofile._part_with_exercise(pair, 'cycling') is None and autofile._part_with_exercise(pair | {'status': 'unmatched'}, 'gait') is None
+    assert autofile._part_with_exercise(pair, 'cycling') is None and autofile._part_with_exercise(pair | {'start_kind': 'any'}, 'gait') is None
+    assert autofile._part_with_exercise(pair | {'status': 'unmatched'}, 'gait') == want       # without a workout the clip itself said what it shows
+    lift = autofile._part_with_exercise(pair | {'start_kind': 'strength'}, 'lifting')
+    if video and video['state'] == 'unsure':                                                 # an uncertain end may be the end of setting up
+        assert lift == (max(0, int(video['start_s']) - 1), min(45, int(video['read_s']) - max(0, int(video['start_s']) - 1)), False)
     assert autofile._part_with_exercise(None, 'gait') is None
 
 
@@ -422,3 +426,49 @@ def test_reading_again_never_takes_a_good_start_away(world, film, monkeypatch, c
         row = d.execute('SELECT state, video FROM connector_starts').fetchone()
     kept = json.loads(row['video'])
     assert len(tries) == 1 and row['state'] == 'done' and (kept['start_s'], kept['state'], kept['version']) == (4.0, 'found', 'atlas-start/next')
+
+
+def _any(kind):
+    return lambda path: {'state': 'found', 'kind': kind, 'start_s': 2.0, 'end_s': 9.0, 'read_s': 12.0, 'count': 5, 'why': None, 'version': start_align.VERSION}
+
+
+def test_a_clip_the_athlete_moved_stays_there(world, film, monkeypatch):
+    """What the picture shows does not overrule the athlete, and the clip is not taken out and analysed again at every check."""
+    monkeypatch.setattr(start_align, 'read_any', _any('running'))
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '0')
+    film_clip(world, film, 'SYNTHETIC x.mp4')
+    world.connect('dropbox')
+    world.pairs()
+    with db() as con:                                                          # what /drop/{token}/move/{id} does
+        con.execute("UPDATE athlete_inbox SET pipeline_id='P03', module_id='cycling'")
+        con.commit()
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '1')
+    seen = []
+    for _ in range(3):
+        world.check('dropbox')
+        idle(world)
+        with db() as con:
+            seen.append([tuple(r) for r in con.execute('SELECT module_id, target_id FROM connector_filings WHERE athlete_id=?', (world.aid,))])
+    assert seen[0] and seen[0][0][0] == 'cycling' and seen[0] == seen[1] == seen[2]
+
+
+def test_a_reading_nobody_will_finish_does_not_hold_a_clip(world, film, monkeypatch):
+    monkeypatch.setattr(start_align, 'read_any', _any('running'))
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '0')
+    film_clip(world, film, 'SYNTHETIC x.mp4')
+    world.connect('dropbox')
+    world.pairs()
+    with db() as con:                                                          # put on the page by hand, the server stopped while it read, and then the workout went away
+        con.execute('UPDATE connector_pairs SET from_app=0')
+        con.execute("UPDATE connector_starts SET state='waiting', tries=1, video=NULL")
+        con.commit()
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '1')
+    world.check('dropbox')
+    idle(world)
+    with db() as con:
+        assert con.execute("SELECT COUNT(*) FROM connector_filings WHERE state='filed'").fetchone()[0] == 1
+
+
+def test_a_known_part_is_never_as_long_as_the_part_that_is_read_when_nothing_is_known():
+    pair = {'start_kind': 'strength', 'start_video': json.dumps({'state': 'found', 'start_s': 5.0, 'end_s': 23.0, 'read_s': 60.0, 'count': 5})}
+    assert autofile._part_with_exercise(pair, 'lifting', None) == (4, autofile.READ_S + 1, True)

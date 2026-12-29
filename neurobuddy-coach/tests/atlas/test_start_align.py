@@ -195,3 +195,150 @@ def test_a_warm_up_before_the_set_is_said():
     reps(t, xy, ('hip', 'shoulder', 'wrist'), 30, 5, 3.0, 110)
     v = sa.in_video(track(t, xy), 'strength', 70)
     assert v['state'] == 'unsure' and 'warm-up' in v['why']
+
+
+def press(t, xy, start, n, every=3.0, up=230):
+    """The hands wait at the shoulders and go up n times."""
+    for s in ('left', 'right'):
+        xy[f'{s}_wrist'][t >= start - 3, 1] = xy[f'{s}_shoulder'][t >= start - 3, 1] - 10
+    reps(t, xy, ('wrist',), start, n, every, -up)
+
+
+def test_a_press_whose_hands_are_hidden_at_the_shoulders_is_found():
+    """Found with a drawn press and on a real one: the hands are seen only above the shoulders, so the way up to the first and the way down from the last repetition is partly missing."""
+    t, xy = body(40)
+    press(t, xy, 15, 3)
+    clip = track(t, xy)
+    whole = sa.in_video(clip, 'strength', 40)
+    assert whole['state'] == 'found' and whole['count'] == 3 and abs(whole['start_s'] - 15) <= 0.7
+    up = np.mean([xy[f'{s}_shoulder'][:, 1] - xy[f'{s}_wrist'][:, 1] for s in ('left', 'right')], axis=0)
+    away = (t < 15.7) | (t > 22.7)                                                                                  # seen again in the middle of the first way up, gone in the middle of the last way down
+    for s in ('left', 'right'):
+        clip['vis'][f'{s}_wrist'][away] = 0.0
+    assert up[~away][0] > 0.35 * TRUNK
+    got = sa.in_video(clip, 'strength', 40)
+    assert got['count'] == 3 and got['state'] == 'unsure' and 'hands' in got['why'] and 15 <= got['start_s'] <= 16
+
+
+def test_setting_up_and_standing_between_squats_are_not_repetitions():
+    """Found on a public clip of a squat: taking the bar out of the rack 6 s earlier counted as the first repetition, and standing between the squats as one more."""
+    t, xy = body(40)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 8, 1, 3.0, 60)
+    reps(t, xy, points, 15.5, 4, 2.7, 200)
+    got = sa.in_video(track(t, xy), 'strength', 40)
+    assert got['count'] == 4 and abs(got['start_s'] - 15.5) <= 0.7
+
+
+def test_the_main_tracker_looks_again_only_when_the_quick_look_finds_nothing(monkeypatch):
+    from backend.atlas import gait
+    asked = []
+    still, moving = body(40), body(40)
+    reps(*moving, ('hip', 'shoulder', 'wrist'), 12, 5, 3.0, 110)
+    quick, slow = {}, {}
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(*quick['clip']) | {'video': {'duration_s': 40.0}})
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: asked.append(k) or slow['clip'] and track(*slow['clip']))
+    quick['clip'], slow['clip'] = moving, still
+    assert sa.read('SYNTHETIC.mp4', 'strength')['state'] == 'found' and not asked
+    quick['clip'], slow['clip'] = still, moving
+    got = sa.read('SYNTHETIC.mp4', 'strength')
+    assert got['state'] == 'found' and abs(got['start_s'] - 12) <= 0.7 and got['version'] == sa.VERSION and asked == [{'max_seconds': sa.SECOND_READ_S, 'sample_fps': sa.SECOND_FPS['strength']}]
+    for slow['clip'] in (None, still):                                                                              # no main tracker on this server, or it finds nothing either
+        got = sa.read('SYNTHETIC.mp4', 'strength')
+        assert got['state'] == 'none' and 'repeated' in got['why'] and got['version'] == sa.VERSION
+    monkeypatch.setattr(sa, 'in_video', lambda clip, kind, length, usual=sa.in_video: usual(clip, kind, length) | ({'state': 'unsure', 'count': 3} if 'quick' in clip else {}))
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(*still) | {'quick': 1, 'video': {'duration_s': 40.0}})
+    slow['clip'] = moving
+    assert sa.read('SYNTHETIC.mp4', 'strength')['count'] == 5                                                        # an unsure quick look is checked too
+
+
+def test_elbows_that_tremble_do_not_beat_the_hips_of_a_squat_but_count_a_row_with_hidden_hands():
+    t, xy = body(60)
+    xy |= {f'{s}_elbow': xy[f'{s}_shoulder'] + [0, 90] for s in ('left', 'right')}
+    reps(t, xy, ('hip', 'shoulder', 'elbow'), 20, 5, 4.0, 110)
+    for s in ('left', 'right'):
+        xy[f'{s}_elbow'][:, 1] += 45 * np.sin(2 * np.pi * t / 2.5)
+    got = sa.in_video(track(t, xy), 'strength', 60)
+    assert got['state'] == 'found' and got['count'] == 5 and abs(got['start_s'] - 20) <= 0.7
+
+    t, xy = body(60)
+    xy |= {f'{s}_elbow': xy[f'{s}_shoulder'] + [0, 90] for s in ('left', 'right')}
+    reps(t, xy, ('elbow',), 20, 8, 2.5, -90)
+    row = track(t, xy)
+    for s in ('left', 'right'):
+        row['vis'][f'{s}_wrist'][:] = 0.0
+    got = sa.in_video(row, 'strength', 60)
+    assert got['state'] == 'found' and got['count'] == 8 and abs(got['start_s'] - 20) <= 0.7
+
+
+def test_a_close_look_at_a_part_of_a_long_clip_or_one_that_fails_does_not_replace_what_was_seen(monkeypatch):
+    from backend.atlas import gait
+    t, xy = body(260)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 60, 4, 3.0, 110)
+    reps(t, xy, points, 200, 8, 3.0, 110)
+    early = t < sa.SECOND_READ_S
+    monkeypatch.setattr(gait, 'video_landmarks', lambda path, **k: track(t, xy) | {'video': {'duration_s': 260.0}})
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: track(t[early], {k: v[early] for k, v in xy.items()}))
+    got = sa.read('SYNTHETIC.mp4', 'strength')
+    assert got['state'] == 'unsure' and got['count'] == 8 and abs(got['start_s'] - 200) <= 0.7
+
+    def stops(path, **k):
+        raise sa.AdapterInputError('SYNTHETIC: it stopped')
+    monkeypatch.setattr(gait, 'main_track', stops)
+    assert sa.read('SYNTHETIC.mp4', 'strength')['count'] == 8
+
+
+def test_a_repetition_after_a_longer_rest_under_the_bar_belongs_to_the_set():
+    """Found on a real squat: 10 s of rest before the last repetition ended the set for the Atlas. Putting the bar away after such a rest, which goes less far, still ends it."""
+    points = ('hip', 'shoulder', 'wrist')
+    for rest, size, want in ((10, 110, 5), (10, 75, 4), (30, 110, 4)):
+        t, xy = body(80)
+        reps(t, xy, points, 10, 4, 5.0, 110)
+        reps(t, xy, points, 29 + rest, 1, 5.0, size)
+        assert sa.in_video(track(t, xy), 'strength', 80)['count'] == want, (rest, size)
+
+
+def test_moving_away_during_the_rest_ends_the_set():
+    t, xy = body(80)
+    points = ('hip', 'shoulder', 'wrist')
+    reps(t, xy, points, 10, 4, 5.0, 110)
+    reps(t, xy, points, 39, 1, 5.0, 110)
+    assert sa.in_video(track(t, xy, gone=[(32, 36)]), 'strength', 80)['count'] == 4                                 # not seen in between: nobody knows
+
+
+def bench(t, xy):
+    """The same body lying on its back: the trunk runs along the picture, the hands are above the shoulders."""
+    for s in ('left', 'right'):
+        xy[f'{s}_hip'][:, 1] = xy[f'{s}_shoulder'][:, 1] + 10
+        xy[f'{s}_hip'][:, 0] = xy[f'{s}_shoulder'][:, 0] - 3 * TRUNK
+        xy[f'{s}_wrist'][:, 1] = xy[f'{s}_shoulder'][:, 1] - 320
+
+
+def test_on_a_bench_only_the_hands_count():
+    """The height of a lying trunk is near 0, so every tremble looked like a repetition. The lift is read from the hands, and shuffling onto the bench is not a set."""
+    t, xy = body(50)
+    bench(t, xy)
+    reps(t, xy, ('hip', 'shoulder'), 3, 5, 2.0, 60)
+    assert sa.in_video(track(t, xy), 'strength', 50)['state'] == 'none'
+    reps(t, xy, ('wrist',), 20, 4, 3.5, 280)
+    got = sa.in_video(track(t, xy), 'strength', 50)
+    assert got['count'] == 4 and abs(got['start_s'] - 20) <= 0.7
+
+
+def test_what_a_clip_without_a_workout_shows(monkeypatch):
+    from backend.atlas import gait
+    run = running()[0]
+    t, xy = body(60)
+    reps(t, xy, ('hip', 'shoulder', 'wrist'), 20, 5, 4.0, 110)
+    squat, still = track(t, xy), track(*body(60))
+    t, xy = body(60)
+    for s, sign in (('left', 1), ('right', -1)):                                                                    # pedals at 80 turns per minute: the feet go like steps, the body stays
+        xy[f'{s}_ankle'][:, 1] += sign * 60 * np.sin(2 * np.pi * 80 / 60 * t)
+    ride = track(t, xy)
+    assert sa.in_video(ride, 'running', 60)['state'] != 'none' and [sa.shown(x) for x in (run, squat, still, ride)] == ['running', 'strength', None, None]
+    monkeypatch.setattr(gait, 'main_track', lambda path, **k: None)
+    for clip, kind, state in ((run, 'running', 'found'), (squat, 'strength', 'found'), (ride, None, 'none')):
+        monkeypatch.setattr(gait, 'video_landmarks', lambda path, clip=clip, **k: clip | {'video': {'duration_s': 60.0}})
+        got = sa.read_any('SYNTHETIC.mp4')
+        assert (got['kind'], got['state'], got['version']) == (kind, state, sa.VERSION)

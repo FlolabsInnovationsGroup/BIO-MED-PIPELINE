@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import body_motion, gait, render, sport_form
+from . import bar_motion, body_motion, gait, render, sport_form
 from .perf_common import date as _date, num as _num, read_entry, split_files
 from .adapter_base import Adapter, AdapterInputError
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-training-form/1.1.0'
+ENGINE_VERSION = 'atlas-training-form/1.2.0'        # part of the key of a job: raise it when a reading changes (bar_motion.py, body_motion.py, sport_form.py), or running a clip again gives back the old report
 
 FILM = ('Film from the side at hip height, camera still, whole body in frame, the same way every session.')
 
@@ -69,6 +69,8 @@ class TrainingFormAdapter(Adapter):
         name = self._pick(names)
         if name.lower().endswith(gait.VIDEO_SUFFIXES):
             track = gait.ADAPTER._video_track(folder / name, params)
+            if self.sport == 'weightlifting':
+                track['bar'] = bar_motion.of(folder / name, params)
         else:
             track = gait.parse_pose_csv((folder / name).read_text(encoding='utf-8', errors='replace'))
         vals, notes, extra = sport_form.movement(track, self.sport, str(params.get('protocol') or ''))

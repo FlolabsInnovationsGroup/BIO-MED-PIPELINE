@@ -90,12 +90,17 @@ def angles_from_track(track: dict, sport: str) -> tuple[dict, list[str]]:
             'vid.lift_trunk_max_deg': float(np.nanpercentile(trunk, 98))}, notes
 
 
+# An arm that is seen seldom is enough when it comes back into view in many cycles ('cycles', counted from where it was seen, not from the length of the clip), these repeat clearly
+# and it is seen again in the same part of the next cycle ('again', a part of the time it is seen). Set on two real films from the side under water (docs/VIDEO_PAIRING.md, Real footage); arms seen at uneven times reached 0.61
+SWIM_SELDOM = {'coverage': 0.2, 'cycles': 8, 'r': 0.6, 'again': 0.65}
+
+
 def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
     """Stroke rate from the wrist moving round the shoulder (horizontal wrist-shoulder offset), per side.
     Only frames where shoulder and wrist are both visible are used; gaps up to 0.6 s (the arm under water) are bridged,
     longer gaps are not. The period is the autocorrelation peak between 0.8 and 3.0 s; a shorter lag that is nearly as
-    strong wins (so two cycles are never read as one). Refused when the arm is tracked in under 35 % of the frames,
-    fewer than 3 cycles are in the clip, or the rhythm is unclear (autocorrelation below 0.4)."""
+    strong wins (so two cycles are never read as one). Refused when the arm is tracked in under 35 % of the frames
+    (under water it is often seen in one part of the stroke only: 20 % is enough when it is the same part in many cycles, SWIM_SELDOM), fewer than 3 cycles are in the clip, or the rhythm is unclear (autocorrelation below 0.4)."""
     t = np.asarray(track['t'], float)
     fps = float(track['fps'])
     if len(t) < 2:
@@ -125,32 +130,44 @@ def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
                 run = 0
         sig = sig - np.nanmean(sig)
         lags = range(int(SWIM_PERIOD_S[0] * fps), int(SWIM_PERIOD_S[1] * fps) + 1)
-        r = {}
+        r, both = {}, {}
         for L in lags:
             a, b = sig[:-L], sig[L:]
             m = np.isfinite(a) & np.isfinite(b)
+            both[L] = float(m.sum() / max(1, np.isfinite(b).sum()))
             if m.sum() >= max(20, int(fps)) and np.std(a[m]) > 0 and np.std(b[m]) > 0:
                 r[L] = float(np.corrcoef(a[m], b[m])[0, 1])
+        if coverage < 0.35:                    # seen seldom: only a time after which it is seen again in the same part of the stroke
+            r = {L: v for L, v in r.items() if both[L] >= SWIM_SELDOM['again']}
         if not r:
             continue
-        # local maxima only; the shortest strong one is the period
-        peaks = [L for L in r if r[L] >= r.get(L - 1, -2) and r[L] >= r.get(L + 1, -2)]
+        # local maxima only; the shortest strong one is the period. Seen seldom, the end of the allowed range is no peak
+        edge = 2 if coverage < 0.35 else -2
+        peaks = [L for L in r if r[L] >= r.get(L - 1, edge) and r[L] >= r.get(L + 1, edge)]
         if not peaks:
             continue
         top = max(r[L] for L in peaks)
-        L = min(L for L in peaks if r[L] >= 0.85 * top)
+        if top <= 0:                           # nothing repeats at all
+            continue
+        strong = [L for L in peaks if r[L] >= 0.85 * top]
+        if coverage < 0.35:                    # a piece of a pull also looks like the piece just after it: the time after which most of it is seen again
+            strong = [L for L in strong if both[L] >= 0.9 * max(both[q] for q in strong)]
+        L = min(strong)
         frac = 0.0
         if L - 1 in r and L + 1 in r:          # parabolic interpolation between frames
             den = r[L - 1] - 2 * r[L] + r[L + 1]
             frac = 0.5 * (r[L - 1] - r[L + 1]) / den if den < 0 else 0.0
         cand = {'side': side, 'coverage': coverage, 'r': r[L], 'period_s': (L + max(-0.5, min(0.5, frac))) / fps,
-                'cycles_in_clip': float((tu[-1] - tu[0]) * fps / L), 'seen': (t[ok], wr[ok, 0] - sh[ok, 0])}
-        if best is None or cand['r'] > best['r']:
+                'cycles_in_clip': float((tu[-1] - tu[0]) * fps / L), 'cycles_seen': 1 + int((np.diff(t[ok]) > 0.2 * L / fps).sum()), 'seen': (t[ok], wr[ok, 0] - sh[ok, 0])}
+        cand['well'] = coverage >= 0.35 and cand['cycles_in_clip'] >= 3 and cand['r'] >= 0.4
+        if best is None or (cand['well'], cand['r']) > (best['well'], best['r']):      # an arm that is seen well comes before one that is seen seldom
             best = cand
     if best is None:
-        raise AdapterInputError('The arm was not tracked (shoulder and wrist must be visible above the water, side view).')
-    if best['coverage'] < 0.35:
-        raise AdapterInputError(f'The arm is tracked in only {best["coverage"] * 100:.0f} % of the frames (35 % needed).')
+        raise AdapterInputError('The arm was not tracked (shoulder and wrist must be visible, side view), or nothing in its movement repeats.')
+    many = min(best['cycles_seen'], best['cycles_in_clip']) >= SWIM_SELDOM['cycles'] and best['r'] >= SWIM_SELDOM['r']
+    if best['coverage'] < (SWIM_SELDOM['coverage'] if many else 0.35):
+        raise AdapterInputError(f'The arm is tracked in only {best["coverage"] * 100:.0f} % of the frames (35 % needed, or '
+                                f'{SWIM_SELDOM["coverage"] * 100:.0f} % when {SWIM_SELDOM["cycles"]} or more arm cycles repeat clearly).')
     if best['cycles_in_clip'] < 3:
         raise AdapterInputError('Fewer than 3 arm cycles are in the clip; film at least 3 full strokes.')
     if best['r'] < 0.4:
@@ -159,7 +176,7 @@ def swim_stroke(track: dict) -> tuple[dict, list[str], dict]:
     best['cycle_cv_pct'] = body_motion.even_cycles(*best.pop('seen'), best['period_s'])
     notes = [f'Stroke rate from the {best["side"]} arm: {rate:.1f} cycles/min (one cycle = one full turn of that arm; '
              f'arm tracked in {best["coverage"] * 100:.0f} % of the frames, rhythm autocorrelation {best["r"]:.2f}).',
-             'Swimming joint angles are not measured: pose models lose the arm and legs under water.']
+             'Swimming joint angles are not measured: pose models lose the arm and legs in the water too often.']
     return {'vid.swim_stroke_rate_cpm': rate}, notes, best
 
 

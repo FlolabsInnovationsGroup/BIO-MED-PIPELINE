@@ -967,6 +967,121 @@ def test_a_coach_answer_that_the_clocks_contradict_switches_the_clocks_off():
     assert _arrange([vs[1]], ws)['b'] == ('matched', '2', 'clock')
 
 
+# ---------------------------------------------------------------- a watch with another date, and buttons pressed at uneven moments (owner 2026-12-28)
+NIGHT = [_at(*x) for x in (('05:43:27', 44, 'fast'), ('05:45:41', 59, 'easy'), ('05:51:58', 66, 'squat'), ('05:57:27', 54, 'bench'), ('06:02:47', 44, 'press'), ('06:05:47', 33, 'row'))]
+
+
+def _of(day, clock, seconds, i, **k):
+    return workout(i, f'2026-12-{day}T{clock}+00:00', seconds / 60, **k)
+
+
+def _night(day):
+    return [_of(day, '19:07:03', 44, 'W-easy'), *(_of(day, c, s, f'W-{i}', sport='strength') for c, s, i in (('19:12:02', 63, 'squat'), ('19:17:43', 47, 'bench'), ('19:23:15', 37, 'press'), ('19:26:24', 27, 'row')))]
+
+
+def test_a_watch_on_another_date_with_uneven_starts_is_guessed_right():
+    """Gaps that differ by up to 33 s, the watch 10 h 39 min behind and so on the day before, and one run whose workout never came."""
+    for v in NIGHT:
+        v['uploaded_utc'] = '2026-12-20T07:30:00+00:00'
+    for day in (19, 20):                                                                    # as recorded, and after a person corrected the date
+        ws = _night(day)
+        got = rules.arrange(NIGHT, lambda v, ws=ws: ws)
+        assert {k: a['workout'] for k, a in got.items()} == {'fast': None} | {k: f'W-{k}' for k in ('easy', 'squat', 'bench', 'press', 'row')}
+        assert {a['status'] for k, a in got.items() if k != 'fast'} == {'pending'}          # a suggestion, marked as one
+        assert rules.guess(NIGHT, got, ws, {}) == {k: f'W-{k}' for k in ('easy', 'squat', 'bench', 'press', 'row')}
+        assert ('another date' in got['squat']['reasons'][0]) == (day == 19) and 'how far the clocks' in got['easy']['reasons'][0]
+
+
+def test_workouts_that_have_their_video_are_not_given_to_the_next_day():
+    """The same routine on two days: the workouts of the first day are matched there, so the clips of the second day wait for their own."""
+    first = [_at(c, s, f'v{k}') for k, (c, s) in enumerate((('10:00:00', 40), ('10:07:00', 50), ('10:11:00', 45)))]
+    later = [video(f'2026-12-21T{c}+00:00', s, id=f'x{k}', uploaded_utc='2026-12-23T00:00:00+00:00') for k, (c, s) in enumerate((('10:00:09', 40), ('10:07:02', 50), ('10:11:08', 45)))]
+    ws = [_of(20, f'10:{m}:05', 45, f'w{k}') for k, m in enumerate(('00', '07', '11'))]
+    got = rules.arrange(first + later, lambda v: ws)
+    assert [got[f'v{k}']['workout'] for k in range(3)] == ['w0', 'w1', 'w2'] and {got[f'x{k}']['status'] for k in range(3)} == {'unmatched'}
+
+
+def test_the_clock_difference_of_the_day_never_gives_a_workout_twice_or_from_afar():
+    vs = [_at('10:00:00', 60, 'a'), _at('10:07:00', 80, 'b'), _at('10:20:00', 50, 'c'), _at('10:21:10', 50, 'd'), _at('10:40:00', 50, 'e')]
+    ws = [_trial('15:00:05', 60, '1'), _trial('15:07:09', 80, '2'), _trial('15:20:02', 50, '3'), _trial('15:44:00', 50, '5')]
+    got = _arrange(vs, ws)
+    assert [got[k][1] for k in 'abc'] == ['1', '2', '3'] and got['d'][0] != 'matched' and got['d'][1] is None and got['e'][0] != 'matched'
+    assert rules.by_shift({k: {'workout': w, 'n': 3, 'sure': True} for k, w in zip('abc', '123')}, vs, ws).keys() == set('abc')
+
+
+def test_an_activity_deleted_and_sent_again_has_its_new_name(world):
+    start = world.run('i1', title='Cardio', kind='Workout', elapsed_time=60, moving_time=60)
+    world.clip('a.mov', start + dt.timedelta(seconds=5))
+    world.connect('intervals', 'dropbox')
+    assert world.pairs()['a.mov']['workout']['title'] == 'Cardio'
+    world.rows[0] |= {'id': 'i2', 'name': 'Bench Press'}                                    # deleted in the app, uploaded again and named
+    with db() as con:
+        con.execute('UPDATE connector_workouts SET updated_at=?', ((dt.datetime.now(UTC) - dt.timedelta(hours=2)).isoformat(),))
+        con.commit()
+    world.check('intervals')
+    got = world.pairs()['a.mov']
+    assert (got['workout']['title'], got['workout']['sport'], got['part']['key']) == ('Bench Press', 'strength', 'P03/lifting') and world.condition() == 'lift_bench_press'
+
+
+def test_a_clip_paired_with_a_watch_on_the_wrong_date_keeps_the_day_of_the_phone(world, monkeypatch):
+    monkeypatch.setenv('ATLAS_AUTO_GUESS', '1')
+    monkeypatch.setenv('ATLAS_AUTO_FILE', '1')
+    for k, (minute, name) in enumerate(((0, 'Back Squat'), (5, 'Bench'), (12, 'OHP'), (21, 'Row'))):
+        start = world.run(f'i{k}', hour=12, title=name, kind='Workout', elapsed_time=40, moving_time=40)
+        world.rows[-1] |= {x: (dt.datetime.fromisoformat(world.rows[-1][x].rstrip('Z')) + dt.timedelta(minutes=minute, seconds=3 * k)).isoformat() + z for x, z in (('start_date_local', ''), ('start_date', 'Z'))}
+        world.clip(f'{k}.mov', start + dt.timedelta(hours=14, minutes=minute), seconds=45)
+    world.connect('intervals', 'dropbox')
+    got = world.pairs()
+    assert [got[f'{k}.mov']['workout']['title'] for k in range(4)] == ['Back Squat', 'Bench', 'OHP', 'Row'] and {v['status'] for v in got.values()} == {'guessed'}
+    filmed = (world.day + dt.timedelta(days=1)).isoformat()
+    assert {t['date'] for t in world.trials() if t['files'][0]['filename'].endswith('.mov')} == {filmed}
+
+
+@pytest.mark.parametrize('other, seconds, want', [('Back Squat', 40, 'strength'), ('Easy ride', 40, None), ('Back Squat', 1500, None)])
+def test_row_among_other_lifts_is_the_barbell_row(world, other, seconds, want):
+    world.run('i1', hour=8, title=other, kind='Workout', elapsed_time=60, moving_time=60)
+    start = world.run('i2', hour=9, title='Row', kind='Workout', elapsed_time=seconds, moving_time=seconds)
+    world.clip('a.mov', start + dt.timedelta(seconds=5))
+    world.connect('intervals', 'dropbox')
+    assert world.pairs()['a.mov']['workout']['sport'] == want
+    assert world.condition() == ('lift_bent_over_row' if want else None)
+
+
+@pytest.mark.parametrize('kind, part', [('running', 'P03/gait'), ('strength', 'P03/lifting'), (None, None)])
+def test_a_clip_without_a_workout_goes_where_it_shows(world, monkeypatch, kind, part):
+    from backend.atlas.connectors import start_align
+    monkeypatch.setattr(start_align, 'read_any', lambda path: {'state': 'found' if kind else 'none', 'kind': kind, 'start_s': 5.0 if kind else None, 'end_s': 9.0, 'count': 5, 'why': None, 'version': start_align.VERSION})
+    world.clip('a.mov', dt.datetime.combine(world.day, dt.time(12), UTC))
+    world.connect('dropbox')
+    with db() as con:
+        first = con.execute('SELECT first_part FROM connector_pairs').fetchone()[0]
+    assert world.pairs()['a.mov']['status'] == 'unmatched' and (part is None or world.pairs()['a.mov']['part']['key'] == part) and first in (part, 'P03/gait')
+
+
+def test_a_confirmed_workout_moves_a_clip_that_was_placed_by_what_it_shows(world, monkeypatch):
+    from backend.atlas.connectors import start_align
+    monkeypatch.setenv('ATLAS_AUTO_GUESS', '0')
+    monkeypatch.setattr(start_align, 'read_any', lambda path: {'state': 'found', 'kind': 'running', 'start_s': 5.0, 'end_s': 9.0, 'count': 5, 'why': None, 'version': start_align.VERSION})
+    start = world.run('i1', title='Back squat', kind='WeightTraining', elapsed_time=60, moving_time=60)
+    world.clip('a.mov', start + dt.timedelta(hours=3), 40)
+    world.connect('intervals', 'dropbox')
+    v = world.pairs()['a.mov']
+    assert v['status'] == 'pending' and world.pairs()['a.mov']['part']['key'] == 'P03/gait'
+    assert world.answer(v['id'], 'confirm', v['workout']['id']).status_code == 200
+    v = world.pairs()['a.mov']
+    assert (v['status'], v['part']['key']) == ('confirmed', 'P03/lifting') and world.condition() == 'lift_back_squat'
+
+
+def test_two_gaps_that_agree_only_roughly_do_not_overrule_the_clock():
+    """SYNTHETIC times: by chance both clips also lie about as far apart as two other workouts."""
+    at = lambda s: (dt.datetime(2026, 12, 20, 10, 0, tzinfo=UTC) + dt.timedelta(seconds=s)).isoformat()  # noqa: E731
+    clip = lambda i, s, d: {'id': i, 'recorded_utc': at(s), 'stamp': 'start', 'duration_s': d, 'day': '2026-12-20', 'day_from': 'video', 'uploaded_utc': at(90000), 'label': None, 'shows': None, 'rejected': [], 'confirmed': None}  # noqa: E731
+    work = lambda i, s, d: {'id': i, 'start_utc': at(s), 'length_s': d, 'local_date': '2026-12-20', 'utc_offset_min': 0, 'sport': 'strength', 'label': None}  # noqa: E731
+    works = [work('w0', 152, 65), work('w1', 318, 63), work('w2', 472, 51)]
+    got = rules.arrange([clip('v1', 301, 58), clip('v2', 459, 46)], lambda v: works)
+    assert (got['v1']['status'], got['v1']['workout']) == ('matched', 'w1')
+
+
 # ---------------------------------------------------------------- an app connected before the wearable store existed (owner 2026-12-27)
 def _older(w):
     """As the version before the wearable store left it: connected, an older agreement, nothing asked and nothing stored."""

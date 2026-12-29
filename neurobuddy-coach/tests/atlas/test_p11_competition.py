@@ -110,3 +110,59 @@ def test_one_athlete_four_sports_with_video(cli):
     pkg = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath}]}).json()
     p11 = next(s for s in pkg['packages'][0]['sections'] if s['pipeline_id'] == 'P11')
     assert {r['report_id'] for r in p11['reports']} == set(j['report_ids'])
+
+
+def _seldom(starts, seconds=25, fps=30):
+    """SYNTHETIC: a right arm that is seen for half a second from each start on, always in the same part of the stroke."""
+    n = fps * seconds
+    vis, x, zero = np.zeros(n), np.zeros(n), np.zeros((n, 2))
+    for s in starts:
+        a = int(round(s * fps))
+        part = np.arange(len(vis[a:a + fps // 2]))
+        vis[a:a + fps // 2], x[a:a + fps // 2] = 1, 120 - 130 * part / (fps / 2)
+    xy = {f'{s}_{p}': zero.copy() for s in ('left', 'right') for p in ('shoulder', 'wrist')} | {'right_wrist': np.column_stack([x, zero[:, 0]])}
+    return {'t': np.arange(n) / fps, 'fps': fps, 'xy': xy,
+            'vis': {'right_shoulder': np.ones(n), 'right_wrist': vis, 'left_shoulder': np.zeros(n), 'left_wrist': np.zeros(n)}}
+
+
+def test_an_arm_seen_in_one_part_of_the_stroke_is_enough_when_many_cycles_repeat():
+    vals, _, info = comp.swim_stroke(_seldom(np.arange(0.5, 24, 1.6)))
+    assert info['coverage'] < 0.35 and vals['vid.swim_stroke_rate_cpm'] == pytest.approx(37.5, abs=0.5)       # 60 / 1.6 s
+    with pytest.raises(comp.AdapterInputError, match='only'):                                                  # the same arm in too few cycles
+        comp.swim_stroke(_seldom(np.arange(0.5, 9, 1.6), seconds=10))
+    for seed in range(20):                                                                                     # seen as often, at uneven times: no pace is made up
+        with pytest.raises(comp.AdapterInputError):
+            comp.swim_stroke(_seldom(np.cumsum(np.random.default_rng(seed).uniform(0.8, 3.0, 30))))
+
+
+def test_an_arm_seen_in_one_short_stretch_gives_no_pace():
+    """SYNTHETIC: the arm drifts, or swims, but is in view only once or twice. The clip is long enough for many cycles, the arm was not seen in them."""
+    t = np.arange(600) / 30
+    track = _seldom([], seconds=20)
+    for seen in ((t >= 5) & (t < 10), ((t >= 2) & (t < 5)) | ((t >= 12) & (t < 15))):
+        track['vis']['right_wrist'] = seen.astype(float)
+        for x in (10 * t, 100 * np.sin(2 * np.pi * t / 2.4), *(np.convolve(np.random.default_rng(s).normal(size=600), np.hanning(31), 'same') for s in range(20))):
+            track['xy']['right_wrist'][:, 0] = x
+            with pytest.raises(comp.AdapterInputError):
+                comp.swim_stroke(track)
+
+
+def test_an_arm_that_is_seen_well_comes_before_one_that_is_seen_seldom():
+    t = np.arange(750) / 30
+    track = _seldom(np.arange(0.5, 24, 1.0))                                                                   # right: seldom, every second
+    track['vis']['right_wrist'][(t % 1.0) > 0.8] = 0
+    noise = np.random.default_rng(1).normal(0, 40, 750)
+    track['xy']['left_wrist'][:, 0] = 100 * np.sin(2 * np.pi * t / 1.8) + noise
+    track['vis']['left_shoulder'][:], track['vis']['left_wrist'][:] = 1, 1
+    vals, _, info = comp.swim_stroke(track)
+    assert info['side'] == 'left' and vals['vid.swim_stroke_rate_cpm'] == pytest.approx(60 / 1.8, abs=1)
+
+
+def test_a_swim_in_which_nothing_repeats_is_refused_in_words():
+    track = _seldom([])
+    track['vis']['right_wrist'][:] = 1
+    for seed in range(30):                                                                                     # some of these have no lag at which anything repeats
+        steps = np.random.default_rng(seed).normal(size=750)
+        track['xy']['right_wrist'][:, 0] = np.convolve(steps, np.ones(5) / 5, 'same')
+        with pytest.raises(comp.AdapterInputError):
+            comp.swim_stroke(track)

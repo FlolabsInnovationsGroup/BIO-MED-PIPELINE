@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import body_motion, gait, render, sport_form
+from . import bar_motion, body_motion, gait, render, sport_form
 from .adapter_base import AdapterInputError, KIND_BY_METRIC
 from .baseline import MetricConfig
 from .perf_common import VIDEO_DEFAULTS, date as _date, num as _num, read_entry, split_files, truthy  # noqa: F401
@@ -108,7 +108,7 @@ def slug(s: str) -> str:
 class CompetitionAdapter(_TypedAdapter):
     pipeline_id = 'P11'
     module_id, name, part, noun = 'event', 'Sport and event performance', 'event', 'performance'
-    engine_version = 'atlas-competition/1.3.0'
+    engine_version = 'atlas-competition/1.4.0'
     metrics = METRICS
     suffixes = ('.json', '.csv') + gait.VIDEO_SUFFIXES   # pose CSV only for SYNTHETIC athletes (as in P04)
     entry_form = 'event'
@@ -221,6 +221,8 @@ class CompetitionAdapter(_TypedAdapter):
                 try:
                     if vids[0].lower().endswith(gait.VIDEO_SUFFIXES):
                         track = gait.ADAPTER._video_track(folder / vids[0], {**VIDEO_DEFAULTS, **params})
+                        if sport == 'weightlifting':
+                            track['bar'] = bar_motion.of(folder / vids[0], {**VIDEO_DEFAULTS, **params})
                     else:
                         track = gait.parse_pose_csv((folder / vids[0]).read_text(encoding='utf-8', errors='replace'))
                         video['form'] = 'pose landmark CSV (SYNTHETIC)'

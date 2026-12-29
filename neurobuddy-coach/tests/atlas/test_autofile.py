@@ -165,6 +165,7 @@ def test_nothing_is_filed_for_an_athlete_on_hold_or_when_switched_off(world, mon
 
 def test_a_video_waits_for_its_answer_then_goes_in_with_the_start_of_the_exercise(world, film, monkeypatch):
     monkeypatch.setattr(start_align, 'read', lambda path, kind: {'state': 'found', 'start_s': 4.6, 'end_s': 11.0, 'count': 20, 'why': None, 'read_s': 12.0})
+    monkeypatch.setattr(start_align, 'read_any', lambda path: {'state': 'none', 'kind': None, 'why': 'x', 'version': start_align.VERSION})      # looked at before it has a workout
     asked = []
 
     def pose(path, model='full', max_seconds=20, start_s=0.0, **k):

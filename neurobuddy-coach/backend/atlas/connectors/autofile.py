@@ -46,6 +46,7 @@ FILE_ONLY = ('recovery_blood', 'lab_pdf', 'injury_eeg', 'morning_hr')        # f
 NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth')
 VIDEO_PARTS = ('P03',)
 READ_S = 20                                                                  # the longest part of a clip that is measured (gait.py max_seconds)
+SET_S = 45                                                                  # a set of repetitions is measured to its last one, or the count would be wrong
 MIN_READ_S = 5                                                               # body tracking needs 3 s without a gap
 KIND_OF = {'gait': 'running', 'lifting': 'strength'}                         # module: what start_align looks for
 MIN_ON_FILE = 2                                                              # baselines a later test is compared with
@@ -328,16 +329,17 @@ class AutoFile:
         with self.database() as db:
             group = {i: w['id'] for w in self.pairs.workouts(db, aid) for i in w['members']}      # a workout can come from two apps, under either id
             rows = [dict(r) for r in db.execute(
-                'SELECT f.*, p.inbox_id, p.status, p.from_app, p.session_id, s.provenance, b.kind AS start_kind, b.video AS start_video FROM connector_filings f JOIN atlas_shelves s ON s.id=f.target_id '
+                'SELECT f.*, p.inbox_id, p.status, p.from_app, p.session_id, p.routed, p.first_part, i.pipeline_id AS in_pipeline, i.module_id AS in_module, s.provenance, b.kind AS start_kind, b.video AS start_video FROM connector_filings f JOIN atlas_shelves s ON s.id=f.target_id '
                 'JOIN athlete_inbox i ON i.athlete_id=f.athlete_id AND COALESCE(i.trial_id, i.id)=f.ref JOIN connector_pairs p ON p.inbox_id=i.id AND p.athlete_id=f.athlete_id '
                 'LEFT JOIN connector_starts b ON b.pair_id=p.id '
                 "WHERE f.athlete_id=? AND f.kind='file' AND f.state='filed' AND f.by_person=0 AND i.deleted_at IS NULL AND s.created_at>=f.created_at", (aid,))]     # an older session was put in by hand
         rows, move = [r for r in rows if r['pipeline_id'] in VIDEO_PARTS and r['workout'] != OLD], []
         for r in rows:
             workout, lift = r['session_id'] if r['status'] in PAIRED else None, named.get(r['inbox_id'])
-            part, was = _part_with_exercise(r, r['module_id']), json.loads(r['provenance'] or '{}')
+            part, was = _part_with_exercise(r, r['module_id'], lift or r['protocol']), json.loads(r['provenance'] or '{}')
             elsewhere = part and part[:2] != (was.get('exercise_start_s'), was.get('exercise_read_s'))
-            if elsewhere or was.get('reading') != body_motion.reading() or r['from_app'] and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
+            seen = KIND_OF.get(r['module_id']) != r['start_kind'] and r['start_kind'] in KIND_OF.values() and self.pairs.would_move(r)      # no workout, and it shows another exercise
+            if elsewhere or seen or was.get('reading') != body_motion.reading() or r['from_app'] and (group.get(workout, workout) != group.get(r['workout'], r['workout']) or lift and lift != r['protocol']):
                 move.append(r)
         kind = lambda r: (r['pipeline_id'], r['module_id'], r['protocol'])  # noqa: E731
         changed = {kind(r) for r in move if r['role'] == 'baseline'}            # their tests are compared once more, with the baselines of now
@@ -386,9 +388,8 @@ class AutoFile:
                 return 'match'
             if p['status'] == 'unmatched' and watch and not by_person:
                 return 'workout'
-        if p['status'] in PAIRED:
-            if p['start_state'] == 'waiting':
-                return 'reading'
+        if p['start_state'] == 'waiting':
+            return 'reading'
         return 'lift' if self._ask_lift(t) else None
 
     @staticmethod
@@ -481,7 +482,7 @@ class AutoFile:
         else:
             protocol = t.get('condition') or self._protocol(aid, pid, mid, ad) or 'default'
             label = re.sub(r'\.[^.]+$', '', first)[:100] + (f' (+{len(files) - 1})' if len(files) > 1 else '')
-            part = _part_with_exercise(t.get('pair'), mid)
+            part = _part_with_exercise(t.get('pair'), mid, protocol)
             if t.get('pair') and pid in VIDEO_PARTS:
                 prov = {'provider': 'athlete_file', 'provider_name': t.get('source') or 'File of the athlete', 'reading': body_motion.reading()}
                 if part:
@@ -811,18 +812,25 @@ def _day_in(name) -> str | None:
         return None
 
 
-def _part_with_exercise(pair, module) -> tuple[int, int, bool] | None:
-    """(first second, seconds to read, is the start certain) of the part of this clip that shows the exercise, or None when the first READ_S are right.
-    Only for a clip that has a workout, and a start that was looked for as the exercise of this part.
+def _part_with_exercise(pair, module, lift=None) -> tuple[int, int, bool] | None:
+    """(first second, seconds to read, is the start certain) of the part of this clip that shows the exercise, or None when the first READ_S are right. A run is read for READ_S, a set of a lift whole.
+    Only when the start was looked for as the exercise of this part.
     An uncertain start is good enough to choose what to measure: without it the first seconds are read, in which the athlete may still be
     setting up. It is never used by itself to line up the heart rate (start_align.compare)."""
-    if not pair or pair['status'] not in PAIRED or pair['start_kind'] != KIND_OF.get(module):
+    if not pair or pair['start_kind'] != KIND_OF.get(module):
         return None
-    v = json.loads(pair['start_video'] or '{}')
+    v = start_align.with_lift(json.loads(pair['start_video'] or '{}'), lift)
     if v.get('state') not in start_align.SEEN:
         return None
-    start, last = int(v['start_s']), int(v.get('read_s') or v.get('end_s') or 0)
-    seconds = min(READ_S, last - start, max(MIN_READ_S, math.ceil(v.get('end_s') or last) - start))      # a short set: some seconds around it
+    start, last = int(v.get('look_from_s', v['start_s'])), int(v.get('read_s') or v.get('end_s') or 0)
+    if module == 'lifting' and (v.get('end_s') or last):                                 # a second more on both sides: a repetition counts from rest to rest
+        start = max(0, start - 1)
+        end = v.get('end_s') if v['state'] == 'found' else None                          # an uncertain end is not used: it may be the end of setting up
+        seconds = min(SET_S, last - start, max(MIN_READ_S, math.ceil(end or last) + 1 - start))
+    else:
+        seconds = min(READ_S, last - start, max(MIN_READ_S, math.ceil(v.get('end_s') or last) - start))      # a short run: some seconds around it
+    if module == 'lifting' and seconds == READ_S:                                        # READ_S is what is read when nothing is known: body_motion._cut_off takes such a part for one that stopped too early
+        seconds += 1
     if seconds < MIN_READ_S or start == 0 and seconds == READ_S:
         return None
     return start, seconds, v['state'] == 'found'
