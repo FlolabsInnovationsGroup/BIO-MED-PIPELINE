@@ -207,7 +207,8 @@ The clips are not in this repository. Tests here stay SYNTHETIC.
 | Exercise | Source, seconds | Scanner | Check | Blank |
 |---|---|---|---|---|
 | Squat | zenodo.org/records/25223555, 21-33 | 3 | 3 | |
-| Bench press | 25294041, 0-17 | 4 | 4 | elbow angle |
+| Bench press | 25294041, 0-17 | 4 on one computer, 3 on another | 4 | elbow angle; the clip begins in the middle of the first repetition |
+| Bench press, nearer to the side | 25480340, 0-14 | 3 | 3 | elbow bend is given but too large (166 degrees): the elbow points at the camera |
 | Row | 25479873, 1-14 | 3 | 3 | |
 | Overhead press | 25225835, 17.5-29.9 | 3 | 3 | |
 | Sprint | 25223679 | 235 steps/min | 232 | everything from the feet |

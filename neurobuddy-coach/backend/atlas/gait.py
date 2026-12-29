@@ -57,7 +57,7 @@ from .render import esc, num
 
 ENGINE_VERSION = 'atlas-gait/1.2.0'             # body tracking and gait values: part of the key of every kept pose track
 TRACKING = 2                    # how a clip is followed: kept points of another number are not used again
-REPORT_VERSION = 'atlas-gait/1.3.0'             # with two trackers (pose_rfdetr.py, pose_looks.py) and the form of the exercise (exercise_form.py)
+REPORT_VERSION = 'atlas-gait/1.4.0'             # 1.4: duty factor only together with contact time; 1.3: with two trackers (pose_rfdetr.py, pose_looks.py) and the form of the exercise (exercise_form.py)
 VIDEO_SUFFIXES = ('.mp4', '.mov', '.avi', '.m4v', '.webm')
 LANDMARKS = {'nose': 0, 'left_ear': 7, 'right_ear': 8, 'left_shoulder': 11, 'right_shoulder': 12, 'left_elbow': 13,
              'right_elbow': 14, 'left_wrist': 15, 'right_wrist': 16, 'left_hip': 23,

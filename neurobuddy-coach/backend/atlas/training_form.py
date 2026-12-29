@@ -17,7 +17,7 @@ from .perf_common import date as _date, num as _num, read_entry, split_files
 from .adapter_base import Adapter, AdapterInputError
 from .render import esc, num
 
-ENGINE_VERSION = 'atlas-training-form/1.1.0'
+ENGINE_VERSION = 'atlas-training-form/1.2.0'        # part of the key of a job: raise it when a reading changes (bar_motion.py, body_motion.py, sport_form.py), or running a clip again gives back the old report
 
 FILM = ('Film from the side at hip height, camera still, whole body in frame, the same way every session.')
 

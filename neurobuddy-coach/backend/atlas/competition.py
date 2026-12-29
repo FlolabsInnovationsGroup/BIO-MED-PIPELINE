@@ -108,7 +108,7 @@ def slug(s: str) -> str:
 class CompetitionAdapter(_TypedAdapter):
     pipeline_id = 'P11'
     module_id, name, part, noun = 'event', 'Sport and event performance', 'event', 'performance'
-    engine_version = 'atlas-competition/1.3.0'
+    engine_version = 'atlas-competition/1.4.0'
     metrics = METRICS
     suffixes = ('.json', '.csv') + gait.VIDEO_SUFFIXES   # pose CSV only for SYNTHETIC athletes (as in P04)
     entry_form = 'event'
