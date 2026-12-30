@@ -35,7 +35,7 @@ import numpy as np
 from . import exercise_form, gait, twin_pose
 from .perf_common import is_pose_csv
 
-ENGINE_VERSION = 'atlas-twin-motion/1.2.0'
+ENGINE_VERSION = 'atlas-twin-motion/1.3.0'
 MAX_FPS = 60.0                  # frames sent to the browser (a 120 fps clip is sent at 60)
 GAP_S = 0.15                    # gaps bridged, as in gait._clean
 MIN_RUN = 12                    # samples needed before a stretch is low-pass filtered
@@ -460,5 +460,5 @@ def limits(sport: str) -> list[str]:
         'weightlifting': ['The lower foot is kept on the floor. A bar or bench is only drawn to show the position; its size and weight are not the real ones.'],
         'cycling': ['The pelvis is held still, as on a saddle. The bike is not drawn.'],
         'swimming': ['The arms are tracked only while the camera can see them. The body is laid face down along the direction of travel '
-                     '(assumed, not measured); the legs and head keep their resting pose.'],
+                     '(assumed, not measured) and the head keeps its resting pose. The legs are not measured: a kick, where one is drawn, is an estimate.'],
     }[sport] + common

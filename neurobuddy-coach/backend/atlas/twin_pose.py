@@ -43,6 +43,11 @@ PULL = (-0.42, 0.28)              # the part of a stroke under water, in strokes
 WHOLE = 0.8                        # both arms seen in this share of the clip: drawn as seen
 ARMS_SEEN = 0.45                  # share of the clip in which both arms must be seen to be shown without a rhythm
 MIN_PULLS = 6                      # with fewer the rhythm is a guess
+KICKS = 3                         # downward kicks of each leg in one full turn of the arms: the usual six-beat kick (assumed)
+KICK_AT = 0.59                    # part of a kick, counted from the pull mark of the arm on the same side, at which the foot is deepest
+#                                   (read by eye from one example clip; other swimmers may differ)
+KICK_HIP, KICK_KNEE = (9.0, 10.0), 30.0      # degrees: thigh around the line of the trunk (middle, swing), largest bend of the knee (assumed)
+KICK_ANKLE = 25.0                 # the toes point back, this far from the line of the shank (assumed)
 SWIM_MARK = 60.0                  # degrees from straight down, forward: where in the pull a stroke is timed
 
 
@@ -249,7 +254,8 @@ def _pulls(w, fps):
 
 
 def crawl(angles, wrist, fps):
-    """The full turn of both arms, from the pulls that were seen -> ({segment: angle}, {segment: estimated}, info) or None.
+    """The full turn of both arms, from the pulls that were seen -> ({segment: angle}, {segment: estimated}, info,
+    strokes counted along the clip per side, do the arms take turns) or None.
     wrist: {'l','r'}: angle of the wrist about the shoulder, from straight down, forward positive."""
     marks = {s: _pulls(wrist[s], fps) for s in 'lr'}
     lead = max('lr', key=lambda s: len(marks[s]))
@@ -319,7 +325,22 @@ def crawl(angles, wrist, fps):
                 fade = diff[nearest] * np.clip(1 - np.abs(nearest - i) / (0.15 * fps), 0, 1)
             out[name] = (val + fade + 180) % 360 - 180
             est[name] = ~ok
-    return out, est, {'strokes_seen': int(len(m)), 'rate_cpm': round(60 * fps / T, 1)}
+    clock = {s: turn - (0.0 if s == lead else 0.5) for s in 'lr'}          # for the kick: the legs take turns exactly
+    return out, est, {'strokes_seen': int(len(m)), 'rate_cpm': round(60 * fps / T, 1)}, clock, abs(shift - 0.5) < 0.2
+
+
+def kick(clock, torso):
+    """A usual six-beat flutter kick in time with the arms -> {segment: angle}. Nothing here is measured: the legs of a swimmer are hidden
+    by foam and by each other. clock: {'l','r'}: strokes counted along the clip, for the arm on that side. torso: angle of the trunk.
+    The thigh leads; the knee bends as the thigh starts down and is straight when the foot is deepest and on the way up."""
+    out = {}
+    for s in 'lr':
+        w = 2 * np.pi * (KICKS * clock[s] - KICK_AT)                          # 0: the foot is deepest
+        thigh = torso - 180 + KICK_HIP[0] + KICK_HIP[1] * np.cos(w + np.pi / 6)
+        bend = KICK_KNEE * ((1 - np.cos(w - np.pi / 6)) / 2) ** 2
+        out[f'thigh_{s}'], out[f'shank_{s}'] = thigh, thigh - bend
+        out[f'foot_{s}'] = thigh - bend + KICK_ANKLE
+    return out
 
 
 # ------------------------------------------------------------------ all together
@@ -375,13 +396,16 @@ def drawn(angles, seg, sport, lift, fps, d, bones, exercise=None):
             wrist[s] = np.degrees(np.arctan2(d * v[:, 0], v[:, 1]))
         seen = [np.isfinite(angles[f'{part}_{s}']).mean() for part in ('upperarm', 'forearm') for s in 'lr']
         other = re.search(r'back|butterfly|breast|medley', (exercise or '').lower())
-        got = crawl(angles, wrist, fps) if min(seen) < WHOLE and not other else None        # a stroke seen whole needs no model
+        stroke = None if other else crawl(angles, wrist, fps)
+        got = stroke if min(seen) < WHOLE else None              # a stroke seen whole needs no model, only its rhythm for the legs
+        for s in 'lr':
+            show[f'foot_{s}'] = np.full(n, -65.0)              # toes pointed back
         if got:
             show.update(got[0])
             est.update(got[1])
             scene['stroke'] = got[2]
             notes.append(f'The arms are followed only while they pull under water ({got[2]["strokes_seen"]} pulls of one arm seen). The rest of each turn, '
-                         'over the water, is drawn as an even turn. The legs, the kick and the roll of the body are not measured, so they are held still.')
+                         'over the water, is drawn as an even turn. The roll of the body is not measured and not drawn.')
         elif min(seen) >= ARMS_SEEN:
             for s in 'lr':
                 for part in ('upperarm', 'forearm'):
@@ -392,8 +416,15 @@ def drawn(angles, seg, sport, lift, fps, d, bones, exercise=None):
                 for part in ('upperarm', 'forearm'):
                     show[f'{part}_{s}'], est[f'{part}_{s}'] = None, np.ones(n, bool)
             notes.append('The arms were seen too seldom to draw the stroke, so the body is held still.')
-        for s in 'lr':
-            show[f'foot_{s}'] = np.full(n, -65.0)              # toes pointed back
+        legs = [f'{part}_{s}' for part in ('thigh', 'shank', 'foot') for s in 'lr']
+        if stroke and stroke[4] and max(np.isfinite(angles[x]).mean() for x in legs[:4]) < ARMS_SEEN:
+            show.update(kick(stroke[3], show['torso'] if show['torso'] is not None else np.full(n, 90.0)))
+            est.update({x: np.ones(n, bool) for x in legs})
+            scene['kick'] = {'estimated': True, 'beats_per_stroke': 2 * KICKS}
+            notes.append('The kick is an estimate, not a measurement: the legs are hidden by foam and by each other, so a usual kick (six beats for each '
+                         'full turn of the arms) is drawn in time with the arms. Its size, its timing and the number of beats are not this swimmer\'s own.')
+        elif all(show[x] is None for x in legs[:4]):
+            notes.append('The legs are not measured' + ('' if other else ' and no rhythm of the arms was found to time a kick with') + ', so they are held still.')
     for name in GROUPS_OF:                                       # nothing to draw is not a measurement
         if show[name] is None:
             est[name] = np.ones(n, bool)

@@ -170,8 +170,8 @@ def _swim(hz=0.64, n=1200, seen=0.35):
 
 def test_the_whole_crawl_stroke_from_the_pulls_that_were_seen():
     a, true, wrist = _swim()
-    out, est, info = tp.crawl(a, wrist, FPS)
-    assert info['rate_cpm'] == pytest.approx(38.4, abs=0.6)
+    out, est, info, _, turns = tp.crawl(a, wrist, FPS)
+    assert info['rate_cpm'] == pytest.approx(38.4, abs=0.6) and turns
     for s in 'lr':
         u, seen = out[f'upperarm_{s}'], np.isfinite(a[f'upperarm_{s}'])
         assert np.median(_gap(u, true[s])[seen]) < 5
@@ -200,6 +200,55 @@ def test_only_front_crawl_gets_the_crawl_stroke(stroke):
     assert 'stroke' in tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS, 'swim_freestyle')['scene']
     r = tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS, stroke)
     assert 'stroke' not in r['scene'] and r['angles']['upperarm_l'] is None
+
+
+def _crawler(stroke='swim_freestyle', **more):
+    a, true, wrist = _swim()
+    a = {**{k: np.full(1200, np.nan) for k in twin.SEGMENTS}, **a, 'torso': np.full(1200, 90.0), **more}
+    seg = {f'{long}_shoulder': np.zeros((1200, 2)) for long in ('left', 'right')}
+    for s, long in tp.SIDES:
+        seg[f'{long}_wrist'] = 100 * np.column_stack([np.sin(np.radians(wrist[s])), np.cos(np.radians(wrist[s]))])
+    return a, tp.drawn(a, seg, 'swimming', None, FPS, 1, twin.REST_JOINTS, stroke)
+
+
+def test_the_kick_is_six_beats_in_time_with_the_arms_and_always_an_estimate():
+    a, r = _crawler()
+    g, t = r['angles'], np.arange(1200) / FPS
+    for s in 'lr':
+        thigh, shank, foot = g[f'thigh_{s}'], g[f'shank_{s}'], g[f'foot_{s}']
+        power = np.abs(np.fft.rfft((thigh - thigh.mean()) * np.hanning(1200), 24000))
+        assert np.fft.rfftfreq(24000, 1 / FPS)[power.argmax()] == pytest.approx(3 * 0.64, rel=0.02)      # 3 kicks of each leg per stroke
+        assert -110 < thigh.min() < thigh.max() < -65                          # small, around the line of the trunk (-90)
+        bend = thigh - shank
+        assert bend.min() >= -1e-9 and 25 < bend.max() < 45                    # a knee only bends backwards
+        depth = np.cos(np.radians(thigh)) + np.cos(np.radians(shank))          # towards the floor of the pool, in thigh lengths
+        low = depth > np.percentile(depth, 97)
+        assert bend[low].max() < 6                                             # straight when the foot is deepest
+        assert 0.25 < depth.max() - depth.min() < 1.1
+        assert np.allclose(foot - shank, 25)                                   # toes pointed back
+        assert np.isnan(a[f'thigh_{s}']).all()
+    assert np.corrcoef(g['thigh_l'], g['thigh_r'])[0, 1] < -0.95               # one leg down, the other up
+    assert r['estimated']['left leg'].all() and r['estimated']['right leg'].all()
+    assert r['scene']['kick'] == {'estimated': True, 'beats_per_stroke': 6}
+    assert any('estimate, not a measurement' in x for x in r['notes'])
+
+
+def test_the_foot_is_deepest_where_the_example_clip_shows_it():
+    t = np.arange(0, 2, 0.001)
+    g = tp.kick({'l': t - 0.5, 'r': t}, np.full(len(t), 90.0))
+    for s, clock in (('l', t - 0.5), ('r', t)):
+        depth = np.cos(np.radians(g[f'thigh_{s}'])) + np.cos(np.radians(g[f'shank_{s}']))
+        off = (3 * clock[depth.argmax()] - tp.KICK_AT + 0.5) % 1 - 0.5
+        assert abs(off) < 0.06
+
+
+def test_no_kick_for_other_strokes_without_a_rhythm_or_over_measured_legs():
+    for stroke in ('swim_breaststroke', 'swim butterfly', '100m backstroke'):
+        _, r = _crawler(stroke)
+        assert r['angles']['thigh_l'] is None and 'kick' not in r['scene'] and any('held still' in x for x in r['notes'])
+    seen = np.full(1200, -80.0)
+    _, r = _crawler(**{f'{p}_{s}': seen for p in ('thigh', 'shank') for s in 'lr'})
+    assert np.array_equal(r['angles']['thigh_l'], seen) and 'kick' not in r['scene']
 
 
 def test_the_typed_stroke_is_read(tmp_path):
