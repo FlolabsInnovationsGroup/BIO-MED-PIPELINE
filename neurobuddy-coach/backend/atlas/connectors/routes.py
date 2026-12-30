@@ -3955,9 +3955,11 @@ def install(app, router, ctx):
         out = []
         for pid in ATHLETE_APPS:
             p = provider(pid)
+            a = accs.get(pid)
             if pid == 'garmin' and not ready(p):
                 continue          # Garmin needs Garmin's approval first: not offered until it is set up
-            a = accs.get(pid)
+            if pid == 'withings' and not ready(p) and not a:
+                continue          # skipped (owner 2026-12-30): new Withings accounts must pay to share. Back by itself once its keys are set
             out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,
                         'steps': p.athlete_steps, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
                         'connected_at': a['connected_at'] if a else None, 'last_sync_at': a.get('last_sync_at') if a else None,
