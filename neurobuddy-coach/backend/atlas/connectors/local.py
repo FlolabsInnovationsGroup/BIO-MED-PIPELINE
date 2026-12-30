@@ -38,16 +38,6 @@ class FileConnector(Provider):
         return ops
 
 
-class Coros(FileConnector):
-    id, name = 'coros', 'COROS'
-    kinds = ('activity',)
-    docs_url = 'https://support.coros.com/hc/en-us/articles/17085887816340'
-    waiting_for = ('For automatic syncing: COROS has to accept an application for its Partner API. For files: a FIT export from a '
-                   'real PACE 3, to check the device name and the fields.')
-    limits = ('Works with FIT files exported from the COROS app; no automatic sync.', 'Sleep and daily health are not in activity files.',
-              'The model is recognised only when the file writes the product name.')
-
-
 class ActivityFile(FileConnector):
     id, name = 'activity_file', 'Activity file (FIT, TCX, GPX)'
     kinds = ('activity',)

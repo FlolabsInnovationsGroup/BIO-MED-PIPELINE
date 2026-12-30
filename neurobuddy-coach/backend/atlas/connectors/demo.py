@@ -7,6 +7,7 @@ The sign-in page is skipped: in demo mode the authorize URL points straight back
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 import random
@@ -329,6 +330,40 @@ def _json(obj, status=200):
     return httpx.Response(status, content=json.dumps(obj).encode(), headers={'Content-Type': 'application/json'})
 
 
+def coros_runs(today=None) -> dict[str, tuple[dt.date, dict]]:
+    r = _rng('coros')
+    return {f'syn{d:%Y%m%d}': (d, {'timer_s': int(1500 + r.uniform(-60, 60)), 'distance_m': 5000.0, 'avg_hr': 150 + r.randint(-6, 6)})
+            for i, d in enumerate(_days(28, today)) if i % 4 == 0}
+
+
+def coros_answer(body: dict, today=None) -> httpx.Response:
+    """COROS MCP in the form its documentation shows (docs/en/tools.md, 2026-12-30). SYNTHETIC; no real answer has been seen yet."""
+    from .synthetic_exports import fit_activity
+    args = (body.get('params') or {}).get('arguments') or {}
+    tool = (body.get('params') or {}).get('name')
+    day = lambda k: dt.datetime.strptime(args[k], '%Y%m%d').date()  # noqa: E731
+    if body['method'] == 'initialize':
+        res = {'protocolVersion': '2025-06-18', 'capabilities': {}, 'serverInfo': {'name': 'SYNTHETIC COROS'}}
+    elif tool == 'querySportRecords':
+        rows = [(k, d, x) for k, (d, x) in coros_runs(today).items() if day('startDate') <= d <= day('endDate')]
+        res = {'content': [{'type': 'text', 'text': f'SYNTHETIC Sport Records — {args["startDate"]} to {args["endDate"]} ({len(rows)} records)\n\n' + '\n'.join(
+            f'{n}. Outdoor Run (100) — {d}\n   LabelId: {k} | SportType: 100\n   Distance: 5.00 km\n' for n, (k, d, _) in enumerate(rows, 1))}]}
+    elif tool == 'downloadActivityFitFiles' and args.get('labelId') in coros_runs(today):
+        d, x = coros_runs(today)[args['labelId']]
+        data = fit_activity('running', dt.datetime.combine(d, dt.time(6, 30), dt.timezone.utc), x['timer_s'], x['distance_m'], x['avg_hr'])
+        res = {'content': [{'type': 'resource', 'resource': {'uri': f'coros://{args["labelId"]}.fit', 'mimeType': 'application/octet-stream',
+                                                             'blob': base64.b64encode(data).decode()}}]}
+    elif tool == 'querySleepOverview':
+        ds = [d for d in _days(28, today) if 'startDate' not in args or day('startDate') <= d <= day('endDate')]
+        res = {'content': [{'type': 'text', 'text': 'SYNTHETIC Sleep Overview\n\n' + '\n'.join(
+            f'{d}\nSleep Score: 91\nDaily Sleep: 7h 57min (incl. naps)\nMain Sleep (asleep): 7h {30 + d.day % 25}min\nAwake Time: 5 min\n'
+            f'Main Sleep Window: {d} 00:{d.day:02d} - {d} 08:30\nNaps Total: 0 min\n' for d in ds)}]}
+    else:
+        res = {'isError': True, 'content': [{'type': 'text', 'text': 'SYNTHETIC: no such activity'}]}
+    return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                          text=f'event: message\ndata: {json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": res})}\n\n')
+
+
 def _form(request: httpx.Request) -> dict:
     return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
 
@@ -407,6 +442,21 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
             if path == '/2/auth/token/revoke':
                 return _json(None)
+        if provider_id == 'coros':
+            if path == '/.well-known/oauth-authorization-server':
+                b = 'https://mcpus.coros.com'
+                return _json({'issuer': b, 'authorization_endpoint': f'{b}/oauth2/authorize', 'token_endpoint': f'{b}/oauth2/token',
+                              'registration_endpoint': f'{b}/connect/register', 'revocation_endpoint': f'{b}/oauth2/revoke'})
+            if path == '/connect/register':
+                return _json({'client_id': 'syn-coros-client'}, 201)
+            if path == '/oauth2/token':
+                return _json({'access_token': 'syn-coros-token', 'refresh_token': 'syn-coros-refresh', 'expires_in': 2592000, 'token_type': 'Bearer',
+                              'id_token': f'x.{base64.urlsafe_b64encode(json.dumps({"sub": "SYNTHETIC-COROS-USER"}).encode()).decode().rstrip("=")}.x'}) \
+                    if token_ok else _json({'error': 'invalid_grant'}, 400)
+            if path == '/oauth2/revoke':
+                return httpx.Response(200)
+            if path == '/mcp':
+                return coros_answer(json.loads(request.content), today)
         if provider_id == 'wahoo':
             if path == '/oauth/token':
                 return _json({'access_token': 'syn-wahoo-token', 'refresh_token': 'syn-wahoo-refresh', 'expires_in': 7199,

@@ -19,7 +19,7 @@ WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
                 'is kept')}
 
 
-TOLD = ('polar', 'garmin', 'intervals', 'wahoo', 'dropbox', 'strava')      # the provider is told when the athlete disconnects
+TOLD = ('polar', 'garmin', 'intervals', 'wahoo', 'coros', 'dropbox', 'strava')      # the provider is told when the athlete disconnects
 ORIGINALS = ('The original records and every value read from them are also kept, encrypted, so a calculation can be traced back. They stay after you '
              'disconnect, until you delete them on your page under My wearable data. Your coach sees them only if you share them there.')
 
@@ -47,6 +47,8 @@ def data_text(provider) -> str:
         return WHAT['lab']
     if provider.id == 'strava':
         return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
+    if provider.id == 'coros':
+        return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them) and nightly sleep (bedtime, wake time, hours asleep)'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     if hasattr(provider, 'nutrition_days') and 'nutrition' not in provider.kinds:
         kinds += "; the day's energy, carbohydrate, protein and fat, if you or an app log them there"
@@ -62,13 +64,16 @@ BRANDS = ('Some of this data comes from devices made by other companies, such as
           'it. The Atlas is not affiliated with or endorsed by Intervals.icu.')
 
 
+COROS_ONLY = ('COROS has one permission for reading and changing an account. The Atlas only reads: it never adds, changes or deletes anything in your COROS account.')
+
+
 def consent_text(provider, ai_off: bool = False) -> list[str]:
     if provider.id == 'strava':
         return strava_text()
     return [privacy.who_text(),
             f'The Atlas reads {data_text(provider)} from your {provider.name} account.',
             SEEN,
-            *([BRANDS] if provider.id == 'intervals' else []),
+            *([BRANDS] if provider.id == 'intervals' else []), *([COROS_ONLY] if provider.id == 'coros' else []),
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
             'disconnect. Disconnecting deletes the key' + (' and tells ' + provider.name if provider.id in TOLD else '') + '.',
             ai_line(provider, ai_off), privacy.keep_text(), *originals(provider), FREE]
@@ -116,10 +121,12 @@ def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str
         history = f'{provider.name} only sends what you sync after connecting, not earlier days.'
     return [privacy.who_text(),
             f'The Atlas reads {data_text(provider)} from your {provider.name} account.',
-            f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
-            f'device (at the latest within the hour). {history}',
+            (f'From now on, {auto} you record goes into your Atlas by itself. The Atlas looks in COROS about once an hour. {history} COROS gives '
+             'about 45 workouts a day, so older ones can follow on the next days.' if provider.id == 'coros' else
+             f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
+             f'device (at the latest within the hour). {history}'),
             SEEN,
-            *([BRANDS] if provider.id == 'intervals' else []),
+            *([BRANDS] if provider.id == 'intervals' else []), *([COROS_ONLY] if provider.id == 'coros' else []),
             'The Atlas never sees your password. It keeps an access key, stored encrypted, until you or your coach '
             'disconnect. Disconnecting deletes the key and stops the sending' + (' and tells ' + provider.name if provider.id in TOLD else '') + '.',
             ai_line(provider, ai_off), privacy.keep_text(), *originals(provider), FREE]

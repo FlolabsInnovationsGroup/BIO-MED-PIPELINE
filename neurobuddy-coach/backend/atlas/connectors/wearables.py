@@ -48,7 +48,6 @@ class Hooks:
     tokens_of: Callable
     drop_gate: Callable
     age_stop: Callable
-    strava_list: Callable
 
 
 class HistoryBody(BaseModel):
@@ -400,7 +399,6 @@ def install(app, router, ctx, h: Hooks) -> movement.Movement:
         o, shared = gw.overview(aid), gw.shared(aid)
         with database() as db:
             stopped = {d for d in DOMAINS if gw._latest(db, aid, '*', d, 'collect') is False}
-            strava = h.account(db, aid, 'strava')
 
         def button(action, label, **fields):
             hidden = ''.join(f'<input type="hidden" name="{escape(k)}" value="{escape(str(v))}">' for k, v in fields.items())
@@ -429,19 +427,11 @@ def install(app, router, ctx, h: Hooks) -> movement.Movement:
         shown = (f'<p>Type this code in the app within 10 minutes: <b style="font-size:1.4em">{escape(code["code"])}</b></p>' if code else '')
         held = [c['connector_id'] for c in o['originals']] + [c['connector_id'] for c in o['counts']]
         wipe = ''.join(button('forget', f'Delete all {names.get(c, c)} data here', connector=c) for c in dict.fromkeys(held))
-        rides = ''
-        if strava and strava['status'] == 'connected':
-            rows = ''.join(f'<li>{"SYNTHETIC " if x.get("synthetic") else ""}{escape(str(x.get("start_date_local") or "")[:10])} '
-                           f'<a href="https://www.strava.com/activities/{int(x["id"])}" target="_blank" rel="noopener noreferrer">{escape(str(x.get("name") or "Activity"))}</a>, '
-                           f'{escape(str(x.get("sport_type") or ""))}, {float(x.get("distance") or 0) / 1000:.2f} km, {int(x.get("moving_time") or 0) // 60} min. View on Strava</li>'
-                           for x in h.strava_list(aid))
-            rides = f'<section class="card"><h2>Strava, last 7 days</h2><p class="small">Only you see this list.</p><ul>{rows or "<li>Nothing listed.</li>"}</ul></section>'
         return HTMLResponse(_shell('My wearable data', f"""
 <h1>My wearable data</h1>{f'<p><b>{escape(done)}</b></p>' if done else ''}
 <section class="card"><h2>What is stored</h2><ul>{counts}</ul></section>
 <section class="card"><h2>What your coach sees</h2><p class="small">Values from your watch, strap, phone and app files. Sessions your coach has already filed for a comparison are separate.</p>{share}</section>
 <section class="card"><h2>Videos and routes</h2>{film}</section>
-{rides}
 <section class="card"><h2>Your phone</h2><p class="small">For the Atlas phone app (Apple Health or Android Health Connect, and Bluetooth sensors from Polar and Movesense). The app is not in any store yet. Making a code means you agree that the
 phone sends your training and your body and health data here, where it is kept encrypted until you delete it.</p>{shown}<ul>{phone}</ul>{button('phone', 'I agree, make a code')}</section>
 <section class="card"><h2>Delete</h2><p class="small">This deletes the originals, the values read from them and the videos of those sessions. It cannot be undone. Sessions already filed by your coach stay.</p>{wipe or '<p>Nothing to delete.</p>'}</section>

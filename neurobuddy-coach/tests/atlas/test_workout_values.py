@@ -114,9 +114,9 @@ def test_athlete_page_names_intervals_first_and_takes_trainingpeaks_files(ath):
     page = c.get(drop).text
     assert re.search(r'id="app-(\w+)"', page).group(1) == 'intervals'                    # first app on the list
     row = page.split('id="app-intervals"')[1].split('id="app-')[0]
-    assert 'Intervals.icu (COROS, Suunto, Zwift and many other apps)' in row and 'Connect Intervals.icu</a>' in row
+    assert 'Intervals.icu (Suunto, Zwift and many other apps)' in row and 'Connect Intervals.icu</a>' in row
     assert 'link your apps under Settings' in row
-    assert 'Strava activities cannot come through, and Garmin ones may stop' in row      # not promised
+    assert 'copies from another training site cannot come through, and Garmin ones may stop' in row      # not promised
     r = c.post(f'{drop}/auto', files={'upload': ('SYNTHETIC_ride.fit.gz', gzip.compress(ride_fit()), 'application/gzip')})
     assert r.status_code == 201 and '1 workout' in r.text
     connect(c, drop, 'intervals')

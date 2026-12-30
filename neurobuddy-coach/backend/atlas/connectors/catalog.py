@@ -47,7 +47,7 @@ EEG_FILES = [
 WATCH_LOOK = [
     {'name': 'Garmin Connect', 'url': 'https://connect.garmin.com'},
     {'name': 'Polar Flow', 'url': 'https://flow.polar.com'},
-    {'name': 'Strava', 'url': 'https://www.strava.com'},
+    {'name': 'COROS Training Hub', 'url': 'https://training.coros.com'},
 ]
 AMS_PLANNED = [
     {'name': 'Teamworks AMS (Smartabase)', 'url': 'https://www.teamworks.com',
@@ -58,7 +58,7 @@ WEAR_PLANNED = [
     {'name': 'Oura', 'url': 'https://cloud.ouraring.com',
      'why': 'Oura terms forbid using API data in AI; would need a no-AI setting for this source first.'},
     {'name': 'WHOOP', 'url': 'https://app.whoop.com', 'why': 'Needs WHOOP developer approval (manual review).'},
-    {'name': 'COROS', 'url': 'https://training.coros.com', 'why': 'Needs an approved COROS API application. Until then: link the watch to Intervals.icu and connect that.'},
+    {'name': 'COROS', 'url': 'https://training.coros.com', 'why': 'The athlete connects it on their own page (Connect your apps); workouts and nights then arrive by themselves.'},
     {'name': 'Suunto', 'url': 'https://www.suunto.com', 'why': 'Needs an approved Suunto API application. Until then: link the watch to Intervals.icu and connect that.'},
 ]
 
@@ -152,8 +152,8 @@ CATALOG: dict[str, list[dict]] = {
     'P11/event': _f(VIDEO_APPS, 'native', 'Optional side-view video; the time is typed or comes from a signed-in app.')
                  + _l([WATCH_LOOK[2], {'name': 'Race results site', 'url': None}], 'the event, distance and time')
                  + _p([WEAR_PLANNED[2], WEAR_PLANNED[3],
-                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Automatic sync needs TrainingPeaks developer approval. Its Workout Files export (.zip) is read.'},
-                       {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Strava lets an app show its data only to that athlete, so it connects on the athlete\'s own page and nothing from it comes here. Add the original FIT, GPX or TCX file.'}]),
+                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'TrainingPeaks takes no new API partners (checked 30 Dec 2026). Its Workout Files export (.zip) is read.'},
+                       {'name': 'Strava', 'url': 'https://www.strava.com', 'why': 'Not offered: Strava lets an app show its data only to that athlete. Add the original FIT, GPX or TCX file.'}]),
 }
 
 

@@ -131,7 +131,7 @@ def test_polar_skips_sessions_with_no_p11_sport():
 def test_provider_list_and_consent_text(dcli):
     body = dcli.get('/api/v3/connectors').json()
     ids = {p['id']: p for p in body['providers']}
-    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'fhir', 'strava'} and body['demo']
+    assert set(ids) == {'garmin', 'polar', 'withings', 'concept2', 'intervals', 'wahoo', 'coros', 'dropbox', 'googlehealth', 'fhir', 'strava'} and body['demo']
     assert all(p['configured'] for p in ids.values())
     assert any('password' in line.lower() for line in ids['polar']['consent'])
 
@@ -308,7 +308,8 @@ def test_athlete_invite_link(dcli):
 def test_unknown_provider_and_athlete(dcli):
     aid = _athlete(dcli)
     assert dcli.post(f'/api/v3/connectors/athletes/{aid}/nosuchapp/start', json={'consent': True}).status_code == 404
-    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/strava/start', json={'consent': True}).status_code == 422     # only from the athlete's own page
+    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/strava/start', json={'consent': True}).status_code == 422     # not offered
+    assert dcli.post(f'/api/v3/connectors/athletes/{aid}/coros/start', json={'consent': True}).status_code == 422      # only from the athlete's own page
     assert dcli.get('/api/v3/connectors/athletes/00000000-0000-0000-0000-000000000000').status_code == 404
 
 
