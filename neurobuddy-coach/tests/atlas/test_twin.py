@@ -339,3 +339,81 @@ def test_routes_serve_the_video_and_the_benchmarks(tmp_path, monkeypatch):
     assert m['video']['available'] is True and m['video']['overlay'] is False      # pose came from the CSV
     r = cli.get(m['video']['url'], headers={'Range': 'bytes=0-9'})
     assert r.status_code == 206 and len(r.content) == 10 and r.headers['content-type'] == 'video/webm'
+
+
+# ------------------------------------------------------------------ hands, viewing side, swimming direction (owner 2026-12-29)
+@pytest.mark.parametrize('sport, exercise, grip', [
+    ('weightlifting', 'lift_overhead_press', 'overhand'), ('weightlifting', 'lift_bench_press_side', 'overhand'),
+    ('weightlifting', 'lift_squat', 'overhand'), ('weightlifting', 'lift_bent_over_row', 'overhand'),
+    ('weightlifting', 'underhand_barbell_row', 'underhand'), ('weightlifting', 'dumbbell_bench_press', 'neutral'),
+    ('weightlifting', None, 'neutral'), ('running', 'sprint', 'neutral'), ('cycling', None, 'neutral'), ('swimming', 'swim_freestyle', 'overhand'),
+])
+def test_the_grip_is_an_assumption_per_exercise(sport, exercise, grip):
+    h = twin.hands(sport, exercise)
+    assert h['grip'] == grip and h['pronation_deg'] == {'overhand': 180, 'neutral': 90, 'underhand': 0}[grip]
+    assert 'not measured' in h['note']
+
+
+def test_the_assumed_grip_is_stated_and_changes_no_angle(tmp_path):
+    p = tmp_path / 'lift.csv'
+    p.write_text(sp.multi_pose_csv('MS01lift', 1))
+    track, _ = twin.find_track(tmp_path, [p.name])
+    press, plain = twin.motion(track, 'weightlifting', 'overhead_press'), twin.motion(track, 'weightlifting')
+    assert press['hands']['assumed'] is True and press['hands']['note'] in press['limits']
+    assert press['frames']['angles'] == plain['frames']['angles'] and press['frames']['points'] == plain['frames']['points']
+    side_on = {k for k, v in press['joint_ranges'].items() if v['side_on']}      # with a bar the elbows point at the camera: not measured
+    assert side_on == {'shoulder_l', 'shoulder_r', 'elbow_l', 'elbow_r'} and not any(v['side_on'] for v in plain['joint_ranges'].values())
+    for k, v in press['joint_ranges'].items():
+        assert v['min'] is None if k in side_on else v == plain['joint_ranges'][k]
+
+
+def _node(script):
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, cwd=ROOT / 'v2')
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_palms_face_the_right_way_known_answers():
+    """The fingers curl towards the palm, so the fingertip lies on the palm side of the forearm line. Known answers, for
+    both hands: arms straight up with an overhand grip = palms FORWARD (+z); without the turn they faced backwards.
+    Arms hanging, neutral = palms towards the body. The wrist, which is measured, must not move."""
+    rig = json.dumps(twin.rig())
+    r = _node(f"""
+import * as R from './twin-rig.js';
+const rig = {rig}, seq = R.order(rig), J = {json.dumps({'tip': twin.REST_JOINTS['fingertip']})}, out = {{}};
+for (const side of ['l', 'r']) for (const [name, arm, turn] of [['up_overhand', 180, 180], ['up_rest', 180, 0], ['down_neutral', 0, 90], ['down_overhand', 0, 180]]) {{
+  const f = 'forearm_' + side, g = rig.segments[f], P = R.pose(rig, seq, {{['upperarm_' + side]: arm, [f]: arm}});
+  const m = side === 'r' ? -1 : 1, a = R.twistAngle(g, turn), tip = [m * J.tip[0], J.tip[1], J.tip[2]];
+  const wrist = R.place(rig, f, P, R.twist(g, a, g.twist_end)), same = R.place(rig, f, P, g.twist_end), end = R.place(rig, f, P, R.twist(g, a, tip));
+  out[name + '_' + side] = {{dx: (end[0] - wrist[0]) * m, dz: end[2] - wrist[2], dy: end[1] - wrist[1], moved: Math.hypot(...wrist.map((v, i) => v - same[i]))}};
+}}
+console.log(JSON.stringify(out));""")
+    for s in 'lr':
+        assert r[f'up_overhand_{s}']['dz'] > 0.05 and r[f'up_overhand_{s}']['dy'] > 0.1      # fingers up, palm forward
+        assert r[f'up_rest_{s}']['dz'] < -0.05                                                # the fault that was reported
+        assert r[f'down_neutral_{s}']['dx'] < -0.03             # towards the body on both sides (7 cm of palm side less 3 cm, as the arm hangs a little outwards)
+        assert r[f'down_overhand_{s}']['dz'] < -0.05                                          # row: palms towards the legs
+        assert all(v['moved'] < 1e-9 for k, v in r.items())
+
+
+def test_the_camera_stands_on_the_side_that_was_filmed():
+    """Seen from side s (x), screen right is -s along z; the body faces +z, so it must face the way the athlete faces."""
+    r = _node("import {cameraSide} from './twin-rig.js'; console.log(JSON.stringify([cameraSide('right'), cameraSide('left'), cameraSide(undefined)]))")
+    assert r == [-1, 1, 1]
+    js = (ROOT / 'v2' / 'twin.js').read_text()
+    assert js.count('T.view.fit(') == 2 and "T.view.fit('three-quarter', m)" in js and 'T.view.fit(v.dataset.twview, T.motion)' in js      # opening, camera buttons
+    assert 'R.cameraSide(m?.facing)' in js
+
+
+@pytest.mark.parametrize('way', [1, -1])
+def test_a_swimmer_faces_the_way_the_body_lies_not_the_pointed_toes(way):
+    """Shoulders ahead of the hips; pointed toes trail behind the heels; only one ear seen. The arm reaching ahead of the
+    shoulder is 180 deg (reaching forward) whichever way the swimmer goes."""
+    n = 60
+    at = {'left_hip': 300, 'right_hip': 300, 'left_shoulder': 400, 'right_shoulder': 400, 'left_elbow': 430, 'left_wrist': 460,
+          'left_heel': 150, 'left_foot_index': 130, 'nose': 420, 'left_ear': 425}
+    track = {'fps': 30.0, 't': np.arange(n) / 30, 'meta': {},
+             'xy': {k: np.full((n, 2), (500 + way * x, 200.0)) for k, x in at.items()}, 'vis': {k: np.ones(n) for k in at}}
+    m = twin.motion(track, 'swimming')
+    assert m['facing'] == ('right' if way > 0 else 'left')
+    assert m['joint_ranges']['shoulder_l']['min'] == m['joint_ranges']['shoulder_l']['max'] == 180.0
