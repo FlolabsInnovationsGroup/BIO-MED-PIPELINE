@@ -307,12 +307,18 @@ TRAININGPEAKS = ('<div class="app" id="app-trainingpeaks"><div class="app-head">
                  '<a href="#any-file">here</a> as it is.</span></div>')
 
 
+# Shown with a Connect button before the app's keys are on the server (owner 2026-12-30, Polar). The button opens a page that says
+# plainly that the sign-in is not switched on yet; with the keys in place the row turns into the normal one by itself.
+EARLY_BUTTON = ('polar',)
+
+
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
         return ''
     rows = []
-    for a in sorted(apps, key=lambda a: not a['ready']):            # the ones that can be connected come first
+    # the ones that can be connected come first
+    for a in sorted(apps, key=lambda a: 0 if a['ready'] else 1 if a['id'] in EARLY_BUTTON else 2):
         what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
         base = f'/drop/{token}/apps/{a["id"]}'
         if a['status'] == 'connected':
@@ -325,6 +331,10 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
                     + f'<div><form method="post" action="{escape(base)}/sync"><button type="submit">Check now</button></form>'
                     f'<form method="post" action="{escape(base)}/disconnect"><button type="submit">Disconnect</button></form></div>')
             badge = '<span class="on">Connected: sends by itself</span>'
+        elif not a['ready'] and a['id'] in EARLY_BUTTON:
+            body = (f'<a class="appgo" href="{escape(base)}">{escape(a.get("connect_label") or "Connect " + a["name"])}</a>'
+                    f'<span class="small">The {escape(a["name"])} sign-in is not switched on yet.</span>')
+            badge = '<span class="off">Not connected</span>'
         elif not a['ready']:
             body = f'<span class="small">Not available yet: your coach\'s Atlas is being set up for {escape(a["name"])}.</span>'
             badge = '<span class="off">Coming soon</span>'

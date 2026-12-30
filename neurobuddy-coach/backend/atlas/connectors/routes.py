@@ -4031,7 +4031,8 @@ def install(app, router, ctx):
             return page(pages.result(False, 'App', 'The Atlas does not connect to this app.', f'/drop/{token}#apps'), 404)
         p = provider(pid)
         if not ready(p):
-            return page(pages.result(False, p.name, f'Your coach\'s Atlas is not set up for {p.name} yet.', f'/drop/{token}#apps'), 409)
+            return page(pages.result(False, p.name, f'The {p.name} sign-in is not switched on yet: your coach\'s Atlas still has to be registered with {p.name}. '
+                                           'Nothing was sent. Please try again later.', f'/drop/{token}#apps'), 409)
         with database() as db:
             off = privacy.ai_off(db, r['athlete_id'])
         if pid == 'fhir':
