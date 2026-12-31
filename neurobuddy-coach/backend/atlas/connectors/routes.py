@@ -51,7 +51,7 @@ from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
 from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
-               lifts as lift_mod, mapping, mindmonitor, pages, pairing, sorter, vault, video_time)
+               lifts as lift_mod, mapping, mindmonitor, muselsl, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
@@ -1613,10 +1613,11 @@ def install(app, router, ctx):
             food = nutrition_file(r, name, lambda: fh, source, apple=True)   # its food/water days, then the rest as before
             fh.seek(0)
         mm = None
-        if name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
+        laptop = muselsl.which(name, head)
+        if laptop or name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
             fh.seek(0)
-            try:                    # Muse / Mind Monitor CSV -> EDF, then sorted like any EEG recording (P02, P09)
-                edf, name, facts = mindmonitor.to_edf(name, fh.read())
+            try:                    # Muse CSV (Mind Monitor on a phone, muselsl on a computer) -> EDF, then sorted like any EEG recording (P02, P09)
+                edf, name, facts = muselsl.to_edf(name, fh.read(), r['tz']) if laptop else mindmonitor.to_edf(name, fh.read())
                 mm = facts['kind']
             except (mindmonitor.MindMonitorError, zipfile.BadZipFile) as exc:
                 return {'filename': name, 'error': str(exc)}
