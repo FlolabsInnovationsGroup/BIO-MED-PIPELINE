@@ -57,10 +57,17 @@ class Wahoo(Provider):
         return new
 
     def after_connect(self, tokens, member_id):
-        with self.http() as c:
-            r = self._check(c.get(f'{API}/v1/user', headers=self._auth(tokens)), 'the Wahoo user')
-        tokens.user_id = str((r.json() or {}).get('id') or '')
+        tokens.user_id = self.late_user_id(tokens)
         return tokens
+
+    def late_user_id(self, tokens) -> str | None:
+        """Who signed in. A Wahoo account without a profile answers 404 (seen on a real account 2026-12-31): the connection goes on
+        without the number, every check asks again, and until then the webhook cannot name the athlete."""
+        with self.http() as c:
+            r = c.get(f'{API}/v1/user', headers=self._auth(tokens))
+        if r.status_code == 404:
+            return None
+        return str((self._check(r, 'the Wahoo user').json() or {}).get('id') or '') or None
 
     def revoke(self, tokens):
         with self.http() as c:

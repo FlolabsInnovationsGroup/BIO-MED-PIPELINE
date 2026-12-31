@@ -2876,6 +2876,25 @@ def install(app, router, ctx):
         finally:
             lock.release()
 
+    def name_account(p, a, t) -> str | None:
+        """The provider's number for an account connected without one. -> why the check stops: it belongs to another athlete."""
+        try:
+            uid = p.late_user_id(t)
+        except (ConnectorError, httpx.HTTPError):
+            return None                           # asked again at the next check; the check itself reports what is wrong
+        if not uid:
+            return None
+        with LOCK, database() as db:
+            other = db.execute('SELECT 1 FROM connector_accounts WHERE provider=? AND external_user_id=? AND athlete_id<>?',
+                               (p.id, uid, a['athlete_id'])).fetchone()
+            if other and not demo.enabled():      # one provider account belongs to one athlete
+                why = f'This {p.name} account is already connected to another athlete.'
+                db.execute("UPDATE connector_accounts SET status='revoked', tokens=NULL, last_error=?, updated_at=? WHERE id=?", (why, ctx.now(), a['id']))
+                return why
+            db.execute('UPDATE connector_accounts SET external_user_id=? WHERE id=?', (uid, a['id']))
+        a['external_user_id'] = uid
+        return None
+
     def _sync(acc_id, why, min_gap_s, whole=False):
         with database() as db:
             row = db.execute('SELECT * FROM connector_accounts WHERE id=?', (acc_id,)).fetchone()
@@ -2901,6 +2920,10 @@ def install(app, router, ctx):
             t = tokens_of(p, a)
         except HTTPException as exc:
             return {'error': str(exc.detail), 'new': 0}
+        if not a['external_user_id'] and hasattr(p, 'late_user_id'):          # Wahoo: connected before the account had a profile
+            taken = name_account(p, a, t)
+            if taken:
+                return {'error': taken, 'new': 0}
         if getattr(p, 'file_source', False):
             return sync_files(a, p, t, why, now)
         if getattr(p, 'lab_source', False):
