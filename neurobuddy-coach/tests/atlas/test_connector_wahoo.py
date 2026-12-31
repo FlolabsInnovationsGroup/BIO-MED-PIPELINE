@@ -1,5 +1,6 @@
 """Wahoo connector (owner 2026-12-11): rides and runs recorded on Wahoo come into the athlete's Atlas by themselves.
 Demo mode: SYNTHETIC answers on Wahoo's real endpoints; sport and numbers are read from each workout's FIT file."""
+import datetime as dt
 import json
 
 import httpx
@@ -58,17 +59,31 @@ def test_wahoo_webhook_refused_without_a_token_set(ath, monkeypatch):
     assert c.post('/api/v3/connectors/wahoo/webhook', json={'event': 'workout_summary', 'webhook_token': ''}).status_code == 401
 
 
-def test_only_a_missing_profile_is_let_through():
+def test_only_a_missing_profile_is_let_through(caplog):
     from backend.atlas.connectors.base import ConnectorError, TokenSet
-    from backend.atlas.connectors.wahoo import Wahoo
+    asked = []
 
     def ask(code, body):
-        w = Wahoo(httpx.MockTransport(lambda r: httpx.Response(code, json=body)))
-        return w.after_connect(TokenSet('syn', None, None, None), 'x').user_id
+        def answer(r):
+            asked.append((r.method, r.url.path))
+            return httpx.Response(204) if r.method == 'DELETE' else httpx.Response(code, json=body)
+        return wahoo.Wahoo(httpx.MockTransport(answer)).after_connect(TokenSet('syn', None, None, None), 'x').user_id
     assert ask(200, {'id': 60606}) == '60606' and ask(404, {'error': 'Not found'}) is None
+    assert ask(422, {'errors': {'birth': ["can't be blank"], 'email': ['a@b.c is taken 5551234']}}) is None
+    assert "422 (birth can't be blank; email is taken)" in caplog.text and '@' not in caplog.text and '5551234' not in caplog.text
+    assert ('DELETE', '/v1/permissions') not in asked
     for code in (401, 403, 500):
+        asked.clear()
         with pytest.raises(ConnectorError):
             ask(code, {})
+        assert ('DELETE', '/v1/permissions') in asked                     # a key that is not kept is given back
+
+
+def test_a_refused_workout_list_says_why():
+    from backend.atlas.connectors.base import ConnectorError, TokenSet
+    w = wahoo.Wahoo(httpx.MockTransport(lambda r: httpx.Response(422, json={'error': 'Profile is incomplete'})))
+    with pytest.raises(ConnectorError, match=r'Wahoo answered 422 for workouts \(Profile is incomplete\)'):
+        w.list_items(TokenSet('syn', None, None, None), 'activity', dt.date(2026, 12, 1), dt.date(2026, 12, 31))
 
 
 def test_an_account_without_a_profile_connects_and_is_named_later(ath, monkeypatch):
