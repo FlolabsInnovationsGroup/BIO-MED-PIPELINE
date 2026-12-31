@@ -96,6 +96,18 @@ def unit_name(unit: str) -> str:
     return UNIT.get(u.lower(), u)
 
 
+OAUTH_ERRORS = ('invalid_request', 'invalid_client', 'invalid_grant', 'unauthorized_client', 'unsupported_grant_type', 'invalid_scope')
+
+
+def oauth_error(r) -> str:
+    """The standard error code (RFC 6749, 5.2) for the log. Anything else in the answer stays out of it."""
+    try:
+        e = r.json().get('error')
+    except (ValueError, AttributeError):
+        return 'no error code'
+    return e if e in OAUTH_ERRORS else 'other error code'
+
+
 def sandbox_on() -> bool:
     return os.environ.get('ATLAS_FHIR_SANDBOX', '').strip().lower() in ('1', 'true', 'yes')
 
@@ -229,6 +241,7 @@ class SmartFhir(Provider):
         with self.http() as c:
             r = c.post(token_url, data=data, auth=auth, headers={'Accept': 'application/json'})
         if r.status_code in (400, 401):
+            print(f'[atlas connectors] fhir {vendor}: {what} refused, {r.status_code} {oauth_error(r)}, client auth {cl["auth"]}', flush=True)
             raise ConnectorError(f'The health system refused {what}. Connect again.')
         self._check(r, what)
         d = r.json() or {}
