@@ -1029,9 +1029,12 @@ def install(app, router, ctx):
                              (_hash(sid), aid, ctx.now())).fetchone()
         return dict(row) if row else None
 
+    def lock_on(aid):
+        return face_lock.enabled() and not face_lock.off_for(aid)
+
     def face_gate(request, r, token):
         """None when the athlete may use their Atlas: the lock is off, or they scanned their face or typed their PIN in this browser."""
-        if not face_lock.enabled() or face_session(request, token, r['athlete_id']):
+        if not lock_on(r['athlete_id']) or face_session(request, token, r['athlete_id']):
             return None
         return 'locked'
 
@@ -1263,7 +1266,7 @@ def install(app, router, ctx):
             live = db.execute('SELECT COUNT(*) FROM athlete_face_sessions WHERE athlete_id=? AND ended_at IS NULL AND expires_at>?',
                               (aid, ctx.now())).fetchone()[0]
         used = row or pin
-        return {'lock_on': face_lock.enabled(), 'way': way, 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
+        return {'lock_on': lock_on(aid), 'way': way, 'set_up': bool(row), 'consent_at': row['consent_at'] if row else None,
                 'pin_at': pin['created_at'] if pin else None, 'last_match_at': used['last_match_at'] if used else None, 'open_sessions': live}
 
     @router.delete('/athletes/{aid}/face-scan')
@@ -1310,7 +1313,7 @@ def install(app, router, ctx):
         with database() as db:
             if age_gate.is_open(db, aid) and signup.is_open(db, aid):
                 return None
-            locked = kind == 'drop' and face_lock.enabled() and verify_way(db, aid) is not None
+            locked = kind == 'drop' and lock_on(aid) and verify_way(db, aid) is not None
         if locked and not face_session(request, token, aid):
             return None                              # set up before the age question existed: the face scan or PIN comes first, as on every visit
         return age_view(aid, f'/{kind}/{token}', code=200 if request.method == 'GET' and not rest else 403)
@@ -1328,7 +1331,7 @@ def install(app, router, ctx):
         aid = page_athlete(kind, token) if kind in ('drop', 'checkin', 'connect') and on() else None
         if aid is None:
             raise HTTPException(404, 'Not found.')
-        if kind == 'drop' and face_lock.enabled():
+        if kind == 'drop' and lock_on(aid):
             with database() as db:
                 known = verify_way(db, aid) is not None
             if known and not face_session(request, token, aid):
@@ -1544,7 +1547,7 @@ def install(app, router, ctx):
         if face_gate(request, r, token):
             return verify_page(r, token)
         with database() as db:
-            way = verify_way(db, r['athlete_id']) if face_lock.enabled() else ''
+            way = verify_way(db, r['athlete_id']) if lock_on(r['athlete_id']) else ''
         return HTMLResponse(drop_form(r, token, face=way or ''), headers=FACE_HEADERS if face_lock.enabled() else DROP_HEADERS)
 
     @app.get('/drop/{token}/manifest.webmanifest', include_in_schema=False)

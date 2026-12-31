@@ -212,3 +212,30 @@ def test_the_pin_goes_with_the_athlete_and_needs_the_lock_on(lk, tmp_path, monke
     assert c.post(path + '/pin/open', data={'pin': '482915'}).status_code == 410
     monkeypatch.setenv('ATLAS_FACE_LOCK', '0')
     assert c.post(path + '/pin/set', data=PIN).status_code == 404
+
+
+def test_lock_off_for_named_athletes_only(lk, monkeypatch):
+    """ATLAS_LOCK_OFF_FOR opens the named athlete's page with the link alone; everyone else keeps the lock (owner 2026-12-31)."""
+    c, aid, path = lk
+    assert c.post(path + '/face/enrol', json={'descriptors': [ANN, ANN2, face(12, 0.01, ANN)], 'consent': True}).status_code == 201
+    team = c.post('/api/v3/teams', json={'name': 'Face 2 (SYNTHETIC)'}).json()['id']
+    other = c.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Bo'}).json()['id']
+    link = c.post(f'/api/v3/connectors/droplinks/{other}', json={'email': None}).json()['link']
+    path2 = link[link.index('/drop/'):]
+    c.cookies.clear()
+    assert 'My athlete folder' not in c.get(path).text                       # a new browser: locked
+    for off in ('', aid[:8], '*', ',', other[:-1]):                          # only a whole id counts
+        monkeypatch.setenv('ATLAS_LOCK_OFF_FOR', off)
+        assert 'My athlete folder' not in c.get(path).text
+        assert c.post(path + '/message', data={'body': 'hi'}).status_code == 401
+    monkeypatch.setenv('ATLAS_LOCK_OFF_FOR', f'{aid}, 00000000-0000-0000-0000-000000000000')
+    page = c.get(path)
+    assert page.status_code == 200 and 'My athlete folder' in page.text and 'Log out (scan your face)' not in page.text
+    assert c.get(path + '/apps/coros').status_code != 401
+    assert 'Choose how you open your page' in c.get(path2).text              # the other athlete is still locked
+    assert c.post(path2 + '/message', data={'body': 'hi'}).status_code == 401
+    assert c.get(path2 + '/apps/coros').status_code == 401
+    assert c.get(f'/api/v3/athletes/{aid}/face-scan').json()['lock_on'] is False
+    assert c.get(f'/api/v3/athletes/{other}/face-scan').json()['lock_on'] is True
+    monkeypatch.setenv('ATLAS_LOCK_OFF_FOR', '')                             # taken off the list: the kept face scan locks again
+    assert 'My athlete folder' not in c.get(path).text
