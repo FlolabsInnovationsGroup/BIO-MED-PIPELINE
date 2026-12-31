@@ -42,6 +42,13 @@ def enabled() -> bool:
     return os.environ.get('ATLAS_FACE_LOCK', '1').strip().lower() not in ('0', 'false', 'off', 'no')
 
 
+def off_for(aid: str) -> bool:
+    """ATLAS_LOCK_OFF_FOR: whole athlete ids, separated by commas, whose page opens with the link alone (owner 2026-12-31, for
+    their own test athletes on the test version). Everyone else keeps the face scan or PIN. Empty = nobody. Anyone who has the
+    link can open such a page, so this is not for real athletes."""
+    return str(aid) in {x.strip() for x in os.environ.get('ATLAS_LOCK_OFF_FOR', '').split(',') if x.strip()}
+
+
 def clean(d) -> list[float] | None:
     """A descriptor as sent by the browser: 128 finite numbers of a plausible size, else None."""
     if not isinstance(d, (list, tuple)) or len(d) != DIM:

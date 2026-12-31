@@ -537,6 +537,14 @@ def test_h10_rr_and_ecg_open_in_the_hrv_pipeline(cli, tmp_path):  # noqa: F811
 
 
 # ---------------------------------------------------------------- Strava
+def _strava_account(c, aid):
+    """Strava has no button any more (owner 2026-12-30). An account of before is made by hand, to check that its limits still hold."""
+    con = _db(c)
+    con.execute("INSERT INTO connector_states VALUES('syn-state',?,'strava',NULL,'athlete_page',NULL,?,'2099-01-01T00:00:00+00:00',0)", (aid, '2026-12-01T00:00:00+00:00'))
+    con.commit()
+    assert 'is connected' in c.get(f'{API}/strava/callback?code=synthetic-demo-code&state=syn-state').text
+
+
 def test_strava_workflows_are_off_until_allowed(dcli, monkeypatch):  # noqa: F811
     assert 'strava' in PROVIDERS and PROVIDERS['strava'].ai_allowed is False
     monkeypatch.setenv('ATLAS_STRAVA_WORKFLOWS', 'athlete_list,ai,analysis,coach_view,store_originals')
@@ -545,35 +553,27 @@ def test_strava_workflows_are_off_until_allowed(dcli, monkeypatch):  # noqa: F81
     monkeypatch.delenv('ATLAS_STRAVA_WORKFLOWS')
     aid = _athlete(dcli)
     drop = page_of(dcli, aid)
-    go = dcli.get(f'{drop}/apps/strava/go', follow_redirects=False)
-    from urllib.parse import urlparse
-    u = urlparse(go.headers['location'])
-    assert 'is connected' in dcli.get(u.path + '?' + u.query).text
+    _strava_account(dcli, aid)
     con = _db(dcli)
-    assert con.execute("SELECT COUNT(*) FROM connector_cache").fetchone()[0] == 0 and 'Morning ride' not in dcli.get(f'{drop}/wearables').text
+    assert con.execute("SELECT COUNT(*) FROM connector_cache").fetchone()[0] == 0
     monkeypatch.setenv('ATLAS_STRAVA_WORKFLOWS', 'athlete_list')
     con.execute("UPDATE connector_accounts SET last_sync_at='2026-12-20T00:00:00+00:00'")
     con.commit()
-    dcli.post(f'{drop}/apps/strava/sync')
-    assert 'Morning ride' in dcli.get(f'{drop}/wearables').text and '30.25 km' in dcli.get(f'{drop}/wearables').text
+    dcli.post(f'{API}/athletes/{aid}/strava/sync')
+    assert 'Morning ride' not in dcli.get(f'{drop}/wearables').text
     # not for the coach, not in the unified data, and without the fields that are not shown
     assert dcli.get(f'{API}/athletes/{aid}/strava/items?kind=activity').status_code == 422
     con = _db(dcli)
     assert all(con.execute(f'SELECT COUNT(*) FROM connector_{t}').fetchone()[0] == 0 for t in ('originals', 'sessions', 'measurements', 'exports'))
     r = con.execute('SELECT id, record FROM connector_cache').fetchone()
     assert set(vault.open_(r['record'], r['id'])) == {*strava.SHOWN, 'synthetic'}
-    con.execute("UPDATE connector_cache SET received_at='2026-01-01T00:00:00+00:00'")
-    con.commit()
-    assert 'Morning ride' not in dcli.get(f'{drop}/wearables').text and _db(dcli).execute('SELECT COUNT(*) FROM connector_cache').fetchone()[0] == 0
+    assert dcli.delete(f'{API}/athletes/{aid}/strava').status_code == 200 and _db(dcli).execute('SELECT COUNT(*) FROM connector_cache').fetchone()[0] == 0
 
 
 def test_strava_webhook_believes_only_strava_itself(dcli, monkeypatch):  # noqa: F811
     from backend.atlas.connectors.strava import Strava
     aid = _athlete(dcli)
-    drop = page_of(dcli, aid)
-    from urllib.parse import urlparse
-    u = urlparse(dcli.get(f'{drop}/apps/strava/go', follow_redirects=False).headers['location'])
-    dcli.get(u.path + '?' + u.query)
+    _strava_account(dcli, aid)
     note = dcli.get(f'{API}/setup').json()['apps']['strava']['note']
     token = re.search(r'verify_token (\S+),', note).group(1)
     ask = {'hub.mode': 'subscribe', 'hub.challenge': 'abc', 'hub.verify_token': token}

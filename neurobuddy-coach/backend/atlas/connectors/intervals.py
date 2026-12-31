@@ -73,12 +73,12 @@ def _offset_min(utc_text, local: dt.datetime) -> int | None:
 
 class Intervals(Provider):
     id, name = 'intervals', 'Intervals.icu'
-    athlete_title = 'Intervals.icu (COROS, Suunto, Zwift and many other apps)'
+    athlete_title = 'Intervals.icu (Suunto, Zwift and many other apps)'
     # names only apps from intervals.icu/integrations that have no row of their own on the page (checked 2026-12-26)
-    athlete_steps = ('Intervals.icu is a free site that collects workouts from many watches and apps, such as COROS, Suunto, '
+    athlete_steps = ('Intervals.icu is a free site that collects workouts from many watches and apps, such as Suunto, '
                      'Zwift, Huawei Health, Amazfit and Hammerhead. First sign in there and link your apps under Settings '
                      '(once). Then connect Intervals.icu here, and the workouts those apps send there come into your Atlas too. '
-                     'Strava activities cannot come through, and Garmin ones may stop.')
+                     'Link the watch or app itself: copies from another training site cannot come through, and Garmin ones may stop.')
     kinds = ('activity', 'weight', 'hrv')
     pipelines = {'activity': 'P11/event', 'weight': 'P07/intake'}
     docs_url = 'https://forum.intervals.icu/t/intervals-icu-api-integration-cookbook/80090'

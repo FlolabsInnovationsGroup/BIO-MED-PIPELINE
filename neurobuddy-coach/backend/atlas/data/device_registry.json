@@ -577,7 +577,7 @@
     ]
    },
    "implementation_status": "In development",
-   "status_note": "FIT files exported from the COROS app are read now. The Partner API needs an approval from COROS.",
+   "status_note": "The athlete can connect COROS on their page (COROS MCP), not yet tried with a real watch. FIT files exported from the COROS app are read too.",
    "match": {
     "name": "coros pace 3\\b"
    },

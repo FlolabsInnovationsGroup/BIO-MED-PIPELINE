@@ -3068,7 +3068,7 @@
   // The coach sees which one is set up and can reset it (new phone, scans that no longer match, forgotten PIN); then they choose again.
   async function faceStep(aid, name) {
     const f = await api(`/v3/athletes/${aid}/face-scan`);
-    if (!f.lock_on) { say('bot', 'The face scan and PIN lock is switched off on this server: athletes open their Atlas with the link alone.'); return; }
+    if (!f.lock_on) { say('bot', 'The face scan and PIN lock is switched off here: this athlete\'s page opens with the link alone.'); return; }
     const what = f.way === 'pin' ? 'PIN' : 'face scan';
     const v = await ask({text: f.way ? `${name} opens their Atlas with a ${what}, set up on ${(f.consent_at || f.pin_at).slice(0, 10)}${f.last_match_at ? `; last used: ${f.last_match_at.slice(0, 16).replace('T', ' ')} UTC` : ''}. ${f.open_sessions ? `${name}'s Atlas is open on ${f.open_sessions} device(s) now.` : `${name}'s Atlas is locked now.`} Reset it if it no longer works or ${name} wants the other way: the next time ${name} opens the link, they choose again.`
       : `${name} has not chosen yet. The first time ${name} opens their link they choose a PIN or a face scan. The face scan needs their consent, and nobody has to use it.`,

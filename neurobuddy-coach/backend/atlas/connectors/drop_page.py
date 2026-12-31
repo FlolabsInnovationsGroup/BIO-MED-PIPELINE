@@ -299,12 +299,26 @@ def _questions(q: dict, token: str) -> str:
             f'<p class="small">Nothing changes until you press a button.</p>{"".join(out)}</section>')
 
 
+# TrainingPeaks takes no new API partners (api.trainingpeaks.com/request-access, checked 2026-12-30): said plainly, no dead button.
+TRAININGPEAKS = ('<div class="app" id="app-trainingpeaks"><div class="app-head"><b>TrainingPeaks</b><span class="off">By file</span></div>'
+                 '<span class="small">TrainingPeaks does not let new apps connect at the moment. If your watch sends your workouts to TrainingPeaks, connect the '
+                 'watch\'s own app here instead (COROS, Polar, or Intervals.icu for others): the same workouts then come in by themselves.</span>'
+                 '<span class="small">For older workouts: in TrainingPeaks open Account settings, Export Data, Workout Files, pick the dates, then add the .zip '
+                 '<a href="#any-file">here</a> as it is.</span></div>')
+
+
+# Shown with a Connect button before the app's keys are on the server (owner 2026-12-30, Polar). The button opens a page that says
+# plainly that the sign-in is not switched on yet; with the keys in place the row turns into the normal one by itself.
+EARLY_BUTTON = ('polar',)
+
+
 def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
     """Connect your apps (owner 2026-12-10): connect once, then new sessions come into the Atlas by themselves."""
     if not apps:
         return ''
     rows = []
-    for a in sorted(apps, key=lambda a: not a['ready']):            # the ones that can be connected come first
+    # the ones that can be connected come first
+    for a in sorted(apps, key=lambda a: 0 if a['ready'] else 1 if a['id'] in EARLY_BUTTON else 2):
         what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
         base = f'/drop/{token}/apps/{a["id"]}'
         if a['status'] == 'connected':
@@ -317,6 +331,10 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
                     + f'<div><form method="post" action="{escape(base)}/sync"><button type="submit">Check now</button></form>'
                     f'<form method="post" action="{escape(base)}/disconnect"><button type="submit">Disconnect</button></form></div>')
             badge = '<span class="on">Connected: sends by itself</span>'
+        elif not a['ready'] and a['id'] in EARLY_BUTTON:
+            body = (f'<a class="appgo" href="{escape(base)}">{escape(a.get("connect_label") or "Connect " + a["name"])}</a>'
+                    f'<span class="small">The {escape(a["name"])} sign-in is not switched on yet.</span>')
+            badge = '<span class="off">Not connected</span>'
         elif not a['ready']:
             body = f'<span class="small">Not available yet: your coach\'s Atlas is being set up for {escape(a["name"])}.</span>'
             badge = '<span class="off">Coming soon</span>'
@@ -336,6 +354,7 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
                     f'{f"<span class=small>Sends {escape(what)}.</span>" if what else ""}{body}</div>')
+    rows.append(TRAININGPEAKS)
     return (f'<section class="apps-connect" id="apps"><h2>Connect your apps</h2><p class="small"><a href="/drop/{escape(token)}/wearables">My wearable data</a>: '
             f'what is stored, what your coach may see, and your phone.</p><p class="small">Connect once. After that, what you '
             f'record (a run, a night, a weigh-in) comes into your Atlas by itself when your device syncs. No file to send.</p>'

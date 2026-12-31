@@ -88,7 +88,7 @@ CONDITIONS = {
 # session). Oura is kept out of the AI analysis (its terms).
 EXPORT_SOURCES = {
     'sleep': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'Oura'),
-    'activity': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'TrainingPeaks (Workout Files)', 'Polar Flow (.fit, .tcx)', 'Strava / Suunto / any app (.gpx, .tcx)',
+    'activity': ('Apple Health', 'Garmin Connect', 'Fitbit (Google Takeout)', 'WHOOP', 'TrainingPeaks (Workout Files)', 'Polar Flow (.fit, .tcx)', 'Suunto / any app (.gpx, .tcx)',
                  'Concept2 Logbook (CSV)', 'Any watch (.fit file)'),
     'weight': ('Apple Health', 'Garmin Connect'),
 }

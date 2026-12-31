@@ -12,13 +12,36 @@ distance and heart rate come from the workout's own FIT file (workout_summary.fi
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import re
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from .base import ConnectorError, Item, Provider, TokenSet, utc_now
 from .timeutil import from_iso_local
 
 API = 'https://api.wahooligan.com'
 SCOPE = 'user_read workouts_read offline_data'
+
+
+log = logging.getLogger(__name__)
+
+
+def reason(r) -> str:
+    """Wahoo's own words for a refusal, short, and without anything that could be a key, a number or an address."""
+    try:
+        d = r.json()
+    except ValueError:
+        return ''
+    d = (d.get('error_description') or d.get('errors') or d.get('error') or d.get('message')) if isinstance(d, dict) else None
+    if isinstance(d, dict):
+        d = '; '.join(f'{k} {" ".join(map(str, v)) if isinstance(v, list) else v}' for k, v in d.items())
+    elif isinstance(d, list):
+        d = '; '.join(map(str, d))
+    words = [w for w in str(d or '').split() if len(w) <= 20 and '@' not in w and not re.search(r'\d{3,}', w)]
+    text = re.sub(r"[^\w .,;:'()-]", '', ' '.join(words))[:120].strip(' .')
+    return f' ({text})' if text else ''
 
 
 class Wahoo(Provider):
@@ -57,10 +80,30 @@ class Wahoo(Provider):
         return new
 
     def after_connect(self, tokens, member_id):
-        with self.http() as c:
-            r = self._check(c.get(f'{API}/v1/user', headers=self._auth(tokens)), 'the Wahoo user')
-        tokens.user_id = str((r.json() or {}).get('id') or '')
+        try:
+            tokens.user_id = self.late_user_id(tokens)
+        except ConnectorError:
+            try:
+                self.revoke(tokens)       # nothing is kept: Wahoo allows 10 open keys per athlete, so this one must not stay behind
+            except (ConnectorError, httpx.HTTPError):
+                pass
+            raise
         return tokens
+
+    def late_user_id(self, tokens) -> str | None:
+        """Who signed in. A Wahoo account without a finished profile answers 404 or 422 (both seen on a real account 2026-12-31): the
+        connection goes on without the number, every check asks again, and until then the webhook cannot name the athlete."""
+        with self.http() as c:
+            r = c.get(f'{API}/v1/user', headers=self._auth(tokens))
+        if r.status_code in (404, 422):
+            log.warning('Wahoo gives no user yet: %s%s', r.status_code, reason(r))
+            return None
+        return str((self._check(r, 'the Wahoo user').json() or {}).get('id') or '') or None
+
+    def _check(self, r, what):
+        if r.status_code in (400, 404, 422):
+            raise ConnectorError(f'{self.name} answered {r.status_code} for {what}{reason(r)}.')
+        return super()._check(r, what)
 
     def revoke(self, tokens):
         with self.http() as c:

@@ -91,13 +91,12 @@ For real accounts FloLabs registers one developer app per provider and sets, on 
 | `ATLAS_POLAR_CLIENT_ID` / `_SECRET` | https://admin.polaraccesslink.com |
 | `ATLAS_GARMIN_CLIENT_ID` / `_SECRET` | Garmin Connect Developer Program (approval) |
 | `ATLAS_WITHINGS_CLIENT_ID` / `_SECRET` | https://developer.withings.com |
+| COROS | nothing to set: the Atlas registers itself at COROS on the first Connect. `ATLAS_COROS_SERVER` (e.g. `https://mcpeu.coros.com`) forces a region |
 | `ATLAS_CONCEPT2_CLIENT_ID` / `_SECRET` | Concept2 Logbook API (`ATLAS_CONCEPT2_BASE` defaults to the live log) |
-| `ATLAS_STRAVA_CLIENT_ID` / `_SECRET` | https://www.strava.com/settings/api |
-| `ATLAS_STRAVA_WORKFLOWS` | empty: sign-in, test and disconnect only. `athlete_list`: the athlete sees their own last 7 days. Nothing opens coach view, analysis or AI |
-| `ATLAS_CONNECTOR_SUSPEND` | comma list of connectors to switch off at once, e.g. `polar,strava` |
+| `ATLAS_CONNECTOR_SUSPEND` | comma list of connectors to switch off at once, e.g. `polar,coros` |
 
 Redirect / callback URL to register with each provider: `{ATLAS_PUBLIC_BASE_URL}/api/v3/connectors/<app>/callback`
-(`garmin`, `polar`, `withings`, `concept2`, `strava`). The Garmin push address holds a secret key: copy it from
+(`garmin`, `polar`, `withings`, `concept2`). The Garmin push address holds a secret key: copy it from
 `GET /api/v3/connectors/setup` (`apps.garmin.push_url`) into every endpoint of Garmin's API Tools, delivery type push.
 Weigh-ins with body fat (Garmin, Withings, Intervals.icu) go onto the P07 shelf by themselves.
 

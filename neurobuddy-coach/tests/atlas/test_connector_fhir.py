@@ -229,3 +229,20 @@ def test_pkce_and_aud_are_sent_to_a_real_style_authorize_endpoint(monkeypatch):
     q = parse_qs(urlparse(url).query)
     assert q['aud'] == ['https://ehr.example/fhir/R4'] and q['code_challenge_method'] == ['S256'] and q['code_challenge'] == ['chal']
     assert 'offline_access' in q['scope'][0] and 'patient/Observation.read' in q['scope'][0] and q['client_id'] == ['epic-client']
+
+
+def test_refused_sign_in_logs_the_code_and_nothing_else(monkeypatch, capsys):
+    """Epic sandbox 2026-12-31: the token request was refused and the log did not say why."""
+    import httpx
+    from backend.atlas.connectors.base import ConnectorError
+    monkeypatch.setenv('ATLAS_EPIC_NONPROD_CLIENT_ID', 'id-kept-out')
+    monkeypatch.setenv('ATLAS_EPIC_AUTH', 'public')
+    p = fhir.SmartFhir()
+    for body, want in (({'error': 'invalid_client', 'error_description': 'secret-text'}, '400 invalid_client'),
+                       ({'error': 'secret-text'}, '400 other error code'), (['secret-text'], '400 no error code')):
+        monkeypatch.setattr(p, 'http', lambda b=body: httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(400, json=b))))
+        with pytest.raises(ConnectorError):
+            p._token('epic-sandbox', 'https://ehr.example/token', {'code': 'code-kept-out'}, 'the sign-in')
+        out = capsys.readouterr().out
+        assert want in out and 'client auth public' in out
+        assert not any(x in out for x in ('secret-text', 'id-kept-out', 'code-kept-out'))
