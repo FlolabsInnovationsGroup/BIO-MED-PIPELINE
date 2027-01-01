@@ -8,7 +8,7 @@ the athlete's shelf, where the coach's Import picks it up like an entry typed on
 - An edited description is read again and asks for a new check; entries not imported yet are then replaced, imported ones stay.
 - An exercise that already has a P04 entry for that date (typed on the form, or imported) is not added a second time.
 - A strength workout's FIT file (COROS, Wahoo, Dropbox, added by hand) gives the same kind of session (fit_lifts.py, 2027-01-01). It is
-  always checked by a person (`check`), because no real file of those apps has been seen yet.
+  always checked by a person (`check`), because no real file of those apps has been seen yet. So are Polar Flow notes (polarnotes.py).
 - The description can hold private notes: its text is erased here as soon as the session is confirmed or left out.
 """
 from __future__ import annotations
@@ -52,6 +52,11 @@ def titled(s: dict) -> bool:
     """The title names the lift ("Back Squat") and the description holds only the sets ("100 kg x 5")."""
     text = s.get('text') or ''
     return bool(text.strip() and lift_text.named(s.get('name')) and not lift_text.read(text)['lifts'])
+
+
+def from_file(s: dict) -> bool:
+    """Sets out of a workout file, not typed text: there is nothing the athlete can correct and have read again."""
+    return bool(s.get('check')) and not s.get('text')
 
 
 def worth_keeping(s: dict) -> bool:
@@ -142,7 +147,7 @@ class Lifts:
         work = [(y, [z for z in y['sets'] if not z['warmup']]) for y in x['lifts']]
         work = [(y, sets) for y, sets in work if sets]
         if not work:
-            raise LiftError('No working set could be read.' + ('' if s.get('check') else ' Correct the description in the app; it is read again at the next check.'))
+            raise LiftError('No working set could be read.' + ('' if from_file(s) else ' Correct the description in the app; it is read again at the next check.'))
         self._claim(aid, provider, item_id, dg, 'filed')
         filed, skipped, iids = [], [], []
         try:
@@ -155,12 +160,12 @@ class Lifts:
                 doc = {'atlas_entry': 'p04.strength/1', 'date': r['date'], 'exercise': y['exercise'],
                        'sets': [{k: z[k] for k in ('load_kg', 'reps', 'rpe', 'typed')} for z in sets],
                        'source': {'provider': provider, 'provider_name': s.get('provider_name'), 'item_id': item_id,
-                                  'device': s.get('device'), 'read_from': 'sets in the workout file' if s.get('check') else 'sets in the app' if lift_text.read_sets(s.get('strength')) else 'activity description',
+                                  'device': s.get('device'), 'read_from': 'sets in the workout file' if from_file(s) else 'sets in the app' if lift_text.read_sets(s.get('strength')) else 'activity description',
                                   'checked_by': by, 'checked_at': self.now()},
                        'synthetic': bool(s.get('synthetic'))}
                 top = max(z['load_kg'] for z in sets)
                 label = f'{"SYNTHETIC " if doc["synthetic"] else ""}{y["label"]} {top:g} kg {r["date"]} ({s.get("provider_name")})'
-                doc['atlas_form'] = {'protocol': y['exercise'], 'label': label[:120], 'via': 'workout_file' if s.get('check') else 'activity_description'}
+                doc['atlas_form'] = {'protocol': y['exercise'], 'label': label[:120], 'via': 'workout_file' if from_file(s) else 'activity_description'}
                 res = self.keep_file(aid, self.part(), io.BytesIO(json.dumps(doc, indent=1).encode()),
                                      f'strength_entry_{r["date"].replace("-", "")}.json',
                                      {'id': str(uuid4()), 'role': role, 'date': r['date']}, s.get('provider_name'))
@@ -244,7 +249,7 @@ def card(token: str, sessions: list[dict], linked: bool, error: str = '', done: 
                     + f'<form method="post" action="/drop/{escape(token)}/lifts"><input type="hidden" name="provider" value="{escape(s["provider"])}">'
                       f'<input type="hidden" name="item" value="{escape(s["item_id"])}"><input type="hidden" name="digest" value="{s["digest"]}">{unit}{yes}'
                       '<button type="submit" name="answer" value="no" formnovalidate>Do not use it</button></form>'
-                      f'<span class="small">{FILE_WRONG if s["check"] else "If something is wrong, correct the description in the app. The Atlas reads it again."}</span></div>')
+                      f'<span class="small">{FILE_WRONG if from_file(s) else "If something is wrong, correct the text in the app. The Atlas reads it again."}</span></div>')
     head = f'<p class="small">{len(sessions)} workout{"s" if len(sessions) != 1 else ""} to check. Your coach gets the lifts after you say they are right.</p>' if sessions else ''
     return (f'<section class="apps-connect" id="lifts"><h2>Your lifts</h2><p class="small">{escape(HOW)}</p>'
             + (f'<p class="app"><span class="warn">{escape(error)}</span></p>' if error else '') + (f'<p class="small"><b>{escape(done)}</b></p>' if done else '')

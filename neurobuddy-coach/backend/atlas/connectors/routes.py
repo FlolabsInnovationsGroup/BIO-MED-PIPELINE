@@ -2728,7 +2728,7 @@ def install(app, router, ctx):
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
     # garmin: only when set up. Strava left the athlete page on the owner's word (2026-12-30); strava.py stays, with no button anywhere.
-    ATHLETE_APPS = ('intervals', 'coros', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')
+    ATHLETE_APPS = ('intervals', 'coros', 'polar', 'polarnotes', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export
@@ -3786,7 +3786,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'coros', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
+        for pid in ('polar', 'polarnotes', 'withings', 'concept2', 'intervals', 'wahoo', 'coros', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -3994,6 +3994,8 @@ def install(app, router, ctx):
             a = accs.get(pid)
             if pid == 'garmin' and not ready(p):
                 continue          # Garmin needs Garmin's approval first: not offered until it is set up
+            if pid == 'polarnotes' and not p.configured() and not a:
+                continue          # off until ATLAS_POLAR_NOTES=1 (polarnotes.py)
             if pid == 'withings' and not ready(p) and not a:
                 continue          # skipped (owner 2026-12-30): new Withings accounts must pay to share. Back by itself once its keys are set
             out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,

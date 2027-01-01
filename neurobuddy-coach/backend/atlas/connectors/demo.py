@@ -48,6 +48,15 @@ def polar_nights(today=None):
     return {'nights': out}
 
 
+def polar_notes(today=None):
+    """SYNTHETIC sessions in the shape of Polar's v4 manual (read 2027-01-01)."""
+    day = lambda n: f'{(today or dt.date.today()) - dt.timedelta(days=n)}T18:10:00.000'  # noqa: E731
+    return [{'identifier': {'id': f'syn-note-{i}'}, 'startTime': day(n), 'stopTime': day(n), 'durationMillis': 3600000, 'name': name, 'sport': {'id': '15'},
+             'product': {'modelName': 'POLAR VANTAGE V3'}, 'synthetic': True, **({'note': note} if note else {})}
+            for i, (n, name, note) in enumerate([(3, 'Strength training', 'Squat 100 kg x 5, Bench 80 kg x 8'), (2, 'Running', 'Felt good, knee a bit sore'),
+                                                 (1, 'Strength training', None)])]
+
+
 def polar_exercises(today=None):
     r, out = _rng('polar-ex'), []
     for i, d in enumerate(_days(28, today)):
@@ -375,6 +384,12 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
         url, path = str(request.url), request.url.path
         form = _form(request) if request.method == 'POST' and request.headers.get('content-type', '').startswith('application/x-www-form') else {}
         token_ok = form.get('code') == DEMO_CODE or form.get('grant_type') == 'refresh_token'
+        if provider_id == 'polarnotes':
+            if url.startswith('https://auth.polar.com/oauth/token'):
+                return _json({'access_token': 'syn-v4', 'token_type': 'bearer', 'refresh_token': 'syn-v4-again', 'expires_in': 43199,
+                              'scope': 'training_sessions:read'}) if token_ok else _json({'error': 'invalid_grant'}, 400)
+            if path == '/v4/data/training-sessions/list':
+                return _json({'trainingSessions': polar_notes(today)})
         if provider_id == 'polar':
             if url.startswith('https://polarremote.com/v2/oauth2/token'):
                 return _json({'access_token': 'syn-polar-token', 'token_type': 'bearer', 'x_user_id': 4242}) if token_ok else _json({'error': 'invalid_grant'}, 400)
