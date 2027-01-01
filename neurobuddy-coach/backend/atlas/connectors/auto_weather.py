@@ -10,7 +10,11 @@ can be someone's home, and most apps only list the workout, without its position
 - the app's own UTC offset does not match the training city at that moment: the athlete was elsewhere, so the day is
   left for the coach or athlete ("away"). A trip within the same UTC offset cannot be seen this way.
 When: the workout's start time. A workout without a clock time is not looked up. Indoor workouts (treadmill, trainer,
-rowing machine, pool) are left out: the weather outside is not what the athlete trained in.
+rowing machine, pool) are left out: the weather outside is not what the athlete trained in (owner 2027-01-01: "if it was
+indoor, then there should be no weather").
+Intervals.icu marks every run or ride without GPS as indoor, so for a workout without GPS the watch's own file decides
+(recheck): treadmill = left out, street or trail = filled in. A file that says neither (a plain "Run") while Intervals.icu
+says indoor stays "unclear" and is left out, until the athlete unticks Indoor there.
 One P08 day per date: the longest outdoor workout. A P08 day the athlete or coach entered always wins.
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from .. import environment, places
 from ..adapter_base import AdapterInputError
+from .base import ConnectorError, RateLimited
 
 KEY = 'P08/conditions'
 SOURCE = 'Weather (automatic)'            # athlete_inbox.source of an automatic day
@@ -74,7 +79,17 @@ def session_of(item) -> dict:
     s = item.summary
     return {'date': item.date, 'start_local': s.get('start_local'), 'start_utc': s.get('start_utc'),
             'utc_offset_min': s.get('utc_offset_min'), 'sport': s.get('sport'), 'time_s': s.get('time_s'),
-            'indoor': bool(s.get('indoor')) or is_indoor(s.get('source_sport')), 'synthetic': bool(item.synthetic)}
+            'indoor': bool(s.get('indoor')) or is_indoor(s.get('source_sport')), 'synthetic': bool(item.synthetic),
+            'check': bool(s.get('check_file')) and not is_indoor(s.get('source_sport'))}
+
+
+def state_of(s: dict) -> str:
+    """s: session_of(), with `file` once the watch's own file was read ('indoor', 'outdoor' or '')."""
+    if s.get('check'):
+        if 'file' not in s:
+            return 'checking'
+        return {'indoor': 'indoor', 'outdoor': 'waiting'}.get(s['file'], 'unclear' if s['indoor'] else 'waiting')
+    return 'indoor' if s['indoor'] else 'waiting'
 
 
 def entry(day: str, start: dt.datetime, place: dict, w: dict, synthetic: bool) -> tuple[dict, str, str]:
@@ -104,7 +119,8 @@ CREATE TABLE IF NOT EXISTS weather_days (
 
 
 class AutoWeather:
-    """state of a queued workout: waiting (not looked up yet, or will be again), done, indoor, no time, away, not found."""
+    """state of a queued workout: waiting (not looked up yet, or will be again), done, indoor, no time, away, not found,
+    checking (the watch's file was not read yet), unclear (no GPS, and the file does not say indoors or outdoors)."""
 
     def __init__(self, *, database, lock, now, utc, seal, open_, keep_file, part, baselines, background, release):
         self.release = release                                   # release(aid, inbox id): autofile.py takes its own copy of a day back
@@ -143,7 +159,8 @@ class AutoWeather:
     def status(self, db, aid) -> dict:
         n = {r['state']: r['n'] for r in db.execute('SELECT state, COUNT(*) n FROM weather_sessions WHERE athlete_id=? GROUP BY state', (aid,))}
         days = db.execute('SELECT COUNT(*) n FROM weather_days WHERE athlete_id=?', (aid,)).fetchone()['n']
-        return {'place': self.place(db, aid), 'days_filled': days, 'waiting': n.get('waiting', 0), 'indoor': n.get('indoor', 0),
+        return {'place': self.place(db, aid), 'days_filled': days, 'waiting': n.get('waiting', 0) + n.get('checking', 0), 'indoor': n.get('indoor', 0),
+                'unclear': n.get('unclear', 0),
                 'no_time': n.get('no time', 0), 'away': n.get('away', 0), 'not_found': n.get('not found', 0)}
 
     # ---- what
@@ -159,11 +176,45 @@ class AutoWeather:
                         continue
                     s = session_of(i)
                     new += db.execute('INSERT OR IGNORE INTO weather_sessions(athlete_id, item_id, record, state, at) VALUES(?,?,?,?,?)',
-                                      (aid, i.id, self.seal(s, f'weather:{aid}:{i.id}'), 'indoor' if s['indoor'] else 'waiting', self.now())).rowcount
+                                      (aid, i.id, self.seal(s, f'weather:{aid}:{i.id}'), state_of(s), self.now())).rowcount
             if new:
                 self.background(self.fill, aid, name='atlas-weather')
         except Exception as exc:  # noqa: BLE001 - the weather is an extra: the workout itself must always arrive
             print(f'[atlas weather] queue: {type(exc).__name__}: {exc}', flush=True)
+
+    def recheck(self, aid, items, ask) -> None:
+        """Workouts of the last two weeks that were left out or not decided: ask(item id) reads the watch's own file, once;
+        an Indoor box the athlete has changed since counts too. A file that cannot be read now is
+        asked for again at the next check, and does not hold up the others."""
+        with self.database() as db:
+            left = {r['item_id']: dict(r) for r in db.execute("SELECT * FROM weather_sessions WHERE athlete_id=? AND state IN ('checking','indoor','unclear')", (aid,))}
+        filling, problem = False, None
+        try:
+            for i in items:
+                r = left.get(i.id)
+                if r is None or i.kind != 'activity':
+                    continue
+                s, old = session_of(i), self.open(r['record'], f'weather:{aid}:{i.id}')
+                if s['check']:
+                    try:
+                        s['file'] = old['file'] if 'file' in old else ask(i.id)
+                    except RateLimited:
+                        raise
+                    except ConnectorError as exc:
+                        problem = exc
+                        continue
+                state = state_of(s)
+                if state == r['state'] and s == old:
+                    continue
+                with self.lock, self.database() as db:
+                    db.execute('UPDATE weather_sessions SET record=?, state=?, tries=0, next_at=NULL, at=? WHERE athlete_id=? AND item_id=?',
+                               (self.seal(s, f'weather:{aid}:{i.id}'), state, self.now(), aid, i.id))
+                filling = filling or state == 'waiting'
+        finally:
+            if filling:
+                self.background(self.fill, aid, name='atlas-weather')
+        if problem:
+            raise problem
 
     def fill_due(self) -> None:
         """The hourly check: workouts whose weather was not there yet."""

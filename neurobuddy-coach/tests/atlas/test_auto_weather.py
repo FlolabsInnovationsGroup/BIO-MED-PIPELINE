@@ -1,14 +1,15 @@
 """P08 weather fills itself in (owner 2026-12-23): workouts sent by an app get the weather of their hour in the training city.
 SYNTHETIC app data; the weather service is stubbed (no network in the tests)."""
 import datetime as dt
+import gzip
 import json
 
 import pytest
 
 from backend.atlas import environment
 from backend.atlas.adapter_base import AdapterInputError
-from backend.atlas.connectors import auto_weather as aw, demo
-from backend.atlas.connectors.base import Item
+from backend.atlas.connectors import auto_weather as aw, demo, exports, synthetic_exports as se
+from backend.atlas.connectors.base import ConnectorError, Item
 from backend.atlas.connectors.intervals import Intervals
 from test_connector_autosync import _demo_env, ath, connect, db, live  # noqa: F401
 from test_atlas_api import cli, wait  # noqa: F401
@@ -208,3 +209,122 @@ def test_a_model_value_is_replaced_by_the_station_record(ath, wx, monkeypatch):
     now = p08(c, aid)
     assert len(now) == 1 and now[0]['trial_id'] != first[0]['trial_id'] and now[0]['role'] == first[0]['role']
     assert doc(c, aid, now[0])['weather']['temp_c'] == 6.0
+
+
+# ---- a workout without GPS: the watch's own file decides (owner 2027-01-01). FIT sub_sport: 0 generic, 1 treadmill, 2 street, 3 trail,
+# 4 track, 17 lap_swimming, 58 virtual_activity
+def watch_file(sub_sport, sport='running'):
+    return se.fit_activity(sport, dt.datetime(2026, 12, 10, 13, tzinfo=dt.timezone.utc), 1440, 5000, 150, sub_sport=sub_sport)
+
+
+NO_GPS = {'trainer': True, 'file_type': 'fit', 'stream_types': ['time', 'heartrate', 'distance']}
+
+
+@pytest.mark.parametrize('sub_sport,said', [(0, ''), (1, 'indoor'), (2, 'outdoor'), (3, 'outdoor'), (4, ''), (45, 'indoor'), (58, 'indoor')])
+def test_what_the_watchs_file_says(sub_sport, said):
+    data = watch_file(sub_sport)
+    assert exports.fit_setting(data) == said == exports.fit_setting(gzip.compress(data))
+
+
+def test_every_profile_named_is_one_the_fit_profile_has():
+    from fitdecode.profile import FIELD_TYPES
+    assert exports.FIT_INDOOR | exports.FIT_OUTDOOR <= set(FIELD_TYPES['sub_sport'].enum.values())
+    assert not exports.FIT_INDOOR & exports.FIT_OUTDOOR
+
+
+def test_only_the_file_of_a_workout_without_gps_is_asked_for():
+    def asks(**kw):
+        x = {'id': 'i', 'type': 'Run', 'moving_time': 900, 'start_date_local': '2026-12-10T07:15:00', **NO_GPS, **kw}
+        s = aw.session_of(Intervals()._activity(x))
+        return s['check'], aw.state_of(s)
+    assert asks() == (True, 'checking') == asks(trainer=None)
+    assert asks(stream_types=['time', 'latlng']) == (False, 'indoor')                 # GPS and the athlete's own tick: indoors, not downloaded
+    assert asks(trainer=None, stream_types=['time', 'latlng']) == (False, 'waiting')
+    assert asks(type='VirtualRun') == (False, 'indoor')
+    assert asks(trainer=False) == (False, 'waiting')                                  # the athlete unticked Indoor
+    assert asks(file_type='gpx') == asks(stream_types=None) == asks(stream_types=[]) == (False, 'indoor')
+
+
+@pytest.fixture()
+def files(monkeypatch):
+    """SYNTHETIC files by workout id, and the ids that were downloaded."""
+    have, asked = {}, []
+
+    def one(activity_id):
+        asked.append(activity_id)
+        if isinstance(have.get(activity_id), Exception):
+            raise have[activity_id]
+        return have.get(activity_id)
+    monkeypatch.setattr(demo, 'intervals_activities', lambda today=None: [])
+    monkeypatch.setattr(demo, 'intervals_file', one)
+    return have, asked
+
+
+def line(c, aid):
+    a = c.get(f'/api/v3/teams/{team_of(c, aid)}/training-place').json()['athletes'][0]
+    return a['days_filled'], a['indoor'], a['unclear'], a['waiting']
+
+
+@pytest.mark.parametrize('data,after', [(watch_file(2), (1, 0, 0, 0)), (watch_file(1), (0, 1, 0, 0)), (watch_file(0), (0, 0, 1, 0)),
+                                        (None, (0, 0, 1, 0)), (b'SYNTHETIC not a FIT file', (0, 0, 1, 0))])
+def test_a_run_without_gps_follows_the_watchs_file(ath, wx, files, monkeypatch, data, after):
+    c, aid, drop = ath
+    have, asked = files
+    have['i-new'] = data
+    connect(c, drop, 'intervals')
+    city(c, aid)
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert line(c, aid) == after and len(p08(c, aid)) == len(wx) == after[0]
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert asked == ['i-new'] and line(c, aid) == after                               # the file is read once
+
+
+def test_a_pool_swim_never_gets_weather_and_a_plain_swim_stays_as_it_was(ath, wx, files, monkeypatch):
+    c, aid, drop = ath
+    have, asked = files
+    connect(c, drop, 'intervals')
+    city(c, aid)
+    have['pool'], have['plain'] = watch_file(17), watch_file(0)
+    queue_one(c, monkeypatch, drop, id='pool', type='Swim', **NO_GPS | {'trainer': None})
+    assert line(c, aid) == (0, 1, 0, 0) and wx == []
+    queue_one(c, monkeypatch, drop, id='plain', type='Swim', **NO_GPS | {'trainer': None})
+    assert line(c, aid) == (1, 1, 0, 0)
+
+
+def test_unticking_indoor_in_intervals_brings_the_weather(ath, wx, files, monkeypatch):
+    c, aid, drop = ath
+    have, asked = files
+    have['i-new'] = watch_file(0)
+    connect(c, drop, 'intervals')
+    city(c, aid)
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert line(c, aid) == (0, 0, 1, 0)
+    queue_one(c, monkeypatch, drop, **NO_GPS | {'trainer': None})                     # unticked, however Intervals.icu writes it
+    assert line(c, aid) == (1, 0, 0, 0) and asked == ['i-new']
+
+
+def test_a_file_that_cannot_be_read_now_is_asked_again(ath, wx, files, monkeypatch):
+    c, aid, drop = ath
+    have, asked = files
+    have['i-new'], have['other'] = ConnectorError('Intervals.icu answered 500 for the file of a workout.'), watch_file(1)
+    connect(c, drop, 'intervals')
+    city(c, aid)
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert line(c, aid) == (0, 0, 0, 1) and wx == []                                  # not decided: nothing is filled in
+    queue_one(c, monkeypatch, drop, id='other', **NO_GPS)
+    assert line(c, aid) == (0, 1, 0, 1)                                              # one bad file does not hold up the next
+    have['i-new'] = watch_file(3)
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert line(c, aid) == (1, 1, 0, 0) and asked.count('other') == 1
+
+
+def test_workouts_left_out_before_this_version_are_read_too(ath, wx, files, monkeypatch):
+    c, aid, drop = ath
+    have, asked = files
+    connect(c, drop, 'intervals')
+    city(c, aid)
+    queue_one(c, monkeypatch, drop, **NO_GPS | {'stream_types': None})                # as the version before stored it: indoor, no file
+    assert line(c, aid) == (0, 1, 0, 0) and asked == []
+    have['i-new'] = watch_file(2)
+    queue_one(c, monkeypatch, drop, **NO_GPS)
+    assert line(c, aid) == (1, 0, 0, 0)

@@ -41,7 +41,7 @@ def fit_crc(data: bytes, crc: int = 0) -> int:
 
 
 def fit_activity(sport: str, start_utc: dt.datetime, timer_s: float, distance_m: float | None, avg_hr: int | None,
-                 utc_offset_s: int = 3600) -> bytes:
+                 utc_offset_s: int = 3600, sub_sport: int = 0) -> bytes:
     """A minimal valid FIT activity file: file_id + session + activity."""
     ts = lambda t: int((t - FIT_EPOCH).total_seconds())  # noqa: E731
     end = start_utc + dt.timedelta(seconds=timer_s)
@@ -56,7 +56,7 @@ def fit_activity(sport: str, start_utc: dt.datetime, timer_s: float, distance_m:
     body.extend(struct.pack('<BBHI', 0, 4, 255, ts(start_utc)))
     define(1, 18, [(253, 4, 0x86), (2, 4, 0x86), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86), (5, 1, 0x00), (6, 1, 0x00), (16, 1, 0x02)])
     body.extend(struct.pack('<BIIIIIBBB', 1, ts(end), ts(start_utc), int(timer_s * 1000), int(timer_s * 1000),
-                            int((distance_m or 0) * 100) if distance_m else 0xFFFFFFFF, SPORT[sport], 0, avg_hr or 0xFF))
+                            int((distance_m or 0) * 100) if distance_m else 0xFFFFFFFF, SPORT[sport], sub_sport, avg_hr or 0xFF))
     define(2, 34, [(253, 4, 0x86), (5, 4, 0x86), (1, 2, 0x84)])
     body.extend(struct.pack('<BIIH', 2, ts(end), ts(end) + utc_offset_s, 1))
     header = struct.pack('<BBHI4s', 14, 0x20, 2132, len(body), b'.FIT')

@@ -321,6 +321,32 @@ def read_fit(data: bytes, name: str, tz: ZoneInfo, synthetic=False) -> list[Item
     return out
 
 
+# the sport profile chosen on the watch (FIT sub_sport). "generic" (a plain Run or Ride) says neither; nor does "track",
+# which without GPS can be a hall
+FIT_INDOOR = {'treadmill', 'indoor_running', 'indoor_walking', 'indoor_cycling', 'indoor_hand_cycling', 'indoor_rowing', 'indoor_skiing',
+              'indoor_climbing', 'indoor_wheelchair_run', 'indoor_wheelchair_walk', 'virtual_activity', 'spin', 'lap_swimming', 'elliptical',
+              'stair_climbing'}
+FIT_OUTDOOR = {'street', 'trail', 'ultra', 'obstacle', 'road', 'mountain', 'downhill', 'cyclocross', 'gravel_cycling', 'mixed_surface',
+               'e_bike_mountain', 'open_water'}
+
+
+def fit_setting(data: bytes) -> str:
+    """'indoor' or 'outdoor' as the watch recorded it, '' when the file does not say (or its sessions disagree)."""
+    import fitdecode
+    if data[:2] == b'\x1f\x8b':
+        data = _gunzip(data, 'The file')
+    said = set()
+    try:
+        with fitdecode.FitReader(io.BytesIO(data), check_crc=fitdecode.CrcCheck.WARN) as fr:
+            for f in fr:
+                if isinstance(f, fitdecode.FitDataMessage) and f.name == 'session':
+                    sub = f.get_value('sub_sport', fallback=None)
+                    said.add('indoor' if sub in FIT_INDOOR else 'outdoor' if sub in FIT_OUTDOOR else '')
+    except fitdecode.FitError as exc:
+        raise ExportError(f'Not a readable FIT file ({exc}).') from None
+    return said.pop() if len(said) == 1 else ''
+
+
 # ---------------------------------------------------------------- Garmin "Export your data"
 def _garmin_ms(v):
     x = _num(v)
