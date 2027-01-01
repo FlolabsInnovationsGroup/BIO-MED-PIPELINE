@@ -41,7 +41,7 @@ def test_athlete_connects_intervals_and_webhook_brings_the_new_session(ath, monk
     assert e and e['source_name'] == 'Intervals.icu (connected account)' and e['synthetic']
     first = e['counts']['activity']
     assert first == len([x for x in demo.intervals_activities() if x.get('source') != 'STRAVA'])   # Strava stub skipped
-    assert e['counts']['weight'] >= 20 and e['counts']['hrv'] >= 20
+    assert e['counts']['weight'] == 28 - 14 and e['counts']['hrv'] >= 20     # the newest 14 weigh-ins went into P07 by themselves
     with db() as con:
         assert con.execute("SELECT external_user_id FROM connector_accounts WHERE provider='intervals'").fetchone()[0] == 'i777'
 

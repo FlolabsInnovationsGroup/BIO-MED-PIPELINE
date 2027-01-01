@@ -17,7 +17,7 @@ Rules that keep the numbers honest:
 
 Entry JSON: {"atlas_entry": "p07.intake/1", "date", "body_mass_kg", "body_fat_pct", "body_fat_method", "sex",
 "day_type", "foods": [{"fdc_id", "name", "grams"}], "synthetic"}. Two kinds of day come from connected apps instead of the
-form: "app_totals" (a food app's day, nutrition_apps.py) and "weigh_in" (a body fat scale, connectors/weighins.py: weight
+form: "app_totals" (a food app's day, nutrition_apps.py) and "weigh_in" (a connected app or scale, connectors/weighins.py: weight
 and body fat only, no food values, compared only with earlier weigh-ins from the same source).
 """
 from __future__ import annotations
@@ -269,7 +269,7 @@ class NutritionAdapter(_TypedAdapter):
                                     'methods are not comparable.')
         if isinstance(e.get('weigh_in'), dict):
             if out['body_fat_pct'] is None:
-                raise AdapterInputError('A weigh-in from a scale needs its body fat %.')
+                out['body_fat_method'] = None
             w = e['weigh_in']
             t = str(w.get('time_local') or '')[:5]
             out['weigh_in'] = {'route_name': str(w.get('route_name') or 'Connected scale')[:60], 'device': str(w.get('device') or '')[:80],
@@ -355,7 +355,8 @@ class NutritionAdapter(_TypedAdapter):
     def _values_weigh_in(e):
         v = {m.metric_id: None for m in METRICS}
         v['body.mass_kg'] = e['body_mass_kg']
-        v[f'body.fat_pct_{e["body_fat_method"]}'] = e['body_fat_pct']
+        if e['body_fat_pct'] is not None:
+            v[f'body.fat_pct_{e["body_fat_method"]}'] = e['body_fat_pct']
         return v, [], 'valid'
 
     def values_for(self, e):
@@ -477,8 +478,14 @@ class NutritionAdapter(_TypedAdapter):
         e, v = sess['detail']['entry'], sess['values']
         w, method = e['weigh_in'], e['body_fat_method']
         at = f' at {w["time_local"]}' if w['time_local'] else ''
-        return (f'<h3>Weigh-in {esc(sess.get("date") or "undated")}{esc(at)}</h3>'
-                f'<p class="note">Sent by {esc(w["route_name"])} by itself. Weight and body fat only: no food was entered for this '
+        head = f'<h3>Weigh-in {esc(sess.get("date") or "undated")}{esc(at)}</h3><p class="note">Sent by {esc(w["route_name"])} by itself. '
+        if e['body_fat_pct'] is None:
+            return (head + 'Weight only: no body fat was sent and no food was entered for this day. When there is more than one reading on '
+                    'a day, the earliest one is used.</p>'
+                    + render.table(['Value', 'Result', 'How it was measured'],
+                                   [['Body weight', f'{num(v["body.mass_kg"])} kg', esc(w['device'] or w['route_name'])]])
+                    + weight_trend_html(sess, hist))
+        return (head + 'Weight and body fat only: no food was entered for this '
                 'day, so there are no nutrition values. When there is more than one reading on a day, the earliest one with body '
                 'fat is used.</p>'
                 + render.table(['Value', 'Result', 'How it was measured'],

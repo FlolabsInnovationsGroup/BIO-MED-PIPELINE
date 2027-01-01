@@ -2824,6 +2824,16 @@ def install(app, router, ctx):
             r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
         return vault.open_(r['items'], eid) if r else []
 
+    def forget_live(aid, pid, ids) -> None:
+        """These are in a pipeline now: they no longer wait in the list."""
+        eid = live_id(aid, pid)
+        with LOCK, database() as db:
+            r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
+            items = vault.open_(r['items'], eid) if r else []
+            left = [x for x in items if x['id'] not in ids]
+            if len(left) < len(items):
+                db.execute('UPDATE connector_exports SET items=? WHERE id=?', (vault.seal(left, eid), eid))
+
     def live_changed(aid, p, item) -> bool:
         old = next((x for x in live_items(aid, p.id) if x['id'] == item.id), None)
         return old is not None and old['summary'] != item.summary
@@ -2961,7 +2971,10 @@ def install(app, router, ctx):
         new = [i for i in found if (i.kind, i.id) not in seen]
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
         aid = a['athlete_id']
-        n_weigh, handled = weighins.file(aid, p, [i for i in found if i.kind == 'weight' and i.id not in filed])
+        weights = [i for i in found if i.kind == 'weight' and i.id not in filed]
+        listed = [Item(**x) for x in live_items(aid, p.id) if x['kind'] == 'weight' and x['id'] not in filed | {i.id for i in weights}]
+        n_weigh, handled = weighins.file(aid, p, weights, listed)
+        forget_live(aid, p.id, handled)
         waiting = [i for i in fresh if i.id not in handled and not from_other_app(aid, p, i)]
         if p.push_only:                           # Garmin sends a night again once it has scored it
             waiting += [i for i in found if (i.kind, i.id) in seen and i.id not in filed and i.id not in handled and live_changed(aid, p, i)]
@@ -3274,7 +3287,10 @@ def install(app, router, ctx):
             todo.append((date, dg, e, role))
         counts, asked = shelf_counts(aid)
         need = (asked.get('P07/intake') or {}).get('baselines') or 2
-        have = counts.get('P07/intake', {}).get('baseline', 0)
+        with database() as db:                  # weigh-ins are days of their own: they are no baselines for the food
+            alone = db.execute("SELECT COUNT(*) FROM athlete_inbox WHERE athlete_id=? AND pipeline_id='P07' AND module_id='intake' AND deleted_at IS NULL "
+                               "AND COALESCE(role, 'baseline')='baseline' AND source LIKE ?", (aid, '%' + auto_weighins.SUFFIX)).fetchone()[0]
+        have = counts.get('P07/intake', {}).get('baseline', 0) - alone
         n_new, k, sent = sum(1 for x in todo if x[3] is None), 0, 0
         for date, dg, e, role in todo:
             if role is None:
