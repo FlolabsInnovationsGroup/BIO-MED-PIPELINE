@@ -41,6 +41,7 @@ VIDEO_APPS = [
 EEG_FILES = [
     {'name': 'Muse headband + Mind Monitor app', 'url': 'https://mind-monitor.com', 'export': 'the CSV recording (Settings > Recording Interval: Constant) into the Atlas folder in Dropbox, or the any-file box; the Atlas turns it into EDF'},
     {'name': 'Muse headband + a computer (muselsl)', 'url': 'https://github.com/alexandrebarachant/muse-lsl', 'export': 'the CSV of "muselsl record_direct", saved into the Atlas folder in Dropbox; the Atlas turns it into EDF'},
+    {'name': 'IDUN Guardian earbuds', 'url': 'https://iduntechnologies.com', 'export': 'nothing by hand: the athlete connects IDUN once on their page (when FloLabs has switched it on) and finished recordings arrive by themselves'},
     {'name': 'EmotivPRO', 'url': 'https://www.emotiv.com/emotivpro', 'export': 'the recording as EDF'},
     {'name': 'OpenBCI GUI', 'url': 'https://openbci.com', 'export': 'the recording as BDF'},
     {'name': 'Lab EEG system', 'url': None, 'export': 'the recording as EDF or BDF'},

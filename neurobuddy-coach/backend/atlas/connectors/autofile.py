@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS connector_filings (
 '''
 FORM_ENTRY = re.compile(r'_entry_\d{8}\.json$', re.I)
 FILE_ONLY = ('recovery_blood', 'lab_pdf', 'injury_eeg', 'morning_hr')        # forms whose only field is the file itself
-NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth')
+NOT_A_WATCH = ('dropbox', 'fhir', 'withings', 'googlehealth', 'idun')
 VIDEO_PARTS = ('P03',)
 READ_S = 20                                                                  # the longest part of a clip that is measured (gait.py max_seconds)
 MIN_READ_S = 5                                                               # body tracking needs 3 s without a gap

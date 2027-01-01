@@ -52,7 +52,7 @@ from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
 from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
-               lifts as lift_mod, mapping, mindmonitor, muse_live, muselsl, pages, pairing, sorter, vault, video_time)
+               idun, lifts as lift_mod, mapping, mindmonitor, muse_live, muselsl, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
@@ -492,6 +492,8 @@ def install(app, router, ctx):
                                      'days then arrive on the P07 shelf by themselves.')
         if pid == 'strava':
             raise HTTPException(422, STRAVA_OWN)
+        if getattr(p, 'paste_key', False):
+            raise HTTPException(422, f'The athlete connects {p.name} from their own Atlas (Connect your apps), with their own key.')
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet: FloLabs needs a {p.name} developer app '
                                      f'({", ".join(p.describe()["env"])}).')
@@ -513,6 +515,8 @@ def install(app, router, ctx):
             raise HTTPException(422, 'The athlete connects Google Health from their own Atlas (Connect your apps).')
         if pid == 'strava':
             raise HTTPException(422, STRAVA_OWN)
+        if getattr(p, 'paste_key', False):
+            raise HTTPException(422, f'The athlete connects {p.name} from their own Atlas (Connect your apps), with their own key.')
         if not ready(p):
             raise HTTPException(422, f'{p.name} is not set up yet.')
         email = (body.email or '').strip() or None
@@ -1620,7 +1624,17 @@ def install(app, router, ctx):
             fh.seek(0)
         mm = muse
         laptop = muselsl.which(name, head)
-        if laptop or name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
+        if source == idun.Idun.name:          # its CSV has a plain header (timestamp, ch1), so only the source says what it is
+            fh.seek(0)
+            try:
+                edf, name, facts = idun.to_edf(name, fh, r['tz'])
+            except mindmonitor.MindMonitorError as exc:
+                return {'filename': name, 'error': str(exc)}
+            mm = facts['kind']
+            fh = io.BytesIO(edf)
+            f = type('Converted', (), {'file': fh})()
+            head, tail = edf[:65536], edf[-4 * 1024 * 1024:] if len(edf) > 65536 else b''
+        elif laptop or name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
             fh.seek(0)
             try:                    # Muse CSV (Mind Monitor on a phone, muselsl on a computer) -> EDF, then sorted like any EEG recording (P02, P09)
                 edf, name, facts = muselsl.to_edf(name, fh.read(), r['tz']) if laptop else mindmonitor.to_edf(name, fh.read())
@@ -1662,7 +1676,7 @@ def install(app, router, ctx):
         role = sorter.role_for(key, asked, counts, date if film else None)
         fh.seek(0)
         part = fits(key, name)
-        if mm and source and not muse:
+        if mm and source and not muse and not mm.get('device'):
             source = f'{source} (Muse)'
         res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date}, source)
         also = []
@@ -1675,7 +1689,7 @@ def install(app, router, ctx):
             keep_file(aid, x, fh, name, {'id': str(uuid4()), 'role': sorter.role_for(k, asked, counts), 'date': date}, source)
             also.append(f"{x['pipeline_id']} {x['name']}")
         if mm:
-            c['what'] = f"a Muse EEG recording, read as {mm['label']}. " + ' '.join(mm['why'])
+            c['what'] = f"{'an IDUN' if mm.get('device') else 'a Muse'} EEG recording, read as {mm['label']}. " + ' '.join(mm['why'])
         res['sorted'] = {'key': key, 'name': ' + '.join([f"{part['pipeline_id']} {part['name']}"] + also), 'role': role, 'date': date,
                          'date_from_file': bool(c['date']), 'what': c['what'], 'asked': key in asked,
                          'number': counts.get(key, {}).get(role, 0) + 1,
@@ -2775,7 +2789,7 @@ def install(app, router, ctx):
     POLL_MIN = float(os.environ.get('ATLAS_CONNECTOR_POLL_MIN') or 60)      # 0 = no hourly check
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
-    ATHLETE_APPS = ('intervals', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava')  # garmin: only when set up
+    ATHLETE_APPS = ('intervals', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava', 'idun')  # garmin, idun: only when set up
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export
@@ -3118,7 +3132,7 @@ def install(app, router, ctx):
         try:
             files = p.list_files(t) if link else []
             if not link:
-                errors.append('The athlete has no Atlas link: files wait in Dropbox until the coach makes one.')
+                errors.append(f'The athlete has no Atlas link: files wait in {p.name} until the coach makes one.')
         except ConnectorError as exc:
             files, errors, wait = [], [str(exc)], getattr(exc, 'retry_after', None) or (0 if isinstance(exc, RateLimited) else None)
         ids = [f'{f.get("id")}:{f.get("content_hash") or f.get("rev") or ""}' for f in files]
@@ -3805,7 +3819,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
+        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava', 'idun'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -3824,6 +3838,8 @@ def install(app, router, ctx):
         out['strava']['webhook_url'] = f'{base}/api/v3/connectors/strava/webhook'
         out['strava']['note'] = (f'Subscribe once (Strava API, push_subscriptions) with this callback_url and verify_token {strava_key()}, then put the answer\'s id '
                                  'in ATLAS_STRAVA_SUBSCRIPTION_ID. ATLAS_STRAVA_WORKFLOWS=athlete_list switches on the athlete\'s own list.')
+        out['idun'] = {'name': out['idun']['name'], 'register_url': out['idun']['register_url'], 'configured': out['idun']['configured'], 'env': ['ATLAS_IDUN'],
+                       'note': 'No keys on the server: each athlete pastes their own IDUN API key. Set ATLAS_IDUN=1 only after a test with a real recording (docs/IDUN.md).'}
         out['fhir']['jwks_url'] = f'{base}/api/v3/connectors/fhir/jwks.json (fhir.epic.com: Non-Production and Production JWK Set URL)'
         out['fhir']['auth'] = fhir.SmartFhir.client('epic')['auth']
         out['fhir']['sandbox'] = fhir.sandbox_on()
@@ -3889,11 +3905,13 @@ def install(app, router, ctx):
         background(after_connected, acc_id, pid, base_url(request), name='atlas-connector-first-check')
         back = drop_back(row['invite_token'])
         if back:      # connected from the athlete's own Atlas: back there (a page of this site, so the face-scan cookie goes along)
-            return page(pages.back_to_atlas(p.name, back, 'lab results' if pid == 'fhir' else 'sessions'))
+            return page(pages.back_to_atlas(p.name, back, {'fhir': 'lab results', 'idun': 'recordings'}.get(pid, 'sessions')))
         return page(pages.result(True, p.name, f'{p.name} is connected. New sessions now come into the Atlas by themselves.'))
 
     @router.get('/connectors/{pid}/callback', include_in_schema=False)
     def callback(pid: str, request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
+        if getattr(provider(pid), 'paste_key', False):
+            raise HTTPException(404, 'This app has no sign-in page.')        # a key never travels in an address
         return finish(request, pid, code, state, error)
 
     @router.post('/connectors/garmin/push/{key}', include_in_schema=False)
@@ -4010,8 +4028,8 @@ def install(app, router, ctx):
         out = []
         for pid in ATHLETE_APPS:
             p = provider(pid)
-            if pid == 'garmin' and not ready(p):
-                continue          # Garmin needs Garmin's approval first: not offered until it is set up
+            if pid in ('garmin', 'idun') and not ready(p):
+                continue          # Garmin needs Garmin's approval first, IDUN a test with a real recording: not offered until then
             a = accs.get(pid)
             out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,
                         'steps': p.athlete_steps, 'kinds': list(p.kinds), 'ready': ready(p), 'status': a['status'] if a else None,
@@ -4019,7 +4037,8 @@ def install(app, router, ctx):
                         'last_error': a['last_error'] if a else None, 'sent': (sent.get(pid) or {}).get('n', 0),
                         'newest': (sent.get(pid) or {}).get('newest'), 'demo': demo.enabled(),
                         'reads': pages.data_text(p), 'ai_allowed': p.ai_allowed,
-                        'consent': pages.athlete_text(p, FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS, off)})
+                        'consent': pages.athlete_text(p, FHIR_BACKFILL_DAYS if pid == 'fhir' else SYNC_BACKFILL_DAYS, off),
+                        'paste_key': getattr(p, 'paste_key', False)})
         return out
 
     def stopped(db, aid):
@@ -4099,6 +4118,9 @@ def install(app, router, ctx):
                     problem = str(exc)
             return page(pages.fhir_connect((r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/fhir', f'/drop/{token}#apps',
                                            q, found, problem, pages.athlete_text(p, FHIR_BACKFILL_DAYS, off)))
+        if getattr(p, 'paste_key', False):
+            return HTMLResponse(pages.key_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/key',
+                                                  f'/drop/{token}#apps', SYNC_BACKFILL_DAYS, off), headers=DROP_HEADERS)
         return page(pages.athlete_connect(p, (r['athlete_name'] or '').split(' ')[0], f'/drop/{token}/apps/{pid}/go', f'/drop/{token}#apps',
                                           SYNC_BACKFILL_DAYS, off))
 
@@ -4111,9 +4133,30 @@ def install(app, router, ctx):
             return RedirectResponse(f'/drop/{token}#apps', status_code=303)
         if pid == 'fhir':
             return fhir_go(request, r, token)
+        if getattr(provider(pid), 'paste_key', False):
+            return RedirectResponse(f'/drop/{token}/apps/{pid}', status_code=303)
         with LOCK, database() as db:
             state, challenge = new_state(db, r['athlete_id'], pid, 'athlete_page', f'drop:{r["token_hash"]}')
         return RedirectResponse(auth_url(request, pid, state, challenge), status_code=303)
+
+    @app.post('/drop/{token}/apps/{pid}/key', include_in_schema=False)
+    async def drop_app_key(token: str, pid: str, request: Request):
+        """An app without a sign-in page for other apps (IDUN): the athlete pastes a key. It is then checked and stored like the
+        code of any other sign-in; it is never part of an address, a page or a message."""
+        key = str((await request.form(max_files=0, max_fields=2)).get('key') or '')
+        return await run_in_threadpool(app_key, token, pid, key, request)
+
+    def app_key(token, pid, key, request):
+        r, stop = drop_gate(token, request)
+        if stop:
+            return stop
+        p = provider(pid) if pid in ATHLETE_APPS else None
+        if p is None or not ready(p) or not getattr(p, 'paste_key', False):
+            return RedirectResponse(f'/drop/{token}#apps', status_code=303)
+        with LOCK, database() as db:
+            age_stop(db, r['athlete_id'])
+            state, _ = new_state(db, r['athlete_id'], pid, 'athlete_page', f'drop:{r["token_hash"]}')
+        return finish(request, pid, key, state, None)
 
     # ---- health record (SMART on FHIR): the athlete picks their health system from a known list, never a typed URL
     def epic_directory() -> list[dict]:

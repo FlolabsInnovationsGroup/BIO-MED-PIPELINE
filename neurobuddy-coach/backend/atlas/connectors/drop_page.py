@@ -305,7 +305,7 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
         return ''
     rows = []
     for a in sorted(apps, key=lambda a: not a['ready']):            # the ones that can be connected come first
-        what = ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
+        what = 'EEG recordings (P02 EEG)' if a['id'] == 'idun' else ', '.join(APP_WHAT[k] for k in a['kinds'] if k in APP_WHAT)
         base = f'/drop/{token}/apps/{a["id"]}'
         if a['status'] == 'connected':
             noun = 'file' if a['kinds'] == ['file'] else 'session'
@@ -331,8 +331,9 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
             reads += '' if a.get('ai_allowed', True) else f'<span class="small">{escape(a["name"])} data is never sent to the AI.</span>'
             body = (steps + reads + (f'<span class="warn">{escape(a.get("last_error") or "The connection stopped.")} Connect again to keep sending.</span>' if again else '')
                     + (f'<details class="from"><summary>All the details</summary><ul class="small">{terms}</ul></details>' if terms else '')
-                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" else escape(base) + "/go"}">{escape(a.get("connect_label") or "Connect " + a["name"])}{" again" if again else ""}</a>'
-                    + f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>')
+                    + f'<a class="appgo" href="{escape(base) if a["id"] == "fhir" or a.get("paste_key") else escape(base) + "/go"}">{escape(a.get("connect_label") or "Connect " + a["name"])}{" again" if again else ""}</a>'
+                    + ('<span class="small">The next page asks for a key from your account, once.</span>' if a.get('paste_key') else
+                       f'<span class="small">Tapping Connect means you agree to what is shared. You then sign in on {escape(a["name"])}\'s own page and come straight back.</span>'))
             badge = '<span class="off">Not connected</span>'
         rows.append(f'<div class="app" id="app-{escape(a["id"])}"><div class="app-head"><b>{escape(a.get("title") or a["name"])}{" (SYNTHETIC demo)" if a.get("demo") else ""}</b>{badge}</div>'
                     f'{f"<span class=small>Sends {escape(what)}.</span>" if what else ""}{body}</div>')

@@ -407,6 +407,8 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return httpx.Response(200, content=_mp4(dt.date.fromisoformat(f['_day']))) if f else _json({'error': 'not_found'}, 409)
             if path == '/2/auth/token/revoke':
                 return _json(None)
+        if provider_id == 'idun':
+            return idun_answer(request, path, today)
         if provider_id == 'wahoo':
             if path == '/oauth/token':
                 return _json({'access_token': 'syn-wahoo-token', 'refresh_token': 'syn-wahoo-refresh', 'expires_in': 7199,
@@ -462,6 +464,37 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
                 return got
         return _json({'error': f'SYNTHETIC demo: no answer for {request.method} {path}'}, 404)
     return httpx.MockTransport(handle)
+
+
+# ------------------------------------------------------------------ SYNTHETIC IDUN Guardian account (one in-ear EEG channel)
+def idun_csv(start: float, seconds: int = 90, seed: str = 'idun', hz: float = 10.0, uv: float = 20.0, lost: tuple = (), fs: int = 250) -> bytes:
+    """A SYNTHETIC EEG file as IDUN describes it: timestamp (s since 1970), ch1. lost: numbers of 20-sample packets that never arrived."""
+    import math
+    r, out = _rng(seed), ['timestamp,ch1']
+    for i in range(seconds * fs):
+        v = uv * math.sin(2 * math.pi * hz * i / fs) + r.gauss(0, 5)
+        if i // 20 not in lost:
+            out.append(f'{start + i / fs:.3f},{v:.3f}')
+    return ('\n'.join(out) + '\n').encode()
+
+
+def idun_recordings(today=None):
+    return [{'recordingId': int(dt.datetime.combine(d, dt.time(8), dt.timezone.utc).timestamp() * 1000), 'status': 'COMPLETED',
+             'displayName': 'SYNTHETIC', 'synthetic': True} for d in _days(3, today)]
+
+
+def idun_answer(request, path, today):
+    if request.url.host == 'idun-files.synthetic-demo.invalid':
+        return httpx.Response(200, content=idun_csv(int(path[1:-4]) / 1000, seed=path))
+    if not request.headers.get('authorization', '').startswith('SYNTHETIC'):
+        return _json({'message': 'Unauthorized'}, 401)
+    if path == '/api/user-info':
+        return _json({'idun_id': 'SYNTHETIC-IDUN', 'device_id': 'SYNTHETIC-EARBUDS'})
+    if path == '/api/recording':
+        return _json({'items': idun_recordings(today), 'lastEvaluatedKey': None})
+    if path.startswith('/api/recording/') and path.endswith('/data/EEG/download'):
+        return _json({'status': 'READY', 'url': f'https://idun-files.synthetic-demo.invalid/{path.split("/")[3]}.csv'})
+    return _json({'error': 'not found'}, 404)
 
 
 # ------------------------------------------------------------------ SYNTHETIC health record (SMART on FHIR)
