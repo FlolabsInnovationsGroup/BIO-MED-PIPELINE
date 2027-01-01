@@ -49,7 +49,7 @@ def data_text(provider) -> str:
         return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
     if provider.id == 'polarnotes':
         return ('the notes you type on your workouts in Polar Flow, with the name and date of the workout, to find the weight and reps of your lifts. Notes without lifts are not '
-                'kept. You or your coach check the lifts before they are used, then the text is deleted')
+                'kept. You or your coach check the lifts before they are used, then the Atlas deletes its copy of the text')
     if provider.id == 'coros':
         return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them), the exercises, weight and reps of strength workouts where the file holds them (checked by a person before they are used) and nightly sleep (bedtime, wake time, hours asleep)'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
@@ -58,7 +58,7 @@ def data_text(provider) -> str:
     if provider.id == 'wahoo':
         kinds += '; the exercises, weight and reps of strength workouts, where the file holds them (you check them before they are used)'
     elif hasattr(provider, 'lift_sessions'):
-        kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the text is deleted)'
+        kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the Atlas deletes its copy of the text)'
     return kinds
 
 
