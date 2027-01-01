@@ -47,11 +47,12 @@ import httpx
 from fastapi import File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
 from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
-               lifts as lift_mod, mapping, mindmonitor, muselsl, pages, pairing, sorter, vault, video_time)
+               lifts as lift_mod, mapping, mindmonitor, muse_live, muselsl, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
 from ..adapter_base import AdapterInputError
@@ -74,6 +75,10 @@ FACE_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; 
                 "script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; media-src 'self' blob: mediastream:; worker-src 'self' blob:; "
                 "manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
                 'Permissions-Policy': 'camera=(self), microphone=()'}
+# The Muse page (muse_live.py, off by default): one script from this server, no camera, and nothing else the face pages need.
+MUSE_HEADERS = {**PAGE_HEADERS, 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
+                "form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+                'Permissions-Policy': 'bluetooth=(self), camera=(), microphone=(), geolocation=()'}
 FACE_SESSION_H = 12                       # a face-scan session ends by itself after this many hours
 FACE_TRIES = 10                           # failed scans per 15 minutes before the scan waits
 
@@ -966,7 +971,8 @@ def install(app, router, ctx):
                               folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
                               apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
                               lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices,
-                              questions=None if token == 'coach-view' else open_questions(r['athlete_id']))
+                              questions=None if token == 'coach-view' else open_questions(r['athlete_id']),
+                              muse=muse_live.enabled() and token != 'coach-view')
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'
@@ -1589,7 +1595,7 @@ def install(app, router, ctx):
         x = athlete_folder.part(*key.split('/'))
         return x if x and x['mode'] in ('file', 'mixed') and name.lower().endswith(tuple(x['accept'].split(','))) else None
 
-    def auto_file(r, f, name, source=None):       # source: the app that sent it (Dropbox), None when the athlete did
+    def auto_file(r, f, name, source=None, muse=None):       # source: the app that sent it (Dropbox), None when the athlete did; muse: kind of a muse_live EDF
         fh = f.file
         head = fh.read(65536)
         fh.seek(0, 2)
@@ -1612,7 +1618,7 @@ def install(app, router, ctx):
         if low.endswith(('.zip', '.xml')) and nutrition_apps.is_apple_health(head):
             food = nutrition_file(r, name, lambda: fh, source, apple=True)   # its food/water days, then the rest as before
             fh.seek(0)
-        mm = None
+        mm = muse
         laptop = muselsl.which(name, head)
         if laptop or name.lower().endswith(('.csv', '.zip')) and mindmonitor.is_mind_monitor(name, head if name.lower().endswith('.csv') else whole()):
             fh.seek(0)
@@ -1656,7 +1662,7 @@ def install(app, router, ctx):
         role = sorter.role_for(key, asked, counts, date if film else None)
         fh.seek(0)
         part = fits(key, name)
-        if mm and source:
+        if mm and source and not muse:
             source = f'{source} (Muse)'
         res = keep_file(aid, part, fh, name, {'id': str(uuid4()), 'role': role, 'date': date}, source)
         also = []
@@ -1845,6 +1851,74 @@ def install(app, router, ctx):
     @app.post('/drop/{token}', include_in_schema=False)
     async def drop_receive(token: str, request: Request):
         return await receive(token, request)
+
+    # ---- Muse headband straight into the Atlas (owner 2026-12-31), muse_live.py. 404 unless ATLAS_MUSE_DIRECT=1.
+    def muse_file(row, edf, name, kind):
+        res = auto_file(row, _Upload(io.BytesIO(edf)), name, 'Muse headband', muse=kind)
+        if res.get('ok'):
+            with LOCK, database() as db:
+                db.execute('INSERT INTO connector_drop_log VALUES(?,?,?,?,?,?)',
+                           (str(uuid4()), row['token_hash'], utc().isoformat(), name, 1, res.get('source_name')))
+        return res
+    muse_recordings = muse_live.Recordings(ctx.data_root, muse_file)
+    app.state.atlas_muse = muse_recordings                      # swept by the poller; tests call it
+
+    def muse_row(token, request):
+        if not muse_live.enabled():
+            raise HTTPException(404, 'Not found.')
+        r = drop_or_410(token)
+        if face_gate(request, r, token):
+            raise HTTPException(401, 'Your Atlas is locked again. What was already sent is added to it within about an hour.')
+        return r
+
+    async def muse_json(request):
+        raw = b''
+        try:
+            async for part in request.stream():
+                raw += part
+                if len(raw) > muse_live.PIECE_BYTES:
+                    raise HTTPException(413, 'This piece of the recording is too large.')
+        except ClientDisconnect:                     # the tab was closed in the middle of a piece
+            raise HTTPException(400, 'The piece did not arrive whole.') from None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise HTTPException(422, 'This piece of the recording is not readable.') from None
+
+    def muse_do(fn, *args):
+        try:
+            return fn(*args)
+        except KeyError:
+            raise HTTPException(404, 'This recording is not known.') from None
+        except muse_live.MuseLiveError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get('/drop/{token}/muse', include_in_schema=False)
+    def muse_page(token: str, request: Request):
+        if not muse_live.enabled():
+            raise HTTPException(404, 'Not found.')
+        r = drop_row(token)
+        if r is None:
+            return page(drop_page.gone(), 410)
+        if face_gate(request, r, token):
+            return verify_page(r, token)
+        return HTMLResponse(drop_page.muse(r['athlete_name'], token), headers=MUSE_HEADERS)
+
+    @app.post('/drop/{token}/muse/start', include_in_schema=False)
+    def muse_start(token: str, request: Request):
+        return {'id': muse_do(muse_recordings.start, muse_row(token, request))}
+
+    @app.post('/drop/{token}/muse/{rid}/finish', include_in_schema=False)
+    async def muse_finish(token: str, rid: str, request: Request):
+        r = await run_in_threadpool(muse_row, token, request)
+        doc = await muse_json(request)
+        reason = doc.get('reason') if isinstance(doc, dict) else None
+        return await run_in_threadpool(muse_do, muse_recordings.finish, r['athlete_id'], rid, reason if reason in muse_live.REASONS else 'stop')
+
+    @app.post('/drop/{token}/muse/{rid}/{n}', include_in_schema=False)
+    async def muse_piece(token: str, rid: str, n: int, request: Request):
+        r = await run_in_threadpool(muse_row, token, request)
+        return {'ended': await run_in_threadpool(muse_do, muse_recordings.add, r['athlete_id'], rid, n, await muse_json(request))}
 
     @app.post('/drop/{token}/{pipeline_id}/{module_id}', include_in_schema=False)
     async def drop_receive_part(token: str, pipeline_id: str, module_id: str, request: Request):
@@ -3394,6 +3468,7 @@ def install(app, router, ctx):
                         sync_account(x['id'], 'hourly check')
                 weather.fill_due()
                 strava_expire()
+                muse_recordings.sweep()                     # Muse recordings whose tab was closed
                 sessions.sweep()                            # videos whose time is over
                 auto.sweep()
             except Exception as exc:  # noqa: BLE001

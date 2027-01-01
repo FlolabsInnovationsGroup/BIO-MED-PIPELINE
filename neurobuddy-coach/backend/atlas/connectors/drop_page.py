@@ -12,7 +12,7 @@ from html import escape
 
 from .. import privacy
 from ..checkin_page import _shell
-from . import athlete_folder, autofile
+from . import athlete_folder, autofile, muse_live
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
 SORT_ACCEPT = ('.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz,.txt,.tsv,.pdf,.edf,.bdf,.fif,.set,.fdt,.vhdr,.eeg,.vmrk,'
@@ -347,7 +347,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
          face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
-         privacy_state: dict | None = None, questions: dict | None = None) -> str:
+         privacy_state: dict | None = None, questions: dict | None = None, muse: bool = False) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -401,7 +401,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_questions(questions or {}, token)}{_apps(apps or [], token, tz, bool((privacy_state or {}).get('ai_off')))}{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_apps(apps or [], token, tz, bool((privacy_state or {}).get('ai_off')))}{_muse_link(token) if muse else ''}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {lifts}
@@ -601,6 +601,26 @@ def pin_page(athlete_name: str, token: str, error: str = '') -> str:
 <section class="face way pin">{_pin_error(error)}<form method="post" action="/drop/{escape(token)}/pin/open">
 <label>Your PIN<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="current-password" required autofocus></label>
 <button type="submit">Open</button></form><p class="small">Forgot it? Ask your coach to reset it. Then you choose again.</p></section>""")
+
+
+def _muse_link(token: str) -> str:
+    return (f'<section class="card" id="muse"><h2>Muse headband</h2><p class="small">Record your EEG here. It goes into your Atlas by itself.</p>'
+            f'<p><a class="btn checkin" href="/drop/{escape(token)}/muse">Record with Muse</a></p></section>')
+
+
+def muse(athlete_name: str, token: str) -> str:
+    """Connect Muse, Record, Stop (owner 2026-12-31). The work is in v2/muse.js and muse_live.py."""
+    base = escape(f'/drop/{token}')
+    return _face_doc('Record with Muse', f"""<p><a href="{base}">Back to my Atlas</a></p><h1>Record with your Muse headband</h1>
+<p class="intro">{_hi(athlete_name)}Switch the headband on, put it on, and close the Muse app. Then connect, record and stop.</p>
+<div class="face" id="muse" data-base="{base}/muse"><p class="status" id="muse-status" role="status" aria-live="polite"></p>
+<p id="muse-time" style="font-size:2.4rem;font-weight:700;margin:6px 0" hidden>0:00</p>
+<button type="button" id="muse-connect" hidden>Connect Muse</button> <button type="button" id="muse-record" hidden>Record</button>
+<button type="button" id="muse-stop" hidden>Stop</button><p class="small" id="muse-loss"></p></div>
+<ul class="small"><li>Nothing is recorded before you press Record. The recording goes to your Atlas only, where your coach can see it.</li>
+<li>Keep this page open while you record. If it closes, what had already been sent is added within about an hour.</li>
+<li>At least {muse_live.MIN_S} seconds are needed. Works with Muse 2 and Muse S in Chrome or Edge, on a computer or an Android phone.</li></ul>
+<noscript><p>This page needs JavaScript.</p></noscript><script type="module" src="/v2/muse.js"></script>""")
 
 
 def face_page(athlete_name: str, token: str) -> str:
