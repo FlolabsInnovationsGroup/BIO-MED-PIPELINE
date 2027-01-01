@@ -246,7 +246,7 @@ def ai_report(aid):
         low = html.decode(errors='replace').lower()
         out.update(report_id=rid, html_status=s, html_kb=round(len(html) / 1024),
                    says_may_be_related=('may be related to' in low), cut_off=('cut off' in low and 'truncat' in low),
-                   pipelines_named=sorted({p for p in ('p01', 'p02', 'p03', 'p04', 'p05', 'p06', 'p07', 'p08', 'p09', 'p11') if p in low}),
+                   pipelines_named=sorted({p for p in ('p01', 'p02', 'p03', 'p04', 'p05', 'p07', 'p08', 'p09', 'p11') if p in low}),
                    combined_section=('combined analysis' in low))
         diag = [w for w in ('diagnos', 'you have ', 'disease') if w in low]
         out['risky_words'] = diag
@@ -446,9 +446,6 @@ def main():
     # P05
     for m in ('sleep', 'wellness', 'soreness', 'perceived_recovery', 'morning_hr', 'sleep_study', 'recovery_blood'):
         record(f'P05 {m}', series(aid, 'atlas-synthetic-p05', 'P05', m))
-    # P06
-    record('P06 checkin', series(aid, 'atlas-synthetic-p06', 'P06', 'checkin'))
-    record('P06 eda (new)', fixtures(aid, 'P06', 'eda', ['eda_A', 'eda_B', 'eda_C', 'eda_D'], 'seated_rest_5min'))
     # P07
     record('P07 intake (typed days)', series(aid, 'atlas-synthetic-p07', 'P07', 'intake'))
     # P08

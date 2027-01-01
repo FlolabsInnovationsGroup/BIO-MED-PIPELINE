@@ -218,17 +218,17 @@ def test_api_draws_the_synthetic_biosignals_on_the_body(cli):
     ath = _athlete(cli)
     for k in 'ABC':
         _shelf(cli, ath, 'P03', 'emg', 'baseline', f'emg_{k}', 'vastus_lateralis_squat')
-        _shelf(cli, ath, 'P06', 'eda', 'baseline', f'eda_{k}', 'seated_rest_5min')
+        _shelf(cli, ath, 'P01', 'ppg', 'baseline', f'ppg_{k}', 'morning_rest_seated_5min')
     _shelf(cli, ath, 'P03', 'emg', 'testing', 'emg_D', 'vastus_lateralis_squat')
-    _shelf(cli, ath, 'P06', 'eda', 'testing', 'eda_D', 'seated_rest_5min')
+    _shelf(cli, ath, 'P01', 'ppg', 'testing', 'ppg_D', 'morning_rest_seated_5min')
     _run(cli, ath, 'P03', 'emg')
-    _run(cli, ath, 'P06', 'eda')
+    _run(cli, ath, 'P01', 'ppg')
     B = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}').json()
     f = B['frames'][-1]
     assert f['date'] == '2026-12-01' and B['synthetic'] is True
     assert f['regions']['quads_r']['z']['status'] == 'outside' and f['regions']['quads_r']['z']['z'] < -3
-    assert f['regions']['hand_l']['z']['status'] == 'outside'
-    assert {(l['a'], l['b']) for l in f['links']} >= {('hand_l', 'quads_l')}
+    assert f['regions']['heart']['z']['status'] == 'outside'
+    assert {(l['a'], l['b']) for l in f['links']} >= {('heart', 'quads_l')}
     assert B['regions']['quads_l']['group'] == 'muscle' and 'quadriceps' in B['regions']['quads_l']['label']
     assert 'region_parts' in B and 'model' in B and B['eeg'] == []
     assert 'not a diagnosis' in B['not_diagnostic'] and 'never a cause' in B['not_diagnostic'] and 'CC BY 4.0' in B['attribution']
@@ -236,14 +236,20 @@ def test_api_draws_the_synthetic_biosignals_on_the_body(cli):
         assert m['pipeline_id'] != 'P09'
     assert cli.get('/api/v3/body3d/athletes/nobody').status_code == 404
     # pipelines can be switched off: only the remaining pipeline's readings are drawn (owner 2026-12-14 03:53Z)
-    assert {(p['id'], p['on'], p['comparisons']) for p in B['pipelines']} >= {('P03', True, 1), ('P06', True, 1)}
-    O = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}?off=P06').json()
+    assert {(p['id'], p['on'], p['comparisons']) for p in B['pipelines']} >= {('P03', True, 1), ('P01', True, 1)}
+    O = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}?off=P01').json()
     assert {m['pipeline_id'] for m in O['metrics'].values()} == {'P03'}
-    assert 'hand_l' not in O['frames'][-1]['regions'] and O['frames'][-1]['regions']['quads_r']['z']['status'] == 'outside'
+    assert 'heart' not in O['frames'][-1]['regions'] and O['frames'][-1]['regions']['quads_r']['z']['status'] == 'outside'
     assert O['frames'][-1]['links'] == []                                    # no other pipeline left to link with
-    assert {(p['id'], p['on']) for p in O['pipelines']} >= {('P03', True), ('P06', False)}
-    N = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}?off=p03, P06').json()  # case and spaces don't matter
+    assert {(p['id'], p['on']) for p in O['pipelines']} >= {('P03', True), ('P01', False)}
+    N = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}?off=p03, P01').json()  # case and spaces don't matter
     assert N['metrics'] == {} and N['frames'] == [] and len(N['pipelines']) == len(B['pipelines'])
+    # the 3D brain belongs to the EEG report window (owner 2026-12-13): other reports are refused, unknown or overlong ids are 404
+    rid = next(r['report_id'] for r in cli.get('/api/v3/reports?pipeline_id=P03').json()['reports'])
+    res = cli.get(f'/api/v3/brain3d/reports/{rid}')
+    assert res.status_code == 422 and 'P02 EEG' in res.json()['detail']
+    assert cli.get('/api/v3/brain3d/reports/rep-unknown').status_code == 404
+    assert cli.get('/api/v3/brain3d/reports/' + 'x' * 121).status_code == 404
 
 
 def test_front_end_has_its_own_3d_body_tab():
@@ -330,22 +336,22 @@ def test_site_api_describes_and_explains(cli, monkeypatch):
     from backend import ai_analysis
     ath = _athlete(cli)
     for k in 'ABC':
-        _shelf(cli, ath, 'P06', 'eda', 'baseline', f'eda_{k}', 'seated_rest_5min')
-    _shelf(cli, ath, 'P06', 'eda', 'testing', 'eda_D', 'seated_rest_5min')
-    _run(cli, ath, 'P06', 'eda')
+        _shelf(cli, ath, 'P01', 'ppg', 'baseline', f'ppg_{k}', 'morning_rest_seated_5min')
+    _shelf(cli, ath, 'P01', 'ppg', 'testing', 'ppg_D', 'morning_rest_seated_5min')
+    _run(cli, ath, 'P01', 'ppg')
     base = f'/api/v3/body3d/athletes/{ath["id"]}/site'
-    s = cli.get(f'{base}/hand_l').json()
+    s = cli.get(f'{base}/heart').json()
     assert s['has_data'] is True and s['facts']['results'] and s['description'] and s['ai_ready'] is False
     assert cli.get(f'{base}/no_such_site').status_code == 404
-    assert cli.get(f'{base}/hand_l?off=P06').json()['has_data'] is False
-    assert cli.post(f'{base}/hand_l/explain?off=P06').status_code == 409
-    assert cli.post(f'{base}/hand_l/explain').status_code == 503
+    assert cli.get(f'{base}/heart?off=P01').json()['has_data'] is False
+    assert cli.post(f'{base}/heart/explain?off=P01').status_code == 409
+    assert cli.post(f'{base}/heart/explain').status_code == 503
     cfg = dict(ai_analysis.settings(), provider='anthropic', api_key='test-key')
     monkeypatch.setattr(ai_analysis, 'settings', lambda: cfg)
     seen = []
-    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', _fake(dict(GOOD, what_the_recordings_show=['Skin conductance was far outside the usual range.']), seen))
-    assert cli.get(f'{base}/hand_l').json()['ai_ready'] is True
-    r = cli.post(f'{base}/hand_l/explain')
+    monkeypatch.setattr(ai_analysis, 'call_anthropic_json', _fake(dict(GOOD, what_the_recordings_show=['Resting pulse rate was far outside the usual range.']), seen))
+    assert cli.get(f'{base}/heart').json()['ai_ready'] is True
+    r = cli.post(f'{base}/heart/explain')
     assert r.status_code == 200 and r.json()['explanation']['what_the_recordings_show'] and len(seen) == 1
 
 
@@ -422,13 +428,13 @@ def test_story_api_and_front_end(cli, monkeypatch):
     from backend import ai_analysis
     ath = _athlete(cli)
     for k in 'ABC':
-        _shelf(cli, ath, 'P06', 'eda', 'baseline', f'eda_{k}', 'seated_rest_5min')
-    _shelf(cli, ath, 'P06', 'eda', 'testing', 'eda_D', 'seated_rest_5min')
-    _run(cli, ath, 'P06', 'eda')
+        _shelf(cli, ath, 'P01', 'ppg', 'baseline', f'ppg_{k}', 'morning_rest_seated_5min')
+    _shelf(cli, ath, 'P01', 'ppg', 'testing', 'ppg_D', 'morning_rest_seated_5min')
+    _run(cli, ath, 'P01', 'ppg')
     B = cli.get(f'/api/v3/body3d/athletes/{ath["id"]}').json()
     assert len(B['story']) == len(B['frames']) and B['story'][-1]['events']
     assert cli.post(f'/api/v3/body3d/athletes/{ath["id"]}/story/explain').status_code == 503
-    assert cli.post(f'/api/v3/body3d/athletes/{ath["id"]}/story/explain?off=P06').status_code == 409
+    assert cli.post(f'/api/v3/body3d/athletes/{ath["id"]}/story/explain?off=P01').status_code == 409
     cfg = dict(ai_analysis.settings(), provider='anthropic', api_key='test-key')
     monkeypatch.setattr(ai_analysis, 'settings', lambda: cfg)
     monkeypatch.setattr(ai_analysis, 'call_anthropic_json', _fake({'headline': 'h', 'over_time': [], 'body_parts_to_watch': [],

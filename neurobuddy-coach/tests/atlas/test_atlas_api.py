@@ -84,9 +84,9 @@ def import_record(cli, shelf_id, record):
     return wait(cli, f'/api/v3/imports/{r.json()["id"]}')
 
 
-def test_atlas_catalogue_lists_eleven_pipelines_and_eeg(cli):
+def test_atlas_catalogue_lists_the_pipelines_and_eeg(cli):
     data = cli.get('/api/v3/pipelines').json()
-    assert [p['id'] for p in data['pipelines']] == [f'P{i:02d}' for i in range(1, 12)]
+    assert [p['id'] for p in data['pipelines']] == [f'P{i:02d}' for i in range(1, 12) if i != 6]   # P06 removed 2027-01-01, the others keep their numbers
     p02 = data['pipelines'][1]
     assert p02['modules'][0]['id'] == 'eeg' and p02['modules'][0]['status'] == 'existing'
     hrv = data['pipelines'][0]['modules'][0]
@@ -175,7 +175,7 @@ def test_hrv_end_to_end_reports_and_ai(cli, fake_physionet, monkeypatch):
     # AI preview: every pipeline section is present, the deviation is enumerated deterministically
     prev = cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': ath['id']}]}).json()
     pkg = prev['packages'][0]
-    assert [s['pipeline_id'] for s in pkg['sections']] == ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
+    assert [s['pipeline_id'] for s in pkg['sections']] == ['P01', 'P02', 'P03', 'P04', 'P05', 'P07', 'P08', 'P09', 'P11', 'P10']
     p01 = pkg['sections'][0]
     assert any(r['metric_id'] == 'hrv.rmssd_ms' for r in p01['deviations'])
     assert 'P02' in pkg['missing_pipelines'] and pkg['evidence_hash']

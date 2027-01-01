@@ -76,7 +76,7 @@ def test_pipeline_and_athlete_summaries_count_known_answers():
             row('sprint.vmax_m_s', 9.0, -3.5, 'below_personal_range', label='Top speed'),    # lower speed = worse
             row('hr.mean_bpm', 70, 1.2, label='Heart rate'),                                  # no better direction
             row('sprint.avg_speed_m_s', 7.0, 0.5, label='Average speed')]                     # about usual
-    V = viz.build([rep('P04', 'sprint', rows), rep('P06', 'eda', [row('eda.scl_us', 5, 3.4, 'above_personal_range', date='2026-12-05')],
+    V = viz.build([rep('P04', 'sprint', rows), rep('P07', 'intake', [row('nutrition.fluid_ml', 5, 3.4, 'above_personal_range', date='2026-12-05')],
                                                    date='2026-12-05', rid='e'),
                    rep('P05', 'sleep', [], role='baseline', date='2026-11-10', rid='s')])
     p = next(x for x in V['pipelines'] if x['id'] == 'P04')
@@ -86,9 +86,9 @@ def test_pipeline_and_athlete_summaries_count_known_answers():
     assert p['text'].startswith('2 of 4 measures are outside the personal range')
     assert 'Biggest change: 10 m time (4 SD below usual)' in p['text']
     assert V['totals']['improving'] == 1 and V['totals']['declining'] == 1
-    assert [x['id'] for x in V['pipelines']] == ['P04', 'P05', 'P06']    # a single-file pipeline is listed too
+    assert [x['id'] for x in V['pipelines']] == ['P04', 'P05', 'P07']    # a single-file pipeline is listed too
     assert next(x for x in V['pipelines'] if x['id'] == 'P05')['n_metrics'] == 0
-    assert V['links'] == [{'a': 'P04', 'a_date': '2026-12-01', 'b': 'P06', 'b_date': '2026-12-05', 'days': 4}]
+    assert V['links'] == [{'a': 'P04', 'a_date': '2026-12-01', 'b': 'P07', 'b_date': '2026-12-05', 'days': 4}]
     cell = next(c for c in V['timeline'] if c['pipeline_id'] == 'P04')
     assert cell['test'] == 4 and cell['outside'] == 2 and cell['flagged'] == ['10 m time', 'Top speed']
     assert next(c for c in V['timeline'] if c['pipeline_id'] == 'P05')['single'] == 1

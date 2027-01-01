@@ -5,7 +5,6 @@ Modes per part:
   export  a watch / ring app export: exports.py reads the nights / sessions / weigh-ins, the file is deleted
   mixed   P11 Event: a video is kept as a file, anything else is read as an export
   typed   no file: the coach types it (the athlete sees what it is and where it comes from)
-  checkin P06: the athlete answers an emailed check-in
 """
 from __future__ import annotations
 
@@ -41,8 +40,6 @@ PARTS: dict[str, dict] = {
     'P05/morning_hr': {'mode': 'file', 'accept': RR, 'what': 'Morning heart rate and HRV: the RR export of the morning recording'},
     'P05/sleep_study': {'mode': 'file', 'accept': '.edf,.csv,.txt', 'what': 'Sleep lab study: signal EDF and the scored hypnogram'},
     'P05/recovery_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Recovery blood markers (PDF from the lab)'},
-    'P06/eda': {'mode': 'file', 'accept': '.csv,.txt', 'what': 'Skin conductance (EDA) at rest from a wristband or finger sensor'},
-    'P06/checkin': {'mode': 'checkin', 'what': 'Mood, motivation and stress: a short wellness check-in you fill in on this page'},
     'P07/intake': {'mode': 'export', 'accept': EXPORT, 'kind': 'weight', 'what': 'Weigh-ins from your scale app (a connected Garmin or Withings scale sends weight and body fat by itself), and food days from Cronometer (CSV) or an Apple Health export; or connect Google Health under Connect your apps. Foods you type go on your form'},
     'P08/conditions': {'mode': 'typed', 'what': 'Weather and heat of your outdoor workouts (looked up by itself once your coach sets the training city). Flights and jet lag go on your form'},
     'P09/injury_blood': {'mode': 'file', 'accept': '.pdf', 'what': 'Blood markers linked to injury risk (PDF from the lab)'},
@@ -68,7 +65,6 @@ CONDITIONS = {
     'P03/cycling': 'Same bike set-up and effort, side view, camera still',
     'P03/swimming': 'Same stroke and pace, above-water side view, camera still',
     'P03/emg': 'Same muscle, electrode placement and task (for example 4 bodyweight squats), both legs',
-    'P06/eda': 'Seated rest, 5 minutes, same time of day and sensor site, no caffeine before',
     'P04/sprint': 'Same distance, filmed side-on at 60 frames/s or more',
     'P04/endurance': 'Same course and distance, filmed from the side',
     'P05/sleep': 'Normal nights at home; send the whole export from the watch or ring app',
@@ -94,7 +90,6 @@ EXPORT_SOURCES = {
 }
 NO_FILE = {
     'typed': 'Nothing to download: fill it in on your form.',
-    'checkin': 'Nothing to download: fill in the check-in on this page.',
 }
 
 
@@ -158,9 +153,6 @@ def ask_text(item: dict) -> str:
     if spec.get('mode') == 'export':
         unit = UNIT.get(spec.get('kind'), 'entries')
         return f'the whole export from your app, with at least {n + 1} {unit} ({n} baselines, the newest is the test)'
-    if spec.get('mode') == 'checkin':
-        return (f'{n} baseline check-ins on different days, then 1 testing check-in: tap "Fill in today\'s check-in" '
-                'on the P06 shelf (about 8 minutes)')
     if spec.get('mode') == 'mixed':
         return (f'{n} baseline trials + 1 testing trial (videos), or the whole export from your watch app with at least '
                 f'{n + 1} {UNIT.get(spec.get("kind"), "entries")}')

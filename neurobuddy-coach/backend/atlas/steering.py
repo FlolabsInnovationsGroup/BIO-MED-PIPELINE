@@ -64,7 +64,7 @@ _THEME_RULES = [
     ('environment', 'P08', None, r'.'),
 ]
 _THEME_RX = [(t, p, m, re.compile(rx)) for t, p, m, rx in _THEME_RULES]
-_PIPELINE_THEME = {'P01': 'endurance', 'P03': 'technique', 'P04': 'endurance', 'P05': 'recovery', 'P06': 'mental_health',
+_PIPELINE_THEME = {'P01': 'endurance', 'P03': 'technique', 'P04': 'endurance', 'P05': 'recovery',
                    'P07': 'nutrition', 'P08': 'environment', 'P09': 'injury', 'P11': 'speed'}
 
 

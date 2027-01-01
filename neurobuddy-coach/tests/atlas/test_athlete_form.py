@@ -22,7 +22,7 @@ def ath(cli):  # noqa: F811
     aid = cli.post('/api/v3/athletes', json={'team_id': team, 'name': 'SYNTHETIC Former'}).json()['id']
     r = cli.post(f'/api/v3/connectors/athletes/{aid}/instructions', json={'items': [
         {'pipeline_id': p, 'module_id': m, 'baselines': 2} for p, m in
-        (('P01', 'lactate'), ('P04', 'strength'), ('P04', 'sprint'), ('P05', 'wellness'), ('P07', 'intake'), ('P06', 'checkin'))], 'note': ''})
+        (('P01', 'lactate'), ('P04', 'strength'), ('P04', 'sprint'), ('P05', 'wellness'), ('P07', 'intake'))], 'note': ''})
     assert r.status_code == 201, r.text
     link = r.json()['link']
     assert f'{link}/form' in r.json()['text']
@@ -42,9 +42,9 @@ def entry_of(c, aid, t):
 def test_form_shows_only_the_plan_parts(ath):
     c, _, path = ath
     html = c.get(path + '/form').text
-    for s in ('P01 Lactate', 'P04 Strength', 'P04 Sprint', 'P05 Wellness', 'P07', 'Fill in today'):
+    for s in ('P01 Lactate', 'P04 Strength', 'P04 Sprint', 'P05 Wellness', 'P07'):
         assert s in html, s
-    assert 'P09' not in html and 'P03' not in html and '<script' not in html
+    assert 'P06' not in html and 'P09' not in html and 'P03' not in html and '<script' not in html
     assert 'at least 2 baselines' in html and 'name="role"' in html
     assert 'href="' + path + '/form"' in c.get(path).text          # linked from the athlete's folder
 

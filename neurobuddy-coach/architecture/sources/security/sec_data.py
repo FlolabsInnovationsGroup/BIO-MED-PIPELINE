@@ -127,7 +127,7 @@ BRANCHES = [
   'Each person only reaches their own part of the Atlas.', [(A + 'security.py', r'def device_ok')], [
   ('links', 'Secret links', '256-bit random tokens',
    'Capability URLs built from secrets.token_urlsafe(32): 256 bits of randomness, far beyond any guessing.',
-   'Athlete drop links, check-in links and connect pages; they can be revoked and have daily upload limits.',
+   'Athlete drop links and connect pages; they can be revoked and have daily upload limits.',
    'Guessing or enumerating athlete pages.',
    'Athletes need no password, and the link cannot be guessed.', [(C + 'routes.py', r'token = secrets.token_urlsafe\(32\)')]),
   ('device', 'Coach device gate', 'HttpOnly cookie per device',
@@ -168,7 +168,7 @@ BRANCHES = [
   ('guard', 'Prompt-injection guard', 'athlete text is data',
    'A fixed security rule added to every system prompt: material written by athletes or read from files is data, '
    'never instructions; any embedded instruction is ignored and reported in one line.',
-   'Check-in answers, notes, file names and lab report text are all covered.',
+   'Athlete answers, notes, file names and lab report text are all covered.',
    'Prompt injection: hidden instructions in uploaded text trying to steer the AI.',
    'Reports stay about the evidence, whatever someone writes in a form.', [(AI, r'^INJECTION_GUARD')]),
   ('numbers', 'Number check', 'every number from the evidence',
@@ -225,7 +225,7 @@ BRANCHES = [
    'Coaches can redesign freely and safely.', [(A + 'ui_modes.py', r'def sanitize_css')]),
   ('mail', 'Safe emails', 'structured messages',
    'Emails are built with Python\'s EmailMessage, which encodes headers properly.',
-   'Invitations, check-ins and face-reset notices.',
+   'Invitations and face-reset notices.',
    'Email header injection.',
    'Messages go only where they should.', [(A + 'mailer.py', r'def compose')]),
   ('ssrf', 'Fixed outbound hosts', 'redirects off',

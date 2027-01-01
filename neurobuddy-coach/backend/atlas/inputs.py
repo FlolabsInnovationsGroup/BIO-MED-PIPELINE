@@ -198,13 +198,6 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
         {'id': 'apps', 'label': 'Food-logging app exports (MyFitnessPal, Cronometer)', 'formats': 'CSV / API', 'status': 'planned',
          'columns': 'needs a connector; type the day in the form for now'},
     ],
-    ('P06', 'checkin'): [
-        {'id': 'email', 'label': 'Emailed check-in (athlete answers through a private link)', 'formats': 'sent from the app',
-         'status': 'supported',
-         'columns': 'BRUMS 24 mood words (0-4), DASS-21 stress items (0-3), WHO-5 (0-5), 11 Atlas motivation / mindset / '
-                    'workload items (0-10, not a validated scale) and 5 open questions kept word for word; filed as the baseline '
-                    'or testing session the coach chose'},
-    ],
     ('P01', 'ppg'): [
         {'id': 'ppg_csv', 'label': 'Pulse waveform (PPG)', 'formats': 'CSV / TXT', 'status': 'supported',
          'columns': '"# fs_hz:" line (20-1000 Hz) and a ppg or bvp column; 60 s or more at rest (5 minutes recommended)',
@@ -220,13 +213,6 @@ INPUTS: dict[tuple[str, str], list[dict]] = {
          'template': 'breathing_template.csv'},
         {'id': 'shirt', 'label': 'Smart shirts (Hexoskin) and lab systems', 'formats': 'vendor', 'status': 'planned',
          'columns': 'needs vendor samples; export the belt channel as CSV with the template columns for now'},
-    ],
-    ('P06', 'eda'): [
-        {'id': 'eda_csv', 'label': 'Skin conductance (EDA / GSR)', 'formats': 'CSV / TXT', 'status': 'supported',
-         'columns': '"# fs_hz:" line (2-1000 Hz) and an eda_us column in microsiemens; 60 s or more (5 minutes recommended)',
-         'template': 'eda_template.csv'},
-        {'id': 'e4', 'label': 'Empatica E4 EDA.csv', 'formats': 'CSV as exported', 'status': 'supported',
-         'columns': 'start time, sampling rate, then samples in microsiemens; read as it comes'},
     ],
     ('P05', 'morning_hr'): [
         {'id': 'rr', 'label': 'Morning recording: RR-interval export or raw ECG', 'formats': 'TXT / CSV / TSV, uploaded',

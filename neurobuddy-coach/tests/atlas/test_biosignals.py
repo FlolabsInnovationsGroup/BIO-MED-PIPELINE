@@ -1,4 +1,4 @@
-"""Biosignal parts added 2026-12-14 (owner: the extra markers Biomedical Buddy covers): P03 surface EMG, P06 skin
+"""Biosignal parts added 2026-12-14 (owner: the extra markers Biomedical Buddy covers): P03 surface EMG, skin
 conductance (EDA), P01 pulse waveform (PPG) and P01 breathing belt. Known answers on constructed signals, input checks,
 and the shared runner on the labelled SYNTHETIC fixtures (3 baselines + 1 test)."""
 from pathlib import Path
@@ -102,7 +102,7 @@ def test_eda_refuses_bad_signals_and_reads_empatica_export(tmp_path):
     assert r['source']['form'] == 'Empatica single-signal export' and r['sessions'][0]['date'] == '2025-12-01'
     ref = run(eda.ADAPTER, FIX / 'eda', 'eda_A.csv')['sessions'][0]['values']
     assert r['sessions'][0]['values']['eda.scr_per_min'] == ref['eda.scr_per_min']
-    assert sorter._csv('EDA.csv', (tmp_path / 'EDA.csv').read_text())[0] == ['P06/eda']
+    assert sorter._csv('EDA.csv', (tmp_path / 'EDA.csv').read_text())[0] == []     # P06 removed 2027-01-01: no pipeline takes it
 
 
 # ------------------------------------------------------------------ PPG and breathing interval maths
@@ -149,7 +149,7 @@ def test_reader_rejects_uneven_time_and_missing_columns(tmp_path):
 
 
 # ------------------------------------------------------------------ wiring
-PARTS = [('P01', 'ppg'), ('P01', 'breathing'), ('P03', 'emg'), ('P06', 'eda')]
+PARTS = [('P01', 'ppg'), ('P01', 'breathing'), ('P03', 'emg')]
 
 
 def test_parts_are_registered_everywhere():
@@ -202,7 +202,6 @@ def _run(cli, ath, pid, module):
 @pytest.mark.parametrize('pid,module,prefix,protocol,expect', [
     ('P03', 'emg', 'emg', 'vastus_lateralis_squat', {'emg.si_rms_pct': 'above_personal_range',
                                                      'emg.rms_right_mv': 'below_personal_range'}),
-    ('P06', 'eda', 'eda', 'seated_rest_5min', {'eda.scr_per_min': 'above_personal_range', 'eda.scl_us': 'above_personal_range'}),
     ('P01', 'ppg', 'ppg', 'morning_rest_seated_5min', {'ppg.pulse_rate_bpm': 'above_personal_range'}),
     ('P01', 'breathing', 'resp', 'seated_rest_5min', {'resp.rate_brpm': 'above_personal_range'}),
 ])

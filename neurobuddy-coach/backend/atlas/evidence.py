@@ -16,14 +16,15 @@ from . import registry, render, research
 from .render import esc
 
 SCHEMA = 'atlas.evidence-package/1'
-PROMPT_VERSION = 'atlas-ai-prompt/13'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
+PROMPT_VERSION = 'atlas-ai-prompt/14'   # 9: Health Flo section (owner 21:06Z); 10: numbered abnormalities + own spot together (22:54Z)
                                         # 11: actions now and in the future below what it means (owner 23:20Z)
                                         # 12: HPI spec v2 (owner 2026-12-16): actions move to the coach-first top part
                                         #     (report_plan.py), same-sample, finding types, nutrition and safety limits
                                         # 13: no Follow-up and traceability section; References at the end (owner 02:52Z)
+                                        # 14: P06 removed (owner 2027-01-01)
 RENDER_VERSION = 'hpi.p10-render/3'     # coach overview, priority findings, opportunities, timeline, actions on top
 DEVIATION_FLAGS = ('above_personal_range', 'below_personal_range')
-SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11', 'P10']
+SECTION_ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P07', 'P08', 'P09', 'P11', 'P10']
 COMBINED_HEADING = 'Integrated analysis: all pipelines together'
 HEALTH_HEADING = 'Health Flo: health markers'
 HEALTH_SUBHEADINGS = ['What was tested', 'Elevations and abnormalities', 'What it may mean',
@@ -361,6 +362,25 @@ def ensure_research(package: dict) -> dict:
                                                 + [r for sec in pkg['sections'] for r in (sec.get('descriptive') or [])],
                                                 research.MAX_INTEGRATED)
     return pkg
+
+
+def without_retired(package: dict, markdown: str) -> tuple[dict, str]:
+    """An AI report written before a pipeline was removed (registry.RETIRED): the chat, schedule and protocol that read it
+    now get its evidence and its text without that pipeline's section. The stored report is not changed."""
+    gone = registry.RETIRED
+    dropped = [s for s in package.get('sections') or [] if s['pipeline_id'] in gone]
+    if not dropped:
+        return package, markdown
+    sections = [s for s in package['sections'] if s['pipeline_id'] not in gone]
+    ids = {r['report_id'] for s in dropped for r in s.get('reports') or []}
+    pkg = {**package, 'sections': sections, 'reports': [r for r in package.get('reports') or [] if r not in ids],
+           'missing_pipelines': [p for p in package.get('missing_pipelines') or [] if p not in gone],
+           'counts': {k: sum(len(s.get(k) or []) for s in sections) for k in ('deviations', 'within_range', 'descriptive')}}
+    pkg.pop('research_library', None)                       # made again from the sections that are left (ensure_research)
+    pkg = ensure_research(pkg)
+    for pid in gone:
+        markdown = re.sub(rf'^## {pid}\b.*?(?=^## |\Z)', '', markdown or '', flags=re.M | re.S)
+    return pkg, markdown
 
 
 def package_hash(package: dict) -> str:

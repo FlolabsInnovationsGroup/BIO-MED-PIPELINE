@@ -39,7 +39,6 @@ Each pipeline compares the newest test with the athlete's own baselines (at leas
 | P03 Biomechanical | Training form from side-view video for running, lifting, cycling and swimming, and muscle activity (surface EMG) |
 | P04 Endurance and performance | Strength, sprints, endurance |
 | P05 Recovery and readiness | Morning check-ins (sleep, wellness, soreness, perceived recovery, heart rate and HRV), overnight sleep studies (PSG), recovery blood markers |
-| P06 Psychological & behavioral | Emailed mood, motivation and stress check-in (BRUMS, DASS-21 stress, WHO-5) and skin conductance (EDA) |
 | P07 Nutrition & metabolic | Body weight, body fat and daily food intake (nutrients from USDA FoodData Central), or imports from nutrition apps |
 | P08 Environment & context | Weather and heat at the session's place and time, flights and jet lag |
 | P09 Injury prevention | Blood markers linked to injury risk, resting EEG, screening tests. Changes and associations only, no risk score |
@@ -83,8 +82,8 @@ Data is stored in `neurobuddy-coach/data/` (set `NEUROBUDDY_DATA_DIR` to move it
 | Variable | What it is for |
 |---|---|
 | `NEUROBUDDY_AI_PROVIDER`, `NEUROBUDDY_AI_MODEL`, `NEUROBUDDY_AI_API_KEY`, `NEUROBUDDY_AI_EFFORT` | The AI explanations (for example `anthropic` and a Claude model). Without a key the app works but writes no AI text |
-| `ATLAS_PUBLIC_BASE_URL` | The public https address, used in athlete links, check-in emails and app connections |
-| `ATLAS_SMTP_HOST`, `ATLAS_SMTP_PORT`, `ATLAS_SMTP_USER`, `ATLAS_SMTP_PASSWORD`, `ATLAS_MAIL_FROM` | Sending the P06 check-in and athlete emails |
+| `ATLAS_PUBLIC_BASE_URL` | The public https address, used in athlete links, athlete emails and app connections |
+| `ATLAS_SMTP_HOST`, `ATLAS_SMTP_PORT`, `ATLAS_SMTP_USER`, `ATLAS_SMTP_PASSWORD`, `ATLAS_MAIL_FROM` | Sending the athlete emails |
 | `ATLAS_CONNECTOR_KEY` | Key that protects connected-app tokens. Without it a key file is written next to the data, which is weaker |
 | `ATLAS_<APP>_CLIENT_ID` / `_SECRET` | One developer app per provider (Polar, Withings, Concept2, Garmin, Epic and others). See `neurobuddy-coach/README.md` |
 | `ATLAS_CONNECTORS_DEMO=1` | Every connected app answers with SYNTHETIC data, so connectors can be tried without accounts |

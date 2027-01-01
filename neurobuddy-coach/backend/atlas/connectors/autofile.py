@@ -31,6 +31,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from .. import body_motion, strength
+from ..registry import LIVE, RETIRED
 from . import athlete_folder, auto_weather, mapping, start_align
 from .pairing import GUESSED, PAIRED, guesses
 
@@ -178,7 +179,7 @@ class AutoFile:
             now = _utc().isoformat()
             with self.database() as db:
                 aids = {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM athlete_inbox WHERE kind='file' AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=?", (now,))}
-                aids |= {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM connector_filings WHERE state='filing' OR state='filed' AND analysed<>?", (DONE,))}
+                aids |= {r[0] for r in db.execute(f"SELECT DISTINCT athlete_id FROM connector_filings WHERE {LIVE} AND (state='filing' OR state='filed' AND analysed<>?)", (DONE,))}
                 if first:                                                       # later, every sync looks for itself
                     aids |= {r[0] for r in db.execute("SELECT DISTINCT athlete_id FROM connector_exports WHERE via='athlete' AND expires_at>=?", (now,))}
             for aid in sorted(aids):
@@ -365,7 +366,7 @@ class AutoFile:
                                (aid, *NOT_A_WATCH)).fetchone() is not None
         out = []
         for t in self.trials(aid):
-            if t['imported_at']:
+            if t['imported_at'] or t['pipeline_id'] in RETIRED:
                 continue
             p = next((pair[f['id']] for f in t['files'] if f['id'] in pair), None)
             t['pair'] = p
@@ -588,7 +589,7 @@ class AutoFile:
         """Every new test against its baselines, one after another; an exercise video also on its own, so the digital twin can show a
         first clip. An item counts as analysed when its job has ended, so a stop of the server loses nothing."""
         with self.database() as db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM connector_filings WHERE athlete_id=? AND state='filed' AND analysed<>? ORDER BY day, created_at", (aid, DONE))]
+            rows = [dict(r) for r in db.execute(f"SELECT * FROM connector_filings WHERE athlete_id=? AND {LIVE} AND state='filed' AND analysed<>? ORDER BY day, created_at", (aid, DONE))]
             if not rows or self.ctx.held(db, aid):
                 return
         for r in rows:
@@ -652,7 +653,7 @@ class AutoFile:
         self._tidy(aid)
         with self.database() as db:
             held = self.ctx.held(db, aid)
-            rows = [dict(r) for r in db.execute('SELECT * FROM connector_filings WHERE athlete_id=? ORDER BY updated_at DESC', (aid,))]
+            rows = [dict(r) for r in db.execute(f'SELECT * FROM connector_filings WHERE athlete_id=? AND {LIVE} ORDER BY updated_at DESC', (aid,))]
             pair = {r['ref']: r['status'] for r in db.execute('SELECT COALESCE(i.trial_id, i.id) AS ref, p.status FROM connector_pairs p JOIN athlete_inbox i ON i.id=p.inbox_id '
                                                               'WHERE p.athlete_id=? AND p.from_app=1', (aid,))}
         part = lambda x: {'part': f"{x['pipeline_id']} {(athlete_folder.part(x['pipeline_id'], x['module_id']) or {}).get('name', x['module_id'])}"}  # noqa: E731

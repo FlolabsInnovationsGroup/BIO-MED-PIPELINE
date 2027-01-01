@@ -86,9 +86,9 @@ def test_no_ai_route_sends_anything_about_a_left_out_athlete(cli, ai):  # noqa: 
     a = _athlete(cli)
     aid, team = a['id'], a['team_id']
     for k in 'ABC':
-        _shelf(cli, a, 'P06', 'eda', 'baseline', f'eda_{k}', 'seated_rest_5min')
-    _shelf(cli, a, 'P06', 'eda', 'testing', 'eda_D', 'seated_rest_5min')
-    _run(cli, a, 'P06', 'eda')
+        _shelf(cli, a, 'P01', 'ppg', 'baseline', f'ppg_{k}', 'morning_rest_seated_5min')
+    _shelf(cli, a, 'P01', 'ppg', 'testing', 'ppg_D', 'morning_rest_seated_5min')
+    _run(cli, a, 'P01', 'ppg')
     scope = {'items': [{'kind': 'athlete', 'id': aid}]}
     assert cli.post('/api/v3/ai/preview', json=scope).status_code == 200          # allowed before
     assert coach(cli, aid, True).status_code == 200
@@ -102,7 +102,7 @@ def test_no_ai_route_sends_anything_about_a_left_out_athlete(cli, ai):  # noqa: 
     out = cli.post('/api/v3/ai/auto-all').json()
     assert aid in out['ai_off'] and aid not in out['athletes']
     assert cli.post(f'/api/v3/schedules/{aid}/generate', json={}).status_code == 409
-    assert cli.post(f'/api/v3/body3d/athletes/{aid}/site/hand_l/explain').status_code == 409
+    assert cli.post(f'/api/v3/body3d/athletes/{aid}/site/heart/explain').status_code == 409
     assert cli.post(f'/api/v3/body3d/athletes/{aid}/story/explain').status_code == 409
     assert cli.post(f'/api/v3/health/athletes/{aid}/explain', json={'metric_id': 'ferritin'}).status_code == 409
     v = cli.post('/api/v3/versions', json={'name': 'v', 'settings': {}}).json()['id']
@@ -279,19 +279,19 @@ def test_face_keep_days_cannot_be_longer_than_promised(monkeypatch):
 def test_a_day_filled_from_withings_or_a_marked_shelf_stays_out_of_every_ai_route(cli, ai):  # noqa: F811
     a = _athlete(cli)
     for k in 'ABC':
-        _shelf(cli, a, 'P06', 'eda', 'baseline', f'eda_{k}', 'seated_rest_5min')
-    _shelf(cli, a, 'P06', 'eda', 'testing', 'eda_D', 'seated_rest_5min')
-    _run(cli, a, 'P06', 'eda')
+        _shelf(cli, a, 'P01', 'ppg', 'baseline', f'ppg_{k}', 'morning_rest_seated_5min')
+    _shelf(cli, a, 'P01', 'ppg', 'testing', 'ppg_D', 'morning_rest_seated_5min')
+    _run(cli, a, 'P01', 'ppg')
     base = f'/api/v3/body3d/athletes/{a["id"]}'
     v = cli.post('/api/v3/versions', json={'name': 'v', 'settings': {}}).json()['id']
     with con() as db:
         db.execute("UPDATE atlas_shelves SET provenance=? WHERE role='testing'", (json.dumps({'ai_allowed': False, 'provider': 'Withings'}),))
     ai.clear()
-    assert cli.post(f'{base}/site/hand_l/explain').status_code == 409
+    assert cli.post(f'{base}/site/heart/explain').status_code == 409
     assert cli.post(f'{base}/story/explain').status_code == 409
     assert cli.post(f'/api/v3/versions/{v}/chat', params={'athlete_id': a['id']}, json={}).status_code == 422
     assert cli.post('/api/v3/ai/preview', json={'items': [{'kind': 'athlete', 'id': a['id']}]}).status_code == 422
-    assert ai == [] and cli.get(f'{base}/site/hand_l').json()['has_data'] is True       # the coach still sees it
+    assert ai == [] and cli.get(f'{base}/site/heart').json()['has_data'] is True       # the coach still sees it
 
 
 def test_a_withings_weigh_in_marks_the_day_it_fills(ath):  # noqa: F811

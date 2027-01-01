@@ -417,37 +417,6 @@ P.append({'id': 'P05', 'name': 'Recovery', 'color': '#22D3EE', 'modules': [
  ]},
 ]})
 
-P.append({'id': 'P06', 'name': 'Psychological', 'color': '#F472B6', 'modules': [
- {'id': 'checkin', 'name': 'Check-in', 'calcs': [
-  ('BRUMS mood', 'six subscales of 4 items (0-4), each 0-16;  TMD = tension + depression + anger + fatigue + confusion - vigour',
-   'The Brunel Mood Scale (Terry et al. 1999, 2003) and total mood disturbance.',
-   'Each answered check-in against the athlete\'s own baseline check-ins.',
-   'A validated sport mood profile.', 1),
-  ('DASS-21 stress', 'sum of 7 stress items (0-3), 0-21',
-   'The stress subscale of DASS-21 (Lovibond 1995).',
-   'Raw sum, compared only with the athlete\'s own scores; never shown to the athlete.',
-   'Tracks perceived stress over time.', 1),
-  ('WHO-5 well-being', 'WHO-5 % = (sum of 5 items, 0-5) x 4',
-   'The WHO-5 Well-Being Index on a 0-100 scale.',
-   'Compared with the athlete\'s own range.',
-   'A short, widely used well-being measure.', 1),
-  ('Motivation, mindset, workload', 'mean of Atlas items, 0-10',
-   'Atlas-written rating items.',
-   'Compared with the athlete\'s own answers; open answers are kept word for word.',
-   'Context the coach can talk about.', 1),
- ]},
- {'id': 'eda', 'name': 'Skin conductance (EDA)', 'calcs': [
-  ('Tonic level (SCL)', 'SCL = mean tonic component (uS);  slope in uS/min',
-   'Decomposition of electrodermal activity into tonic and phasic parts (NeuroKit2).',
-   'Resting recordings with the same condition.',
-   'Skin conductance follows sympathetic arousal.', 3),
-  ('SCR rate and amplitude', 'rate = SCRs >= 0.05 uS per minute;  mean amplitude of those SCRs',
-   'Non-specific skin conductance responses (Boucsein 2012).',
-   'Compared with the athlete\'s own recordings.',
-   'How often the body reacts at rest.', 2),
- ]},
-]})
-
 P.append({'id': 'P07', 'name': 'Nutrition', 'color': '#FB923C', 'modules': [
  {'id': 'intake', 'name': 'Daily intake', 'calcs': [
   ('Food sum', 'nutrient = sum over foods ( grams / 100 x value per 100 g )',
