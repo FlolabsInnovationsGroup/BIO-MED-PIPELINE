@@ -3017,10 +3017,11 @@ def install(app, router, ctx):
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
                 errors.append(f'{p.name} lifts: {type(exc).__name__}')
-        wait = got.retry_after
+        wait, sent = got.retry_after, []
         if hasattr(p, 'workouts'):                 # titles, notes and samples, for the videos of these workouts (pairing.py)
             try:
-                pairs.take_workouts(aid, p, a['id'], p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date()))
+                sent = p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date())
+                pairs.take_workouts(aid, p, a['id'], sent)
                 pairs.refresh(aid)                 # first: which days have a video
                 n_samples, problems, pause = pairs.fetch_samples(aid, p, t)
                 errors += problems
@@ -3034,6 +3035,15 @@ def install(app, router, ctx):
                     wait = exc.retry_after or 0
             except Exception as exc:  # noqa: BLE001 - one odd workout must not stop the sync
                 errors.append(f'{p.name} titles: {type(exc).__name__}')
+        if sent and hasattr(p, 'file_setting'):    # no GPS: the watch's own file says indoors or outdoors (P08)
+            try:
+                weather.recheck(aid, [w['item'] for w in sent], lambda item_id: p.file_setting(t, item_id))
+            except ConnectorError as exc:
+                errors.append(str(exc))
+                if isinstance(exc, RateLimited):
+                    wait = exc.retry_after or 0
+            except Exception as exc:  # noqa: BLE001 - the weather is an extra
+                errors.append(f'{p.name} workout files: {type(exc).__name__}')
         note = json.dumps({'why': why, 'at': now.isoformat(), 'new': counts, 'errors': errors[:3]})
         with LOCK, database() as db:
             for i in new:

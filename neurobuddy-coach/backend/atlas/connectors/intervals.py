@@ -24,6 +24,10 @@ lifts.py. The activity list is expected to carry `description` and `strength`; n
 Pairing videos with workouts (owner 2026-12-26, pairing.py): workouts() gives every workout with its title and notes, and
 samples() its heart rate, speed and cadence over time from /activity/{id}/streams.json (named by Intervals.icu's developer in its
 API forum thread; not yet read from a real account). The positions of the route are not asked for.
+
+Indoors or outdoors (owner 2027-01-01, auto_weather.py): Intervals.icu marks every run or ride without GPS as indoor
+(`trainer`). For a workout without GPS, file_setting() reads the sport profile in the watch's own file (treadmill, street
+...) from /activity/{id}/file. Only that one word is kept, never the file; a workout with GPS is never downloaded.
 """
 from __future__ import annotations
 
@@ -38,6 +42,7 @@ from .sports import p11_sport
 from .timeutil import clock, from_iso_local, hhmm
 
 SCOPE = 'ACTIVITY:READ,WELLNESS:READ'
+MAX_FILE = 30 * 1024 * 1024
 LIFT_TYPE = 'WEIGHTTRAINING'
 LIFT_MAYBE = ('WORKOUT', 'CARDIO', 'CROSSFIT', 'HIGHINTENSITYINTERVALTRAINING', 'OTHER')     # only when a lift can be read in it
 # stream name -> (domain, standard metric, unit it is written in)
@@ -60,6 +65,12 @@ def _utc_iso(utc_text) -> str | None:
         return from_iso_local(utc_text).replace(tzinfo=dt.timezone.utc).isoformat()
     except (TypeError, ValueError):
         return None
+
+
+def _no_gps_file(x: dict) -> bool:
+    """A FIT file whose signals are known and hold no position."""
+    st = x.get('stream_types')
+    return isinstance(st, list) and bool(st) and 'latlng' not in st and str(x.get('file_type') or '').lower() == 'fit'
 
 
 def _offset_min(utc_text, local: dt.datetime) -> int | None:
@@ -160,6 +171,25 @@ class Intervals(Provider):
                 out.append(Series(STREAMS[k][1], k, STREAMS[k][2], [a for a, _ in rows], [v for _, v in rows], 'As Intervals.icu holds it, not the original file of the watch.'))
         return raw, out
 
+    def file_setting(self, tokens, activity_id: str) -> str:
+        """'indoor', 'outdoor' or '' from the watch's own file of one workout. The file itself is not kept."""
+        from .exports import ExportError, fit_setting
+        with self.http() as c, c.stream('GET', f'{_base()}/api/v1/activity/{quote(activity_id, safe="")}/file', headers=self._auth(tokens)) as r:
+            if r.status_code == 404:
+                return ''
+            self._check(r, 'the file of a workout')
+            if r.status_code != 200:
+                raise ConnectorError(f'{self.name} answered {r.status_code} for the file of a workout.')
+            data = bytearray()
+            for part in r.iter_bytes():
+                data += part
+                if len(data) > MAX_FILE:
+                    return ''
+        try:
+            return fit_setting(bytes(data))
+        except ExportError:
+            return ''
+
     @staticmethod
     def _lifts(x: dict) -> dict | None:
         kind = str(x.get('type') or '').replace('_', '').replace(' ', '').upper()
@@ -243,6 +273,8 @@ class Intervals(Provider):
                    'start_local': hhmm(start), 'device': f'{dev} via Intervals.icu', 'source_sport': str(x.get('type') or ''),
                    'start_utc': _utc_iso(x.get('start_date')), 'utc_offset_min': _offset_min(x.get('start_date'), start),
                    'indoor': x.get('trainer') is True,
+                   # an unticked box is the athlete's own word, so the file is not asked
+                   'check_file': x.get('trainer') is not False and _no_gps_file(x),
                    'source': str(x.get('source') or '')}
         km = f'{dist / 1000:.2f} km · ' if dist else ''
         return Item(str(x.get('id')), 'activity', start.date().isoformat(), f'{summary["name"]} {km}{clock(secs)}', summary,

@@ -59,6 +59,8 @@ def data_text(provider) -> str:
         kinds += '; the exercises, weight and reps of strength workouts, where the file holds them (you check them before they are used)'
     elif hasattr(provider, 'lift_sessions'):
         kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the Atlas deletes its copy of the text)'
+    if hasattr(provider, 'file_setting'):
+        kinds += "; for a workout without GPS, whether the watch's own file says it was indoors or outdoors, for the weather (the file is not kept)"
     return kinds
 
 

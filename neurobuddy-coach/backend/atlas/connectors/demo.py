@@ -173,6 +173,11 @@ def intervals_streams(activity_id, types, today=None):
     return [{'type': k, 'data': data[k]} for k in types if k in data and (k in ('time', 'heartrate') or x['type'] != 'WeightTraining')]
 
 
+def intervals_file(activity_id) -> bytes | None:
+    """The watch's own file. The SYNTHETIC activities above have none; the tests put one here."""
+    return None
+
+
 def intervals_wellness(today=None):
     r, rows = _rng('icu-well'), []
     for d in _days(28, today):
@@ -494,6 +499,9 @@ def transport(provider_id: str, today=None, calls: list | None = None) -> httpx.
             if path.startswith('/api/v1/activity/') and path.endswith('/streams.json'):
                 got = intervals_streams(path.split('/')[4], (request.url.params.get('types') or '').split(','), today)
                 return _json(got) if got else _json({'error': 'not found'}, 404)
+            if path.startswith('/api/v1/activity/') and path.endswith('/file'):
+                data = intervals_file(path.split('/')[4])
+                return httpx.Response(200, content=data) if data else _json({'error': 'not found'}, 404)
             if path == '/api/v1/athlete/0/wellness':
                 return _json(intervals_nutrition(intervals_wellness(today), today))
             if path == '/api/v1/disconnect-app' and request.method == 'DELETE':
