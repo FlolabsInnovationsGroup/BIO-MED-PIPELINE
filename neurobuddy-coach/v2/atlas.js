@@ -3509,7 +3509,7 @@ Thanks,
   async function checkLifts(aid, name) {
     const {waiting} = await api(`/v3/connectors/athletes/${aid}/lifts`).catch(() => ({waiting: []}));
     if (!waiting.length) return;
-    const go = await ask({text: `${name} typed lifts in ${waiting.length} weight training workout${waiting.length === 1 ? '' : 's'} (${[...new Set(waiting.map(w => w.provider_name))].join(', ')}). The Atlas read the weight and reps. ${name} can check them in their Atlas, or you can check them here. They go to P04 Strength only after that.`,
+    const go = await ask({text: `${name} has ${waiting.length} weight training workout${waiting.length === 1 ? '' : 's'} with lifts to check (${[...new Set(waiting.map(w => w.provider_name))].join(', ')}). The Atlas read the weight and reps. ${name} can check them in their Atlas, or you can check them here. They go to P04 Strength only after that.`,
       chips: [{label: `Check ${waiting.length} now`, value: true, primary: true}, {label: `Leave it to ${name}`, value: false}]});
     if (!go) return;
     for (const w of waiting) {

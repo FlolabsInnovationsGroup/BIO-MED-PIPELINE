@@ -48,11 +48,13 @@ def data_text(provider) -> str:
     if provider.id == 'strava':
         return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
     if provider.id == 'coros':
-        return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them) and nightly sleep (bedtime, wake time, hours asleep)'
+        return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them), the exercises, weight and reps of strength workouts where the file holds them (checked by a person before they are used) and nightly sleep (bedtime, wake time, hours asleep)'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     if hasattr(provider, 'nutrition_days') and 'nutrition' not in provider.kinds:
         kinds += "; the day's energy, carbohydrate, protein and fat, if you or an app log them there"
-    if hasattr(provider, 'lift_sessions'):
+    if provider.id == 'wahoo':
+        kinds += '; the exercises, weight and reps of strength workouts, where the file holds them (you check them before they are used)'
+    elif hasattr(provider, 'lift_sessions'):
         kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the text is deleted)'
     return kinds
 

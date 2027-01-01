@@ -50,7 +50,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
-from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
+from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, fit_lifts, pin_lock,
                lifts as lift_mod, mapping, mindmonitor, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
@@ -701,6 +701,8 @@ def install(app, router, ctx):
                        (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
                         int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
                         (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        strength = [] if held else res.get('strength') or []
+        lift_box.take(aid, lift_mod.FILES, strength)
         if via == 'athlete':
             auto.kick(aid)
             weather.queue(aid, res['items'])           # P08 (a coach's own upload: only the sessions they file, below)
@@ -709,6 +711,7 @@ def install(app, router, ctx):
             counts[i.kind] = counts.get(i.kind, 0) + 1
         dates = sorted(i.date for i in res['items'])
         return {'export_id': eid, 'source': res['source'], 'source_name': res['source_name'], 'filename': name, 'counts': counts,
+                'strength': {'read': sum(not s['empty'] for s in strength), 'empty': sum(s['empty'] for s in strength)},
                 'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
                 'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
                 'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
@@ -1756,7 +1759,9 @@ def install(app, router, ctx):
                            'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
                            (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
                             got['export_id'], now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()))
-        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
+        if got['strength']['empty'] and not got['counts'] and not got['strength']['read']:
+            return {'filename': name, 'error': fit_lifts.NO_WEIGHTS[0].upper() + fit_lifts.NO_WEIGHTS[1:] + '.'}
+        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts']), 'lifts': got['strength']['read']}
 
     async def receive(token, request, part_key=None):
         r = drop_row(token)
@@ -2983,13 +2988,18 @@ def install(app, router, ctx):
                     counts['nutrition'] = n_sent
             except ConnectorError as exc:
                 errors.append(str(exc))
-        if hasattr(p, 'lift_sessions'):            # weight and reps typed in the description: they wait for a check (P04)
+        if hasattr(p, 'lift_sessions'):            # weight and reps in the description or the file: they wait for a check (P04)
             try:
-                n_lifts = lift_box.take(a['athlete_id'], p, p.lift_sessions(t, start, now.date()))
+                typed = p.lift_sessions(t, start, now.date())
+                n_lifts = lift_box.take(a['athlete_id'], p, typed)
                 if n_lifts:
                     counts['lifts_to_check'] = n_lifts
                 if pairing.guesses() and not privacy.athlete_form():          # an athlete who was asked was promised this check
                     lift_box.file_clear(a['athlete_id'])
+                empty = [s for s in typed if s.get('empty')]
+                if empty:                          # a strength file without weights is said, not dropped
+                    errors.append(f'{p.name} {empty[-1]["date"]}: {fit_lifts.NO_WEIGHTS}.')
+                    found = found or empty         # not a failed check
             except ConnectorError as exc:
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync

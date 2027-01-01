@@ -43,6 +43,7 @@ from pathlib import Path
 from xml.etree.ElementTree import iterparse
 from zoneinfo import ZoneInfo
 
+from . import fit_lifts
 from .base import Item, workout_values
 from .sports import p11_sport
 
@@ -630,14 +631,18 @@ def _apple_head(read_bytes) -> bool:
         return False
 
 
+MAX_STRENGTH = 30
+
+
 def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
-    """-> {'source', 'source_name', 'items', 'notes', 'synthetic', 'ai_allowed'}"""
+    """-> {'source', 'source_name', 'items', 'notes', 'synthetic', 'ai_allowed', 'strength'}; strength: weight training
+    sessions for lifts.py, which are no items because a person checks them first."""
     try:
         tz = ZoneInfo(tz_name or 'UTC')
     except Exception:  # noqa: BLE001  (unknown zone name from the browser)
         tz = ZoneInfo('UTC')
     synthetic = 'synthetic' in filename.lower()
-    items, notes, sources = [], [], set()
+    items, notes, sources, strength = [], [], set(), []
     low = filename.lower()
 
     def take(src, its):
@@ -668,7 +673,9 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
             if sum(1 for i in items if i.id.startswith('fit:')) >= MAX_FIT:
                 return
             try:
-                take('fit', read_fit(read_bytes(), Path(name).name, tz, synthetic))
+                data = read_bytes()
+                take('fit', read_fit(data, Path(name).name, tz, synthetic))
+                strength.extend(fit_lifts.sessions(data, tz, device='FIT file', synthetic=synthetic))
             except ExportError as exc:
                 notes.append(str(exc))
         elif n.endswith('.json'):
@@ -740,5 +747,11 @@ def read(path: Path, filename: str, tz_name: str = 'UTC') -> dict:
     no_ai = any(i.summary.get('no_ai') for i in uniq)
     if 'oura' in sources:
         notes.append(OURA_NOTE)
+    strength = sorted({s['id']: s for s in strength}.values(), key=lambda s: s['date'])
+    if any(s['empty'] for s in strength):
+        notes.append(f'{fit_lifts.NO_WEIGHTS[0].upper()}{fit_lifts.NO_WEIGHTS[1:]}.')
+    if len(strength) > MAX_STRENGTH:
+        notes.append(f'Only the newest {MAX_STRENGTH} of {len(strength)} strength workouts were taken, because each one is checked by a person.')
+        strength = strength[-MAX_STRENGTH:]
     return {'source': main, 'source_name': SOURCE_NAMES[main], 'items': uniq, 'notes': list(dict.fromkeys(notes)),
-            'synthetic': synthetic, 'ai_allowed': not no_ai}
+            'synthetic': synthetic, 'ai_allowed': not no_ai, 'strength': strength}
