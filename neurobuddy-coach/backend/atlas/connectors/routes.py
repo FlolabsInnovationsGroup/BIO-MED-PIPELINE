@@ -1972,7 +1972,7 @@ def install(app, router, ctx):
             if s['key'] == auto_weather.KEY:
                 with database() as db:
                     pl = weather.place(db, aid)
-                s['auto'] = (f'The weather of your outdoor workouts fills in by itself (training city: {pl["label"]}) when they come from '
+                s['auto'] = (f'The weather of your workouts fills in by itself (training city: {pl["label"]}) when they come from '
                              'a connected app or an app export. Use this only for a flight, for jet lag, or when you trained in another city.'
                              if pl else '')
         return secs, nexts
@@ -3007,7 +3007,9 @@ def install(app, router, ctx):
         wait = got.retry_after
         if hasattr(p, 'workouts'):                 # titles, notes and samples, for the videos of these workouts (pairing.py)
             try:
-                pairs.take_workouts(aid, p, a['id'], p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date()))
+                every = p.workouts(t, min(start, now.date() - dt.timedelta(days=pairing.LOOKBACK_DAYS)), now.date())
+                weather.queue(aid, [x['item'] for x in every if not x['item'].summary.get('sport')])       # P08: gym days too
+                pairs.take_workouts(aid, p, a['id'], every)
                 pairs.refresh(aid)                 # first: which days have a video
                 n_samples, problems, pause = pairs.fetch_samples(aid, p, t)
                 errors += problems

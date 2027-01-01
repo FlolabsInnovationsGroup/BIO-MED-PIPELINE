@@ -3414,7 +3414,7 @@ Thanks,
       : `Saved. Every athlete who joins team ${team.name} gets these instructions in their Atlas at once.`);
     return true;
   }
-  // P08 weather by itself (owner 2026-12-23): every outdoor workout an app sends gets the weather of its hour. The Atlas
+  // P08 weather by itself (owner 2026-12-23): every workout an app sends gets the weather of its hour. The Atlas
   // only needs the training city, once per team, and per athlete when someone trains elsewhere. GPS is not used.
   async function askCity(text, chips) {
     for (;;) {
@@ -3428,11 +3428,11 @@ Thanks,
   }
   const put = (path, body) => api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const weatherLine = a => `${a.name}: ${a.place ? a.place.label : 'no city'}${a.place?.from === 'athlete' ? ' (own city)' : ''}, ${a.days_filled} day${a.days_filled === 1 ? '' : 's'} filled in` + [[a.waiting, 'waiting'], [a.away, 'in another time zone (add the city by hand)'],
-    [a.not_found, 'without a weather record'], [a.no_time, 'without a start time'], [a.indoor, 'indoors, left out']].filter(x => x[0]).map(x => `, ${x[0]} ${x[1]}`).join('');
+    [a.not_found, 'without a weather record'], [a.no_time, 'without a start time'], [a.indoor, 'of them indoors (weather outside)']].filter(x => x[0]).map(x => `, ${x[0]} ${x[1]}`).join('');
   async function cityStep(team) {
     for (;;) {
       const s = await api(`/v3/teams/${team.id}/training-place`);
-      const v = await askCity(`P08 weather fills in by itself for outdoor workouts that athletes' apps send, at the hour they started. It uses the training city, not GPS. ${s.place ? `Training city of ${team.name}: ${s.place.label}.` : `Team ${team.name} has no training city yet, so the weather waits.`}${s.athletes.length ? `\n${s.athletes.map(a => `• ${weatherLine(a)}`).join('\n')}` : ''}\nWhich city does the team train in?`,
+      const v = await askCity(`P08 weather fills in by itself for the workouts athletes' apps send, at the hour they started. For an indoor workout it is the weather outside, marked as indoor. It uses the training city, not GPS. ${s.place ? `Training city of ${team.name}: ${s.place.label}.` : `Team ${team.name} has no training city yet, so the weather waits.`}${s.athletes.length ? `\n${s.athletes.map(a => `• ${weatherLine(a)}`).join('\n')}` : ''}\nWhich city does the team train in?`,
         [{label: s.place ? 'Keep it' : 'Later', value: '__back', primary: !!s.place}, ...(s.athletes.length ? [{label: 'One athlete trains elsewhere', value: '__one'}] : []), ...(s.place ? [{label: 'Remove the city', value: '__clear'}] : [])]);
       if (v === '__back') return;
       if (v === '__one') {
@@ -3444,7 +3444,7 @@ Thanks,
         say('bot', c === '__clear' ? `${a.name} uses the team's city again.` : `${a.name} trains in ${c.label}.`); continue;
       }
       await put(`/v3/teams/${team.id}/training-place`, {place_id: v === '__clear' ? null : String(v.geonameid)});
-      say('bot', v === '__clear' ? 'Removed. P08 weather waits until a city is set.' : `Training city: ${v.label}. The weather of new outdoor workouts now appears under Connector by itself.`);
+      say('bot', v === '__clear' ? 'Removed. P08 weather waits until a city is set.' : `Training city: ${v.label}. The weather of the workouts now fills in by itself, also for the ones already here.`);
       return;
     }
   }

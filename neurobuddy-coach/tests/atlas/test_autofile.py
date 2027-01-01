@@ -539,3 +539,7 @@ def test_a_deleted_session_can_be_given_back_to_the_folder(world):
     assert world.c.delete(f'/api/v3/shelves/{sid}').status_code == 200
     assert world.c.delete(back).status_code == 200
     assert len(look(world)['filed']) == 1 and look(world)['out'] == []
+
+
+def test_an_outdoor_workout_takes_over_an_indoor_day_that_is_already_filed(ath, wx, monkeypatch):
+    test_auto_weather.test_an_outdoor_workout_takes_over_the_indoor_day_but_not_the_other_way(ath, wx, monkeypatch)

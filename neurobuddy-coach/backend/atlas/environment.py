@@ -485,7 +485,7 @@ class EnvironmentAdapter(_TypedAdapter):
     metrics = METRICS
     entry_form = 'conditions'
     entry_options = {'settings': list(SETTINGS)}
-    intake_note = ('Outdoor workouts sent by the athletes\' apps get their weather by themselves once the training city is set '
+    intake_note = ('Workouts sent by the athletes\' apps get their weather by themselves once the training city is set '
                    '(Input, team conversation, "Training city"). For other days, or a flight: use "+ Enter baseline day" or "+ Enter testing day": pick the place, the date and the session time, '
                    'press "Find the weather" (or type the values), and add the last flight if the athlete travelled.')
     settings = [{'id': 'protocol', 'label': 'Setting (compatibility key)', 'type': 'text', 'default': 'conditions_outdoor',
@@ -588,7 +588,9 @@ class EnvironmentAdapter(_TypedAdapter):
             if e['setting'] != 'indoor':
                 v['env.wbgt_est_c'] = wbgt_estimate_c(t, rh)
             cat = heat_index_category(v['env.heat_index_c']) if v['env.heat_index_c'] is not None else 'below'
-            if not cat.startswith('below'):
+            if not cat.startswith('below') and e['setting'] == 'indoor':
+                notes.append(f'Heat index outside {v["env.heat_index_c"]:.1f} C: {cat}. The session was indoors: what counts is the room.')
+            elif not cat.startswith('below'):
                 notes.append(f'Heat index {v["env.heat_index_c"]:.1f} C: {cat}. Check a measured WBGT at the venue and the '
                              'heat policy before hard sessions.')
         v['env.wind_ms'] = w['wind_ms']
@@ -598,7 +600,9 @@ class EnvironmentAdapter(_TypedAdapter):
                 notes.append(f'{e["place"]} is about {e["altitude_m"]} m above sea level: endurance performance and '
                              'recovery can be affected above about 1,500 m.')
         if e['setting'] == 'indoor' and t is not None:
-            notes.append('Indoor session: the outdoor weather is kept for context, the room can differ.')
+            notes.append('Indoor session: these values are the weather outside, kept for context. The room can differ.'
+                         + (' The workout is counted as indoors because of its type, or because the app marked it so (some apps also do that '
+                            'when a run has no GPS track).' if e.get('place_from') else ''))
         e['_flight'] = None
         if e['flight']:
             fs = flight_summary(e['flight'], e['date'])
