@@ -665,6 +665,8 @@ class EnvironmentAdapter(_TypedAdapter):
                    'travel.zones_crossed': 'Jet lag is expected from 3 time zones (Roach & Sargent 2019).',
                    'travel.adjust_days_left': 'Estimate from Roach & Sargent 2019: 3 zones about 4 days, 6 zones 6, 9 zones '
                                               '7 westward or 8 eastward, 12 zones 10 days.'}
+            if e['setting'] == 'indoor':
+                ctx.update({k: 'Outside, not in the room.' for k in ('env.temp_c', 'env.rh_pct', 'env.dew_point_c', 'env.wind_ms')})
             for m in METRICS:
                 if v.get(m.metric_id) is None:
                     continue

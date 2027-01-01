@@ -230,6 +230,9 @@ def test_indoor_workouts_fill_an_indoor_day_marked_as_the_weather_outside(ath, w
     assert vals['env.temp_c'] == 6.0 and vals['env.wbgt_est_c'] is None and any('weather outside' in n and 'GPS' in n for n in notes)
     a = c.get(f'/api/v3/teams/{team_of(c, aid)}/training-place').json()['athletes'][0]
     assert (a['days_filled'], a['indoor'], a['waiting']) == (1, 1, 0)
+    e = environment.ADAPTER.clean(d)
+    html = environment.ADAPTER.values_html({'sessions': [{'date': d['date'], 'values': vals, 'detail': {'entry': e}}]})
+    assert html.count('Outside, not in the room.') == 4
 
 
 def test_a_gym_day_gets_its_weather_too(ath, wx, monkeypatch):
