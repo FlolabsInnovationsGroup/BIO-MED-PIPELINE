@@ -348,7 +348,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
          folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
          face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
-         privacy_state: dict | None = None, questions: dict | None = None, muse: bool = False) -> str:
+         privacy_state: dict | None = None, questions: dict | None = None, muse: bool = False, muse_waiting: bool = False) -> str:
     sent, trials = sent or {}, trials or {}
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     asked_pipes = {k.split('/')[0] for k in asked}
@@ -402,7 +402,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
 {face_bar(token) if face == 'face' else pin_bar(token) if face == 'pin' else ''}<div class="folder"><div class="folder-head"><span class="ficon" aria-hidden="true">&#128193;</span><div><h1>{escape(athlete_name or 'My folder')}</h1>
 <span class="badge">Athlete</span>{(' <span class="small">' + escape(team) + '</span>') if team else ''}
 {('<p class="small fid">Folder ID: <code>' + escape(folder_id) + '</code></p>') if folder_id else ''}</div></div>
-{_questions(questions or {}, token)}{_apps(apps or [], token, tz, bool((privacy_state or {}).get('ai_off')))}{_muse_link(token) if muse else ''}{_messages(messages or [], token_for_msg)}
+{_questions(questions or {}, token)}{_apps(apps or [], token, tz, bool((privacy_state or {}).get('ai_off')))}{_muse_link(token) if muse else MUSE_WAITING if muse_waiting else ''}{_messages(messages or [], token_for_msg)}
 {_plan_card(plan, asked)}
 <p><a class="btn checkin" href="/drop/{escape(token)}/form">Open my form</a> <span class="small">Everything to type or upload, part by part.</span></p>
 {lifts}
@@ -602,6 +602,10 @@ def pin_page(athlete_name: str, token: str, error: str = '') -> str:
 <section class="face way pin">{_pin_error(error)}<form method="post" action="/drop/{escape(token)}/pin/open">
 <label>Your PIN<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="current-password" required autofocus></label>
 <button type="submit">Open</button></form><p class="small">Forgot it? Ask your coach to reset it. Then you choose again.</p></section>""")
+
+
+MUSE_WAITING = ('<section class="card" id="muse"><h2>Muse headband</h2><p class="small">Not available yet: we are waiting for permission from Muse. '
+                'Nothing connects or records until then.</p><p><button type="button" disabled style="opacity:.5;cursor:not-allowed">Connect Muse</button></p></section>')
 
 
 def _muse_link(token: str) -> str:

@@ -41,6 +41,11 @@ def enabled() -> bool:
     return os.environ.get('ATLAS_MUSE_DIRECT', '') == '1'
 
 
+def waiting() -> bool:
+    """ATLAS_MUSE_DIRECT=waiting: the athlete's page names the button and says why it does nothing. Every address stays 404."""
+    return os.environ.get('ATLAS_MUSE_DIRECT', '') == 'waiting'
+
+
 class MuseLiveError(ValueError):
     """Said to the athlete as it is."""
 

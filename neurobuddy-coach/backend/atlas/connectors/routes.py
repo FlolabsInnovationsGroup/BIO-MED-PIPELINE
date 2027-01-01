@@ -976,7 +976,7 @@ def install(app, router, ctx):
                               apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
                               lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices,
                               questions=None if token == 'coach-view' else open_questions(r['athlete_id']),
-                              muse=muse_live.enabled() and token != 'coach-view')
+                              muse=muse_live.enabled() and token != 'coach-view', muse_waiting=muse_live.waiting())
 
     # ------------------------------------------------------------------ face scan lock (owner 2026-12-10). See face_lock.py.
     FACE_COOKIE = 'atlas_face'

@@ -5,6 +5,9 @@ Muse's legal page asks for a separate agreement for commercial use and bars reve
 connection comes from web-muse (MIT). That licence covers the code, not Muse's own terms. Read through search excerpts on
 2026-12-31, not the full page, and not legal advice.
 
+`ATLAS_MUSE_DIRECT=waiting` shows a switched-off Connect Muse button that says we are waiting for Muse. Nothing else changes: every
+address still answers 404 and no Bluetooth code is served.
+
 ## What the athlete does
 Opens their Atlas, taps "Record with Muse", then Connect Muse, Record, Stop. The EEG goes into P02 by itself.
 

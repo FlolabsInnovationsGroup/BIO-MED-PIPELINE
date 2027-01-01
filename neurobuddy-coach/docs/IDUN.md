@@ -1,10 +1,11 @@
 # IDUN Guardian earbuds into P02 EEG
 
-**Off by default. Set `ATLAS_IDUN=1` only after the checks at the end.** Built and tested with SYNTHETIC recordings and a simulated
+**Off by default. Set `ATLAS_IDUN=1` on the live app only after the checks at the end.** The owner asked for the button on the test version
+(2027-01-01), so it is on there. Built and tested with SYNTHETIC recordings and a simulated
 IDUN server. No real IDUN account, earbuds or recording has been used.
 
 ## What the athlete does
-Once: makes an API key in the IDUN Console (Account), opens their Atlas, taps Connect IDUN, pastes the key. After that they only record
+Once: makes an API key in the IDUN Console (Account, API key; IDUN's documentation says a new key needs earbuds linked to the account), opens their Atlas, taps Connect IDUN, pastes the key. After that they only record
 in IDUN's app. The Atlas looks every hour, takes each finished recording once and files it in P02. The first time it also takes the last 30 days.
 
 ## Data

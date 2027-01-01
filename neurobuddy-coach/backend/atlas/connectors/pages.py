@@ -162,7 +162,7 @@ def key_connect(provider, athlete_first: str, post_url: str, back_url: str, back
     return _shell(f'Connect {provider.name}', f"""
 <h1>Connect your {escape(provider.name)} account</h1>
 <div class="card"><p class="intro">{hi}Connect once and what you record there comes into your Atlas by itself.</p>
-<ol><li>Sign in to the IDUN Console and open Account.</li><li>Make an API key and copy it.</li><li>Paste it at the bottom of this page.</li></ol>
+<ol><li>Sign in to the IDUN Console. Your earbuds must be linked to your account (Account, Devices).</li><li>Open Account, API key. Make a key and copy it.</li><li>Paste it at the bottom of this page.</li></ol>
 <h2>What is shared</h2><ul>{items}</ul>
 {privacy.policy_html()}
 <form method="post" action="{escape(post_url)}" autocomplete="off"><label>Your IDUN API key

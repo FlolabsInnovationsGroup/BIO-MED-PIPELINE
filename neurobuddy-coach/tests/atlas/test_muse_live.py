@@ -108,6 +108,17 @@ def test_off_by_default(cli, monkeypatch):  # noqa: F811
         assert cli.post(f'{drop}/muse/{path}', json={}).status_code == 404
 
 
+def test_waiting_shows_a_button_that_does_nothing(cli, monkeypatch):  # noqa: F811
+    monkeypatch.setenv('ATLAS_MUSE_DIRECT', 'waiting')
+    drop = athlete(cli)[1]
+    page = cli.get(drop).text
+    part = page[page.index('id="muse"'):][:600]
+    assert 'waiting for permission from Muse' in part and 'disabled' in part and f'{drop}/muse' not in page
+    assert cli.get(f'{drop}/muse').status_code == 404
+    for path in ('start', 'x/0', 'x/finish'):
+        assert cli.post(f'{drop}/muse/{path}', json={}).status_code == 404
+
+
 def test_pieces_become_one_file_for_the_right_athlete(cli, monkeypatch):  # noqa: F811
     monkeypatch.setenv('ATLAS_MUSE_DIRECT', '1')
     monkeypatch.setenv('ATLAS_AUTO_FILE', '0')
