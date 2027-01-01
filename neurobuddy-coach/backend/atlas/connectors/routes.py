@@ -55,6 +55,7 @@ from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_
                idun, lifts as lift_mod, mapping, mindmonitor, muse_live, muselsl, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
+from ..registry import LIVE, RETIRED as PIPELINES_REMOVED
 from ..adapter_base import AdapterInputError
 from .base import ConnectorError, FileRefused, Item, NotAllowed, RateLimited, TokenSet, suspended
 from . import gateway, labfiles, wearables
@@ -966,13 +967,12 @@ def install(app, router, ctx):
         with database() as db:
             plan = latest_plan(db, r['athlete_id'])
             msgs = messages_of(db, r['athlete_id'])
-            cstate = checkin_state(db, r['athlete_id'], plan)
             choices = privacy.state(db, r['athlete_id'])
             choices['signup'] = signup.enabled() and not age_gate.is_minor(db, r['athlete_id'])
             choices['parent_decides'] = choices['set_by'] == 'parent' and choices['ai_off'] and age_gate.is_minor(db, r['athlete_id'])
         return drop_page.form(r['athlete_name'], token, DROP_MAX_BYTES // 1024 ** 2, DROP_MAX_FILES, drop_ai_note(r['athlete_id']),
                               athlete_folder.shelves(), sent, team['name'] if team else '', trials, plan,
-                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, checkin_state=cstate, face=face,
+                              folder_id=folder_id(r['athlete_id']), messages=msgs, token_for_msg=token, face=face,
                               apps=apps_state(r['athlete_id']), tz=r.get('tz') or 'UTC', batches=import_batches(r['athlete_id']),
                               lifts=lift_card(r['athlete_id'], token, lift_error, lift_done), privacy_state=choices,
                               questions=None if token == 'coach-view' else open_questions(r['athlete_id']),
@@ -1272,17 +1272,14 @@ def install(app, router, ctx):
         return {'reset': bool(n or p)}
 
     # ---- age and a parent's written agreement (owner 2026-12-24 and 25, age_gate.py)
-    AGE_PAGE = re.compile(r'^/(drop|checkin|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
+    AGE_PAGE = re.compile(r'^/(drop|connect)/([A-Za-z0-9_-]{20,100})(/.*)?$')
     AGE_FREE = ('/age', '/signup', '/signup/where', '/manifest.webmanifest', '/face/unlock', '/face/logout', '/face/forget', '/pin/open', '/pin/logout', '/pin/change')
 
     def page_athlete(kind, token):
         if kind == 'drop':
             r = drop_row(token)
-        elif kind == 'connect':
-            r = invite_row(token)
         else:
-            with database() as db:
-                r = db.execute('SELECT athlete_id FROM atlas_checkin_requests WHERE token=?', (token,)).fetchone()
+            r = invite_row(token)
         return r['athlete_id'] if r else None
 
     def age_view(aid, base, error='', code=None):
@@ -1316,7 +1313,7 @@ def install(app, router, ctx):
         return await call_next(request)
 
     def age_athlete(kind, token, request, on=age_gate.enabled):
-        aid = page_athlete(kind, token) if kind in ('drop', 'checkin', 'connect') and on() else None
+        aid = page_athlete(kind, token) if kind in ('drop', 'connect') and on() else None
         if aid is None:
             raise HTTPException(404, 'Not found.')
         if kind == 'drop' and face_lock.enabled():
@@ -1663,6 +1660,8 @@ def install(app, router, ctx):
             return res
         parts = [k for k in (mm['parts'] if mm else c['parts']) if fits(k, name)]
         if not parts:
+            if not mm and c['what'] == sorter.NOT_USED:
+                return {'filename': name, 'error': f'This is {c["what"]}. The app does not use these, so it was not kept.'}
             return {'filename': name, 'error': 'The Atlas could not tell which part of your testing this file is for. '
                                                'Open the shelf it belongs to above and add it there with its +.'}
         aid = r['athlete_id']
@@ -1977,46 +1976,9 @@ def install(app, router, ctx):
             out.append({'name': a['name'], 'pipelines': pipes, 'new': n_new})
         return HTMLResponse(drop_page.team_view(team['name'], out), headers=VIEW_HEADERS)
 
-    # ------------------------------------------------------------------ P06 wellness check-in from the athlete's page
-    # Owner 2026-12-09: the survey is linked in the athlete's Atlas, no email. One check-in a day; baselines until the
-    # instructed number is reached (since the last test), then the test. Answers are filed in P06 by the check-in form
-    # itself (atlas_checkin_requests, /checkin/<token>), and an answered test runs P06 straight away.
-    def checkin_state(db, aid, plan=None):
-        item = next((i for i in (plan or {}).get('items', []) if i['pipeline_id'] == 'P06' and i['module_id'] == 'checkin'), None)
-        need = (item or {}).get('baselines') or ((plan or {}).get('items') or [{}])[0].get('baselines') or 2
-        roles = [x['role'] for x in db.execute("SELECT role FROM atlas_shelves WHERE athlete_id=? AND module_id='checkin' ORDER BY created_at", (aid,))]
-        last_test = max((k for k, x in enumerate(roles) if x == 'testing'), default=-1)
-        done = sum(1 for x in roles[last_test + 1:] if x == 'baseline')
-        today = utc().date().isoformat()
-        filled = db.execute("SELECT 1 FROM atlas_checkin_requests WHERE athlete_id=? AND module_id='checkin' AND status IN ('answered','filing') "
-                            'AND substr(answered_at,1,10)=?', (aid, today)).fetchone() is not None
-        return {'need': need, 'done': done, 'next': 'baseline' if done < need else 'testing', 'today': filled}
-
     @app.get('/drop/{token}/checkin', include_in_schema=False)
-    def drop_checkin(token: str, request: Request):
-        r = drop_row(token)
-        if r is None:
-            return page(drop_page.gone(), 410)
-        if face_gate(request, r, token):
-            return page(drop_page.face_needed(token), 401)
-        aid, now = r['athlete_id'], utc()
-        with LOCK, database() as db:
-            st_ = checkin_state(db, aid, latest_plan(db, aid))
-            if st_['today']:
-                return RedirectResponse(f'/drop/{token}#P06-checkin', status_code=303)
-            open_ = db.execute("SELECT token FROM atlas_checkin_requests WHERE athlete_id=? AND module_id='checkin' AND status='sent' "
-                               "AND role=? AND expires_at>? AND delivery LIKE '%\"mode\": \"page\"%' ORDER BY created_at DESC",
-                               (aid, st_['next'], now.isoformat())).fetchone()
-            if open_:
-                tok = open_['token']
-            else:
-                tok = secrets.token_urlsafe(32)
-                db.execute('INSERT INTO atlas_checkin_requests(id,token,job_id,athlete_id,pipeline_id,module_id,role,protocol,email,'
-                           'created_at,expires_at,status,delivery,answered_at,shelf_id,note) VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)',
-                           (str(uuid4()), tok, aid, 'P06', 'checkin', st_['next'], 'atlas_checkin_v1', '', now.isoformat(),
-                            (now + dt.timedelta(days=1)).isoformat(), 'sent', json.dumps({'mode': 'page', 'sent': True, 'at': ctx.now()})))
-            db.execute('UPDATE connector_drop_links SET last_used_at=? WHERE token_hash=?', (ctx.now(), r['token_hash']))
-        return RedirectResponse(f'/checkin/{tok}', status_code=303)
+    def drop_checkin(token: str):
+        return RedirectResponse(f'/drop/{token}', status_code=303)       # the P06 check-in was removed (owner 2027-01-01); old pages still link here
 
     # ------------------------------------------------------------------ the athlete's form (owner 2026-12-11), athlete_form.py
     # One page for everything no app sends. Each Send lands in athlete_inbox on the part's shelf as one trial (a typed
@@ -2186,7 +2148,7 @@ def install(app, router, ctx):
             return page(drop_page.face_needed(token), 401)
         aid, key = r['athlete_id'], f'{pipeline_id}/{module_id}'
         secs, nexts = form_state(aid)
-        s = next((x for x in secs if x['key'] == key and x['mode'] != 'checkin'), None)
+        s = next((x for x in secs if x['key'] == key), None)
         if s is None:
             return page(drop_page.received(token, [{'filename': key, 'error': 'This part is not on your form.'}]), 404)
         try:
@@ -2262,7 +2224,11 @@ def install(app, router, ctx):
         return mid
 
     def messages_of(db, aid):
-        return [dict(x) for x in db.execute('SELECT * FROM athlete_messages WHERE athlete_id=? ORDER BY created_at', (aid,))]
+        rows = [dict(x) for x in db.execute('SELECT * FROM athlete_messages WHERE athlete_id=? ORDER BY created_at', (aid,))]
+        for x in rows:      # instructions sent before a pipeline was removed: shown without that line (plan_text), stored as sent
+            if x['sender'] == 'coach':
+                x['body'] = '\n'.join(y for y in x['body'].split('\n') if not y.startswith(tuple(f'- {p} ' for p in PIPELINES_REMOVED)))
+        return rows
 
     @router.get('/connectors/athletes/{aid}/messages')
     def messages_get(aid: str, mark_read: bool = False):
@@ -2307,7 +2273,9 @@ def install(app, router, ctx):
         if r is None:
             return None
         r = dict(r)
-        r['items'] = json.loads(r.pop('plan'))
+        r['items'] = [i for i in json.loads(r.pop('plan')) if i['pipeline_id'] not in PIPELINES_REMOVED]
+        if not r['items']:
+            return None                                 # it only asked for a pipeline that was removed
         r['delivery'] = json.loads(r['delivery']) if r['delivery'] else None
         return r
 
@@ -2347,7 +2315,7 @@ def install(app, router, ctx):
         items = []
         for it in body.items:
             part = athlete_folder.part(it.pipeline_id, it.module_id)
-            if part is None or part['mode'] not in ('file', 'export', 'mixed', 'checkin', 'typed'):
+            if part is None or part['mode'] not in ('file', 'export', 'mixed', 'typed'):
                 raise HTTPException(422, f'{it.pipeline_id} {it.module_id} is not something the athlete sends.')
             items.append({'pipeline_id': it.pipeline_id, 'module_id': it.module_id, 'name': part['name'], 'mode': part['mode'],
                           'baselines': it.baselines, 'tests': 1, 'conditions': (it.conditions or '').strip()})
@@ -2440,7 +2408,7 @@ def install(app, router, ctx):
 
     def team_items(n):
         return [PlanItem(pipeline_id=sh['id'], module_id=x['module_id'], baselines=n, conditions=x.get('condition') or '')
-                for sh in athlete_folder.shelves() for x in sh['parts'] if x['mode'] in ('file', 'export', 'mixed', 'checkin', 'typed')]
+                for sh in athlete_folder.shelves() for x in sh['parts'] if x['mode'] in ('file', 'export', 'mixed', 'typed')]
 
     def send_team_plan(aid, n, tz, request):
         return plan_send(aid, PlanBody(items=team_items(n), note='', email=None, message=True, tz=tz or 'UTC'), request)
@@ -2642,7 +2610,7 @@ def install(app, router, ctx):
             if pipeline_id:
                 q += ' AND pipeline_id=? AND module_id=?'
                 args += [pipeline_id, module_id or '']
-            rows = [dict(x) for x in db.execute(q + ' ORDER BY received_at DESC', args)]
+            rows = [dict(x) for x in db.execute(q + ' ORDER BY received_at DESC', args) if x['pipeline_id'] not in PIPELINES_REMOVED]
         files = [inbox_out(x) for x in rows if x['kind'] == 'file']
         counts = {}
         for t in trials_of([x for x in rows if x['kind'] == 'file']):
@@ -2710,7 +2678,7 @@ def install(app, router, ctx):
         last = max((x['imported_at'] for x in rows if x['imported_at']), default=None)
         parts = {}
         for t in trials_of([x for x in rows if x['kind'] == 'file']):
-            if t['imported_at']:
+            if t['imported_at'] or t['pipeline_id'] in PIPELINES_REMOVED:
                 continue
             k = (t['pipeline_id'], t['module_id'])
             pr = parts.setdefault(k, {'pipeline_id': k[0], 'module_id': k[1], 'name': (athlete_folder.part(*k) or {}).get('name', k[1]),
@@ -2751,11 +2719,11 @@ def install(app, router, ctx):
         now = utc().isoformat()
         with database() as db:
             rows = db.execute('SELECT athlete_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox WHERE kind=\'file\' '
-                              'AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
+                              f'AND {LIVE} AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? GROUP BY athlete_id', (now,)).fetchall()
             with_exports = [x['athlete_id'] for x in db.execute(
                 "SELECT DISTINCT athlete_id FROM connector_exports WHERE via='athlete' AND expires_at>=?", (now,))]
             per_pipe = db.execute('SELECT athlete_id, pipeline_id, COUNT(DISTINCT COALESCE(trial_id, id)) n FROM athlete_inbox '
-                                  "WHERE kind='file' AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? "
+                                  f"WHERE {LIVE} AND kind='file' AND imported_at IS NULL AND deleted_at IS NULL AND expires_at>=? "
                                   'GROUP BY athlete_id, pipeline_id', (now,)).fetchall()
         out = {x['athlete_id']: x['n'] for x in rows}
         pipes = {}   # per athlete and pipeline, so the Input conversation list can show where the new files go

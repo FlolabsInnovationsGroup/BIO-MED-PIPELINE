@@ -4,8 +4,9 @@ from backend.atlas import evidence, registry
 
 def test_prompt_asks_for_every_pipeline_and_a_combined_analysis():
     p = evidence.PROMPT
-    for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11'):
+    for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P07', 'P08', 'P09', 'P11'):
         assert f'## {pid} {registry.pipeline(pid)["name"]}' in p
+    assert 'P06' not in p                                                            # removed 2027-01-01
     assert '## Integrated analysis: all pipelines together' in p and 'P03-P09' not in p
     assert p.index('## P11') < p.index('## Integrated') and '## Follow-up' not in p   # owner 2026-12-16: section removed
     assert 'WHEN each finding was measured' in p
@@ -57,7 +58,7 @@ def test_prompt_asks_each_pipeline_to_explain_graphs_statistics_and_progression(
     assert p.index('### What it may mean') < p.index('### Timeline') < p.index('### What to check or re-test next')
     for area in ('Injury resistance', 'Recovery', 'Progression', 'Strength', 'Endurance', 'Health', 'Well-being', 'Optimisation'):
         assert area in p
-    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/13'
+    assert 'Never calculate' in p and 'em dash' in p and evidence.PROMPT_VERSION == 'atlas-ai-prompt/14'
 
 
 def test_graphs_are_read_from_the_report_html():

@@ -157,7 +157,7 @@ def test_coach_prompt_carries_the_spec_limits():
         assert words in p
     assert set(rp.COACH_SCHEMA['required']) == {'overview', 'priority_findings', 'optimization_opportunities',
                                                 'integrated_patterns', 'actions', 'limitations'}
-    assert 'Same sample, one observation' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/13'
+    assert 'Same sample, one observation' in evidence.PROMPT and evidence.PROMPT_VERSION == 'atlas-ai-prompt/14'
     assert 'Follow-up and traceability' not in evidence.PROMPT and '[ref:plews2013]' in p
 
 

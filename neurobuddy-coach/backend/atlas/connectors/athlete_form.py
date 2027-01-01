@@ -97,7 +97,7 @@ TYPED = ('P04/strength', 'P04/sprint', 'P04/endurance', 'P05/wellness', 'P05/sor
 
 def sections(plan: dict | None) -> list[dict]:
     """The parts on this athlete's form: the plan's parts (all of them when there is no plan yet). A part a connected app
-    already fills stays on the form (owner 2026-12-13), marked with what the app sent; P06 is its own check-in page."""
+    already fills stays on the form (owner 2026-12-13), marked with what the app sent."""
     asked = {f"{i['pipeline_id']}/{i['module_id']}": i for i in (plan or {}).get('items', [])}
     out = []
     for sh in athlete_folder.shelves():
@@ -105,7 +105,7 @@ def sections(plan: dict | None) -> list[dict]:
             key = f"{x['pipeline_id']}/{x['module_id']}"
             if asked and key not in asked:
                 continue
-            if x['mode'] != 'checkin' and not fields(key):
+            if not fields(key):
                 continue
             out.append({**x, 'key': key, 'pipeline_name': sh['name'], 'typed': key in TYPED,
                         'baselines': (asked.get(key) or {}).get('baselines') or 2})
@@ -418,9 +418,6 @@ def _field(fid, label, kind, extra, form, picks):
 def section_html(token: str, s: dict, nxt: dict, form=None, picks=None, error='', sent: str = '') -> str:
     form, picks = form or {}, picks or {}
     key = s['key']
-    if s['mode'] == 'checkin':
-        return (f'<section class="card" id="f-{escape(key.replace("/", "-"))}"><h2>{escape(s["pipeline_id"])} {escape(s["name"])}</h2>'
-                f'<p class="small">{escape(s["what"])}</p><a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a></section>')
     role = str(form.get('role') or nxt['role'])
     hint = (f'Your coach asks for at least {s["baselines"]} baselines, then a test.'
             + (f' You have sent {nxt["number"] - 1} baseline{"s" if nxt["number"] != 2 else ""} so far.' if nxt['number'] > 1 else ''))

@@ -30,7 +30,7 @@ ABOUT_USUAL = 1.0        # |z| below this = about the athlete's usual (display o
 NEAR_EDGE = 2.0          # 2 <= |z| < 3: close to the edge of the personal range (display only, never a flag)
 LINK_DAYS = body_map.LINK_DAYS
 OUTSIDE = ('above_personal_range', 'below_personal_range')
-ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11']
+ORDER = ['P01', 'P02', 'P03', 'P04', 'P05', 'P07', 'P08', 'P09', 'P11']
 
 
 def _f(v):

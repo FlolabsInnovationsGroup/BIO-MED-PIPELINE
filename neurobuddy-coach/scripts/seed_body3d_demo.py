@@ -1,5 +1,5 @@
 """Load a SYNTHETIC demo athlete for the 3D Body tab (owner 2026-12-14): three baselines and six weekly test sessions of
-surface EMG (P03), skin conductance (P06), pulse waveform and breathing belt (P01), so every layer has something to show
+surface EMG (P03), pulse waveform and breathing belt (P01), so every layer has something to show
 (flags, change, a trend over 5+ sessions, left/right, cross-pipeline links), plus three resting EEG baselines and one
 testing EEG (P02) whose alpha fades over the left back of the head for the middle of the recording, so the brain has
 something to play through. Not a measurement of a person.
@@ -23,14 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_biosignal_fixtures as gen  # noqa: E402
 
 SEASON = {'E': '2026-11-08', 'F': '2026-11-15', 'G': '2026-11-22', 'H': '2026-11-29', 'I': '2026-12-06', 'J': '2026-12-13'}
-PLANS = {   # a slowly developing story: right thigh weaker, more skin-conductance responses, faster pulse and breathing
+PLANS = {   # a slowly developing story: right thigh weaker, faster pulse and breathing
     'emg': {'E': (1.00, 0.98), 'F': (1.00, 0.93), 'G': (0.99, 0.87), 'H': (1.01, 0.80), 'I': (1.00, 0.72), 'J': (1.00, 0.64)},
-    'eda': {k: (lvl, list(range(12, 290, step))) for k, lvl, step in
-            (('E', 2.05, 46), ('F', 2.2, 40), ('G', 2.4, 31), ('H', 2.6, 25), ('I', 2.8, 20), ('J', 3.0, 16))},
     'ppg': {'E': (58, 54), 'F': (60, 50), 'G': (61, 46), 'H': (63, 42), 'I': (65, 37), 'J': (67, 33)},
     'breathing': {'E': (12.2, 0.25), 'F': (13.0, 0.30), 'G': (13.8, 0.35), 'H': (14.6, 0.40), 'I': (15.6, 0.45), 'J': (16.8, 0.50)},
 }
-PARTS = [('P03', 'emg', 'emg', 'emg', 'vastus_lateralis_squat'), ('P06', 'eda', 'eda', 'eda', 'seated_rest_5min'),
+PARTS = [('P03', 'emg', 'emg', 'emg', 'vastus_lateralis_squat'),
          ('P01', 'ppg', 'ppg', 'ppg', 'morning_rest_seated_5min'), ('P01', 'breathing', 'resp', 'breathing', 'seated_rest_5min')]
 
 

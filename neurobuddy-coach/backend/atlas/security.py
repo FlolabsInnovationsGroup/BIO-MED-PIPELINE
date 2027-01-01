@@ -6,7 +6,7 @@
   free-disk check before any upload (item 7). In memory: the app runs as one process.
 - Optional coach-device gate (item 1), OFF unless ATLAS_COACH_GATE=device. No login and no password: a coach's browser
   is set up once from a device link and then keeps an HttpOnly cookie. Without that cookie the coach API answers 401.
-  Athlete pages (/drop, /checkin, /connect), joining with a team ID, provider webhooks and sign-in callbacks, the
+  Athlete pages (/drop, /connect, and /checkin: a closed notice), joining with a team ID, provider webhooks and sign-in callbacks, the
   health check and the page's own files (public on GitHub anyway) stay open.
 
 Environment

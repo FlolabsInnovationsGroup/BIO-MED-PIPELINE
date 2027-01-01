@@ -11,7 +11,6 @@ DESC = {
     'P03': 'Movement from video and sensors: running gait, lifting, cycling and swimming form, and muscle activity (EMG).',
     'P04': 'Strength, sprint and endurance: 1RM estimates, the sprint force-velocity profile, running economy and race equivalents.',
     'P05': 'Daily recovery and readiness: sleep, wellness, soreness, the morning heart check, sleep studies and recovery blood.',
-    'P06': 'Mood, stress and well-being from the emailed check-in, and skin conductance at rest.',
     'P07': 'Food, body weight and body fat: a full nutrient sum per day, per-kg values and energy availability.',
     'P08': 'Weather, heat and travel: dew point, heat index, WBGT and jet lag adaptation.',
     'P09': 'Changes from baseline in blood, resting EEG and screening tests linked with injury in published studies.',

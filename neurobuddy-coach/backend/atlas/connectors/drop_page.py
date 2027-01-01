@@ -11,7 +11,7 @@ import re
 from html import escape
 
 from .. import privacy
-from ..checkin_page import _shell
+from ..athlete_shell import page as _shell
 from . import athlete_folder, autofile, muse_live
 
 ACCEPT = '.zip,.xml,.fit,.csv,.json,.tcx,.gpx,.gz'
@@ -218,7 +218,7 @@ def _shelf_platforms(sh: dict) -> str:
             if p['name'] not in names:
                 names.append(p['name'])
     return (f'<span class="plats">From: {escape(", ".join(names[:8]))}{" and more" if len(names) > 8 else ""}</span>'
-            if names else '<span class="plats">Typed in with your coach, or a check-in on this page</span>')
+            if names else '<span class="plats">Typed in with your coach</span>')
 
 
 APP_WHAT = {'sleep': 'nights (P05 Sleep)', 'activity': 'timed workouts (P11 Event)', 'weight': 'weigh-ins (P07 Nutrition)',
@@ -346,7 +346,7 @@ def _apps(apps: list[dict], token: str, tz: str, ai_off: bool = False) -> str:
 
 def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: str, shelves: list | None = None,
          sent: dict | None = None, team: str = '', trials: dict | None = None, plan: dict | None = None,
-         folder_id: str = '', messages: list | None = None, token_for_msg: str = '', checkin_state: dict | None = None,
+         folder_id: str = '', messages: list | None = None, token_for_msg: str = '',
          face: str = '', apps: list | None = None, tz: str = 'UTC', batches: list | None = None, lifts: str = '',
          privacy_state: dict | None = None, questions: dict | None = None, muse: bool = False, muse_waiting: bool = False) -> str:
     sent, trials = sent or {}, trials or {}
@@ -371,15 +371,6 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                        + '<p class="small">Or a video of the event, one trial at a time:</p>' + _trials(action, vid, trials.get(key, []), batches))
             elif x['mode'] == 'export':
                 act = folders(trials.get(key, []), batches) + _plus(action, x['accept'], f'Add: {x["name"]}', small=True)
-            elif x['mode'] == 'checkin':
-                cs = checkin_state or {}
-                so_far = f'<p class="small">Baseline check-ins done this round: {cs.get("done", 0)} of {cs.get("need", 2)}.</p>'
-                if cs.get('today'):
-                    act = so_far + '<p class="small">You filled in today\'s check-in. Thank you. The next one can be filled in tomorrow.</p>'
-                else:
-                    nxt = 'the testing check-in' if cs.get('next') == 'testing' else f'baseline check-in {cs.get("done", 0) + 1} of {cs.get("need", 2)}'
-                    act = so_far + (f'<p class="small">Next: {escape(nxt)}. About 8 minutes; your answers go to your coach only.</p>'
-                           f'<a class="btn checkin" href="/drop/{escape(token)}/checkin">Fill in today\'s check-in</a>')
             else:
                 act = folders(trials.get(key, []), batches) + f'<a class="btn checkin" href="/drop/{escape(token)}/form#f-{escape(key.replace("/", "-"))}">Fill it in on my form</a>'
             ask = asked.get(key)
@@ -389,7 +380,7 @@ def form(athlete_name: str, token: str, max_mb: int, max_files: int, ai_note: st
                 nt = sum(1 for t in mine if t['role'] == 'testing')
                 act = (f'<p class="asked"><b>Your coach asks:</b> {escape(athlete_folder.ask_text(ask))}'
                        f'{(". " + escape(ask["conditions"])) if ask.get("conditions") else ""}'
-                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] not in ('export', 'checkin') else '')
+                       + (f'<br><span class="small">Sent so far: {nb} baseline, {nt} testing.</span>' if x['mode'] != 'export' else '')
                        + '</p>' + act)
             rows.append(f'<div class="item{" requested" if ask else ""}" id="{escape(x["pipeline_id"])}-{escape(x["module_id"])}"><div class="item-head"><b>{escape(x["name"])}</b>'
                         f'{f"<span class=sent>{got} sent</span>" if got else ""}</div>'

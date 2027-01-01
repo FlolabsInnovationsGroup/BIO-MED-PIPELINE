@@ -107,10 +107,6 @@ CATALOG: dict[str, list[dict]] = {
                    {'name': 'Shimmer ConsensysPRO', 'url': 'https://shimmersensing.com', 'export': 'the EMG channels as CSV'},
                    {'name': 'PLUX OpenSignals (BITalino, biosignalsplux)', 'url': 'https://www.pluxbiosignals.com', 'export': 'the EMG channels as text'}],
                   'template', 'Save the raw (not rectified) EMG as CSV with a "# fs_hz:" line and emg_left_mv / emg_right_mv columns.'),
-    'P06/eda': _f([{'name': 'Empatica E4', 'url': 'https://www.empatica.com', 'export': 'the session folder; upload EDA.csv'}], 'native')
-               + _f([{'name': 'Shimmer GSR+ (ConsensysPRO)', 'url': 'https://shimmersensing.com', 'export': 'the GSR channel as CSV in microsiemens'},
-                     {'name': 'PLUX OpenSignals (BITalino, biosignalsplux)', 'url': 'https://www.pluxbiosignals.com', 'export': 'the EDA channel as text'}],
-                    'template', 'Save it as CSV with a "# fs_hz:" line and an eda_us column (microsiemens).'),
     'P02/eeg': _f(EEG_FILES + [{'name': 'BrainVision or EEGLAB', 'url': None, 'export': '.vhdr with .eeg and .vmrk, or .set with .fdt'}], 'native')
                + _p([{'name': 'Muse', 'url': 'https://choosemuse.com', 'why': 'A direct connection from the headband needs a Muse licence. Recordings from Mind Monitor and muselsl are read.'},
                      {'name': 'Neurosity Crown', 'url': 'https://neurosity.co', 'why': 'Raw EEG only through its SDK; needs a small helper app.'}]),
@@ -134,9 +130,6 @@ CATALOG: dict[str, list[dict]] = {
                           {'name': 'Kubios HRV', 'url': 'https://www.kubios.com', 'export': 'the RR export'}], 'native'),
     'P05/sleep_study': _f([{'name': 'Sleep lab', 'url': None, 'export': 'the signal EDF and the scored hypnogram'}], 'native'),
     'P05/recovery_blood': _f(LABS, 'native', LAB_NOTE),
-    'P06/checkin': _p([{'name': 'Google Forms', 'url': 'https://forms.google.com', 'why': 'Needs Google OAuth verification; the Atlas check-in already covers it.'},
-                       {'name': 'TrainingPeaks', 'url': 'https://www.trainingpeaks.com', 'why': 'Needs TrainingPeaks developer approval (commercial apps only).'}]
-                      + AMS_PLANNED),
     'P07/intake': _l([{'name': 'MyFitnessPal', 'url': 'https://www.myfitnesspal.com'}], 'the day\'s foods and grams')
                   + _p([{'name': 'Cronometer (CSV) and Apple Health (export.zip)', 'url': 'https://cronometer.com',
                          'why': 'Read on the athlete\'s side: the athlete drops Cronometer\'s Daily Nutrition CSV or the Apple Health '

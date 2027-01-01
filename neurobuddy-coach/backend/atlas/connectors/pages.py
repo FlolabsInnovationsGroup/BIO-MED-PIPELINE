@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 
 from .. import privacy
-from ..checkin_page import _shell
+from ..athlete_shell import page as _shell
 
 WHAT = {'sleep': 'nightly sleep (bedtime, wake time, hours asleep, awakenings)',
         'activity': 'timed workouts (sport, distance, time and, when recorded, heart rate, power and training load)',

@@ -82,7 +82,7 @@ def test_guided_intake_is_an_extra_front_door():
                  "`/v2/athletes/${st.intake.athlete_id}/recordings`", "post('/v3/teams', {name:", "post('/v3/athletes', {team_id: team.id",
                  "post('/v3/ai/jobs'", "body.innerHTML = entryForm(part, m); wireEntry(part, m);",
                  "await saveEntry(st.intake.athlete_id, m, part, role)", "await saveFileEntry(st.intake.athlete_id, m, part, role)",
-                 "await sendCheckin(st.intake.athlete_id, role)", "post(`/v3/shelves/${shelf.id}/fixture`"):
+                 "post(`/v3/shelves/${shelf.id}/fixture`"):
         assert call in script, call
     # Manual entry dialog uses the same extracted wiring.
     assert "$('atlas-entry-body').innerHTML = entryForm(part, m);" in script and script.count("wireEntry(part, m)") == 3

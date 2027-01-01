@@ -186,20 +186,6 @@ def test_turning_18_ends_it(kid, monkeypatch):
     assert c.get(f'/api/v3/athletes/{aid}/privacy').json()['ai_off'] is False
 
 
-# ------------------------------------------------------------------ other pages
-def test_emailed_check_in_asks_the_age_too(kid):
-    c, aid, drop = kid
-    with con() as db:
-        cols = [x[1] for x in db.execute('PRAGMA table_info(atlas_checkin_requests)')]
-        row = dict.fromkeys(cols, '') | {'id': 'r1', 'athlete_id': aid, 'token': 't' * 43, 'status': 'sent', 'role': 'baseline',
-                                         'protocol': 'weekly', 'expires_at': '2999-01-01T00:00:00+00:00', 'created_at': '2026-12-24T00:00:00+00:00'}
-        db.execute(f'INSERT INTO atlas_checkin_requests({",".join(cols)}) VALUES({",".join("?" * len(cols))})', [row[k] for k in cols])
-    url = '/checkin/' + 't' * 43
-    assert 'When were you born?' in c.get(url).text and c.post(url, data={}).status_code == 403
-    c.post(f'{url}/age', data=born(18))
-    assert 'When were you born?' not in c.get(url).text
-
-
 # ------------------------------------------------------------------ face scan
 def test_face_scan_needs_the_parents_own_yes(kid, monkeypatch):
     c, aid, drop = kid

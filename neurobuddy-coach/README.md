@@ -86,7 +86,7 @@ For real accounts FloLabs registers one developer app per provider and sets, on 
 
 | Variable | Purpose |
 |---|---|
-| `ATLAS_PUBLIC_BASE_URL` | public https address of the Atlas (also used by P06 check-ins) |
+| `ATLAS_PUBLIC_BASE_URL` | public https address of the Atlas |
 | `ATLAS_CONNECTOR_KEY` | base64 of 32 random bytes (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Without it a key file is written next to the data, which is weaker. Losing it means every athlete reconnects. |
 | `ATLAS_POLAR_CLIENT_ID` / `_SECRET` | https://admin.polaraccesslink.com |
 | `ATLAS_GARMIN_CLIENT_ID` / `_SECRET` | Garmin Connect Developer Program (approval) |

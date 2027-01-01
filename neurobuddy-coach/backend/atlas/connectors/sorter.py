@@ -59,6 +59,9 @@ def _date(s: str) -> str | None:
     return None
 
 
+NOT_USED = 'a skin conductance (EDA) recording'     # its pipeline (P06) was removed (owner 2027-01-01)
+
+
 def _ok(y, mo, d) -> str | None:
     try:
         x = dt.date(y, mo, d)
@@ -96,7 +99,7 @@ def _csv(name: str, text: str) -> tuple[list[str], str | None, str]:
     if cs & {'emg_left_mv', 'emg_right_mv', 'emg_left_uv', 'emg_right_uv', 'emg_mv', 'emg_uv'}:
         return ['P03/emg'], date, 'a surface EMG recording'
     if cs & {'eda_us', 'eda_microsiemens', 'gsr_us', 'scl_us'}:
-        return ['P06/eda'], date, 'a skin conductance (EDA) recording'
+        return [], date, NOT_USED
     if cs & {'ppg', 'bvp', 'ppg_au', 'pleth'}:
         return ['P01/ppg'], date, 'a pulse waveform (PPG) recording'
     if cs & {'resp', 'rsp', 'resp_belt', 'respiration'}:
@@ -121,7 +124,7 @@ def _e4(name: str, text: str):
     day = dt.datetime.fromtimestamp(start, tz=dt.timezone.utc).date()
     date = _ok(day.year, day.month, day.day)
     if base == 'eda.csv':
-        return ['P06/eda'], date, 'an Empatica skin conductance (EDA) recording'
+        return [], date, NOT_USED
     return ['P01/ppg'], date, 'an Empatica pulse waveform (BVP) recording'
 
 

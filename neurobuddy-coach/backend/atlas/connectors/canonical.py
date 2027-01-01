@@ -15,7 +15,7 @@ from .base import Item
 MAPPING_VERSION = 'atlas-mapping/3'          # 2: running dynamics, muscle oxygen, core temperature, lab signals. 3: laps, pauses, the decimals of the cadence
 DOMAINS = ('performance', 'biomedical', 'neuro')
 # where a domain's data belongs in the Atlas (which pipelines may read it)
-ROUTES = {'performance': ('P03', 'P04', 'P08', 'P11'), 'biomedical': ('P01', 'P05', 'P07', 'P09'), 'neuro': ('P02', 'P06')}
+ROUTES = {'performance': ('P03', 'P04', 'P08', 'P11'), 'biomedical': ('P01', 'P05', 'P07', 'P09'), 'neuro': ('P02',)}
 
 
 @dataclass(frozen=True)

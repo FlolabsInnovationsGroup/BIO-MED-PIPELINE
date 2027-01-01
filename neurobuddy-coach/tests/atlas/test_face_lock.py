@@ -53,11 +53,10 @@ def test_first_visit_sets_up_the_face_scan_then_every_visit_needs_it(lk, tmp_pat
     assert r.status_code == 200 and 'Choose how you open your page' in r.text and 'I agree' in r.text
     assert "camera=(self)" in r.headers['permissions-policy'] and "script-src 'self'" in r.headers['content-security-policy']
     assert 'unsafe-eval\'' not in r.headers['content-security-policy'].replace('wasm-unsafe-eval', '')
-    # locked: no files, no messages, no check-in
+    # locked: no files, no messages
     up = c.post(path + '/P01/lactate', files=[('upload', ('SYNTHETIC.csv', b'stage,power_w,lactate_mmol\n1,100,1\n'))], data={'role': 'baseline', 'date': '2026-11-01'})
     assert up.status_code == 401 and 'Open your page first' in up.text
     assert c.post(path + '/message', data={'body': 'hi'}).status_code == 401
-    assert c.get(path + '/checkin', follow_redirects=False).status_code == 401
     # consent and 3 matching scans are needed
     assert c.post(path + '/face/enrol', json={'descriptors': [ANN, ANN2, ANN], 'consent': False}).status_code == 422
     assert c.post(path + '/face/enrol', json={'descriptors': [ANN, ANN2], 'consent': True}).status_code == 422

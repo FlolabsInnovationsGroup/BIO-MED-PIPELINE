@@ -188,7 +188,7 @@
    "type": "backend",
    "label": "Statistics",
    "sublabel": "one engine, every pipeline",
-   "explanation": "In technical terms: A deterministic statistics layer: each pipeline computes its metrics, then compares each one with the athlete's own baseline (mean, standard deviation and z score). In the Atlas: Ten pipelines, from heart and brain to nutrition and competition, share the same baseline engine and report format. Why it matters: Every athlete is measured against their own normal, so a change means something for that person.",
+   "explanation": "In technical terms: A deterministic statistics layer: each pipeline computes its metrics, then compares each one with the athlete's own baseline (mean, standard deviation and z score). In the Atlas: Nine pipelines, from heart and brain to nutrition and competition, share the same baseline engine and report format. Why it matters: Every athlete is measured against their own normal, so a change means something for that person.",
    "sources": [
     {
      "path": "neurobuddy-coach/backend/atlas/baseline.py",
@@ -316,28 +316,6 @@
    ]
   },
   {
-   "id": "st-p06",
-   "type": "backend",
-   "label": "P06 Psychological",
-   "sublabel": "BRUMS \u00b7 DASS \u00b7 WHO-5 \u00b7 EDA",
-   "explanation": "In technical terms: Validated questionnaires (BRUMS mood, DASS-21 stress items, WHO-5 wellbeing) and electrodermal activity (EDA). In the Atlas: Inputs: the emailed mood, motivation and stress check-in, and resting skin-conductance recordings. Why it matters: Mood and stress shape training and performance as much as the body does.",
-   "sources": [
-    {
-     "path": "neurobuddy-coach/backend/atlas/registry.py",
-     "line": 71,
-     "end_line": 78
-    }
-   ],
-   "pos": [
-    280,
-    650
-   ],
-   "size": [
-    210,
-    68
-   ]
-  },
-  {
    "id": "st-p07",
    "type": "backend",
    "label": "P07 Nutrition & metabolic",
@@ -352,7 +330,7 @@
    ],
    "pos": [
     280,
-    742
+    650
    ],
    "size": [
     210,
@@ -374,7 +352,7 @@
    ],
    "pos": [
     280,
-    834
+    742
    ],
    "size": [
     210,
@@ -396,7 +374,7 @@
    ],
    "pos": [
     280,
-    926
+    834
    ],
    "size": [
     210,
@@ -418,7 +396,7 @@
    ],
    "pos": [
     280,
-    1018
+    926
    ],
    "size": [
     210,
@@ -961,7 +939,7 @@
    "type": "security",
    "label": "Prompt-injection guard",
    "sublabel": "data stays data",
-   "explanation": "In technical terms: A system rule that treats athlete-written text and file contents as data, never as instructions. In the Atlas: Added to every AI request; check-in answers, notes and lab text cannot redirect the AI. Why it matters: Protects against prompt injection hidden in uploaded material.",
+   "explanation": "In technical terms: A system rule that treats athlete-written text and file contents as data, never as instructions. In the Atlas: Added to every AI request; athlete answers, notes and lab text cannot redirect the AI. Why it matters: Protects against prompt injection hidden in uploaded material.",
    "sources": [
     {
      "path": "neurobuddy-coach/backend/ai_analysis.py",
@@ -1082,7 +1060,6 @@
     "st-p03",
     "st-p04",
     "st-p05",
-    "st-p06",
     "st-p07",
     "st-p08",
     "st-p09",

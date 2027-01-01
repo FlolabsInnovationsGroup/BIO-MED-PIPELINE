@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from ..checkin_page import _shell
+from ..athlete_shell import page as _shell
 from ..security import Limiter, client_ip
 from . import canonical, device_registry, exports, labfiles, movement, recordings, tables
 from .base import FAMILIES, OPERATIONS, STATUSES, ConnectorError, RateLimited, suspended

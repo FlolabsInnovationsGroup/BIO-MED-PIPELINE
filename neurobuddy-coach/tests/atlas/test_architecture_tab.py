@@ -30,8 +30,11 @@ def test_wheel_is_served_with_every_pipeline_and_the_baseline_engine(tmp_path, m
     cli = client(tmp_path, monkeypatch)
     r = cli.get('/architecture/wheel')
     assert r.status_code == 200 and "connect-src 'none'" in r.headers['content-security-policy']
-    for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P11'):
+    for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P07', 'P08', 'P09', 'P11'):
         assert f'"id": "{pid}"' in r.text
+    for view in ('wheel', 'overview', 'security'):                          # removed 2027-01-01
+        page = cli.get(f'/architecture/{view}').text
+        assert 'P06' not in page and 'st-p06' not in page and 'BRUMS' not in page, view
     assert 'Shared baseline engine' in r.text and 'http://' not in r.text.replace('http://www.w3.org/2000/svg', '')
 
 

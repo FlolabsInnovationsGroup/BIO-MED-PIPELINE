@@ -18,11 +18,12 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import adapter_base, adapters, baseline, checkin, checkin_page, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, report_plan, research, steering, versions
+from .registry import LIVE
+from . import adapter_base, adapters, athlete_shell, baseline, datasets, environment, foods, places, stations, evidence, hrv, hrv_report, inputs, labpdf, physionet, registry, report_plan, research, steering, versions
 from . import ai_modes, modes_common, ui_modes
 from . import viz
 from . import health
@@ -95,13 +96,6 @@ class ResolveBody(BaseModel):
 
 class FixtureBody(BaseModel):
     fixture_id: str = Field(min_length=1, max_length=40)
-
-
-class CheckinBody(BaseModel):
-    athlete_id: str = Field(min_length=36, max_length=36)
-    role: str = Field(pattern='^(baseline|testing)$')
-    email: str = Field(min_length=3, max_length=254)
-    days_valid: int = Field(default=7, ge=1, le=30)
 
 
 class JobBody(BaseModel):
@@ -433,11 +427,11 @@ def install(app, base):
         with database() as db:
             teams = [dict(r) for r in db.execute('SELECT id,name,created_at FROM teams ORDER BY name COLLATE NOCASE, created_at')]
             athletes = [dict(r) for r in db.execute('SELECT id,team_id,name,created_at FROM athletes ORDER BY name COLLATE NOCASE, created_at')]
-            q, args = 'SELECT * FROM atlas_shelves', []
+            q, args = f'SELECT * FROM atlas_shelves WHERE {LIVE}', []
             if pipeline_id and module_id:
-                q, args = q + ' WHERE pipeline_id=? AND module_id=?', [pipeline_id, module_id]
+                q, args = q + ' AND pipeline_id=? AND module_id=?', [pipeline_id, module_id]
             elif pipeline_id:   # the whole pipeline: every sub-pipeline's shelves under each athlete
-                q, args = q + ' WHERE pipeline_id=?', [pipeline_id]
+                q, args = q + ' AND pipeline_id=?', [pipeline_id]
             shelves = [shelf_out(db, dict(r)) for r in db.execute(q + ' ORDER BY created_at', args)]
         by_athlete = {}
         for s in shelves:
@@ -495,7 +489,7 @@ def install(app, base):
 
     @router.get('/shelves')
     def list_shelves(pipeline_id: str | None = None, module_id: str | None = None, athlete_id: str | None = None):
-        q, args = 'SELECT * FROM atlas_shelves WHERE 1=1', []
+        q, args = f'SELECT * FROM atlas_shelves WHERE {LIVE}', []
         for col, val in (('pipeline_id', pipeline_id), ('module_id', module_id), ('athlete_id', athlete_id)):
             if val:
                 q += f' AND {col}=?'
@@ -1412,7 +1406,7 @@ def install(app, base):
     @router.get('/jobs')
     def list_jobs(limit: int = Query(30, ge=1, le=200)):
         with database() as db:
-            return {'jobs': [job_out(r) for r in db.execute('SELECT * FROM atlas_jobs ORDER BY created_at DESC LIMIT ?', (limit,))]}
+            return {'jobs': [job_out(r) for r in db.execute(f'SELECT * FROM atlas_jobs WHERE {LIVE} ORDER BY created_at DESC LIMIT ?', (limit,))]}
 
     @router.get('/jobs/{job_id}')
     def get_job(job_id: str):
@@ -1535,7 +1529,7 @@ def install(app, base):
         """Report index. Per-file reports (children of a longitudinal report) are only listed for the report
         folders; AI evidence and reference views use the main reports so nothing is counted twice."""
         def rows(version_clause, vargs, children=include_children, history=include_history):
-            q, args = 'SELECT * FROM atlas_reports WHERE ' + version_clause, list(vargs)
+            q, args = f'SELECT * FROM atlas_reports WHERE {LIVE} AND {version_clause}', list(vargs)
             if not children:
                 q += ' AND parent_id IS NULL'
             for col, val in (('athlete_id', athlete_id), ('team_id', team_id), ('pipeline_id', pipeline_id)):
@@ -1587,7 +1581,7 @@ def install(app, base):
                                 version_id=version_id)
             teams = [dict(r) for r in db.execute('SELECT id,name FROM teams ORDER BY name COLLATE NOCASE')]
             athletes = [dict(r) for r in db.execute('SELECT id,team_id,name FROM athletes ORDER BY name COLLATE NOCASE')]
-            pending = [job_out(r) for r in db.execute("SELECT * FROM atlas_jobs WHERE status IN ('queued','running','generating_report') ORDER BY created_at")]
+            pending = [job_out(r) for r in db.execute(f"SELECT * FROM atlas_jobs WHERE {LIVE} AND status IN ('queued','running','generating_report') ORDER BY created_at")]
         for i in items:
             i.pop('_folder', None)
         return {'reports': items, 'teams': teams, 'athletes': athletes, 'pending_jobs': pending,
@@ -1602,7 +1596,10 @@ def install(app, base):
                 raise HTTPException(404, 'Report not found.')
             return hit
         report_dir(report_id)
-        return _report_out(must(db, 'atlas_reports', report_id, 'Report'))
+        row = must(db, 'atlas_reports', report_id, 'Report')
+        if row['pipeline_id'] in registry.RETIRED:
+            raise HTTPException(404, 'This pipeline was removed from the app. Its reports are stored but no longer shown.')
+        return _report_out(row)
 
     @router.get('/reports/{report_id}')
     def get_report(report_id: str):
@@ -2087,7 +2084,7 @@ def install(app, base):
 
     def _filed_not_analysed(aid):
         with database() as db:
-            return db.execute("SELECT 1 FROM connector_filings WHERE athlete_id=? AND state='filed' AND analysed=0 LIMIT 1", (aid,)).fetchone() is not None
+            return db.execute(f"SELECT 1 FROM connector_filings WHERE athlete_id=? AND {LIVE} AND state='filed' AND analysed=0 LIMIT 1", (aid,)).fetchone() is not None
 
     def _auto_ai(aid, state):
         try:
@@ -2216,7 +2213,7 @@ def install(app, base):
         if not path.is_file():
             raise HTTPException(404, 'The AI report has no evidence file.')
         ev = json.loads(path.read_text(encoding='utf-8'))
-        return ev['package'], (ev.get('ai') or {}).get('analysis_markdown', '')
+        return evidence.without_retired(ev['package'], (ev.get('ai') or {}).get('analysis_markdown', ''))
 
     def _chat_row(db, report_id):
         row = db.execute('SELECT * FROM atlas_ai_chats WHERE id=?', (report_id,)).fetchone()
@@ -2382,6 +2379,7 @@ def install(app, base):
     # ------------------------------------------------------------------ Scheduling Buddy (owner 2026-12-15 06:13Z)
     # One editable schedule per athlete (team > athlete folders). Claude writes the first version from the athlete's
     # newest AI report; the coach edits it in the calendar or asks the side chat, whose answers are checked change lists.
+    import datetime as _dt
     from . import schedule as schedule_mod
 
     def _newest_ai(db, athlete_id):
@@ -2585,43 +2583,6 @@ def install(app, base):
         return {'deleted': True}
 
 
-    # ------------------------------------------------------------------ P06 emailed check-in (owner 2026-12-05 23:31Z)
-    # The coach sends a one-off link; the athlete answers without an account; the answers are filed as the baseline
-    # or testing session the coach chose. Links are random (256 bit), expire, and work once.
-    import datetime as _dt
-    import secrets
-    from . import mailer
-    email_re = re.compile(r'^[^@\s<>,;"\']{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$')
-    send_limit_per_hour, open_limit_per_athlete = 30, 10
-    page_headers = {'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-                    'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
-                    'X-Content-Type-Options': 'nosniff'}
-
-    def _utc():
-        return _dt.datetime.now(_dt.timezone.utc)
-
-    def _link(token, request=None):
-        root = mailer.config()['base_url'] or (str(request.base_url).rstrip('/') if request is not None else '')
-        return f'{root}/checkin/{token}'
-
-    def _checkin_out(r, request=None):
-        r = dict(r)
-        status = 'expired' if r['status'] == 'sent' and r['expires_at'] < _utc().isoformat() else r['status']
-        return {'id': r['id'], 'athlete_id': r['athlete_id'], 'pipeline_id': r['pipeline_id'], 'module_id': r['module_id'],
-                'role': r['role'], 'protocol': r['protocol'], 'email': r['email'], 'created_at': r['created_at'],
-                'expires_at': r['expires_at'], 'status': status, 'delivery': json.loads(r['delivery'] or '{}'),
-                'answered_at': r['answered_at'], 'shelf_id': r['shelf_id'], 'note': r['note'], 'job_id': r.get('job_id'),
-                'link': _link(r['token'], request) if status == 'sent' else None}
-
-    def _deliver(row, request):
-        with database() as db:
-            name = (db.execute('SELECT name FROM athletes WHERE id=?', (row['athlete_id'],)).fetchone() or {'name': ''})['name']
-        msg = mailer.compose(row['email'], _link(row['token'], request), row['role'], row['expires_at'][:16].replace('T', ' '), name)
-        got = {**mailer.send(msg), 'at': base.now()}
-        with LOCK, database() as db:
-            db.execute('UPDATE atlas_checkin_requests SET delivery=? WHERE id=?', (json.dumps(got), row['id']))
-        return got
-
     # ------------------------------------------------------------------ P07 food table (USDA FoodData Central)
     @router.get('/foods')
     def food_search(q: str = Query('', max_length=120), limit: int = Query(25, ge=1, le=50)):
@@ -2660,152 +2621,16 @@ def install(app, base):
     def weather_station_status():
         return stations.status()
 
-    @router.get('/checkins/mail-status')
-    def checkin_mail_status():
-        return {**mailer.status(), 'questionnaire': checkin.questionnaire()}
-
-    @router.post('/checkins', status_code=201)
-    def send_checkin(body: CheckinBody, request: Request):
-        email = body.email.strip()
-        if not email_re.fullmatch(email):
-            raise HTTPException(422, 'Type one valid email address, like name@example.com.')
-        now = _utc()
-        with LOCK, database() as db:
-            must(db, 'athletes', body.athlete_id, 'Athlete')
-            hour_ago = (now - _dt.timedelta(hours=1)).isoformat()
-            if db.execute('SELECT COUNT(*) FROM atlas_checkin_requests WHERE created_at>?', (hour_ago,)).fetchone()[0] >= send_limit_per_hour:
-                raise HTTPException(429, f'At most {send_limit_per_hour} check-ins can be sent per hour. Try again later.')
-            n_open = db.execute("SELECT COUNT(*) FROM atlas_checkin_requests WHERE athlete_id=? AND status='sent' AND expires_at>?",
-                                (body.athlete_id, now.isoformat())).fetchone()[0]
-            if n_open >= open_limit_per_athlete:
-                raise HTTPException(429, f'This athlete already has {n_open} unanswered check-ins. Cancel some first.')
-            row = {'id': str(uuid4()), 'token': secrets.token_urlsafe(32), 'job_id': None, 'athlete_id': body.athlete_id, 'pipeline_id': 'P06',
-                   'module_id': 'checkin', 'role': body.role, 'protocol': checkin.ADAPTER.default_params['protocol'],
-                   'email': email, 'created_at': now.isoformat(), 'expires_at': (now + _dt.timedelta(days=body.days_valid)).isoformat(),
-                   'status': 'sent', 'delivery': None, 'answered_at': None, 'shelf_id': None, 'note': None}
-            db.execute(f'INSERT INTO atlas_checkin_requests({",".join(row)}) VALUES({",".join("?" * len(row))})', tuple(row.values()))
-        row['delivery'] = json.dumps(_deliver(row, request))
-        return {**_checkin_out(row, request), 'mail': mailer.status()}
-
-    @router.get('/checkins')
-    def list_checkins(request: Request, athlete_id: str | None = None, module_id: str = 'checkin'):
-        q, args = 'SELECT * FROM atlas_checkin_requests WHERE module_id=?', [module_id]
-        if athlete_id:
-            q, args = q + ' AND athlete_id=?', args + [athlete_id]
-        with database() as db:
-            rows = [_checkin_out(r, request) for r in db.execute(q + ' ORDER BY created_at DESC LIMIT 500', args)]
-        return {'checkins': rows, 'mail': mailer.status()}
-
-    def _open_request(db, request_id):
-        row = must(db, 'atlas_checkin_requests', request_id, 'Check-in')
-        if _checkin_out(row)['status'] != 'sent':
-            raise HTTPException(409, f'This check-in is {_checkin_out(row)["status"]}.')
-        return row
-
-    @router.post('/checkins/{request_id}/resend')
-    def resend_checkin(request_id: str, request: Request):
-        with database() as db:
-            row = _open_request(db, request_id)
-        _deliver(row, request)
-        with database() as db:
-            return _checkin_out(must(db, 'atlas_checkin_requests', request_id, 'Check-in'), request)
-
-    @router.delete('/checkins/{request_id}')
-    def cancel_checkin(request_id: str):
-        with LOCK, database() as db:
-            _open_request(db, request_id)
-            db.execute("UPDATE atlas_checkin_requests SET status='cancelled', note='Cancelled by the coach.' WHERE id=?", (request_id,))
-        return {'id': request_id, 'status': 'cancelled'}
-
-    @router.get('/checkins/{request_id}/response')
-    def checkin_response(request_id: str):
-        with database() as db:
-            row = must(db, 'atlas_checkin_requests', request_id, 'Check-in')
-            if row['status'] != 'answered' or not row['shelf_id'] or not db.execute('SELECT 1 FROM atlas_shelves WHERE id=?', (row['shelf_id'],)).fetchone():
-                raise HTTPException(404, 'No answers filed for this check-in (not answered yet, or the shelf was deleted).')
-            files = shelf_files(db, row['shelf_id'])
-        entry = json.loads((shelf_dir(row['shelf_id']) / files[0]['name']).read_text(encoding='utf-8'))
-        return {'request': _checkin_out(row), 'entry': entry, 'scores': checkin.scores(entry['answers']),
-                'questionnaire': checkin.questionnaire()}
-
-    def _page(html, code=200):
-        return HTMLResponse(html, status_code=code, headers=page_headers)
-
-    def _token_row(token):
-        if not re.fullmatch(r'[A-Za-z0-9_-]{20,64}', token or ''):
-            return None
-        with database() as db:
-            row = db.execute('SELECT * FROM atlas_checkin_requests WHERE token=?', (token,)).fetchone()
-            if row is None:
-                return None
-            row = dict(row)
-            row['athlete_name'] = (db.execute('SELECT name FROM athletes WHERE id=?', (row['athlete_id'],)).fetchone() or {'name': ''})['name']
-        return row
-
-    def _closed_page(row):
-        state = 'unknown' if row is None else _checkin_out(row)['status']
-        return _page(checkin_page.closed(state), 404 if state == 'unknown' else 410)
-
+    # ------------------------------------------------------------------ the P06 check-in, removed (owner 2027-01-01)
+    # Links that were already sent open a short notice. Nothing is read, asked or stored, so every link gives the same page.
     @app.get('/checkin/{token}', include_in_schema=False)
-    def checkin_form(token: str):
-        row = _token_row(token)
-        if row is None or _checkin_out(row)['status'] != 'sent':
-            return _closed_page(row)
-        return _page(checkin_page.form(row['athlete_name'], row['expires_at']))
-
     @app.post('/checkin/{token}', include_in_schema=False)
-    async def checkin_submit(token: str, request: Request):
-        row = _token_row(token)
-        if row is None or _checkin_out(row)['status'] != 'sent':
-            return _closed_page(row)
-        form = await request.form()
-        answers = {k: form.get(k) for k in checkin.ALL_SCALED}
-        texts = {q: str(form.get(q) or '')[:checkin.OPEN_MAX + 10] for q, _, _ in checkin.OPEN_QUESTIONS}
-        try:
-            answers, texts = checkin.clean_answers(answers, texts)
-        except adapter_base.AdapterInputError as exc:
-            kept = {k: form.get(k) for k in checkin.ALL_SCALED}
-            return _page(checkin_page.form(row['athlete_name'], row['expires_at'], error=str(exc), kept={**kept, **texts}), 422)
-        with LOCK, database() as db:   # claim the link first: a double submit files one session only
-            claimed = db.execute("UPDATE atlas_checkin_requests SET status='filing' WHERE id=? AND status='sent'", (row['id'],)).rowcount
-        if not claimed:
-            return _closed_page(_token_row(token))
-        now = _utc()
-        day = now.date().isoformat()
-        entry = {'atlas_entry': 'p06.checkin/1', 'form': checkin.FORM_VERSION, 'date': day, 'submitted_at': now.isoformat(),
-                 'request_id': row['id'], 'answers': answers, 'open': texts, 'synthetic': False}
-        sid = None
-        try:
-            with LOCK, database() as db:
-                n = db.execute('SELECT COUNT(*) FROM atlas_shelves WHERE athlete_id=? AND module_id=? AND role=?',
-                               (row['athlete_id'], 'checkin', row['role'])).fetchone()[0]
-                sid = str(uuid4())
-                db.execute('INSERT INTO atlas_shelves(id,athlete_id,pipeline_id,module_id,role,protocol,label,measurement_date,created_at) '
-                           'VALUES(?,?,?,?,?,?,?,?,?)', (sid, row['athlete_id'], 'P06', 'checkin', row['role'], row['protocol'],
-                                                        f'Check-in {day} ({row["role"]} {n + 1})', day, base.now()))
-                shelf_dir(sid).mkdir(parents=True, exist_ok=True)
-                shelf = must(db, 'atlas_shelves', sid, 'Shelf')
-            _accept_files(shelf, [(f'checkin_{day.replace("-", "")}.json', json.dumps(entry, indent=1).encode())], 'checkin-email', None)
-            note = job_id = None
-            if row['role'] == 'testing':
-                try:
-                    job_id = create_job(JobBody(mode='athlete', target_id=row['athlete_id'], pipeline_id='P06', module_id='checkin'), Response())['id']
-                    note = 'Compared with the baselines automatically.'
-                except HTTPException as exc:
-                    note = 'Filed; not compared yet: it needs at least 2 answered baseline check-ins.' if exc.status_code == 422 else f'Filed; comparison did not start ({exc.status_code}).'
-            with LOCK, database() as db:
-                db.execute("UPDATE atlas_checkin_requests SET status='answered', answered_at=?, shelf_id=?, note=?, job_id=? WHERE id=?",
-                           (now.isoformat(), sid, note, job_id, row['id']))
-        except Exception:
-            with LOCK, database() as db:
-                db.execute("UPDATE atlas_checkin_requests SET status='sent' WHERE id=?", (row['id'],))
-                if sid:
-                    db.execute('DELETE FROM atlas_files WHERE shelf_id=?', (sid,))
-                    db.execute('DELETE FROM atlas_shelves WHERE id=?', (sid,))
-            shutil.rmtree(shelf_dir(sid), ignore_errors=True) if sid else None
-            return _page(checkin_page.closed('error'), 500)
-        return _page(checkin_page.thanks())
-
+    def checkin_closed(token: str):
+        return HTMLResponse(athlete_shell.page('Athlete check-in', '<section class="card"><h1>Athlete check-in</h1><p>Your team no longer '
+                            'uses this check-in. There is nothing to fill in.</p></section>'), status_code=410,
+                            headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+                                     'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store',
+                                     'X-Content-Type-Options': 'nosniff'})
 
     def _drop_connector_shelf(shelf_id):
         with LOCK, database() as db:
@@ -3044,6 +2869,10 @@ def install(app, base):
         return {m['name'] for m in _metric_index()}
 
     def _check_settings(db, settings):
+        # a version saved before a pipeline was removed still opens and saves: its settings for that pipeline are dropped
+        if isinstance(settings, dict):
+            settings = {k: ({n: x for n, x in v.items() if str(n).split('/')[0] not in registry.RETIRED}
+                            if k in ('pipelines', 'modules', 'metrics') and isinstance(v, dict) else v) for k, v in settings.items()}
         try:
             clean, problems = versions.validate(settings, None)
         except versions.VersionError as exc:
