@@ -3428,8 +3428,8 @@ Thanks,
   }
   const put = (path, body) => api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const weatherLine = a => `${a.name}: ${a.place ? a.place.label : 'no city'}${a.place?.from === 'athlete' ? ' (own city)' : ''}, ${a.days_filled} day${a.days_filled === 1 ? '' : 's'} filled in` + [[a.waiting, 'waiting'], [a.away, 'in another time zone (add the city by hand)'],
-    [a.not_found, 'without a weather record'], [a.no_time, 'without a start time'], [a.indoor, 'indoors, left out'],
-    [a.unclear, 'without GPS, and the watch does not say if it was outdoors: left out. If it was outdoors, untick Indoor on that workout in Intervals.icu']].filter(x => x[0]).map(x => `, ${x[0]} ${x[1]}`).join('');
+    [a.not_found, 'without a weather record'], [a.no_time, 'without a start time'], [a.indoor, 'left out (indoors)'],
+    [a.unclear, 'left out (no GPS, and the watch does not say where; if it was outdoors, untick Indoor on it in Intervals.icu)']].filter(x => x[0]).map(x => `, ${x[0]} ${x[1]}`).join('');
   async function cityStep(team) {
     for (;;) {
       const s = await api(`/v3/teams/${team.id}/training-place`);
