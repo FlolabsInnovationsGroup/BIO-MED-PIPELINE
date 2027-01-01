@@ -8,6 +8,8 @@ weight   -> P07 / intake prefill only: a P07 day also needs the foods eaten, so 
 """
 from __future__ import annotations
 
+import math
+import os
 import re
 
 from ..recovery import SLEEP_SETTINGS  # the P05 sleep form's own list (home, away, altitude)
@@ -51,13 +53,57 @@ def suggested_event(item: Item) -> str:
     """A default event name from the distance, so like pieces line up (5.00 km -> "5 km run")."""
     s = item.summary
     d = s.get('distance_m')
-    noun = {'running': 'run', 'cycling': 'ride', 'swimming': 'swim', 'rowing': 'row'}.get(s.get('sport'), 'session')
+    noun = NOUN.get(s.get('sport'), 'session')
     if not d:
         return ''
     km = d / 1000
     if d < 3000:
         return f'{int(round(d))} m {noun}'
     return f'{int(round(km))} km {noun}' if abs(km - round(km)) < .05 else f'{km:.1f} km {noun}'
+
+
+# How close two distances must be to count as the same event: % of the distance the athlete's event began with. Change it here,
+# or on the server with ATLAS_SAME_DISTANCE_PCT (0 = only the same name, as before). Why 5 %:
+# - a GPS watch is often 1-2 % off on the same route, and more in a city or a forest, so the same run must still find itself;
+# - over a 5 % longer distance a runner's pace changes by only about 0.3 % (Riegel 1981: pace ~ distance^0.06), and pace is
+#   what P11 compares when the distances differ (competition.py);
+# - from about 7 % on, events that are not the same would meet: 1500 m and the mile (7.3 %), 100 yards and 100 m (9 %).
+SAME_DISTANCE_PCT = 5.0
+NOUN = {'running': 'run', 'cycling': 'ride', 'swimming': 'swim', 'rowing': 'row'}
+
+
+def same_distance_pct() -> float:
+    try:
+        x = float(os.environ.get('ATLAS_SAME_DISTANCE_PCT') or SAME_DISTANCE_PCT)
+    except ValueError:
+        return SAME_DISTANCE_PCT
+    return min(25.0, max(0.0, x)) if math.isfinite(x) else SAME_DISTANCE_PCT
+
+
+def event_of(protocol: str) -> tuple[str, str, float] | None:
+    """The protocol of an event named by its distance -> (sport, event name, metres): running_21_1_km_run -> 21.1 km run.
+    None for a name somebody typed ("5 km tempo"): only the coach knows what belongs to it."""
+    m = re.fullmatch(r'([a-z_]+?)_(\d+)(?:_(\d))?_(km|m)_(run|ride|swim|row|session)', str(protocol or ''))
+    if not m or NOUN.get(m[1], 'session') != m[5]:
+        return None
+    n = f'{m[2]}.{m[3]}' if m[3] else m[2]
+    return m[1], f'{n} {m[4]} {m[5]}', float(n) * (1000 if m[4] == 'km' else 1)
+
+
+def same_event(item: Item, known=()) -> str:
+    """The event of a workout: the nearest of the athlete's own events (known: their protocols) whose distance is at most
+    same_distance_pct() away, else a new one with its own distance. The event's first distance stays the yardstick, so a
+    group cannot creep from 5 km to 6 km."""
+    own = suggested_event(item)
+    d, pct = item.summary.get('distance_m'), same_distance_pct()
+    if not own or not pct:
+        return own
+    near = []
+    for protocol in known:
+        e = event_of(protocol)
+        if e and e[0] == item.summary.get('sport') and (e[1] == own or abs(d - e[2]) <= e[2] * pct / 100 + 1e-6):
+            near.append((abs(d - e[2]), e[2], e[1]))
+    return min(near)[2] if near else own
 
 
 def build(kind: str, item: Item, opts: dict, src: dict, family: str) -> tuple[dict, str, str]:

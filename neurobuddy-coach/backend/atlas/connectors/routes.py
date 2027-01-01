@@ -603,13 +603,13 @@ def install(app, router, ctx):
         with database() as db:
             done = {r['item_id']: dict(r) for r in db.execute(
                 'SELECT i.* FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.account_id=?', (a['id'],))}
-        out = []
+        out, events = [], auto.events(aid) if kind == 'activity' else ()
         for i in sorted(found, key=lambda x: x.date, reverse=True):
             row = i.public()
             if i.synthetic:
                 row['title'] = 'SYNTHETIC ' + row['title']
             if kind == 'activity':
-                row['suggested_event'] = mapping.suggested_event(i)
+                row['suggested_event'] = mapping.same_event(i, events)
             imp = done.get(i.id)
             row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
             out.append(row)
@@ -752,7 +752,7 @@ def install(app, router, ctx):
         found = [i for i in export_items(r).values() if i.kind == kind]
         last = max((i.date for i in found), default=None)
         start = (dt.date.fromisoformat(last) - dt.timedelta(days=days)).isoformat() if last else None
-        out = []
+        out, events = [], auto.events(aid) if kind == 'activity' else ()
         for i in sorted(found, key=lambda x: x.date, reverse=True):
             if start and i.date <= start:
                 continue
@@ -760,7 +760,7 @@ def install(app, router, ctx):
             if i.synthetic and not row['title'].startswith('SYNTHETIC'):
                 row['title'] = 'SYNTHETIC ' + row['title']
             if kind == 'activity':
-                row['suggested_event'] = mapping.suggested_event(i)
+                row['suggested_event'] = mapping.same_event(i, events)
             imp = done.get(i.id)
             row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
             out.append(row)

@@ -494,9 +494,15 @@ class AutoFile:
         return have[-1]['protocol'] if have else 'resting' if mid == 'hrv' else (getattr(ad, 'default_params', None) or {}).get('protocol')
 
     # ---- nights and workouts of connected apps
+    def events(self, aid) -> set[str]:
+        """The protocols of the athlete's P11 events: on file, and filed once (also when a coach took them out again)."""
+        with self.database() as db:
+            return {r[0] for r in db.execute("SELECT protocol FROM atlas_shelves WHERE athlete_id=? AND pipeline_id='P11' AND module_id='event' "
+                                             "UNION SELECT protocol FROM connector_filings WHERE athlete_id=? AND pipeline_id='P11' AND kind='session'", (aid, aid)) if r[0]}
+
     def _series(self, aid, known) -> list[dict]:
-        """The nights and workouts of the athlete's apps, per comparison (all nights at home, all "5 km run")."""
-        new, seen = {}, set()
+        """The nights and workouts of the athlete's apps, per comparison (all nights at home, all runs of about 5 km)."""
+        new, seen, found = {}, set(), []
         for r in self.exports(aid):
             try:
                 items = sorted(self.export_items(r).values(), key=lambda x: x.date, reverse=True)
@@ -507,15 +513,20 @@ class AutoFile:
                 if i.kind not in mapping.TARGET or i.id in seen or ('session', i.id) in known:
                     continue
                 seen.add(i.id)
-                event = mapping.suggested_event(i) if i.kind == 'activity' else None
-                if event == '':
-                    continue                                                    # no distance: not an event of P11
-                try:
-                    entry, protocol, _ = mapping.build(i.kind, i, {'event': event, 'setting': 'home'}, {'provider_name': ''}, '')
-                except (ValueError, KeyError, TypeError):
-                    continue
-                best = -(entry.get('sleep_h') or 0) if i.kind == 'sleep' else entry['time_s']
-                new.setdefault((i.kind, protocol, event), []).append((i, r, best))
+                found.append((i, r))
+        events = self.events(aid)
+        for i, r in sorted(found, key=lambda x: (x[0].date, x[0].id)):           # oldest first: it names the event the later ones join
+            event = mapping.same_event(i, events) if i.kind == 'activity' else None
+            if event == '':
+                continue                                                        # no distance: not an event of P11
+            try:
+                entry, protocol, _ = mapping.build(i.kind, i, {'event': event, 'setting': 'home'}, {'provider_name': ''}, '')
+            except (ValueError, KeyError, TypeError):
+                continue
+            if event:
+                events.add(protocol)
+            best = -(entry.get('sleep_h') or 0) if i.kind == 'sleep' else entry['time_s'] / entry['distance_m']
+            new.setdefault((i.kind, protocol, event), []).append((i, r, best))
         with self.database() as db:
             done = {r[0] for r in db.execute("SELECT i.item_id FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.athlete_id=? AND i.account_id LIKE 'export:%'", (aid,))}
             begun = {tuple(r) for r in db.execute("SELECT DISTINCT pipeline_id, module_id, protocol FROM connector_filings WHERE athlete_id=? AND kind='session' AND state<>'failed'", (aid,))}
@@ -525,7 +536,7 @@ class AutoFile:
             pid, mid = mapping.TARGET[kind]
             on_file = [s for s in self.ctx.shelves(aid, pid, mid) if s['protocol'] == protocol]
             days, by_day = {str(s['measurement_date'])[:10] for s in on_file}, {}
-            for i, r, best in items:                                            # one a day: the longest night, the fastest time over the distance
+            for i, r, best in items:                                            # one a day: the longest night, the fastest pace
                 if i.id not in done and i.date not in days and (i.date not in by_day or best < by_day[i.date][2]):
                     by_day[i.date] = (i, r, best)
             wait = [by_day[d][:2] for d in sorted(by_day)]
@@ -776,7 +787,7 @@ class AutoFile:
             for e in self.exports(aid):
                 i = self.export_items(e).get(r['ref'])
                 if i:
-                    event = mapping.suggested_event(i) if i.kind == 'activity' else None
+                    event = (mapping.event_of(r['protocol']) or (None, mapping.suggested_event(i)))[1] if i.kind == 'activity' else None
                     return lambda role: self._file_session(aid, {**r, 'kind': i.kind, 'event': event}, i, e, role, True)
         raise HTTPException(409, 'The original is no longer in the folder of the athlete, so it cannot be filed again. Ask the athlete to send it again.')
 

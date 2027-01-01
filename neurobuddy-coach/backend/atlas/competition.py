@@ -4,6 +4,8 @@
 Each baseline or testing session is one performance in one sport and event: a time over a distance (running,
 cycling, swimming, rowing) or a weight lifted (weightlifting / strength). The protocol key is the sport plus the
 event, so a 5000 m run is only compared with other 5000 m runs and a back squat with other back squats.
+Workouts from apps are put together when their distances are close (connectors/mapping.py, SAME_DISTANCE_PCT). When the
+distances of one comparison differ by more than 1 %, pace is compared and time is not: a shorter run is not a faster one.
 
 Video (optional, side view, camera still, whole body in frame): pose tracking with the P03 engine (MediaPipe Pose,
 2D, uncalibrated). What is measured depends on the sport:
@@ -27,6 +29,7 @@ other pipeline), plus the published reference where one exists.
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 
@@ -77,16 +80,37 @@ DEVICE_VALUES = {'avg_hr_bpm': ('Average heart rate (bpm)', 30, 230), 'max_hr_bp
                  'tss': ('Training Stress Score', 0.1, 2000), 'icu_load': ('Intervals.icu training load', 0.1, 2000)}
 
 
+SAME_DISTANCE = 0.01                      # distances this close: the times themselves are compared
+
+
+def distance_of(sess):
+    v = sess.get('values') or {}
+    t, pace = v.get('comp.time_s'), v.get('comp.pace_s_per_km')
+    return 1000.0 * t / pace if t and pace else None
+
+
+def distance_range(sessions):
+    """(shortest, longest) when the distances of these timed sessions differ too much to compare their times, else None."""
+    d = [x for x in map(distance_of, sessions) if x]
+    return (min(d), max(d)) if d and max(d) - min(d) > SAME_DISTANCE * max(d) + 1e-6 else None
+
+
 def best_marks(hist, sess):
     """Personal best and season best (calendar year of this result) of the same event, from every dated result on file up
     to and including this one. Timed events: lower time is better, % = 100 x best / this time; lifts: higher e1RM (weight
-    for singles) is better, % = 100 x this / best. 100 % = equals the best. -> dict or None."""
+    for singles) is better, % = 100 x this / best. 100 % = equals the best. Distances that differ: pace instead of time.
+    -> dict or None."""
     d = str(sess.get('date') or '')[:10]
     v = sess.get('values') or {}
     timed = v.get('comp.time_s') is not None
     key = 'comp.time_s' if timed else 'comp.e1rm_kg'
+    if len(d) != 10:
+        return None
+    paced = timed and distance_range([h for h in hist if str(h.get('date') or '')[:10] <= d] + [sess])
+    if paced:
+        key = 'comp.pace_s_per_km'
     me = v.get(key)
-    if me is None or len(d) != 10:
+    if me is None:
         return None
     rows = []
     for h in list(hist) + [sess]:
@@ -97,7 +121,7 @@ def best_marks(hist, sess):
     pb = pick(x for _, x in rows)
     sb = pick(x for hd, x in rows if hd[:4] == d[:4])
     pct = (lambda best: 100.0 * best / me) if timed else (lambda best: 100.0 * me / best)
-    return {'timed': timed, 'key': key, 'pb': pb, 'sb': sb, 'pct_pb': pct(pb), 'pct_sb': pct(sb), 'n': len(rows),
+    return {'timed': timed, 'paced': bool(paced), 'key': key, 'pb': pb, 'sb': sb, 'pct_pb': pct(pb), 'pct_sb': pct(sb), 'n': len(rows),
             'series': sorted(rows)}
 
 
@@ -108,7 +132,7 @@ def slug(s: str) -> str:
 class CompetitionAdapter(_TypedAdapter):
     pipeline_id = 'P11'
     module_id, name, part, noun = 'event', 'Sport and event performance', 'event', 'performance'
-    engine_version = 'atlas-competition/1.3.0'
+    engine_version = 'atlas-competition/1.4.0'
     metrics = METRICS
     suffixes = ('.json', '.csv') + gait.VIDEO_SUFFIXES   # pose CSV only for SYNTHETIC athletes (as in P04)
     entry_form = 'event'
@@ -121,6 +145,9 @@ class CompetitionAdapter(_TypedAdapter):
     limitations = [
         'Times depend on course, wind, pool length, temperature and competition; enter comparable events as baselines '
         '(P08 keeps the weather and travel of each day).',
+        'Workouts from apps whose distances are close count as the same event. When the distances in one comparison differ by '
+        'more than 1 %, pace is compared instead of time. Pace still changes a little with distance, and hills, heat and how '
+        'hard the session was meant to be are not taken into account.',
         'Video angles are 2D from one camera (no calibration): camera height and angle change them by several degrees. '
         'Film from the side at hip height, camera still, the same way every time.',
         'Cycling: knee flexion at the bottom of the stroke is usually fitted to about 25-35 degrees (Bini et al. 2011); '
@@ -142,6 +169,13 @@ class CompetitionAdapter(_TypedAdapter):
                    '(the deepest point, robust to single-frame errors). Swimming: stroke rate = 60 / period of the wrist-shoulder '
                    'horizontal offset (autocorrelation peak, 0.8-3 s, gaps under 0.6 s bridged). Running: P03 gait values. Each performance is '
                    'compared with the athlete\'s own baselines of the same sport and event.</p>')
+
+    def metrics_for(self, analyses):
+        if not distance_range([s for a in analyses for s in a['sessions']]):
+            return self.metrics
+        pace = dataclasses.replace(next(m for m in METRICS if m.metric_id == 'comp.pace_s_per_km'), higher_is='worse', descriptive=False,
+                                   label='Pace (compared instead of time: the distances differ)')
+        return [pace] + [m for m in METRICS if m.metric_id not in ('comp.time_s', 'comp.pace_s_per_km')]
 
     def describe_inputs(self, names):
         ok = [n for n in names if n.lower().endswith('.json')]
@@ -256,6 +290,12 @@ class CompetitionAdapter(_TypedAdapter):
         for sess in a['sessions']:
             e = sess['detail']['entry']
             out.append(f'<h3>{esc(sess.get("date") or "Undated")} · {esc(SPORT_LABEL[e["sport"]])} · {esc(e["event"])}</h3>')
+            if e['distance_m']:
+                out.append(f'<p class="note">Distance: {num(e["distance_m"])} m.</p>')
+            apart = distance_range((a.get('_history_sessions') or []) + [sess])
+            if apart:
+                out.append(f'<p>The distances in this comparison run from {num(apart[0])} to {num(apart[1])} m, so <strong>pace</strong> is '
+                           'compared. The time is shown, but not compared.</p>')
             out.append(render.table(['Value', 'Result'], [[esc(m.label), f'{num(sess["values"][m.metric_id])} {esc(m.unit)}']
                                                          for m in METRICS if not m.metric_id.startswith('body.') and sess['values'].get(m.metric_id) is not None]))
             out.append(body_motion.html(sess['detail']['video'].get('body')))
@@ -272,8 +312,8 @@ class CompetitionAdapter(_TypedAdapter):
         b = best_marks(hist, sess)
         if not b:
             return ''
-        unit = 's' if b['timed'] else 'kg'
-        what = 'time' if b['timed'] else 'estimated 1RM (a single counts as the 1RM)'
+        unit = 's/km' if b['paced'] else 's' if b['timed'] else 'kg'
+        what = 'pace' if b['paced'] else 'time' if b['timed'] else 'estimated 1RM (a single counts as the 1RM)'
         out = (f'<p><strong>{b["pct_pb"]:.1f} % of personal best</strong> ({num(b["pb"])} {unit}) and <strong>{b["pct_sb"]:.1f} % '
                f'of season best</strong> ({num(b["sb"])} {unit}; season = calendar year), from {b["n"]} result(s) of this event '
                f'on file. 100 % = equals the best. Based on the {what}. Shown, not flagged.</p>')
