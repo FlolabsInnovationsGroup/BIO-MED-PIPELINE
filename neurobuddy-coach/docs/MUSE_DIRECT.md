@@ -6,7 +6,7 @@ connection comes from web-muse (MIT). That licence covers the code, not Muse's o
 2026-12-31, not the full page, and not legal advice.
 
 `ATLAS_MUSE_DIRECT=waiting` shows a switched-off Connect Muse button that says we are waiting for Muse. Nothing else changes: every
-address still answers 404 and no Bluetooth code is served.
+address of the recording page still answers 404. (The script files lie in the public `v2/` folder, as all scripts do, but no page loads them.)
 
 ## What the athlete does
 Opens their Atlas, taps "Record with Muse", then Connect Muse, Record, Stop. The EEG goes into P02 by itself.
