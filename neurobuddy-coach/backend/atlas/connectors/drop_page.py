@@ -461,7 +461,10 @@ def received(token: str, results: list[dict], back: str = '') -> str:
                         f'{"" if x["asked"] else " Your coach did not ask for this part yet."}'
                         + (f'<br><span class="small">Not the right shelf?</span> {moves}' if moves else '') + '</li>')
         elif r.get('ok'):
-            what = ', '.join(f'{n} {WORDS[k][n != 1] if k in WORDS else k}' for k, n in r['counts'].items()) or 'nothing the Atlas can use'
+            what = ', '.join(f'{n} {WORDS[k][n != 1] if k in WORDS else k}' for k, n in r['counts'].items()) 
+            if r.get('lifts'):
+                what = ', '.join(x for x in (what, f'{r["lifts"]} strength workout{"s" if r["lifts"] != 1 else ""}, waiting for your check on your page') if x)
+            what = what or 'nothing the Atlas can use'
             where = {'sleep': 'P05 Sleep', 'activity': 'P11 Event', 'weight': 'P07 Nutrition', 'nutrition': 'P07 Nutrition'}
             to = ', '.join(where[k] for k in r.get('shelves', []) if k in where)
             rows.append(f'<li class="ok"><b>Received</b>: {escape(r["filename"])} ({escape(r["source_name"])}: {escape(what)})'

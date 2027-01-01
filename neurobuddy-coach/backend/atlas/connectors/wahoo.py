@@ -52,6 +52,10 @@ class Wahoo(Provider):
     register_url = 'https://developers.wahooligan.com/'
     terms_note = 'Wahoo API Agreement: free today, app approved by Wahoo, Wahoo data never sold or licensed on.'
 
+    def __init__(self, transport=None):
+        super().__init__(transport)
+        self.lifts = []
+
     def _auth(self, tokens):
         return {'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'}
 
@@ -138,7 +142,12 @@ class Wahoo(Provider):
                 page += 1
         return out
 
+    def lift_sessions(self, tokens, start, end) -> list[dict]:
+        """Weight training found in the FIT files of the check that just ran (no second download)."""
+        return [s for s in self.lifts if start.isoformat() <= s['date'] <= end.isoformat()]
+
     def _workout(self, c, w: dict) -> Item | None:
+        from . import fit_lifts
         from .exports import ExportError, read_fit
         url = ((w.get('workout_summary') or {}).get('file') or {}).get('url')
         if not url:
@@ -150,6 +159,8 @@ class Wahoo(Provider):
             found = read_fit(r.content, f'Wahoo {w.get("name") or "workout"}', ZoneInfo('UTC'), synthetic=bool(w.get('synthetic')))
         except ExportError:
             return None
+        self.lifts += fit_lifts.sessions(r.content, ZoneInfo('UTC'), device='Wahoo', item_id=f'wahoo-{w.get("id")}', name=str(w.get('name') or ''),
+                                         synthetic=bool(w.get('synthetic')))
         if not found:
             return None
         it = found[0]

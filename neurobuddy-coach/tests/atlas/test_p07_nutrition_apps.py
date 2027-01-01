@@ -196,8 +196,9 @@ def test_athlete_connects_google_health_and_days_reach_p07(ath):
 def test_intervals_sends_macros_as_p07_days(ath):
     c, aid, drop = ath
     connect(c, drop, 'intervals')
-    ts = p07_trials(c, aid)
+    ts = [t for t in p07_trials(c, aid) if not t['source'].endswith(' weigh-in')]              # the weights of those days are days of their own
     assert len(ts) == 14 and entry_of(c, aid, ts[-1])['atlas_form']['protocol'] == 'app_intervals'
+    assert sorted(t['role'] for t in ts) == ['baseline'] * 13 + ['testing']
     e = entry_of(c, aid, ts[-1])
     assert set(e['app_totals']) == {'energy_kcal', 'carb_g', 'protein_g', 'fat_g'} and e['body_mass_kg']
 

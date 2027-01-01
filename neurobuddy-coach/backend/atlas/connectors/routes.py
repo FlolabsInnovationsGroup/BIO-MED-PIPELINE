@@ -50,7 +50,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .. import age_gate, mailer, privacy, signup
-from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, pin_lock,
+from . import (athlete_folder, athlete_form, auto_weather, autofile, demo, drop_page, exports, face_lock, fhir, fit_lifts, pin_lock,
                lifts as lift_mod, mapping, mindmonitor, pages, pairing, sorter, vault, video_time)
 from . import weighins as auto_weighins
 from .. import environment, nutrition_apps
@@ -603,13 +603,13 @@ def install(app, router, ctx):
         with database() as db:
             done = {r['item_id']: dict(r) for r in db.execute(
                 'SELECT i.* FROM connector_imports i JOIN atlas_shelves s ON s.id=i.shelf_id WHERE i.account_id=?', (a['id'],))}
-        out = []
+        out, events = [], auto.events(aid) if kind == 'activity' else ()
         for i in sorted(found, key=lambda x: x.date, reverse=True):
             row = i.public()
             if i.synthetic:
                 row['title'] = 'SYNTHETIC ' + row['title']
             if kind == 'activity':
-                row['suggested_event'] = mapping.suggested_event(i)
+                row['suggested_event'] = mapping.same_event(i, events)
             imp = done.get(i.id)
             row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
             out.append(row)
@@ -701,6 +701,8 @@ def install(app, router, ctx):
                        (eid, aid, res['source'], res['source_name'], name, vault.seal(items, eid), json.dumps(res['notes']),
                         int(res['ai_allowed']), int(res['synthetic']), now.isoformat(),
                         (now + dt.timedelta(hours=ttl_h)).isoformat(), via))
+        strength = [] if held else res.get('strength') or []
+        lift_box.take(aid, lift_mod.FILES, strength)
         if via == 'athlete':
             auto.kick(aid)
             weather.queue(aid, res['items'])           # P08 (a coach's own upload: only the sessions they file, below)
@@ -709,6 +711,7 @@ def install(app, router, ctx):
             counts[i.kind] = counts.get(i.kind, 0) + 1
         dates = sorted(i.date for i in res['items'])
         return {'export_id': eid, 'source': res['source'], 'source_name': res['source_name'], 'filename': name, 'counts': counts,
+                'strength': {'read': sum(not s['empty'] for s in strength), 'empty': sum(s['empty'] for s in strength)},
                 'from': dates[0] if dates else None, 'to': dates[-1] if dates else None, 'notes': res['notes'],
                 'ai_allowed': res['ai_allowed'], 'synthetic': res['synthetic'], 'targets': KIND_PART,
                 'expires_in_h': ttl_h, 'via': via, 'received_at': now.isoformat()}
@@ -749,7 +752,7 @@ def install(app, router, ctx):
         found = [i for i in export_items(r).values() if i.kind == kind]
         last = max((i.date for i in found), default=None)
         start = (dt.date.fromisoformat(last) - dt.timedelta(days=days)).isoformat() if last else None
-        out = []
+        out, events = [], auto.events(aid) if kind == 'activity' else ()
         for i in sorted(found, key=lambda x: x.date, reverse=True):
             if start and i.date <= start:
                 continue
@@ -757,7 +760,7 @@ def install(app, router, ctx):
             if i.synthetic and not row['title'].startswith('SYNTHETIC'):
                 row['title'] = 'SYNTHETIC ' + row['title']
             if kind == 'activity':
-                row['suggested_event'] = mapping.suggested_event(i)
+                row['suggested_event'] = mapping.same_event(i, events)
             imp = done.get(i.id)
             row['imported'] = {'role': imp['role'], 'shelf_id': imp['shelf_id']} if imp else None
             out.append(row)
@@ -1756,7 +1759,9 @@ def install(app, router, ctx):
                            'sha256, export_id, received_at, expires_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)',
                            (str(uuid4()), r['athlete_id'], part['pipeline_id'], part['module_id'], 'export', name,
                             got['export_id'], now.isoformat(), (now + dt.timedelta(hours=WAIT_TTL_H)).isoformat()))
-        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts'])}
+        if got['strength']['empty'] and not got['counts'] and not got['strength']['read']:
+            return {'filename': name, 'error': fit_lifts.NO_WEIGHTS[0].upper() + fit_lifts.NO_WEIGHTS[1:] + '.'}
+        return {'ok': True, 'filename': name, 'source_name': got['source_name'], 'counts': dict(got['counts']), 'lifts': got['strength']['read']}
 
     async def receive(token, request, part_key=None):
         r = drop_row(token)
@@ -2723,7 +2728,7 @@ def install(app, router, ctx):
     KICK_S = float(os.environ.get('ATLAS_CONNECTOR_KICK_S') or 15)          # webhook bursts collapse into one check
     INLINE = os.environ.get('ATLAS_CONNECTOR_SYNC_INLINE', '') == '1'       # tests: no background threads
     # garmin: only when set up. Strava left the athlete page on the owner's word (2026-12-30); strava.py stays, with no button anywhere.
-    ATHLETE_APPS = ('intervals', 'coros', 'polar', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')
+    ATHLETE_APPS = ('intervals', 'coros', 'polar', 'polarnotes', 'withings', 'concept2', 'wahoo', 'dropbox', 'googlehealth', 'garmin', 'fhir')
     NUTRITION_BACKFILL_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_BACKFILL_DAYS') or 14))   # first check: 2 weeks of days
     NUTRITION_OVERLAP_DAYS = 3
     NUTRITION_FILE_MAX_DAYS = max(1, int(os.environ.get('ATLAS_NUTRITION_FILE_MAX_DAYS') or 28))  # newest days of one export
@@ -2818,6 +2823,16 @@ def install(app, router, ctx):
         with database() as db:
             r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
         return vault.open_(r['items'], eid) if r else []
+
+    def forget_live(aid, pid, ids) -> None:
+        """These are in a pipeline now: they no longer wait in the list."""
+        eid = live_id(aid, pid)
+        with LOCK, database() as db:
+            r = db.execute('SELECT items FROM connector_exports WHERE id=?', (eid,)).fetchone()
+            items = vault.open_(r['items'], eid) if r else []
+            left = [x for x in items if x['id'] not in ids]
+            if len(left) < len(items):
+                db.execute('UPDATE connector_exports SET items=? WHERE id=?', (vault.seal(left, eid), eid))
 
     def live_changed(aid, p, item) -> bool:
         old = next((x for x in live_items(aid, p.id) if x['id'] == item.id), None)
@@ -2956,7 +2971,10 @@ def install(app, router, ctx):
         new = [i for i in found if (i.kind, i.id) not in seen]
         fresh = [i for i in new if i.id not in filed]          # the coach already filed it from the sign-in window
         aid = a['athlete_id']
-        n_weigh, handled = weighins.file(aid, p, [i for i in found if i.kind == 'weight' and i.id not in filed])
+        weights = [i for i in found if i.kind == 'weight' and i.id not in filed]
+        listed = [Item(**x) for x in live_items(aid, p.id) if x['kind'] == 'weight' and x['id'] not in filed | {i.id for i in weights}]
+        n_weigh, handled = weighins.file(aid, p, weights, listed)
+        forget_live(aid, p.id, handled)
         waiting = [i for i in fresh if i.id not in handled and not from_other_app(aid, p, i)]
         if p.push_only:                           # Garmin sends a night again once it has scored it
             waiting += [i for i in found if (i.kind, i.id) in seen and i.id not in filed and i.id not in handled and live_changed(aid, p, i)]
@@ -2983,13 +3001,18 @@ def install(app, router, ctx):
                     counts['nutrition'] = n_sent
             except ConnectorError as exc:
                 errors.append(str(exc))
-        if hasattr(p, 'lift_sessions'):            # weight and reps typed in the description: they wait for a check (P04)
+        if hasattr(p, 'lift_sessions'):            # weight and reps in the description or the file: they wait for a check (P04)
             try:
-                n_lifts = lift_box.take(a['athlete_id'], p, p.lift_sessions(t, start, now.date()))
+                typed = p.lift_sessions(t, start, now.date())
+                n_lifts = lift_box.take(a['athlete_id'], p, typed)
                 if n_lifts:
                     counts['lifts_to_check'] = n_lifts
                 if pairing.guesses() and not privacy.athlete_form():          # an athlete who was asked was promised this check
                     lift_box.file_clear(a['athlete_id'])
+                empty = [s for s in typed if s.get('empty')]
+                if empty:                          # a strength file without weights is said, not dropped
+                    errors.append(f'{p.name} {empty[-1]["date"]}: {fit_lifts.NO_WEIGHTS}.')
+                    found = found or empty         # not a failed check
             except ConnectorError as exc:
                 errors.append(str(exc))
             except Exception as exc:  # noqa: BLE001 - one odd description must not stop the sync
@@ -3264,7 +3287,10 @@ def install(app, router, ctx):
             todo.append((date, dg, e, role))
         counts, asked = shelf_counts(aid)
         need = (asked.get('P07/intake') or {}).get('baselines') or 2
-        have = counts.get('P07/intake', {}).get('baseline', 0)
+        with database() as db:                  # weigh-ins are days of their own: they are no baselines for the food
+            alone = db.execute("SELECT COUNT(*) FROM athlete_inbox WHERE athlete_id=? AND pipeline_id='P07' AND module_id='intake' AND deleted_at IS NULL "
+                               "AND COALESCE(role, 'baseline')='baseline' AND source LIKE ?", (aid, '%' + auto_weighins.SUFFIX)).fetchone()[0]
+        have = counts.get('P07/intake', {}).get('baseline', 0) - alone
         n_new, k, sent = sum(1 for x in todo if x[3] is None), 0, 0
         for date, dg, e, role in todo:
             if role is None:
@@ -3776,7 +3802,7 @@ def install(app, router, ctx):
         """What to paste into each provider's developer portal (owner hands), and what is set on this server."""
         base = base_url(request)
         out = {}
-        for pid in ('polar', 'withings', 'concept2', 'intervals', 'wahoo', 'coros', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
+        for pid in ('polar', 'polarnotes', 'withings', 'concept2', 'intervals', 'wahoo', 'coros', 'dropbox', 'googlehealth', 'garmin', 'fhir', 'strava'):
             p = provider(pid)
             out[pid] = {'name': p.name, 'register_url': p.register_url, 'configured': p.configured(), 'env': p.describe()['env'],
                         'callback_url': redirect_uri(request, pid)}
@@ -3984,6 +4010,8 @@ def install(app, router, ctx):
             a = accs.get(pid)
             if pid == 'garmin' and not ready(p):
                 continue          # Garmin needs Garmin's approval first: not offered until it is set up
+            if pid == 'polarnotes' and not p.configured() and not a:
+                continue          # off until ATLAS_POLAR_NOTES=1 (polarnotes.py)
             if pid == 'withings' and not ready(p) and not a:
                 continue          # skipped (owner 2026-12-30): new Withings accounts must pay to share. Back by itself once its keys are set
             out.append({'id': pid, 'name': p.name, 'title': p.athlete_title, 'connect_label': p.connect_label,

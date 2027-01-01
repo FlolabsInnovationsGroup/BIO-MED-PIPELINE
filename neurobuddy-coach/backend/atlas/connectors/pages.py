@@ -47,13 +47,18 @@ def data_text(provider) -> str:
         return WHAT['lab']
     if provider.id == 'strava':
         return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
+    if provider.id == 'polarnotes':
+        return ('the notes you type on your workouts in Polar Flow, with the name and date of the workout, to find the weight and reps of your lifts. Notes without lifts are not '
+                'kept. You or your coach check the lifts before they are used, then the Atlas deletes its copy of the text')
     if provider.id == 'coros':
-        return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them) and nightly sleep (bedtime, wake time, hours asleep)'
+        return 'the recording of each timed workout (sport, distance, time, heart rate and power where the watch saved them), the exercises, weight and reps of strength workouts where the file holds them (checked by a person before they are used) and nightly sleep (bedtime, wake time, hours asleep)'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
     if hasattr(provider, 'nutrition_days') and 'nutrition' not in provider.kinds:
         kinds += "; the day's energy, carbohydrate, protein and fat, if you or an app log them there"
-    if hasattr(provider, 'lift_sessions'):
-        kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the text is deleted)'
+    if provider.id == 'wahoo':
+        kinds += '; the exercises, weight and reps of strength workouts, where the file holds them (you check them before they are used)'
+    elif hasattr(provider, 'lift_sessions'):
+        kinds += '; the description of your weight training activities, to read the weight and reps (you check them before they are used, then the Atlas deletes its copy of the text)'
     return kinds
 
 
@@ -108,7 +113,7 @@ AUTO = {'sleep': 'each night of sleep', 'activity': 'each timed workout (a run, 
 
 def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str]:
     """What the athlete agrees to when they connect an app from their own Atlas (automatic sending)."""
-    auto = ('each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
+    auto = ('each note with lifts' if provider.id == 'polarnotes' else 'each rower, SkiErg or BikeErg piece' if provider.id == 'concept2' else ', '.join(AUTO[k] for k in provider.kinds))
     if provider.id == 'fhir':
         return fhir_text(backfill_days, ai_off)
     if provider.id == 'strava':
@@ -121,7 +126,9 @@ def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str
         history = f'{provider.name} only sends what you sync after connecting, not earlier days.'
     return [privacy.who_text(),
             f'The Atlas reads {data_text(provider)} from your {provider.name} account.',
-            (f'From now on, {auto} you record goes into your Atlas by itself. The Atlas looks in COROS about once an hour. {history} COROS gives '
+            ('From now on, the Atlas looks for new notes about once an hour. The first time, it also takes the notes of your last 30 days. You can also withdraw this permission at account.polar.com.'
+             if provider.id == 'polarnotes' else
+             f'From now on, {auto} you record goes into your Atlas by itself. The Atlas looks in COROS about once an hour. {history} COROS gives '
              'about 45 workouts a day, so older ones can follow on the next days.' if provider.id == 'coros' else
              f'From now on, {auto} you record goes into your Atlas by itself, usually within minutes of syncing your '
              f'device (at the latest within the hour). {history}'),

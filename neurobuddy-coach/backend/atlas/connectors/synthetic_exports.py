@@ -65,6 +65,35 @@ def fit_activity(sport: str, start_utc: dt.datetime, timer_s: float, distance_m:
     return data + struct.pack('<H', fit_crc(data))
 
 
+def fit_strength(start_utc: dt.datetime, sets: list[tuple], *, titles=(), sub_sport=20, timer_s=2400, utc_offset_s=0) -> bytes:
+    """SYNTHETIC strength workout. sets: [(category, subtype, reps, kg)], None = not in the file; the word 'rest' = a rest period.
+    titles: [(category, subtype, name)] as a watch writes them for its own exercises."""
+    ts = lambda s: int((start_utc - FIT_EPOCH).total_seconds() + s)  # noqa: E731
+    body, no = bytearray(), lambda v, f=1: 0xFFFF if v is None else int(round(v * f))
+
+    def define(local, glob, fields):
+        body.extend(struct.pack('<BBBHB', 0x40 | local, 0, 0, glob, len(fields)))
+        for f in fields:
+            body.extend(struct.pack('<BBB', *f))
+    define(0, 0, [(0, 1, 0x00), (1, 2, 0x84), (4, 4, 0x86)])
+    body.extend(struct.pack('<BBHI', 0, 4, 255, ts(0)))
+    define(1, 225, [(254, 4, 0x86), (0, 4, 0x86), (3, 2, 0x84), (4, 2, 0x84), (5, 1, 0x02), (6, 4, 0x86), (7, 2, 0x84), (8, 2, 0x84)])
+    for i, s in enumerate(sets):
+        cat, sub, reps, kg = (None, None, None, None) if s == 'rest' else s
+        body.extend(struct.pack('<BIIHHBIHH', 1, ts(60 * i + 40), 40000, no(reps), no(kg, 16), 0 if s == 'rest' else 1, ts(60 * i), no(cat), no(sub)))
+    if titles:
+        define(2, 264, [(0, 2, 0x84), (1, 2, 0x84), (2, 24, 0x07)])
+        for cat, sub, name in titles:
+            body.extend(struct.pack('<BHH24s', 2, cat, sub, name.encode()[:23]))
+    define(3, 18, [(253, 4, 0x86), (2, 4, 0x86), (7, 4, 0x86), (8, 4, 0x86), (5, 1, 0x00), (6, 1, 0x00)])
+    body.extend(struct.pack('<BIIIIBB', 3, ts(timer_s), ts(0), timer_s * 1000, timer_s * 1000, 10, sub_sport))
+    define(4, 34, [(253, 4, 0x86), (5, 4, 0x86), (1, 2, 0x84)])
+    body.extend(struct.pack('<BIIH', 4, ts(timer_s), ts(timer_s) + utc_offset_s, 1))
+    header = struct.pack('<BBHI4s', 14, 0x20, 2132, len(body), b'.FIT')
+    data = header + struct.pack('<H', fit_crc(header)) + bytes(body)
+    return data + struct.pack('<H', fit_crc(data))
+
+
 def fit_recording(start_utc: dt.datetime, samples: list[dict], *, maker=1, product=4315, serial=3999000001, sport='running', rr_s=(),
                   utc_offset_s=0, strap: tuple | None = None, laps=(), stops=()) -> bytes:
     """SYNTHETIC FIT activity with one record per sample {t, hr, power, cadence, distance}; None = the field is not in that record.

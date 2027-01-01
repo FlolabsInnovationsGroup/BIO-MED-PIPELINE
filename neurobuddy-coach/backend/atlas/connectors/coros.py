@@ -188,6 +188,7 @@ class Coros(Provider):
         self.get, self.put = {}.get, (lambda k, v: None)          # routes gives the sealed settings store
         self.owner, self.known, self.tz, self.problems, self.left, self.again = None, set(), ZoneInfo('UTC'), [], None, None
         self.used, self.by_link = [], False
+        self.lifts = []
 
     # ---- set-up: nothing for a person to configure
     def configured(self):
@@ -458,6 +459,10 @@ class Coros(Provider):
         self.left = min(left) if left else None
         return out
 
+    def lift_sessions(self, tokens, start, end) -> list[dict]:
+        """Weight training found in the files of the check that just ran. No dates are compared: a file is fetched only once."""
+        return self.lifts
+
     def _ask(self, tokens, tool, job):
         """One call that costs files: COROS counts files and links together."""
         if len(self.used) + job['n'] > FILES_A_DAY:
@@ -489,6 +494,7 @@ class Coros(Provider):
 
     def _files(self, tokens, job) -> tuple[list[Item], int, str | None]:
         """The FIT files of one workout (or of one day) -> sessions, how many files could not be read, and what is still missing."""
+        from . import fit_lifts
         from .exports import ExportError, read_fit
         why = None
         ways = [self._embedded, self._linked]
@@ -511,6 +517,8 @@ class Coros(Provider):
             except ExportError:
                 unread += 1
                 continue
+            self.lifts += fit_lifts.sessions(data, self.tz, device='COROS watch', item_id=f'coros-{job["key"]}' if 'day' not in job else None,
+                                             synthetic=self._transport is not None)
             for it in found:
                 key = job['key'] if 'day' not in job else it.id.removeprefix('fit:act:')
                 part = 0 if 'day' in job else sum(1 for x in out if x.id.startswith(f'coros-{key}'))        # a triathlon is one file with several sports

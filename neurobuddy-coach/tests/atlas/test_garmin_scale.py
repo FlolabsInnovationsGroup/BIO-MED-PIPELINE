@@ -170,15 +170,78 @@ def test_scale_weigh_ins_file_themselves_one_test_at_a_time(garmin):
     e = doc(c, aid, next(t for t in ts if t['date'] == days[4].isoformat()))
     assert (e['body_mass_kg'], e['body_fat_pct'], e['weigh_in']['time_local'], e['foods']) == (71.7, 12.1, '07:45', [])
     assert e['atlas_form']['protocol'] == 'weigh_in_garmin'
-    assert (live(c, aid, 'garmin') or {'counts': {}})['counts'].get('weight') == 1      # only the one without body fat still waits
+    assert not (live(c, aid, 'garmin') or {'counts': {}})['counts'].get('weight')       # the 5 o'clock weight has the day's reading beside it
     push(bodyComps=[comp(days[4], 71.7, 12.1, hh=7)])                      # sent again: nothing new
     assert len(trials(c, aid)) == 5
 
 
-def test_without_a_body_fat_scale_nothing_changes(garmin):
+def test_a_weight_without_body_fat_is_filed_too(garmin):
+    """Owner 2027-01-01: a weight alone also goes into P07."""
     c, aid, drop, push = garmin
-    push(bodyComps=[comp(TODAY, 72.0, None)])
+    push(bodyComps=[comp(TODAY, 72.4, None, hh=19), comp(TODAY, 72.0, None, hh=6)])
+    (t,) = trials(c, aid)
+    e = doc(c, aid, t)
+    assert (e['body_mass_kg'], e['body_fat_pct'], e['body_fat_method'], e['foods']) == (72.0, None, None, [])      # the earliest of the day
+    assert '% fat' not in e['atlas_form']['label'] and not (live(c, aid, 'garmin') or {'counts': {}})['counts'].get('weight')
+    push(bodyComps=[comp(TODAY, 72.1, 12.0, hh=8)])                        # a reading with body fat is the better one of the day
+    (t,) = trials(c, aid)
+    assert (doc(c, aid, t)['body_mass_kg'], doc(c, aid, t)['body_fat_pct']) == (72.1, 12.0)
+    push(bodyComps=[comp(TODAY, 71.9, None, hh=5)])                        # and is not replaced by a weight alone
+    assert [doc(c, aid, t)['body_mass_kg'] for t in trials(c, aid)] == [72.1]
+
+
+def test_a_weight_that_waited_from_before_is_filed_at_the_next_check(garmin, monkeypatch):
+    c, aid, drop, push = garmin
+    with monkeypatch.context() as m:
+        m.setattr(weighins, 'has_weight', lambda i: False)                  # the app before this change
+        push(bodyComps=[comp(TODAY - dt.timedelta(days=1), 82.0, None)])
     assert trials(c, aid) == [] and live(c, aid, 'garmin')['counts'] == {'weight': 1}
+    push(bodyComps=[comp(TODAY, 81.5, None)])
+    assert sorted(doc(c, aid, t)['body_mass_kg'] for t in trials(c, aid)) == [81.5, 82.0]
+    assert not (live(c, aid, 'garmin') or {'counts': {}})['counts'].get('weight')
+
+
+def test_which_account_gives_the_weight_of_a_day(garmin, monkeypatch):
+    """Garmin without body fat does not keep out the body fat of Intervals.icu; a Polar profile is not a scale."""
+    c, aid, drop, push = garmin
+    yday = TODAY - dt.timedelta(days=1)
+    push(bodyComps=[comp(yday, 72.0, None)])
+    monkeypatch.setattr(demo, 'intervals_wellness', wellness_with_fat)
+    connect(c, drop, 'intervals')
+    day = [t for t in trials(c, aid) if t['date'] == yday.isoformat()]
+    assert [t['source'] for t in day] == ['Intervals.icu weigh-in'] and doc(c, aid, day[0])['body_fat_pct'] == 14.0
+    s = weighins.strength
+    assert s(True, 'polar') > s(False, 'garmin') > s(False, 'intervals') > s(False, 'polar') and s(True, 'garmin') > s(True, 'intervals')
+
+
+def test_weights_alone_make_a_p07_report(garmin):
+    c, aid, drop, push = garmin
+    for n, kg in enumerate((72.0, 72.4, 71.8, 70.0)):
+        push(bodyComps=[comp(TODAY - dt.timedelta(days=3 - n), kg, None)])
+    filed = file_all(c, aid)
+    assert [r for _, r in filed] == ['baseline'] * 3 + ['testing']
+    j = wait(c, f'/api/v3/jobs/{c.post("/api/v3/jobs", json={"mode": "athlete", "target_id": aid, "pipeline_id": "P07", "module_id": "intake"}).json()["id"]}')
+    assert j['status'] == 'completed', j
+    rid = next(x for x in c.get('/api/v3/reports').json()['reports'] if x['pipeline_id'] == 'P07')['report_id']
+    html = c.get(f'/api/v3/reports/{rid}/html').text
+    assert 'Weight only: no body fat was sent' in html and 'Body fat and 7-day mean' not in html and 'Body weight and 7-day mean' in html
+    ev = {e['metric_id']: e for e in c.get(f'/api/v3/reports/{rid}/evidence').json()['evidence']}
+    assert not [m for m in ev if 'fat' in m]                               # nothing is made up
+    kg = ev['body.mass_kg']                                                # 72.0, 72.4, 71.8: mean 72.0667, SD 0.30551
+    assert kg['baseline'] == pytest.approx(72.0667, abs=1e-3) and kg['z'] == pytest.approx(-6.764, abs=.01)
+
+
+def test_the_log_of_a_server_from_before_gets_the_new_column(tmp_path):
+    import sqlite3
+    import threading
+    con = sqlite3.connect(tmp_path / 'x.db')
+    con.row_factory = sqlite3.Row
+    con.execute('CREATE TABLE weighin_days (athlete_id TEXT NOT NULL, date TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL, role TEXT NOT NULL, '
+                'iid TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(athlete_id, date))')
+    con.execute("INSERT INTO weighin_days VALUES('a','2026-12-30','garmin','d','baseline','i','t')")
+    for _ in range(2):                                                     # and a second start changes nothing
+        weighins.WeighIns(database=lambda: con, lock=threading.Lock(), now=None, keep_file=None, part=None, baselines=None, release=None)
+    assert [tuple(r) for r in con.execute('SELECT source, fat FROM weighin_days')] == [('garmin', 1)]
 
 
 def test_an_imported_weigh_in_is_never_rewritten(garmin):

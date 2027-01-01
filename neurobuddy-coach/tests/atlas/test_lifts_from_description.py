@@ -118,7 +118,7 @@ def test_nothing_reaches_p04_before_the_check_then_the_report_uses_it(ath):
     ws = waiting(c, aid)
     assert len(ws) == 3 and p04(c, aid) == [] and [w['needs_unit'] for w in ws] == [False, False, True]
     html = c.get(drop).text
-    assert 'Your lifts from Intervals.icu' in html and 'Squat 95 kg x 5, Bench 75 kg x 8' in html and '3 workouts to check' in html
+    assert 'Your lifts' in html and 'Squat 95 kg x 5, Bench 75 kg x 8' in html and '3 workouts to check' in html
     # the athlete answers the first on their page, the coach the others
     r = c.post(f'{drop}/lifts', data={'provider': 'intervals', 'item': ws[0]['item_id'], 'digest': ws[0]['digest'], 'answer': 'yes'})
     assert r.status_code == 200 and 'Sent to your coach: Back squat, Bench press.' in r.text and '2 workouts to check' in r.text
