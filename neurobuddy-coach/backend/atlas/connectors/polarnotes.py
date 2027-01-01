@@ -10,7 +10,8 @@ No features are asked for, so one call may cover 90 days. startTime is the athle
 name, so every note is looked at, and only those that hold a lift are kept. lifts.py does the rest: a person checks, then the text is erased.
 
 OFF until ATLAS_POLAR_NOTES=1, because {base}/api/v3/connectors/polarnotes/callback has to be added to the client at
-admin.polaraccesslink.com first. It uses the ATLAS_POLAR_CLIENT_ID and _SECRET. NOT tested with a real Polar account.
+admin.polaraccesslink.com first. It uses the ATLAS_POLAR_CLIENT_ID and _SECRET. The sign-in worked on a real
+account (2027-01-01); reading real notes is not confirmed yet.
 """
 from __future__ import annotations
 
@@ -68,9 +69,13 @@ class PolarNotes(Provider):
 
     def lift_sessions(self, tokens, start: dt.date, end: dt.date) -> list[dict]:
         start = min(start, end - dt.timedelta(days=LOOK_BACK))
+        # a local date and time without a zone: Polar answered 400 to dates alone on a real account (2027-01-01)
         with self.http() as c:                                   # `to` is exclusive; a day more for athletes ahead of UTC
-            r = self._check(c.get(f'{API}/training-sessions/list', params={'from': start.isoformat(), 'to': (end + dt.timedelta(days=2)).isoformat()},
-                                  headers={'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'}), 'workout notes')
+            r = c.get(f'{API}/training-sessions/list', params={'from': f'{start.isoformat()}T00:00:00', 'to': f'{(end + dt.timedelta(days=2)).isoformat()}T00:00:00'},
+                      headers={'Authorization': f'Bearer {tokens.access_token}', 'Accept': 'application/json'})
+        if r.status_code == 400:                                 # the reason goes to the server log, never the notes or the key
+            print(f'[atlas connectors] polarnotes 400: {r.text[:200]!r}', flush=True)
+        self._check(r, 'workout notes')
         d = r.json() if r.content else {}
         rows = d.get('trainingSessions') if isinstance(d, dict) else None
         return [s for s in map(self._note, rows if isinstance(rows, list) else []) if s]

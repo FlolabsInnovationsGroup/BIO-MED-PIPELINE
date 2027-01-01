@@ -36,13 +36,15 @@ def test_requests_as_in_polars_manual(on):
     assert t.refresh_token == 'again' and not t.expired()                       # Polar gave no new one: the old one stays
     got = p.lift_sessions(t, TODAY, TODAY)
     q = parse_qs(asked[1].url.query.decode())
-    assert q == {'from': ['2026-12-02'], 'to': ['2027-01-03']} and asked[1].url.path == '/v4/data/training-sessions/list'
+    assert q == {'from': ['2026-12-02T00:00:00'], 'to': ['2027-01-03T00:00:00']} and asked[1].url.path == '/v4/data/training-sessions/list'
     assert [(s['date'], s['text']) for s in got] == [('2026-12-29', 'Squat 100 kg x 5, Bench 80 kg x 8'), ('2026-12-30', 'Felt good, knee a bit sore')]
 
 
 def test_odd_answers_and_a_refusal(on):
     for body in ({}, [], {'trainingSessions': None}, {'trainingSessions': [None, 3, {'note': 'Squat 100 kg x 5'}, {'note': 5, 'identifier': {'id': 'x'}}]}):
         assert PolarNotes(httpx.MockTransport(lambda r, b=body: httpx.Response(200, json=b))).lift_sessions(TokenSet('a'), TODAY, TODAY) == []
+    with pytest.raises(ConnectorError, match='answered 400'):
+        PolarNotes(httpx.MockTransport(lambda r: httpx.Response(400, json={'errorMessage': 'bad date'}))).lift_sessions(TokenSet('a'), TODAY, TODAY)
     with pytest.raises(ConnectorError):
         PolarNotes(httpx.MockTransport(lambda r: httpx.Response(403))).lift_sessions(TokenSet('a'), TODAY, TODAY)
 
