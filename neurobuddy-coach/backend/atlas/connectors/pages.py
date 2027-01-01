@@ -45,6 +45,8 @@ def data_text(provider) -> str:
     """What is read from this app, in words (the same sentence on every connect screen)."""
     if provider.id == 'fhir':
         return WHAT['lab']
+    if provider.id == 'idun':
+        return 'the finished EEG recordings (the brain signal, with its times), and nothing else in the account'
     if provider.id == 'strava':
         return 'the name, sport, date, distance and time of your activities of the last 7 days, for you only'
     kinds = '; '.join(WHAT[k] for k in provider.kinds)
@@ -108,6 +110,8 @@ def athlete_text(provider, backfill_days: int, ai_off: bool = False) -> list[str
         return fhir_text(backfill_days, ai_off)
     if provider.id == 'strava':
         return strava_text()
+    if provider.id == 'idun':
+        return idun_text(provider, ai_off)
     history = ('Polar only gives sessions recorded after you connect.' if provider.id == 'polar' else
                'The first time, the Atlas also takes what is already in the folder.' if provider.id == 'dropbox' else
                'The first time, the Atlas also takes your last 14 days.' if 'nutrition' in provider.kinds else
@@ -136,6 +140,34 @@ def athlete_connect(provider, athlete_first: str, go_url: str, back_url: str, ba
 {privacy.policy_html()}
 <p><a href="{escape(go_url)}" style="display:inline-block;font-weight:600;background:#1f6feb;color:#fff;border-radius:10px;padding:12px 22px;text-decoration:none">I agree, continue to {escape(provider.name)}</a></p>
 <p class="small">You sign in on {escape(provider.name)}'s own page, then come back here.</p>
+<p><a href="{escape(back_url)}">Not now, back to my Atlas</a></p></div>""")
+
+
+def idun_text(provider, ai_off: bool = False) -> list[str]:
+    """What the athlete agrees to when they connect IDUN with their own key."""
+    return [privacy.who_text(),
+            f'The Atlas reads {data_text(provider)}.',
+            'From now on, each EEG recording you finish in IDUN goes into your Atlas by itself, within about an hour. The first time, the '
+            'Atlas also takes your recordings of the last 30 days.',
+            SEEN,
+            'The key you paste opens your IDUN account, so treat it like a password. The Atlas uses it only to read your recordings. It is '
+            'stored encrypted until you or your coach disconnect, and then deleted here. Delete it in the IDUN Console as well.',
+            ai_line(provider, ai_off), privacy.keep_text(), FREE]
+
+
+def key_connect(provider, athlete_first: str, post_url: str, back_url: str, backfill_days: int, ai_off: bool = False) -> str:
+    """Connect with a key the athlete makes in the provider's own console."""
+    items = ''.join(f'<li>{escape(t)}</li>' for t in athlete_text(provider, backfill_days, ai_off))
+    hi = f'Hi {escape(athlete_first)}. ' if athlete_first else ''
+    return _shell(f'Connect {provider.name}', f"""
+<h1>Connect your {escape(provider.name)} account</h1>
+<div class="card"><p class="intro">{hi}Connect once and what you record there comes into your Atlas by itself.</p>
+<ol><li>Sign in to the IDUN Console. Your earbuds must be linked to your account (Account, Devices).</li><li>Open Account, API key. Make a key and copy it.</li><li>Paste it at the bottom of this page.</li></ol>
+<h2>What is shared</h2><ul>{items}</ul>
+{privacy.policy_html()}
+<form method="post" action="{escape(post_url)}" autocomplete="off"><label>Your IDUN API key
+<input type="password" name="key" maxlength="4096" autocomplete="off" required style="display:block;width:100%;box-sizing:border-box;font:inherit;padding:12px;margin:6px 0 14px;border:1px solid #8c959f;border-radius:10px"></label>
+<button type="submit">I agree, connect</button></form>
 <p><a href="{escape(back_url)}">Not now, back to my Atlas</a></p></div>""")
 
 
